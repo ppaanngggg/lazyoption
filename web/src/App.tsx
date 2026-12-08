@@ -1,19 +1,58 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
-import { CheckCircle2, Moon, RefreshCw, Sun } from 'lucide-react'
+import {
+  Activity,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  LayoutDashboard,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  ScanSearch,
+  Settings,
+  Sun,
+  X,
+} from 'lucide-react'
 import { EChart } from './components/EChart'
+import { ExecutionsView } from './components/executions/ExecutionsView'
 import { SignalsView } from './components/signals/SignalsView'
 import { api, type UpdateSettingsPayload } from './lib/api'
 import { getChartPalette, ThemeProvider, useTheme } from './lib/theme'
 
-type Tab = 'dashboard' | 'signals' | 'settings'
+type Tab = 'dashboard' | 'signals' | 'executions'
 
-const NAV_ITEMS: { id: Tab; label: string }[] = [
-  { id: 'signals', label: 'Signals' },
-  { id: 'dashboard', label: 'Dashboard' },
-  { id: 'settings', label: 'Settings' },
+interface NavLeaf {
+  id: Tab
+  label: string
+  icon: typeof ScanSearch
+}
+
+interface NavGroup {
+  id: string
+  label: string
+  children: NavLeaf[]
+}
+
+const NAV_TREE: NavGroup[] = [
+  {
+    id: 'trading',
+    label: 'Trading',
+    children: [
+      { id: 'signals', label: 'Signals & Strategies', icon: ScanSearch },
+      { id: 'executions', label: 'Executions & Orders', icon: Activity },
+    ],
+  },
+  {
+    id: 'portfolio',
+    label: 'Portfolio',
+    children: [{ id: 'dashboard', label: 'Overview', icon: LayoutDashboard }],
+  },
 ]
+
+const SIDEBAR_STORAGE_KEY = 'lazyoption-sidebar-open'
 
 export default function App() {
   return (
@@ -24,7 +63,21 @@ export default function App() {
 }
 
 function AppShell() {
-  const [activeTab, setActiveTab] = useState<Tab>('dashboard')
+  const [activeTab, setActiveTab] = useState<Tab>('signals')
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false)
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SIDEBAR_STORAGE_KEY)
+      return saved === null ? true : saved === 'true'
+    } catch {
+      return true
+    }
+  })
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false)
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
+    trading: true,
+    portfolio: true,
+  })
   const { theme, toggleTheme } = useTheme()
 
   const healthQuery = useQuery({
@@ -32,63 +85,246 @@ function AppShell() {
     queryFn: api.getHealth,
   })
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, String(sidebarOpen))
+    } catch {
+      // ignore storage errors
+    }
+  }, [sidebarOpen])
+
+  useEffect(() => {
+    if (!settingsOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSettingsOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [settingsOpen])
+
+  const toggleGroup = (groupId: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }))
+  }
+
+  const activeBreadcrumb = useMemo(() => {
+    for (const group of NAV_TREE) {
+      const found = group.children.find((c) => c.id === activeTab)
+      if (found) {
+        return { group: group.label, item: found.label }
+      }
+    }
+    return { group: 'Trading', item: 'Signals & Strategies' }
+  }, [activeTab])
+
+  const tradierStatusText = healthQuery.data?.tradier_configured
+    ? `Tradier (${healthQuery.data.mode})`
+    : 'Not Configured'
+
+  const renderSidebarContent = (isMobile: boolean) => (
+    <div className="flex flex-col h-full">
+      {/* Sidebar Brand Header */}
+      <div className="h-12 px-4 border-b border-[var(--e-hairline)] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 select-none min-w-0">
+          <img
+            src="/favicon.png"
+            alt="LazyOption"
+            className="w-5 h-5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] shrink-0"
+          />
+          <span className="font-serif-editorial text-lg tracking-tight text-[var(--e-ink)] leading-none truncate">
+            LazyOption
+          </span>
+        </div>
+
+        {isMobile ? (
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(false)}
+            className="p-1 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+            title="Close navigation"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            className="p-1 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+            title="Collapse sidebar"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {/* Tree Navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-4">
+        {NAV_TREE.map((group) => {
+          const expanded = expandedGroups[group.id] ?? true
+          return (
+            <div key={group.id} className="space-y-1">
+              <button
+                type="button"
+                onClick={() => toggleGroup(group.id)}
+                className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-[var(--r-sm)] text-[11px] font-medium uppercase tracking-wider text-[var(--e-muted)] hover:text-[var(--e-ink)] transition-colors"
+              >
+                {expanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{group.label}</span>
+              </button>
+
+              {expanded && (
+                <div className="ml-3 pl-2.5 border-l border-[var(--e-hairline)] space-y-0.5">
+                  {group.children.map((item) => {
+                    const active = activeTab === item.id
+                    const Icon = item.icon
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.id)
+                          if (isMobile) setMobileDrawerOpen(false)
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[var(--r-sm)] text-xs text-left transition-colors ${
+                          active
+                            ? 'bg-[var(--e-row-active)] text-[var(--e-ink)] font-medium shadow-[inset_2px_0_0_var(--e-ink)]'
+                            : 'text-[var(--e-secondary)] hover:text-[var(--e-ink)] hover:bg-[var(--e-row-active)]'
+                        }`}
+                      >
+                        <Icon
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            active ? 'text-[var(--e-ink)]' : 'text-[var(--e-muted)]'
+                          }`}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </nav>
+
+      {/* Sidebar System Action + Footer */}
+      <div className="px-3 py-2 border-t border-[var(--e-hairline)] shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setSettingsOpen(true)
+            if (isMobile) setMobileDrawerOpen(false)
+          }}
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--r-sm)] text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] hover:bg-[var(--e-row-active)] transition-colors"
+        >
+          <Settings className="w-3.5 h-3.5 text-[var(--e-muted)] shrink-0" />
+          <span>System Settings</span>
+        </button>
+      </div>
+
+      <div className="px-4 py-3 border-t border-[var(--e-hairline)] flex items-center justify-between gap-2 text-[11px] text-[var(--e-muted)] shrink-0">
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              healthQuery.data?.tradier_configured
+                ? 'bg-[var(--e-profit)]'
+                : 'bg-[var(--e-caution)]'
+            }`}
+          />
+          <span className="truncate">{tradierStatusText}</span>
+        </span>
+        {healthQuery.data?.version && (
+          <span className="font-mono-num shrink-0">v{healthQuery.data.version}</span>
+        )}
+      </div>
+    </div>
+  )
+
   return (
-    <div className="min-h-screen bg-[var(--e-canvas)] text-[var(--e-ink)] flex flex-col">
-      {/* Editorial Top Navigation */}
-      <header className="sticky top-0 z-30 bg-[var(--e-surface)] border-b border-[var(--e-hairline)]">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-8 pt-3.5 pb-0 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-baseline gap-6 sm:gap-8 flex-wrap min-w-0">
-            <div className="flex items-center gap-2.5 pb-3 select-none">
-              <img
-                src="/favicon.png"
-                alt="LazyOption"
-                className="w-6 h-6 rounded-[var(--r-sm)] border border-[var(--e-hairline)] shrink-0"
-              />
-              <span className="font-serif-editorial text-xl tracking-tight text-[var(--e-ink)] leading-none">
-                LazyOption
+    <div className="min-h-screen bg-[var(--e-canvas)] text-[var(--e-ink)] flex">
+      {/* Desktop Collapsible Left Sidebar */}
+      <aside
+        className={`hidden lg:flex sticky top-0 h-screen shrink-0 bg-[var(--e-surface)] flex-col transition-all duration-200 ${
+          sidebarOpen
+            ? 'w-60 border-r border-[var(--e-hairline)]'
+            : 'w-0 overflow-hidden border-r-0'
+        }`}
+      >
+        {sidebarOpen && renderSidebarContent(false)}
+      </aside>
+
+      {/* Mobile Slide-Over Sidebar */}
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/55"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <aside className="relative z-10 w-64 max-w-[80vw] h-full bg-[var(--e-surface)] border-r border-[var(--e-hairline)] flex flex-col">
+            {renderSidebarContent(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Right Content Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Compact Sticky Top Bar */}
+        <header className="sticky top-0 z-30 h-12 bg-[var(--e-surface)] border-b border-[var(--e-hairline)] px-4 sm:px-6 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            {/* Mobile drawer toggle */}
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              className="lg:hidden p-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] text-[var(--e-secondary)] hover:text-[var(--e-ink)] hover:border-[var(--e-hairline-strong)] transition-colors"
+              title="Open navigation"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+
+            {/* Desktop sidebar toggle (shown when collapsed, or always accessible) */}
+            {!sidebarOpen && (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] hover:border-[var(--e-hairline-strong)] transition-colors"
+                title="Expand sidebar"
+              >
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+                <span className="font-serif-editorial text-sm text-[var(--e-ink)]">LazyOption</span>
+              </button>
+            )}
+
+            <div className="flex items-center gap-1.5 text-xs text-[var(--e-muted)] truncate">
+              <span>{activeBreadcrumb.group}</span>
+              <span>/</span>
+              <span className="text-[var(--e-ink)] font-medium truncate">
+                {activeBreadcrumb.item}
               </span>
             </div>
-
-            <nav className="flex items-center gap-5 sm:gap-6 overflow-x-auto whitespace-nowrap">
-              {NAV_ITEMS.map((item) => {
-                const active = activeTab === item.id
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`pb-3 text-xs font-medium border-b-2 transition-colors ${
-                      active
-                        ? 'border-[var(--e-ink)] text-[var(--e-ink)]'
-                        : 'border-transparent text-[var(--e-muted)] hover:text-[var(--e-secondary)]'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                )
-              })}
-            </nav>
           </div>
 
-          <div className="flex items-center gap-3 pb-3">
-            <div className="hidden sm:flex items-center gap-3 text-xs text-[var(--e-secondary)]">
-              <span className="inline-flex items-center gap-1.5">
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    healthQuery.data?.tradier_configured
-                      ? 'bg-[var(--e-profit)]'
-                      : 'bg-[var(--e-caution)]'
-                  }`}
-                />
-                {healthQuery.data?.tradier_configured ? 'Tradier' : 'Not Configured'}
-              </span>
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="hidden sm:flex items-center gap-2 text-xs text-[var(--e-secondary)]">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  healthQuery.data?.tradier_configured
+                    ? 'bg-[var(--e-profit)]'
+                    : 'bg-[var(--e-caution)]'
+                }`}
+              />
+              <span>{tradierStatusText}</span>
             </div>
 
             <button
               type="button"
               onClick={toggleTheme}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] text-xs font-medium text-[var(--e-ink)] hover:border-[var(--e-hairline-strong)] transition-colors"
-              title={theme === 'dark' ? 'Switch to Warm Paper (Light)' : 'Switch to Obsidian Ink (Dark)'}
+              title={
+                theme === 'dark' ? 'Switch to Warm Paper (Light)' : 'Switch to Obsidian Ink (Dark)'
+              }
             >
               {theme === 'dark' ? (
                 <>
@@ -103,15 +339,17 @@ function AppShell() {
               )}
             </button>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Main Content */}
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
-        {activeTab === 'dashboard' && <DashboardView />}
-        {activeTab === 'signals' && <SignalsView />}
-        {activeTab === 'settings' && <SettingsView />}
-      </main>
+        {/* Main Workspace */}
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
+          {activeTab === 'dashboard' && <DashboardView />}
+          {activeTab === 'signals' && <SignalsView />}
+          {activeTab === 'executions' && <ExecutionsView />}
+        </main>
+      </div>
+
+      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
     </div>
   )
 }
@@ -380,7 +618,7 @@ function LedgerCell({
   )
 }
 
-function SettingsView() {
+function SettingsModal({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient()
   const settingsQuery = useQuery({
     queryKey: ['settings'],
@@ -445,21 +683,39 @@ function SettingsView() {
     'mt-1.5 w-full rounded-[var(--r-sm)] bg-[var(--e-canvas)] border border-[var(--e-hairline)] px-3 py-2 text-xs text-[var(--e-ink)] placeholder:text-[var(--e-muted)] focus:outline-none focus:border-[var(--e-hairline-strong)]'
 
   return (
-    <div className="space-y-6 max-w-2xl">
-      <div>
-        <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-[var(--e-ink)]">
-          Settings (BYOK)
-        </h2>
-        <p className="text-xs text-[var(--e-secondary)] mt-1">
-          All credentials are stored locally in your SQLite database. Leave secret fields blank to
-          keep existing saved tokens.
-        </p>
-      </div>
-
-      <form
-        onSubmit={handleSubmit}
-        className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] p-6 space-y-6"
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
       >
+        {/* Modal Header */}
+        <div className="px-6 py-4 border-b border-[var(--e-hairline)] flex items-start justify-between gap-4 shrink-0">
+          <div>
+            <h2 className="font-serif-editorial text-xl font-normal tracking-tight text-[var(--e-ink)]">
+              Settings (BYOK)
+            </h2>
+            <p className="text-xs text-[var(--e-secondary)] mt-1">
+              All credentials are stored locally in your SQLite database. Leave secret fields blank
+              to keep existing saved tokens.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors shrink-0"
+            title="Close settings"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto p-6 space-y-6"
+        >
         <div className="space-y-4">
           <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
             Tradier Broker API
@@ -623,7 +879,7 @@ function SettingsView() {
                 Enable Automated Signal Scans
               </span>
               <p className="text-xs text-[var(--e-muted)] mt-0.5">
-                Automatically run all enabled scan rules on schedule in America/New_York timezone.
+                Automatically run all enabled strategies on schedule in America/New_York timezone.
               </p>
             </div>
           </label>
@@ -668,6 +924,7 @@ function SettingsView() {
           </button>
         </div>
       </form>
+      </div>
     </div>
   )
 }

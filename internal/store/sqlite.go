@@ -74,6 +74,12 @@ CREATE TABLE IF NOT EXISTS rules (
 	auto_cc_positions INTEGER NOT NULL DEFAULT 1,
 	filter_by_bp INTEGER NOT NULL DEFAULT 0,
 	enabled INTEGER NOT NULL DEFAULT 1,
+	auto_execute INTEGER NOT NULL DEFAULT 0,
+	order_quantity INTEGER NOT NULL DEFAULT 1,
+	max_open_positions INTEGER NOT NULL DEFAULT 1,
+	max_orders_per_run INTEGER NOT NULL DEFAULT 1,
+	order_type TEXT NOT NULL DEFAULT 'limit',
+	order_duration TEXT NOT NULL DEFAULT 'day',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -85,6 +91,7 @@ CREATE TABLE IF NOT EXISTS scan_runs (
 	mode TEXT NOT NULL,
 	status TEXT NOT NULL,
 	signal_count INTEGER NOT NULL DEFAULT 0,
+	order_count INTEGER NOT NULL DEFAULT 0,
 	error_msg TEXT NOT NULL DEFAULT '',
 	started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	finished_at DATETIME
@@ -138,7 +145,38 @@ CREATE TABLE IF NOT EXISTS signal_legs (
 	spread_pct REAL NOT NULL DEFAULT 0
 );
 
-CREATE INDEX IF NOT EXISTS idx_signal_legs_signal_id ON signal_legs(signal_id);`
+CREATE INDEX IF NOT EXISTS idx_signal_legs_signal_id ON signal_legs(signal_id);
+
+CREATE TABLE IF NOT EXISTS trade_orders (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	strategy_id INTEGER,
+	strategy_name TEXT NOT NULL DEFAULT '',
+	signal_id INTEGER,
+	run_id INTEGER,
+	broker_order_id TEXT NOT NULL DEFAULT '',
+	mode TEXT NOT NULL DEFAULT 'sandbox',
+	symbol TEXT NOT NULL,
+	structure TEXT NOT NULL,
+	expiration TEXT NOT NULL DEFAULT '',
+	legs_json TEXT NOT NULL DEFAULT '[]',
+	contract_key TEXT NOT NULL DEFAULT '',
+	quantity INTEGER NOT NULL DEFAULT 1,
+	order_type TEXT NOT NULL DEFAULT 'limit',
+	duration TEXT NOT NULL DEFAULT 'day',
+	limit_price REAL NOT NULL DEFAULT 0,
+	avg_fill_price REAL NOT NULL DEFAULT 0,
+	collateral REAL NOT NULL DEFAULT 0,
+	max_profit REAL NOT NULL DEFAULT 0,
+	max_loss REAL NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'open',
+	trigger_source TEXT NOT NULL DEFAULT 'auto',
+	error_msg TEXT NOT NULL DEFAULT '',
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_trade_orders_strategy_id ON trade_orders(strategy_id);
+CREATE INDEX IF NOT EXISTS idx_trade_orders_broker_order_id ON trade_orders(broker_order_id);`
 
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
@@ -157,6 +195,12 @@ CREATE INDEX IF NOT EXISTS idx_signal_legs_signal_id ON signal_legs(signal_id);`
 		{"long_max_delta", "REAL NOT NULL DEFAULT 0.12"},
 		{"auto_cc_positions", "INTEGER NOT NULL DEFAULT 1"},
 		{"filter_by_bp", "INTEGER NOT NULL DEFAULT 0"},
+		{"auto_execute", "INTEGER NOT NULL DEFAULT 0"},
+		{"order_quantity", "INTEGER NOT NULL DEFAULT 1"},
+		{"max_open_positions", "INTEGER NOT NULL DEFAULT 1"},
+		{"max_orders_per_run", "INTEGER NOT NULL DEFAULT 1"},
+		{"order_type", "TEXT NOT NULL DEFAULT 'limit'"},
+		{"order_duration", "TEXT NOT NULL DEFAULT 'day'"},
 		// SQLite ALTER TABLE ADD COLUMN disallows non-constant defaults like CURRENT_TIMESTAMP.
 		{"updated_at", "DATETIME"},
 	}
@@ -166,6 +210,10 @@ CREATE INDEX IF NOT EXISTS idx_signal_legs_signal_id ON signal_legs(signal_id);`
 		}
 	}
 	if _, err := s.db.Exec(`UPDATE rules SET updated_at = COALESCE(updated_at, created_at, CURRENT_TIMESTAMP) WHERE updated_at IS NULL`); err != nil {
+		return err
+	}
+
+	if err := s.ensureColumn("scan_runs", "order_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 
@@ -275,7 +323,7 @@ func (s *Store) GetAllSettings() (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// --- Rules CRUD ---
+// --- Strategies CRUD ---
 
 func normalizeSymbols(symbols []string) string {
 	seen := make(map[string]struct{}, len(symbols))
@@ -320,29 +368,63 @@ type ruleScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanRule(sc ruleScanner) (RuleRecord, error) {
+func normalizeStrategyDefaults(r *StrategyRecord) {
+	if r.PricingMode == "" {
+		r.PricingMode = "mid"
+	}
+	if r.WingMode == "" {
+		r.WingMode = "width"
+	}
+	if r.OrderQuantity < 1 {
+		r.OrderQuantity = 1
+	}
+	if r.MaxOpenPositions < 1 {
+		r.MaxOpenPositions = 1
+	}
+	if r.MaxOrdersPerRun < 1 {
+		r.MaxOrdersPerRun = 1
+	}
+	if !strings.EqualFold(r.OrderType, "market") {
+		r.OrderType = "limit"
+	} else {
+		r.OrderType = "market"
+	}
+	if !strings.EqualFold(r.OrderDuration, "gtc") {
+		r.OrderDuration = "day"
+	} else {
+		r.OrderDuration = "gtc"
+	}
+}
+
+func scanStrategy(sc ruleScanner) (StrategyRecord, error) {
 	var (
-		r         RuleRecord
-		symbols   string
-		autoCC    int
-		filterBP  int
-		enabled   int
-		updatedAt sql.NullString
+		r           StrategyRecord
+		symbols     string
+		autoCC      int
+		filterBP    int
+		enabled     int
+		autoExecute int
+		updatedAt   sql.NullString
 	)
 	err := sc.Scan(
 		&r.ID, &r.Name, &r.Strategy, &symbols,
 		&r.MinDTE, &r.MaxDTE, &r.MinDelta, &r.MaxDelta, &r.MinAnnualReturn,
 		&r.PricingMode, &r.MinOpenInterest, &r.MaxSpreadPct,
 		&r.WingMode, &r.WingWidth, &r.LongMinDelta, &r.LongMaxDelta,
-		&autoCC, &filterBP, &enabled, &r.CreatedAt, &updatedAt,
+		&autoCC, &filterBP, &enabled,
+		&autoExecute, &r.OrderQuantity, &r.MaxOpenPositions, &r.MaxOrdersPerRun,
+		&r.OrderType, &r.OrderDuration,
+		&r.CreatedAt, &updatedAt,
 	)
 	if err != nil {
-		return RuleRecord{}, err
+		return StrategyRecord{}, err
 	}
 	r.Symbols = splitSymbols(symbols)
 	r.AutoCCPositions = autoCC != 0
 	r.FilterByBP = filterBP != 0
 	r.Enabled = enabled != 0
+	r.AutoExecute = autoExecute != 0
+	normalizeStrategyDefaults(&r)
 	if updatedAt.Valid {
 		r.UpdatedAt = updatedAt.String
 	} else {
@@ -351,21 +433,23 @@ func scanRule(sc ruleScanner) (RuleRecord, error) {
 	return r, nil
 }
 
-const ruleSelectCols = `id, name, strategy, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
+const strategySelectCols = `id, name, strategy, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
 	pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
-	auto_cc_positions, filter_by_bp, enabled, created_at, updated_at`
+	auto_cc_positions, filter_by_bp, enabled,
+	auto_execute, order_quantity, max_open_positions, max_orders_per_run, order_type, order_duration,
+	created_at, updated_at`
 
-// ListRules returns all configured scanning rules ordered by ID ascending.
-func (s *Store) ListRules() ([]RuleRecord, error) {
-	rows, err := s.db.Query(`SELECT ` + ruleSelectCols + ` FROM rules ORDER BY id ASC`)
+// ListStrategies returns all configured strategies ordered by ID ascending.
+func (s *Store) ListStrategies() ([]StrategyRecord, error) {
+	rows, err := s.db.Query(`SELECT ` + strategySelectCols + ` FROM rules ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	out := []RuleRecord{}
+	out := []StrategyRecord{}
 	for rows.Next() {
-		r, err := scanRule(rows)
+		r, err := scanStrategy(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -374,10 +458,10 @@ func (s *Store) ListRules() ([]RuleRecord, error) {
 	return out, rows.Err()
 }
 
-// GetRule returns a rule by ID, or nil if not found.
-func (s *Store) GetRule(id int64) (*RuleRecord, error) {
-	row := s.db.QueryRow(`SELECT `+ruleSelectCols+` FROM rules WHERE id = ?`, id)
-	r, err := scanRule(row)
+// GetStrategy returns a strategy by ID, or nil if not found.
+func (s *Store) GetStrategy(id int64) (*StrategyRecord, error) {
+	row := s.db.QueryRow(`SELECT `+strategySelectCols+` FROM rules WHERE id = ?`, id)
+	r, err := scanStrategy(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -387,51 +471,45 @@ func (s *Store) GetRule(id int64) (*RuleRecord, error) {
 	return &r, nil
 }
 
-// CreateRule inserts a new rule and returns the persisted record.
-func (s *Store) CreateRule(r RuleRecord) (RuleRecord, error) {
-	if r.PricingMode == "" {
-		r.PricingMode = "mid"
-	}
-	if r.WingMode == "" {
-		r.WingMode = "width"
-	}
+// CreateStrategy inserts a new strategy and returns the persisted record.
+func (s *Store) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
+	normalizeStrategyDefaults(&r)
 	res, err := s.db.Exec(
 		`INSERT INTO rules (
 			name, strategy, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
 			pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
-			auto_cc_positions, filter_by_bp, enabled, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+			auto_cc_positions, filter_by_bp, enabled,
+			auto_execute, order_quantity, max_open_positions, max_orders_per_run, order_type, order_duration,
+			updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
 		r.Name, r.Strategy, normalizeSymbols(r.Symbols),
 		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
 		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
 		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
 		boolToInt(r.AutoCCPositions), boolToInt(r.FilterByBP), boolToInt(r.Enabled),
+		boolToInt(r.AutoExecute), r.OrderQuantity, r.MaxOpenPositions, r.MaxOrdersPerRun,
+		r.OrderType, r.OrderDuration,
 	)
 	if err != nil {
-		return RuleRecord{}, err
+		return StrategyRecord{}, err
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
-		return RuleRecord{}, err
+		return StrategyRecord{}, err
 	}
-	created, err := s.GetRule(id)
+	created, err := s.GetStrategy(id)
 	if err != nil {
-		return RuleRecord{}, err
+		return StrategyRecord{}, err
 	}
 	if created == nil {
-		return RuleRecord{}, fmt.Errorf("created rule %d not found", id)
+		return StrategyRecord{}, fmt.Errorf("created strategy %d not found", id)
 	}
 	return *created, nil
 }
 
-// UpdateRule updates an existing rule and returns the persisted record.
-func (s *Store) UpdateRule(r RuleRecord) (RuleRecord, error) {
-	if r.PricingMode == "" {
-		r.PricingMode = "mid"
-	}
-	if r.WingMode == "" {
-		r.WingMode = "width"
-	}
+// UpdateStrategy updates an existing strategy and returns the persisted record.
+func (s *Store) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
+	normalizeStrategyDefaults(&r)
 	res, err := s.db.Exec(
 		`UPDATE rules SET
 			name = ?, strategy = ?, symbols = ?,
@@ -439,6 +517,8 @@ func (s *Store) UpdateRule(r RuleRecord) (RuleRecord, error) {
 			pricing_mode = ?, min_open_interest = ?, max_spread_pct = ?,
 			wing_mode = ?, wing_width = ?, long_min_delta = ?, long_max_delta = ?,
 			auto_cc_positions = ?, filter_by_bp = ?, enabled = ?,
+			auto_execute = ?, order_quantity = ?, max_open_positions = ?, max_orders_per_run = ?,
+			order_type = ?, order_duration = ?,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
 		r.Name, r.Strategy, normalizeSymbols(r.Symbols),
@@ -446,54 +526,56 @@ func (s *Store) UpdateRule(r RuleRecord) (RuleRecord, error) {
 		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
 		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
 		boolToInt(r.AutoCCPositions), boolToInt(r.FilterByBP), boolToInt(r.Enabled),
+		boolToInt(r.AutoExecute), r.OrderQuantity, r.MaxOpenPositions, r.MaxOrdersPerRun,
+		r.OrderType, r.OrderDuration,
 		r.ID,
 	)
 	if err != nil {
-		return RuleRecord{}, err
+		return StrategyRecord{}, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return RuleRecord{}, err
+		return StrategyRecord{}, err
 	}
 	if n == 0 {
-		return RuleRecord{}, sql.ErrNoRows
+		return StrategyRecord{}, sql.ErrNoRows
 	}
-	updated, err := s.GetRule(r.ID)
+	updated, err := s.GetStrategy(r.ID)
 	if err != nil {
-		return RuleRecord{}, err
+		return StrategyRecord{}, err
 	}
 	if updated == nil {
-		return RuleRecord{}, sql.ErrNoRows
+		return StrategyRecord{}, sql.ErrNoRows
 	}
 	return *updated, nil
 }
 
-// DeleteRule deletes a rule by ID.
-func (s *Store) DeleteRule(id int64) error {
+// DeleteStrategy deletes a strategy by ID.
+func (s *Store) DeleteStrategy(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM rules WHERE id = ?`, id)
 	return err
 }
 
 // --- ScanRuns CRUD ---
 
-const scanRunSelectCols = `id, trigger_type, rule_id, mode, status, signal_count, error_msg, started_at, finished_at`
+const scanRunSelectCols = `id, trigger_type, rule_id, mode, status, signal_count, order_count, error_msg, started_at, finished_at`
 
 func scanScanRun(sc ruleScanner) (ScanRunRecord, error) {
 	var (
 		sr         ScanRunRecord
-		ruleID     sql.NullInt64
+		strategyID sql.NullInt64
 		finishedAt sql.NullString
 	)
 	err := sc.Scan(
-		&sr.ID, &sr.TriggerType, &ruleID, &sr.Mode, &sr.Status,
-		&sr.SignalCount, &sr.ErrorMsg, &sr.StartedAt, &finishedAt,
+		&sr.ID, &sr.TriggerType, &strategyID, &sr.Mode, &sr.Status,
+		&sr.SignalCount, &sr.OrderCount, &sr.ErrorMsg, &sr.StartedAt, &finishedAt,
 	)
 	if err != nil {
 		return ScanRunRecord{}, err
 	}
-	if ruleID.Valid {
-		v := ruleID.Int64
-		sr.RuleID = &v
+	if strategyID.Valid {
+		v := strategyID.Int64
+		sr.StrategyID = &v
 	}
 	if finishedAt.Valid {
 		v := finishedAt.String
@@ -503,14 +585,14 @@ func scanScanRun(sc ruleScanner) (ScanRunRecord, error) {
 }
 
 // CreateScanRun inserts a new running scan run record.
-func (s *Store) CreateScanRun(triggerType string, ruleID *int64, mode string) (ScanRunRecord, error) {
-	var ruleArg any
-	if ruleID != nil {
-		ruleArg = *ruleID
+func (s *Store) CreateScanRun(triggerType string, strategyID *int64, mode string) (ScanRunRecord, error) {
+	var stratArg any
+	if strategyID != nil {
+		stratArg = *strategyID
 	}
 	res, err := s.db.Exec(
 		`INSERT INTO scan_runs (trigger_type, rule_id, mode, status) VALUES (?, ?, ?, 'running')`,
-		triggerType, ruleArg, mode,
+		triggerType, stratArg, mode,
 	)
 	if err != nil {
 		return ScanRunRecord{}, err
@@ -530,10 +612,10 @@ func (s *Store) CreateScanRun(triggerType string, ruleID *int64, mode string) (S
 }
 
 // FinishScanRun marks a scan run as completed or failed.
-func (s *Store) FinishScanRun(id int64, status string, signalCount int, errMsg string) error {
+func (s *Store) FinishScanRun(id int64, status string, signalCount int, orderCount int, errMsg string) error {
 	_, err := s.db.Exec(
-		`UPDATE scan_runs SET status = ?, signal_count = ?, error_msg = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		status, signalCount, errMsg, id,
+		`UPDATE scan_runs SET status = ?, signal_count = ?, order_count = ?, error_msg = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		status, signalCount, orderCount, errMsg, id,
 	)
 	return err
 }
@@ -661,13 +743,13 @@ func (s *Store) SaveScanSignals(runID int64, signals []SignalRecord) error {
 			return fmt.Errorf("marshal breakevens: %w", err)
 		}
 
-		var ruleArg any
-		if sig.RuleID != nil {
-			ruleArg = *sig.RuleID
+		var stratArg any
+		if sig.StrategyID != nil {
+			stratArg = *sig.StrategyID
 		}
 
 		res, err := sigStmt.Exec(
-			ruleArg, runID, strings.ToUpper(strings.TrimSpace(sig.Symbol)), contractSym, sig.UnderlyingPrice, sig.Strategy,
+			stratArg, runID, strings.ToUpper(strings.TrimSpace(sig.Symbol)), contractSym, sig.UnderlyingPrice, sig.Strategy,
 			strike, sig.Expiration, sig.DTE, delta, premium, sig.AnnualReturn,
 			sig.NetCredit, sig.MaxProfit, sig.MaxLoss, sig.Collateral, string(beBytes),
 			sig.NetDelta, sig.NetTheta, boolToInt(sig.SufficientBP), pricingMode, sig.CostBasis,
@@ -710,13 +792,13 @@ const signalSelectCols = `id, rule_id, run_id, symbol, contract_symbol, underlyi
 func scanSignal(sc ruleScanner) (SignalRecord, error) {
 	var (
 		sig          SignalRecord
-		ruleID       sql.NullInt64
+		strategyID   sql.NullInt64
 		runID        sql.NullInt64
 		beJSON       string
 		sufficientBP int
 	)
 	err := sc.Scan(
-		&sig.ID, &ruleID, &runID, &sig.Symbol, &sig.ContractSymbol, &sig.UnderlyingPrice, &sig.Strategy,
+		&sig.ID, &strategyID, &runID, &sig.Symbol, &sig.ContractSymbol, &sig.UnderlyingPrice, &sig.Strategy,
 		&sig.Strike, &sig.Expiration, &sig.DTE, &sig.Delta, &sig.Premium, &sig.AnnualReturn,
 		&sig.NetCredit, &sig.MaxProfit, &sig.MaxLoss, &sig.Collateral, &beJSON,
 		&sig.NetDelta, &sig.NetTheta, &sufficientBP, &sig.PricingMode, &sig.CostBasis, &sig.CreatedAt,
@@ -724,9 +806,9 @@ func scanSignal(sc ruleScanner) (SignalRecord, error) {
 	if err != nil {
 		return SignalRecord{}, err
 	}
-	if ruleID.Valid {
-		v := ruleID.Int64
-		sig.RuleID = &v
+	if strategyID.Valid {
+		v := strategyID.Int64
+		sig.StrategyID = &v
 	}
 	if runID.Valid {
 		sig.RunID = runID.Int64
@@ -851,4 +933,277 @@ func (s *Store) hydrateSignals(signals []SignalRecord) error {
 		}
 	}
 	return legRows.Err()
+}
+
+// --- Trade Orders & Strategy Performance ---
+
+const tradeOrderSelectCols = `id, strategy_id, strategy_name, signal_id, run_id, broker_order_id, mode,
+	symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
+	limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
+	error_msg, created_at, updated_at`
+
+func scanTradeOrder(sc ruleScanner) (TradeOrderRecord, error) {
+	var (
+		rec        TradeOrderRecord
+		strategyID sql.NullInt64
+		signalID   sql.NullInt64
+		runID      sql.NullInt64
+		legsJSON   string
+	)
+	err := sc.Scan(
+		&rec.ID, &strategyID, &rec.StrategyName, &signalID, &runID, &rec.BrokerOrderID, &rec.Mode,
+		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.Quantity, &rec.OrderType, &rec.Duration,
+		&rec.LimitPrice, &rec.AvgFillPrice, &rec.Collateral, &rec.MaxProfit, &rec.MaxLoss, &rec.Status, &rec.TriggerSource,
+		&rec.ErrorMsg, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if err != nil {
+		return TradeOrderRecord{}, err
+	}
+	if strategyID.Valid {
+		v := strategyID.Int64
+		rec.StrategyID = &v
+	}
+	if signalID.Valid {
+		v := signalID.Int64
+		rec.SignalID = &v
+	}
+	if runID.Valid {
+		v := runID.Int64
+		rec.RunID = &v
+	}
+	rec.Legs = []SignalLegRecord{}
+	if strings.TrimSpace(legsJSON) != "" {
+		if err := json.Unmarshal([]byte(legsJSON), &rec.Legs); err != nil {
+			rec.Legs = []SignalLegRecord{}
+		}
+	}
+	if rec.Legs == nil {
+		rec.Legs = []SignalLegRecord{}
+	}
+	return rec, nil
+}
+
+// CreateTradeOrder inserts a new trade order record and returns it.
+func (s *Store) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error) {
+	legs := o.Legs
+	if legs == nil {
+		legs = []SignalLegRecord{}
+	}
+	legsBytes, err := json.Marshal(legs)
+	if err != nil {
+		return TradeOrderRecord{}, fmt.Errorf("marshal order legs: %w", err)
+	}
+	if o.Quantity <= 0 {
+		o.Quantity = 1
+	}
+	if o.Mode == "" {
+		o.Mode = "sandbox"
+	}
+	if o.Status == "" {
+		o.Status = "open"
+	}
+	if o.TriggerSource == "" {
+		o.TriggerSource = "auto"
+	}
+
+	var stratArg, sigArg, runArg any
+	if o.StrategyID != nil {
+		stratArg = *o.StrategyID
+	}
+	if o.SignalID != nil {
+		sigArg = *o.SignalID
+	}
+	if o.RunID != nil {
+		runArg = *o.RunID
+	}
+
+	res, err := s.db.Exec(
+		`INSERT INTO trade_orders (
+			strategy_id, strategy_name, signal_id, run_id, broker_order_id, mode,
+			symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
+			limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
+			error_msg, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+		stratArg, o.StrategyName, sigArg, runArg, o.BrokerOrderID, o.Mode,
+		strings.ToUpper(strings.TrimSpace(o.Symbol)), o.Structure, o.Expiration, string(legsBytes), o.ContractKey,
+		o.Quantity, o.OrderType, o.Duration, o.LimitPrice, o.AvgFillPrice, o.Collateral, o.MaxProfit, o.MaxLoss,
+		o.Status, o.TriggerSource, o.ErrorMsg,
+	)
+	if err != nil {
+		return TradeOrderRecord{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return TradeOrderRecord{}, err
+	}
+	created, err := s.GetTradeOrder(id)
+	if err != nil {
+		return TradeOrderRecord{}, err
+	}
+	if created == nil {
+		return TradeOrderRecord{}, fmt.Errorf("created trade order %d not found", id)
+	}
+	return *created, nil
+}
+
+// GetTradeOrder returns a trade order by ID, or nil if not found.
+func (s *Store) GetTradeOrder(id int64) (*TradeOrderRecord, error) {
+	row := s.db.QueryRow(`SELECT `+tradeOrderSelectCols+` FROM trade_orders WHERE id = ?`, id)
+	rec, err := scanTradeOrder(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// ListTradeOrders returns trade orders matching the filter, newest first.
+func (s *Store) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error) {
+	var (
+		clauses []string
+		args    []any
+	)
+	if f.StrategyID != nil {
+		clauses = append(clauses, "strategy_id = ?")
+		args = append(args, *f.StrategyID)
+	}
+	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
+		clauses = append(clauses, "LOWER(status) = ?")
+		args = append(args, st)
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+
+	query := `SELECT ` + tradeOrderSelectCols + ` FROM trade_orders`
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, " AND ")
+	}
+	query += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []TradeOrderRecord{}
+	for rows.Next() {
+		rec, err := scanTradeOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// UpdateTradeOrderStatus updates the status, avg_fill_price, and error_msg for a trade order.
+func (s *Store) UpdateTradeOrderStatus(id int64, status string, avgFillPrice float64, errMsg string) error {
+	_, err := s.db.Exec(
+		`UPDATE trade_orders SET status = ?, avg_fill_price = ?, error_msg = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+		status, avgFillPrice, errMsg, id,
+	)
+	return err
+}
+
+// CountActiveOrdersForStrategy counts non-canceled/non-rejected orders for a strategy whose expiration >= today (or empty).
+func (s *Store) CountActiveOrdersForStrategy(strategyID int64, today string) (int, error) {
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM trade_orders
+		 WHERE strategy_id = ?
+		   AND LOWER(status) IN ('open', 'pending', 'partially_filled', 'filled')
+		   AND (expiration = '' OR expiration >= ?)`,
+		strategyID, today,
+	).Scan(&count)
+	return count, err
+}
+
+// HasActiveOrderForContracts checks whether an active order already exists for a strategy and contract signature.
+func (s *Store) HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error) {
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM trade_orders
+		 WHERE strategy_id = ?
+		   AND contract_key = ?
+		   AND LOWER(status) IN ('open', 'pending', 'partially_filled', 'filled')
+		   AND (expiration = '' OR expiration >= ?)`,
+		strategyID, contractKey, today,
+	).Scan(&count)
+	return count > 0, err
+}
+
+// GetStrategyPerformance aggregates order metrics per strategy.
+func (s *Store) GetStrategyPerformance() ([]StrategyPerformance, error) {
+	strategies, err := s.ListStrategies()
+	if err != nil {
+		return nil, err
+	}
+	orders, err := s.ListTradeOrders(TradeOrderFilter{Limit: 1000})
+	if err != nil {
+		return nil, err
+	}
+
+	byID := make(map[int64]*StrategyPerformance, len(strategies))
+	ordered := make([]*StrategyPerformance, 0, len(strategies))
+	for _, st := range strategies {
+		perf := &StrategyPerformance{
+			StrategyID:   st.ID,
+			StrategyName: st.Name,
+			Structure:    st.Strategy,
+			Enabled:      st.Enabled,
+			AutoExecute:  st.AutoExecute,
+		}
+		byID[st.ID] = perf
+		ordered = append(ordered, perf)
+	}
+
+	for _, o := range orders {
+		if o.StrategyID == nil {
+			continue
+		}
+		perf, ok := byID[*o.StrategyID]
+		if !ok {
+			perf = &StrategyPerformance{
+				StrategyID:   *o.StrategyID,
+				StrategyName: o.StrategyName,
+				Structure:    o.Structure,
+			}
+			byID[*o.StrategyID] = perf
+			ordered = append(ordered, perf)
+		}
+		perf.TotalOrders++
+		status := strings.ToLower(o.Status)
+		switch status {
+		case "filled":
+			perf.FilledOrders++
+			price := o.AvgFillPrice
+			if price <= 0 {
+				price = o.LimitPrice
+			}
+			perf.CreditCollected += price * 100.0 * float64(o.Quantity)
+			perf.CollateralDeployed += o.Collateral
+		case "open", "pending", "partially_filled":
+			perf.OpenOrders++
+			perf.CollateralDeployed += o.Collateral
+		case "rejected", "error":
+			perf.RejectedOrders++
+		case "canceled", "expired":
+			perf.CanceledOrders++
+		}
+	}
+
+	out := make([]StrategyPerformance, 0, len(ordered))
+	for _, p := range ordered {
+		if p.CollateralDeployed > 0 {
+			p.EstimatedROC = p.CreditCollected / p.CollateralDeployed
+		}
+		out = append(out, *p)
+	}
+	return out, nil
 }

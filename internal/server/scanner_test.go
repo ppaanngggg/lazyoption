@@ -32,7 +32,7 @@ func TestIsEquitySymbol(t *testing.T) {
 	}
 }
 
-func TestResolveRuleTargets(t *testing.T) {
+func TestResolveStrategyTargets(t *testing.T) {
 	positions := []broker.Position{
 		{Symbol: "AAPL", Quantity: 200, CostBasis: 36400},              // 182.0/share, >=100
 		{Symbol: "MSFT", Quantity: 50, CostBasis: 20500},               // odd lot <100 -> ignored for auto-CC
@@ -42,12 +42,12 @@ func TestResolveRuleTargets(t *testing.T) {
 	}
 
 	t.Run("CC with AutoCCPositions merges >=100 equity positions and deduplicates", func(t *testing.T) {
-		rule := store.RuleRecord{
+		strat := store.StrategyRecord{
 			Strategy:        "cc",
 			Symbols:         []string{"aapl", "QQQ"},
 			AutoCCPositions: true,
 		}
-		syms, cb := resolveRuleTargets(rule, positions)
+		syms, cb := resolveStrategyTargets(strat, positions)
 		// Expected: AAPL, QQQ, NVDA (MSFT skipped <100, options skipped, AAPL deduplicated)
 		if len(syms) != 3 {
 			t.Fatalf("expected 3 symbols, got %v", syms)
@@ -64,12 +64,12 @@ func TestResolveRuleTargets(t *testing.T) {
 	})
 
 	t.Run("CC with AutoCCPositions false keeps only rule symbols but populates costBasis", func(t *testing.T) {
-		rule := store.RuleRecord{
+		strat := store.StrategyRecord{
 			Strategy:        "cc",
 			Symbols:         []string{"AAPL"},
 			AutoCCPositions: false,
 		}
-		syms, cb := resolveRuleTargets(rule, positions)
+		syms, cb := resolveStrategyTargets(strat, positions)
 		if len(syms) != 1 || syms[0] != "AAPL" {
 			t.Fatalf("expected [AAPL], got %v", syms)
 		}
@@ -79,12 +79,12 @@ func TestResolveRuleTargets(t *testing.T) {
 	})
 
 	t.Run("Non-CC strategy uses only rule symbols", func(t *testing.T) {
-		rule := store.RuleRecord{
+		strat := store.StrategyRecord{
 			Strategy:        "iron_condor",
 			Symbols:         []string{"SPY", "QQQ"},
 			AutoCCPositions: true,
 		}
-		syms, _ := resolveRuleTargets(rule, positions)
+		syms, _ := resolveStrategyTargets(strat, positions)
 		if len(syms) != 2 || syms[0] != "SPY" || syms[1] != "QQQ" {
 			t.Fatalf("expected [SPY QQQ], got %v", syms)
 		}

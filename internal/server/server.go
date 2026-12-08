@@ -76,16 +76,28 @@ func New(st *store.Store, sched *scheduler.Scheduler) (*Server, error) {
 		r.Post("/settings/rates/sync", s.handleSyncTreasuryRates)
 		r.Get("/dashboard/summary", s.handleDashboardSummary)
 
-		r.Get("/rules", s.handleListRules)
-		r.Post("/rules", s.handleCreateRule)
-		r.Put("/rules/{id}", s.handleUpdateRule)
-		r.Delete("/rules/{id}", s.handleDeleteRule)
+		r.Get("/strategies", s.handleListStrategies)
+		r.Post("/strategies", s.handleCreateStrategy)
+		r.Put("/strategies/{id}", s.handleUpdateStrategy)
+		r.Delete("/strategies/{id}", s.handleDeleteStrategy)
+		r.Get("/strategies/performance", s.handleStrategyPerformance)
+
+		// Backward-compatible aliases
+		r.Get("/rules", s.handleListStrategies)
+		r.Post("/rules", s.handleCreateStrategy)
+		r.Put("/rules/{id}", s.handleUpdateStrategy)
+		r.Delete("/rules/{id}", s.handleDeleteStrategy)
 
 		r.Post("/scans/run", s.handleRunScan)
 		r.Get("/scans/runs", s.handleListScanRuns)
 
 		r.Get("/signals", s.handleListSignals)
 		r.Get("/signals/{id}/payoff", s.handleSignalPayoff)
+		r.Post("/signals/{id}/execute", s.handleExecuteSignal)
+
+		r.Get("/orders", s.handleListOrders)
+		r.Post("/orders/sync", s.handleSyncOrders)
+		r.Delete("/orders/{id}", s.handleCancelOrder)
 	})
 
 	s.router.Handle("/*", spaHandler(distFS))

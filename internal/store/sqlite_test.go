@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"math"
 	"path/filepath"
 	"testing"
 
@@ -65,12 +66,13 @@ VALUES (1, 'AAPL', 'AAPL250516P00180000', 'csp', 180.0, '2025-05-16', 30, -0.22,
 		t.Fatalf("open store on legacy db: %v", err)
 	}
 
-	rules, err := st.ListRules()
+	strategies, err := st.ListStrategies()
 	if err != nil {
-		t.Fatalf("list rules after upgrade: %v", err)
+		t.Fatalf("list strategies after upgrade: %v", err)
 	}
-	if len(rules) != 1 || rules[0].Name != "Legacy CSP" || rules[0].PricingMode != "mid" || rules[0].WingMode != "width" {
-		t.Fatalf("unexpected upgraded rule: %+v", rules)
+	if len(strategies) != 1 || strategies[0].Name != "Legacy CSP" || strategies[0].PricingMode != "mid" || strategies[0].WingMode != "width" ||
+		strategies[0].AutoExecute || strategies[0].OrderQuantity != 1 || strategies[0].OrderType != "limit" || strategies[0].OrderDuration != "day" {
+		t.Fatalf("unexpected upgraded strategy: %+v", strategies)
 	}
 
 	sigs, err := st.ListSignals(SignalFilter{})
@@ -89,77 +91,86 @@ VALUES (1, 'AAPL', 'AAPL250516P00180000', 'csp', 180.0, '2025-05-16', 30, -0.22,
 	}
 	defer st2.Close()
 
-	rules2, err := st2.ListRules()
-	if err != nil || len(rules2) != 1 {
-		t.Fatalf("expected 1 rule on second open, got %v, err=%v", rules2, err)
+	strategies2, err := st2.ListStrategies()
+	if err != nil || len(strategies2) != 1 {
+		t.Fatalf("expected 1 strategy on second open, got %v, err=%v", strategies2, err)
 	}
 }
 
-func TestRulesCRUD(t *testing.T) {
+func TestStrategiesCRUD(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
 
-	created, err := st.CreateRule(RuleRecord{
-		Name:            "Tech Bull Put",
-		Strategy:        "bull_put_spread",
-		Symbols:         []string{" aapl ", "msft", "AAPL"},
-		MinDTE:          21,
-		MaxDTE:          45,
-		MinDelta:        0.15,
-		MaxDelta:        0.30,
-		MinAnnualReturn: 0.15,
-		PricingMode:     "natural",
-		MinOpenInterest: 200,
-		MaxSpreadPct:    0.12,
-		WingMode:        "width",
-		WingWidth:       5.0,
-		LongMinDelta:    0.05,
-		LongMaxDelta:    0.12,
-		AutoCCPositions: false,
-		FilterByBP:      true,
-		Enabled:         true,
+	created, err := st.CreateStrategy(StrategyRecord{
+		Name:             "Tech Bull Put",
+		Strategy:         "bull_put_spread",
+		Symbols:          []string{" aapl ", "msft", "AAPL"},
+		MinDTE:           21,
+		MaxDTE:           45,
+		MinDelta:         0.15,
+		MaxDelta:         0.30,
+		MinAnnualReturn:  0.15,
+		PricingMode:      "natural",
+		MinOpenInterest:  200,
+		MaxSpreadPct:     0.12,
+		WingMode:         "width",
+		WingWidth:        5.0,
+		LongMinDelta:     0.05,
+		LongMaxDelta:     0.12,
+		AutoCCPositions:  false,
+		FilterByBP:       true,
+		Enabled:          true,
+		AutoExecute:      true,
+		OrderQuantity:    2,
+		MaxOpenPositions: 3,
+		MaxOrdersPerRun:  2,
+		OrderType:        "limit",
+		OrderDuration:    "gtc",
 	})
 	if err != nil {
-		t.Fatalf("create rule: %v", err)
+		t.Fatalf("create strategy: %v", err)
 	}
 	if created.ID == 0 {
-		t.Fatalf("expected non-zero rule ID")
+		t.Fatalf("expected non-zero strategy ID")
 	}
 	if len(created.Symbols) != 2 || created.Symbols[0] != "AAPL" || created.Symbols[1] != "MSFT" {
 		t.Fatalf("expected normalized symbols [AAPL MSFT], got %v", created.Symbols)
 	}
-	if !created.FilterByBP || created.AutoCCPositions || created.PricingMode != "natural" {
-		t.Fatalf("unexpected rule fields: %+v", created)
+	if !created.FilterByBP || created.AutoCCPositions || created.PricingMode != "natural" ||
+		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 ||
+		created.MaxOrdersPerRun != 2 || created.OrderType != "limit" || created.OrderDuration != "gtc" {
+		t.Fatalf("unexpected strategy fields: %+v", created)
 	}
 
-	got, err := st.GetRule(created.ID)
+	got, err := st.GetStrategy(created.ID)
 	if err != nil || got == nil || got.Name != "Tech Bull Put" {
-		t.Fatalf("get rule failed: got=%+v err=%v", got, err)
+		t.Fatalf("get strategy failed: got=%+v err=%v", got, err)
 	}
 
 	created.Name = "Updated Bull Put"
 	created.WingMode = "delta"
 	created.Enabled = false
-	updated, err := st.UpdateRule(created)
+	created.AutoExecute = false
+	updated, err := st.UpdateStrategy(created)
 	if err != nil {
-		t.Fatalf("update rule: %v", err)
+		t.Fatalf("update strategy: %v", err)
 	}
-	if updated.Name != "Updated Bull Put" || updated.WingMode != "delta" || updated.Enabled {
-		t.Fatalf("unexpected updated rule: %+v", updated)
+	if updated.Name != "Updated Bull Put" || updated.WingMode != "delta" || updated.Enabled || updated.AutoExecute {
+		t.Fatalf("unexpected updated strategy: %+v", updated)
 	}
 
-	list, err := st.ListRules()
+	list, err := st.ListStrategies()
 	if err != nil || len(list) != 1 {
-		t.Fatalf("list rules: len=%d err=%v", len(list), err)
+		t.Fatalf("list strategies: len=%d err=%v", len(list), err)
 	}
 
-	if err := st.DeleteRule(created.ID); err != nil {
-		t.Fatalf("delete rule: %v", err)
+	if err := st.DeleteStrategy(created.ID); err != nil {
+		t.Fatalf("delete strategy: %v", err)
 	}
-	missing, err := st.GetRule(created.ID)
+	missing, err := st.GetStrategy(created.ID)
 	if err != nil || missing != nil {
 		t.Fatalf("expected nil after delete, got=%+v err=%v", missing, err)
 	}
@@ -172,17 +183,17 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 	}
 	defer st.Close()
 
-	rule, err := st.CreateRule(RuleRecord{
-		Name:     "Condor Rule",
+	strat, err := st.CreateStrategy(StrategyRecord{
+		Name:     "Condor Strategy",
 		Strategy: "iron_condor",
 		Symbols:  []string{"SPY", "AAPL"},
 		Enabled:  true,
 	})
 	if err != nil {
-		t.Fatalf("create rule: %v", err)
+		t.Fatalf("create strategy: %v", err)
 	}
 
-	run1, err := st.CreateScanRun("manual", &rule.ID, "demo")
+	run1, err := st.CreateScanRun("manual", &strat.ID, "demo")
 	if err != nil {
 		t.Fatalf("create scan run 1: %v", err)
 	}
@@ -197,7 +208,7 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 
 	signals := []SignalRecord{
 		{
-			RuleID:          &rule.ID,
+			StrategyID:      &strat.ID,
 			Symbol:          "AAPL",
 			UnderlyingPrice: 190.0,
 			Strategy:        "bull_put_spread",
@@ -253,7 +264,7 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 			},
 		},
 		{
-			RuleID:          &rule.ID,
+			StrategyID:      &strat.ID,
 			Symbol:          "SPY",
 			UnderlyingPrice: 580.0,
 			Strategy:        "iron_condor",
@@ -281,10 +292,10 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 	if err := st.SaveScanSignals(run1.ID, signals); err != nil {
 		t.Fatalf("save scan signals: %v", err)
 	}
-	if err := st.FinishScanRun(run1.ID, "completed", len(signals), ""); err != nil {
+	if err := st.FinishScanRun(run1.ID, "completed", len(signals), 0, ""); err != nil {
 		t.Fatalf("finish scan run 1: %v", err)
 	}
-	if err := st.FinishScanRun(run2.ID, "failed", 0, "broker timeout"); err != nil {
+	if err := st.FinishScanRun(run2.ID, "failed", 0, 0, "broker timeout"); err != nil {
 		t.Fatalf("finish scan run 2: %v", err)
 	}
 
@@ -329,5 +340,70 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 	single, err := st.GetSignalByID(aaplID)
 	if err != nil || single == nil {
 		t.Fatalf("get signal by id: %+v err=%v", single, err)
+	}
+}
+
+func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	strat, err := st.CreateStrategy(StrategyRecord{
+		Name:             "Auto CSP",
+		Strategy:         "csp",
+		Symbols:          []string{"AAPL"},
+		Enabled:          true,
+		AutoExecute:      true,
+		OrderQuantity:    2,
+		MaxOpenPositions: 3,
+	})
+	if err != nil {
+		t.Fatalf("create strategy: %v", err)
+	}
+
+	o1, err := st.CreateTradeOrder(TradeOrderRecord{
+		StrategyID:    &strat.ID,
+		StrategyName:  strat.Name,
+		BrokerOrderID: "1001",
+		Mode:          "sandbox",
+		Symbol:        "AAPL",
+		Structure:     "csp",
+		Expiration:    "2026-12-18",
+		ContractKey:   "sell:AAPL261218P00185000",
+		Quantity:      2,
+		OrderType:     "limit",
+		Duration:      "day",
+		LimitPrice:    2.50,
+		Collateral:    37000,
+		MaxProfit:     500,
+		MaxLoss:       36500,
+		Status:        "open",
+		TriggerSource: "auto",
+	})
+	if err != nil {
+		t.Fatalf("create trade order: %v", err)
+	}
+
+	cnt, err := st.CountActiveOrdersForStrategy(strat.ID, "2026-12-08")
+	if err != nil || cnt != 1 {
+		t.Fatalf("expected 1 active order, got %d (err=%v)", cnt, err)
+	}
+	dup, err := st.HasActiveOrderForContracts(strat.ID, "sell:AAPL261218P00185000", "2026-12-08")
+	if err != nil || !dup {
+		t.Fatalf("expected dup=true, got %v (err=%v)", dup, err)
+	}
+
+	if err := st.UpdateTradeOrderStatus(o1.ID, "filled", 2.55, ""); err != nil {
+		t.Fatalf("update trade order status: %v", err)
+	}
+
+	perfs, err := st.GetStrategyPerformance()
+	if err != nil || len(perfs) != 1 {
+		t.Fatalf("get strategy performance: %+v err=%v", perfs, err)
+	}
+	if perfs[0].FilledOrders != 1 || math.Abs(perfs[0].CreditCollected-510) > 1e-6 || perfs[0].CollateralDeployed != 37000 {
+		t.Fatalf("unexpected performance: %+v", perfs[0])
 	}
 }

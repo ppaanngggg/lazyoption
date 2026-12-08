@@ -59,8 +59,8 @@ func (sc *Scanner) SetTreasuryBaseURL(url string) {
 	sc.treasuryBaseURL = url
 }
 
-// Scan executes option screening for a single rule (when ruleID != nil) or all enabled rules.
-func (sc *Scanner) Scan(ctx context.Context, triggerType string, ruleID *int64) (store.ScanRunRecord, error) {
+// Scan executes option screening for a single strategy (when strategyID != nil) or all enabled strategies.
+func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int64) (store.ScanRunRecord, error) {
 	if triggerType == "" {
 		triggerType = "manual"
 	}
@@ -98,29 +98,29 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, ruleID *int64) 
 	hasAccountBP = optionBP > 0
 	positions = pos
 
-	var rules []store.RuleRecord
-	if ruleID != nil {
-		r, err := sc.store.GetRule(*ruleID)
+	var strategies []store.StrategyRecord
+	if strategyID != nil {
+		st, err := sc.store.GetStrategy(*strategyID)
 		if err != nil {
-			return store.ScanRunRecord{}, fmt.Errorf("get rule %d: %w", *ruleID, err)
+			return store.ScanRunRecord{}, fmt.Errorf("get strategy %d: %w", *strategyID, err)
 		}
-		if r == nil {
-			return store.ScanRunRecord{}, fmt.Errorf("rule %d not found", *ruleID)
+		if st == nil {
+			return store.ScanRunRecord{}, fmt.Errorf("strategy %d not found", *strategyID)
 		}
-		rules = []store.RuleRecord{*r}
+		strategies = []store.StrategyRecord{*st}
 	} else {
-		allRules, err := sc.store.ListRules()
+		allStrategies, err := sc.store.ListStrategies()
 		if err != nil {
-			return store.ScanRunRecord{}, fmt.Errorf("list rules: %w", err)
+			return store.ScanRunRecord{}, fmt.Errorf("list strategies: %w", err)
 		}
-		for _, r := range allRules {
-			if r.Enabled {
-				rules = append(rules, r)
+		for _, st := range allStrategies {
+			if st.Enabled {
+				strategies = append(strategies, st)
 			}
 		}
 	}
 
-	run, err := sc.store.CreateScanRun(triggerType, ruleID, mode)
+	run, err := sc.store.CreateScanRun(triggerType, strategyID, mode)
 	if err != nil {
 		return store.ScanRunRecord{}, fmt.Errorf("create scan run: %w", err)
 	}
@@ -130,13 +130,13 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, ruleID *int64) 
 	var allSignals []store.SignalRecord
 	var scanErrors []string
 
-	for _, rule := range rules {
-		ruleSignals, err := sc.evaluateRule(ctx, client, rule, positions, optionBP, hasAccountBP, now, run.ID, rateForDTE)
+	for _, strat := range strategies {
+		stratSignals, err := sc.evaluateStrategy(ctx, client, strat, positions, optionBP, hasAccountBP, now, run.ID, rateForDTE)
 		if err != nil {
-			scanErrors = append(scanErrors, fmt.Sprintf("rule %d (%s): %v", rule.ID, rule.Name, err))
+			scanErrors = append(scanErrors, fmt.Sprintf("strategy %d (%s): %v", strat.ID, strat.Name, err))
 			continue
 		}
-		allSignals = append(allSignals, ruleSignals...)
+		allSignals = append(allSignals, stratSignals...)
 	}
 
 	sort.Slice(allSignals, func(i, j int) bool {
@@ -150,13 +150,19 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, ruleID *int64) 
 	})
 
 	if err := sc.store.SaveScanSignals(run.ID, allSignals); err != nil {
-		_ = sc.store.FinishScanRun(run.ID, "failed", 0, err.Error())
+		_ = sc.store.FinishScanRun(run.ID, "failed", 0, 0, err.Error())
 		return store.ScanRunRecord{}, fmt.Errorf("save scan signals: %w", err)
 	}
 
+	orderCount, execWarnings := executeAutoStrategies(
+		ctx, sc.store, client, settings[keyTradierAccountID], mode,
+		run.ID, strategies, positions, optionBP, hasAccountBP,
+	)
+	scanErrors = append(scanErrors, execWarnings...)
+
 	status := "completed"
 	errMsg := strings.Join(scanErrors, "; ")
-	if err := sc.store.FinishScanRun(run.ID, status, len(allSignals), errMsg); err != nil {
+	if err := sc.store.FinishScanRun(run.ID, status, len(allSignals), orderCount, errMsg); err != nil {
 		return store.ScanRunRecord{}, fmt.Errorf("finish scan run: %w", err)
 	}
 
@@ -164,16 +170,17 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, ruleID *int64) 
 	if err != nil || updated == nil {
 		run.Status = status
 		run.SignalCount = len(allSignals)
+		run.OrderCount = orderCount
 		run.ErrorMsg = errMsg
 		return run, nil
 	}
 	return *updated, nil
 }
 
-func (sc *Scanner) evaluateRule(
+func (sc *Scanner) evaluateStrategy(
 	ctx context.Context,
 	client broker.Broker,
-	rule store.RuleRecord,
+	strat store.StrategyRecord,
 	positions []broker.Position,
 	optionBP float64,
 	hasAccountBP bool,
@@ -181,7 +188,7 @@ func (sc *Scanner) evaluateRule(
 	runID int64,
 	rateForDTE func(dte int) float64,
 ) ([]store.SignalRecord, error) {
-	symbols, costBasisBySym := resolveRuleTargets(rule, positions)
+	symbols, costBasisBySym := resolveStrategyTargets(strat, positions)
 	if len(symbols) == 0 {
 		return nil, nil
 	}
@@ -210,10 +217,10 @@ func (sc *Scanner) evaluateRule(
 			if err != nil || dte < 0 {
 				continue
 			}
-			if dte < rule.MinDTE {
+			if dte < strat.MinDTE {
 				continue
 			}
-			if (rule.MaxDTE > 0 || (rule.MinDTE == 0 && rule.MaxDTE == 0)) && dte > rule.MaxDTE {
+			if (strat.MaxDTE > 0 || (strat.MinDTE == 0 && strat.MaxDTE == 0)) && dte > strat.MaxDTE {
 				continue
 			}
 
@@ -232,23 +239,23 @@ func (sc *Scanner) evaluateRule(
 		}
 
 		cfg := engine.RuleConfig{
-			ID:              fmt.Sprintf("%d", rule.ID),
-			Name:            rule.Name,
+			ID:              fmt.Sprintf("%d", strat.ID),
+			Name:            strat.Name,
 			Symbol:          sym,
-			Strategy:        engine.StrategyType(rule.Strategy),
-			MinDTE:          rule.MinDTE,
-			MaxDTE:          rule.MaxDTE,
-			MinDelta:        rule.MinDelta,
-			MaxDelta:        rule.MaxDelta,
-			LongMinDelta:    rule.LongMinDelta,
-			LongMaxDelta:    rule.LongMaxDelta,
-			WingMode:        engine.WingMode(rule.WingMode),
-			WingWidth:       rule.WingWidth,
-			PricingMode:     engine.PricingMode(rule.PricingMode),
-			MinAnnualReturn: rule.MinAnnualReturn,
-			MinOpenInterest: int64(rule.MinOpenInterest),
-			MaxSpreadPct:    rule.MaxSpreadPct,
-			FilterByBP:      rule.FilterByBP,
+			Strategy:        engine.StrategyType(strat.Strategy),
+			MinDTE:          strat.MinDTE,
+			MaxDTE:          strat.MaxDTE,
+			MinDelta:        strat.MinDelta,
+			MaxDelta:        strat.MaxDelta,
+			LongMinDelta:    strat.LongMinDelta,
+			LongMaxDelta:    strat.LongMaxDelta,
+			WingMode:        engine.WingMode(strat.WingMode),
+			WingWidth:       strat.WingWidth,
+			PricingMode:     engine.PricingMode(strat.PricingMode),
+			MinAnnualReturn: strat.MinAnnualReturn,
+			MinOpenInterest: int64(strat.MinOpenInterest),
+			MaxSpreadPct:    strat.MaxSpreadPct,
+			FilterByBP:      strat.FilterByBP,
 		}
 
 		mktCtx := engine.MarketContext{
@@ -266,7 +273,7 @@ func (sc *Scanner) evaluateRule(
 		}
 
 		for _, cand := range candidates {
-			out = append(out, candidateToSignalRecord(rule.ID, runID, cand, mktCtx, cfg.PricingMode))
+			out = append(out, candidateToSignalRecord(strat.ID, runID, cand, mktCtx, cfg.PricingMode))
 		}
 	}
 
@@ -337,7 +344,7 @@ func selectBroker(settings map[string]string) (broker.Broker, string, error) {
 	return tradier.NewClient(env, token), env, nil
 }
 
-func resolveRuleTargets(rule store.RuleRecord, positions []broker.Position) ([]string, map[string]float64) {
+func resolveStrategyTargets(strat store.StrategyRecord, positions []broker.Position) ([]string, map[string]float64) {
 	seen := make(map[string]struct{})
 	var symbols []string
 	costBasis := make(map[string]float64)
@@ -354,11 +361,11 @@ func resolveRuleTargets(rule store.RuleRecord, positions []broker.Position) ([]s
 		return sym
 	}
 
-	for _, s := range rule.Symbols {
+	for _, s := range strat.Symbols {
 		addSymbol(s)
 	}
 
-	if strings.EqualFold(rule.Strategy, string(engine.StrategyCC)) && rule.AutoCCPositions {
+	if strings.EqualFold(strat.Strategy, string(engine.StrategyCC)) && strat.AutoCCPositions {
 		for _, pos := range positions {
 			if pos.Quantity < 100 || !isEquitySymbol(pos.Symbol) {
 				continue
@@ -395,12 +402,12 @@ func isEquitySymbol(sym string) bool {
 }
 
 func candidateToSignalRecord(
-	ruleID, runID int64,
+	strategyID, runID int64,
 	cand engine.SignalCandidate,
 	ctx engine.MarketContext,
 	pricingMode engine.PricingMode,
 ) store.SignalRecord {
-	rid := ruleID
+	sid := strategyID
 	legs := make([]store.SignalLegRecord, 0, len(cand.Legs))
 	var netDelta, netTheta float64
 
@@ -450,7 +457,7 @@ func candidateToSignalRecord(
 	}
 
 	return store.SignalRecord{
-		RuleID:          &rid,
+		StrategyID:      &sid,
 		RunID:           runID,
 		Symbol:          cand.Symbol,
 		ContractSymbol:  contractSym,

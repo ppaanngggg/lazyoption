@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,13 +45,16 @@ func (c *Client) Name() string {
 	return "tradier"
 }
 
-func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+func (c *Client) doRequest(ctx context.Context, method, path string, body io.Reader, contentType string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -58,14 +62,26 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("tradier error (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("tradier error (%d): %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
-	return body, nil
+	return respBody, nil
+}
+
+func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
+	return c.doRequest(ctx, http.MethodGet, path, nil, "")
+}
+
+func (c *Client) postForm(ctx context.Context, path string, form url.Values) ([]byte, error) {
+	return c.doRequest(ctx, http.MethodPost, path, strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+}
+
+func (c *Client) delete(ctx context.Context, path string) ([]byte, error) {
+	return c.doRequest(ctx, http.MethodDelete, path, nil, "")
 }
 
 func (c *Client) GetBalances(ctx context.Context, accountID string) (broker.Balance, error) {
@@ -328,4 +344,197 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 		})
 	}
 	return out, nil
+}
+
+func mapTradierOptionSide(action string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "sell":
+		return "sell_to_open", nil
+	case "buy":
+		return "buy_to_open", nil
+	default:
+		return "", fmt.Errorf("unsupported leg action %q", action)
+	}
+}
+
+func (c *Client) PlaceOrder(ctx context.Context, accountID string, req broker.OrderRequest) (broker.OrderResponse, error) {
+	if len(req.Legs) == 0 {
+		return broker.OrderResponse{}, fmt.Errorf("order must contain at least one leg")
+	}
+
+	duration := strings.ToLower(strings.TrimSpace(req.Duration))
+	if duration != "gtc" {
+		duration = "day"
+	}
+
+	form := url.Values{}
+	form.Set("symbol", strings.ToUpper(strings.TrimSpace(req.Symbol)))
+	form.Set("duration", duration)
+	if tag := strings.TrimSpace(req.Tag); tag != "" {
+		form.Set("tag", tag)
+	}
+
+	rawType := strings.ToLower(strings.TrimSpace(req.OrderType))
+	if len(req.Legs) == 1 {
+		leg := req.Legs[0]
+		side, err := mapTradierOptionSide(leg.Action)
+		if err != nil {
+			return broker.OrderResponse{}, err
+		}
+		qty := leg.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		orderType := "limit"
+		if rawType == "market" {
+			orderType = "market"
+		}
+		form.Set("class", "option")
+		form.Set("option_symbol", leg.OptionSymbol)
+		form.Set("side", side)
+		form.Set("quantity", strconv.Itoa(qty))
+		form.Set("type", orderType)
+		if orderType == "limit" {
+			form.Set("price", fmt.Sprintf("%.2f", req.Price))
+		}
+	} else {
+		orderType := "credit"
+		if rawType == "market" {
+			orderType = "market"
+		}
+		form.Set("class", "multileg")
+		form.Set("type", orderType)
+		if orderType == "credit" {
+			form.Set("price", fmt.Sprintf("%.2f", req.Price))
+		}
+		for i, leg := range req.Legs {
+			side, err := mapTradierOptionSide(leg.Action)
+			if err != nil {
+				return broker.OrderResponse{}, err
+			}
+			qty := leg.Quantity
+			if qty <= 0 {
+				qty = 1
+			}
+			form.Set(fmt.Sprintf("option_symbol[%d]", i), leg.OptionSymbol)
+			form.Set(fmt.Sprintf("side[%d]", i), side)
+			form.Set(fmt.Sprintf("quantity[%d]", i), strconv.Itoa(qty))
+		}
+	}
+
+	raw, err := c.postForm(ctx, fmt.Sprintf("/accounts/%s/orders", url.PathEscape(accountID)), form)
+	if err != nil {
+		return broker.OrderResponse{}, err
+	}
+
+	var payload struct {
+		Order *struct {
+			ID     json.Number `json:"id"`
+			Status string      `json:"status"`
+		} `json:"order"`
+		Errors *struct {
+			Error json.RawMessage `json:"error"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return broker.OrderResponse{}, fmt.Errorf("decode tradier place order: %w", err)
+	}
+	if payload.Errors != nil && len(payload.Errors.Error) > 0 && string(payload.Errors.Error) != "null" {
+		return broker.OrderResponse{}, fmt.Errorf("tradier order rejected: %s", strings.TrimSpace(string(payload.Errors.Error)))
+	}
+	if payload.Order == nil || payload.Order.ID.String() == "" {
+		return broker.OrderResponse{}, fmt.Errorf("tradier place order returned empty order id: %s", strings.TrimSpace(string(raw)))
+	}
+
+	return broker.OrderResponse{
+		ID:     payload.Order.ID.String(),
+		Status: payload.Order.Status,
+	}, nil
+}
+
+func (c *Client) GetOrders(ctx context.Context, accountID string) ([]broker.BrokerOrder, error) {
+	raw, err := c.get(ctx, fmt.Sprintf("/accounts/%s/orders?includeTags=true", url.PathEscape(accountID)))
+	if err != nil {
+		return nil, err
+	}
+
+	var root struct {
+		Orders json.RawMessage `json:"orders"`
+	}
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return nil, fmt.Errorf("decode tradier orders root: %w", err)
+	}
+	if len(root.Orders) == 0 || string(root.Orders) == "null" {
+		return nil, nil
+	}
+
+	var holder struct {
+		Order json.RawMessage `json:"order"`
+	}
+	if err := json.Unmarshal(root.Orders, &holder); err != nil {
+		return nil, fmt.Errorf("decode tradier orders holder: %w", err)
+	}
+	if len(holder.Order) == 0 || string(holder.Order) == "null" {
+		return nil, nil
+	}
+
+	type tradierOrder struct {
+		ID              json.Number `json:"id"`
+		Class           string      `json:"class"`
+		Symbol          string      `json:"symbol"`
+		OptionSymbol    string      `json:"option_symbol"`
+		Side            string      `json:"side"`
+		Quantity        float64     `json:"quantity"`
+		Type            string      `json:"type"`
+		Duration        string      `json:"duration"`
+		Price           float64     `json:"price"`
+		AvgFillPrice    float64     `json:"avg_fill_price"`
+		ExecQuantity    float64     `json:"exec_quantity"`
+		Status          string      `json:"status"`
+		Tag             string      `json:"tag"`
+		Reason          string      `json:"reason_description"`
+		CreateDate      string      `json:"create_date"`
+		TransactionDate string      `json:"transaction_date"`
+	}
+
+	var items []tradierOrder
+	if trimmed := strings.TrimSpace(string(holder.Order)); strings.HasPrefix(trimmed, "[") {
+		if err := json.Unmarshal(holder.Order, &items); err != nil {
+			return nil, fmt.Errorf("decode tradier order array: %w", err)
+		}
+	} else {
+		var single tradierOrder
+		if err := json.Unmarshal(holder.Order, &single); err != nil {
+			return nil, fmt.Errorf("decode tradier order item: %w", err)
+		}
+		items = append(items, single)
+	}
+
+	out := make([]broker.BrokerOrder, 0, len(items))
+	for _, it := range items {
+		out = append(out, broker.BrokerOrder{
+			ID:              it.ID.String(),
+			Class:           it.Class,
+			Symbol:          it.Symbol,
+			OptionSymbol:    it.OptionSymbol,
+			Side:            it.Side,
+			Quantity:        it.Quantity,
+			Type:            it.Type,
+			Duration:        it.Duration,
+			Price:           it.Price,
+			AvgFillPrice:    it.AvgFillPrice,
+			ExecQuantity:    it.ExecQuantity,
+			Status:          it.Status,
+			Tag:             it.Tag,
+			Reason:          it.Reason,
+			CreateDate:      it.CreateDate,
+			TransactionDate: it.TransactionDate,
+		})
+	}
+	return out, nil
+}
+
+func (c *Client) CancelOrder(ctx context.Context, accountID string, orderID string) error {
+	_, err := c.delete(ctx, fmt.Sprintf("/accounts/%s/orders/%s", url.PathEscape(accountID), url.PathEscape(orderID)))
+	return err
 }

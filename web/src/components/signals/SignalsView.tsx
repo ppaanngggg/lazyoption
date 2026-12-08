@@ -12,14 +12,14 @@ import {
 } from 'lucide-react'
 import {
   api,
-  type Rule,
-  type RulePayload,
   type ScanRun,
   type Signal,
   type SignalLeg,
+  type Strategy,
+  type StrategyPayload,
   type StrategyType,
 } from '../../lib/api'
-import { RuleDrawer } from './RuleDrawer'
+import { StrategyDrawer } from './StrategyDrawer'
 import { SignalDetailPanel } from './SignalDetailPanel'
 import {
   formatCurrency,
@@ -58,19 +58,19 @@ export function SignalsView() {
   const [selectedRunId, setSelectedRunId] = useState<string>('latest')
   const [strategyFilter, setStrategyFilter] = useState<StrategyType | ''>('')
   const [onlyAffordable, setOnlyAffordable] = useState<boolean>(false)
-  const [rulesExpanded, setRulesExpanded] = useState<boolean>(true)
+  const [strategiesExpanded, setStrategiesExpanded] = useState<boolean>(true)
   const [selectedSignalId, setSelectedSignalId] = useState<number | null>(null)
 
-  // Rule drawer state
+  // Strategy drawer state
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [editingRule, setEditingRule] = useState<Rule | null>(null)
-  const [scanningRuleId, setScanningRuleId] = useState<number | null>(null)
+  const [editingStrategy, setEditingStrategy] = useState<Strategy | null>(null)
+  const [scanningStrategyId, setScanningStrategyId] = useState<number | null>(null)
   const [scanBanner, setScanBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   // Queries
-  const rulesQuery = useQuery({
-    queryKey: ['rules'],
-    queryFn: api.getRules,
+  const strategiesQuery = useQuery({
+    queryKey: ['strategies'],
+    queryFn: api.getStrategies,
   })
 
   const runsQuery = useQuery({
@@ -89,79 +89,97 @@ export function SignalsView() {
   })
 
   // Mutations
-  const saveRuleMutation = useMutation({
-    mutationFn: (payload: RulePayload) =>
-      editingRule ? api.updateRule(editingRule.id, payload) : api.createRule(payload),
+  const saveStrategyMutation = useMutation({
+    mutationFn: (payload: StrategyPayload) =>
+      editingStrategy
+        ? api.updateStrategy(editingStrategy.id, payload)
+        : api.createStrategy(payload),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['rules'] })
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
       setDrawerOpen(false)
-      setEditingRule(null)
+      setEditingStrategy(null)
     },
   })
 
-  const toggleRuleMutation = useMutation({
-    mutationFn: (rule: Rule) =>
-      api.updateRule(rule.id, {
-        name: rule.name,
-        strategy: rule.strategy,
-        symbols: rule.symbols,
-        min_dte: rule.min_dte,
-        max_dte: rule.max_dte,
-        min_delta: rule.min_delta,
-        max_delta: rule.max_delta,
-        min_annual_return: rule.min_annual_return,
-        pricing_mode: rule.pricing_mode,
-        min_open_interest: rule.min_open_interest,
-        max_spread_pct: rule.max_spread_pct,
-        wing_mode: rule.wing_mode,
-        wing_width: rule.wing_width,
-        long_min_delta: rule.long_min_delta,
-        long_max_delta: rule.long_max_delta,
-        auto_cc_positions: rule.auto_cc_positions,
-        filter_by_bp: rule.filter_by_bp,
-        enabled: !rule.enabled,
+  const toggleStrategyMutation = useMutation({
+    mutationFn: (strat: Strategy) =>
+      api.updateStrategy(strat.id, {
+        name: strat.name,
+        strategy: strat.strategy,
+        symbols: strat.symbols,
+        min_dte: strat.min_dte,
+        max_dte: strat.max_dte,
+        min_delta: strat.min_delta,
+        max_delta: strat.max_delta,
+        min_annual_return: strat.min_annual_return,
+        pricing_mode: strat.pricing_mode,
+        min_open_interest: strat.min_open_interest,
+        max_spread_pct: strat.max_spread_pct,
+        wing_mode: strat.wing_mode,
+        wing_width: strat.wing_width,
+        long_min_delta: strat.long_min_delta,
+        long_max_delta: strat.long_max_delta,
+        auto_cc_positions: strat.auto_cc_positions,
+        filter_by_bp: strat.filter_by_bp,
+        enabled: !strat.enabled,
+        auto_execute: strat.auto_execute,
+        order_quantity: strat.order_quantity,
+        max_open_positions: strat.max_open_positions,
+        max_orders_per_run: strat.max_orders_per_run,
+        order_type: strat.order_type,
+        order_duration: strat.order_duration,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['rules'] })
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
     },
   })
 
-  const deleteRuleMutation = useMutation({
-    mutationFn: (id: number) => api.deleteRule(id),
+  const deleteStrategyMutation = useMutation({
+    mutationFn: (id: number) => api.deleteStrategy(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['rules'] })
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
     },
   })
 
   const scanMutation = useMutation({
-    mutationFn: (ruleId?: number | null) => {
-      setScanningRuleId(ruleId ?? null)
+    mutationFn: (strategyId?: number | null) => {
+      setScanningStrategyId(strategyId ?? null)
       setScanBanner(null)
-      return api.runScan(ruleId)
+      return api.runScan(strategyId)
     },
     onSuccess: (run) => {
-      setScanningRuleId(null)
+      setScanningStrategyId(null)
       queryClient.invalidateQueries({ queryKey: ['scan-runs'] })
       queryClient.invalidateQueries({ queryKey: ['signals'] })
+      queryClient.invalidateQueries({ queryKey: ['orders'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
       setSelectedRunId('latest')
       if (run.status === 'failed' && run.error_msg) {
         setScanBanner({ type: 'err', text: `Scan finished with error: ${run.error_msg}` })
       } else {
+        const orderSuffix =
+          run.order_count > 0
+            ? ` · ${run.order_count} auto-order${run.order_count === 1 ? '' : 's'} placed`
+            : ''
+        const warnSuffix = run.error_msg ? ` (${run.error_msg})` : ''
         setScanBanner({
           type: 'ok',
           text: `Scan #${run.id} completed (${run.mode}): ${run.signal_count} signal${
             run.signal_count === 1 ? '' : 's'
-          } found.`,
+          } found${orderSuffix}${warnSuffix}.`,
         })
       }
     },
     onError: (err) => {
-      setScanningRuleId(null)
+      setScanningStrategyId(null)
       setScanBanner({ type: 'err', text: (err as Error).message || 'Scan failed.' })
     },
   })
 
-  const rules = rulesQuery.data ?? []
+  const strategies = strategiesQuery.data ?? []
   const runs = runsQuery.data ?? []
 
   const sortedSignals = useMemo<Signal[]>(() => {
@@ -175,14 +193,14 @@ export function SignalsView() {
   )
 
   const openCreateDrawer = () => {
-    setEditingRule(null)
-    saveRuleMutation.reset()
+    setEditingStrategy(null)
+    saveStrategyMutation.reset()
     setDrawerOpen(true)
   }
 
-  const openEditDrawer = (rule: Rule) => {
-    setEditingRule(rule)
-    saveRuleMutation.reset()
+  const openEditDrawer = (strat: Strategy) => {
+    setEditingStrategy(strat)
+    saveStrategyMutation.reset()
     setDrawerOpen(true)
   }
 
@@ -207,7 +225,7 @@ export function SignalsView() {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-surface)] hover:border-[var(--e-hairline-strong)] text-xs font-medium text-[var(--e-ink)] transition-colors"
           >
             <Plus className="w-3.5 h-3.5 text-[var(--e-secondary)]" />
-            New Rule
+            New Strategy
           </button>
 
           <button
@@ -216,7 +234,7 @@ export function SignalsView() {
             disabled={scanMutation.isPending}
             className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
-            {scanMutation.isPending && scanningRuleId === null ? (
+            {scanMutation.isPending && scanningStrategyId === null ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <ScanSearch className="w-3.5 h-3.5" />
@@ -246,55 +264,55 @@ export function SignalsView() {
         </div>
       )}
 
-      {/* Collapsible Rules Section */}
+      {/* Collapsible Strategies Section */}
       <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden">
         <button
           type="button"
-          onClick={() => setRulesExpanded((v) => !v)}
+          onClick={() => setStrategiesExpanded((v) => !v)}
           className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--e-row-active)] transition-colors"
         >
           <div className="flex items-center gap-2">
-            {rulesExpanded ? (
+            {strategiesExpanded ? (
               <ChevronDown className="w-4 h-4 text-[var(--e-muted)]" />
             ) : (
               <ChevronRight className="w-4 h-4 text-[var(--e-muted)]" />
             )}
-            <span className="font-serif-editorial text-sm text-[var(--e-ink)]">Scan Rules</span>
+            <span className="font-serif-editorial text-sm text-[var(--e-ink)]">Strategies</span>
             <span className="text-xs font-mono-num text-[var(--e-muted)]">
-              ({rules.filter((r) => r.enabled).length} enabled / {rules.length} total)
+              ({strategies.filter((r) => r.enabled).length} enabled / {strategies.length} total)
             </span>
           </div>
           <span className="text-xs text-[var(--e-muted)]">
-            {rulesExpanded ? 'Collapse' : 'Expand'}
+            {strategiesExpanded ? 'Collapse' : 'Expand'}
           </span>
         </button>
 
-        {rulesExpanded && (
+        {strategiesExpanded && (
           <div className="p-4 pt-2 border-t border-[var(--e-hairline)]">
-            {rulesQuery.isLoading ? (
-              <p className="text-xs text-[var(--e-muted)] py-3">Loading rules...</p>
-            ) : rules.length === 0 ? (
+            {strategiesQuery.isLoading ? (
+              <p className="text-xs text-[var(--e-muted)] py-3">Loading strategies...</p>
+            ) : strategies.length === 0 ? (
               <div className="py-6 text-center space-y-2.5">
-                <p className="text-xs text-[var(--e-secondary)]">No scan rules configured yet.</p>
+                <p className="text-xs text-[var(--e-secondary)]">No strategies configured yet.</p>
                 <button
                   type="button"
                   onClick={openCreateDrawer}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 transition-opacity"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Create First Rule
+                  Create First Strategy
                 </button>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-2">
-                {rules.map((rule) => {
-                  const meta = STRATEGY_META[rule.strategy]
-                  const isScanningThis = scanMutation.isPending && scanningRuleId === rule.id
+                {strategies.map((strat) => {
+                  const meta = STRATEGY_META[strat.strategy]
+                  const isScanningThis = scanMutation.isPending && scanningStrategyId === strat.id
                   return (
                     <div
-                      key={rule.id}
+                      key={strat.id}
                       className={`rounded-[var(--r-sm)] border p-4 space-y-3 transition-opacity ${
-                        rule.enabled
+                        strat.enabled
                           ? 'border-[var(--e-hairline)] bg-[var(--e-canvas)]'
                           : 'border-[var(--e-hairline)] bg-[var(--e-canvas)] opacity-55'
                       }`}
@@ -303,18 +321,23 @@ export function SignalsView() {
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <h4 className="text-xs font-semibold text-[var(--e-ink)] truncate">
-                              {rule.name}
+                              {strat.name}
                             </h4>
                             <span
                               className={`inline-flex px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium border ${meta.badgeClass}`}
                             >
                               {meta.shortLabel}
                             </span>
+                            {strat.auto_execute && (
+                              <span className="inline-flex px-2 py-0.5 rounded-[var(--r-sm)] text-[11px] font-mono-num font-medium border border-[var(--e-caution)]/35 bg-[var(--e-caution-fill)] text-[var(--e-caution)]">
+                                Auto · {strat.order_quantity}x · Max {strat.max_open_positions}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs font-mono-num text-[var(--e-muted)] mt-1 truncate">
-                            {rule.symbols.length > 0
-                              ? rule.symbols.join(', ')
-                              : rule.auto_cc_positions
+                            {strat.symbols.length > 0
+                              ? strat.symbols.join(', ')
+                              : strat.auto_cc_positions
                                 ? 'Auto-detected Stock Positions'
                                 : 'No symbols'}
                           </p>
@@ -322,15 +345,15 @@ export function SignalsView() {
 
                         <button
                           type="button"
-                          onClick={() => toggleRuleMutation.mutate(rule)}
+                          onClick={() => toggleStrategyMutation.mutate(strat)}
                           className={`shrink-0 px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium border transition-colors ${
-                            rule.enabled
+                            strat.enabled
                               ? 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
                               : 'border-[var(--e-hairline)] bg-[var(--e-subtle)] text-[var(--e-muted)]'
                           }`}
-                          title="Toggle rule enabled"
+                          title="Toggle strategy enabled"
                         >
-                          {rule.enabled ? 'Enabled' : 'Paused'}
+                          {strat.enabled ? 'Enabled' : 'Paused'}
                         </button>
                       </div>
 
@@ -338,34 +361,36 @@ export function SignalsView() {
                         <div>
                           DTE:{' '}
                           <span className="text-[var(--e-ink)] font-mono-num">
-                            {rule.min_dte}–{rule.max_dte}d
+                            {strat.min_dte}–{strat.max_dte}d
                           </span>
                         </div>
                         <div>
                           Delta:{' '}
                           <span className="text-[var(--e-ink)] font-mono-num">
-                            {rule.min_delta.toFixed(2)}–{rule.max_delta.toFixed(2)}
+                            {strat.min_delta.toFixed(2)}–{strat.max_delta.toFixed(2)}
                           </span>
                         </div>
                         <div>
                           Min Yield:{' '}
                           <span className="text-[var(--e-profit)] font-mono-num">
-                            {formatPct(rule.min_annual_return)}
+                            {formatPct(strat.min_annual_return)}
                           </span>
                         </div>
                         <div>
                           Pricing:{' '}
-                          <span className="text-[var(--e-ink)] capitalize">{rule.pricing_mode}</span>
+                          <span className="text-[var(--e-ink)] capitalize">
+                            {strat.pricing_mode}
+                          </span>
                         </div>
                       </div>
 
                       <div className="pt-2 border-t border-[var(--e-hairline)] flex items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => scanMutation.mutate(rule.id)}
+                          onClick={() => scanMutation.mutate(strat.id)}
                           disabled={scanMutation.isPending}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-surface)] hover:border-[var(--e-hairline-strong)] text-[var(--e-ink)] text-xs font-medium disabled:opacity-50 transition-colors"
-                          title="Scan this rule"
+                          title="Scan this strategy"
                         >
                           {isScanningThis ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
@@ -376,21 +401,21 @@ export function SignalsView() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => openEditDrawer(rule)}
+                          onClick={() => openEditDrawer(strat)}
                           className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
-                          title="Edit rule"
+                          title="Edit strategy"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => {
-                            if (window.confirm(`Delete rule "${rule.name}"?`)) {
-                              deleteRuleMutation.mutate(rule.id)
+                            if (window.confirm(`Delete strategy "${strat.name}"?`)) {
+                              deleteStrategyMutation.mutate(strat.id)
                             }
                           }}
                           className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-loss)] hover:bg-[var(--e-loss-fill)] transition-colors"
-                          title="Delete rule"
+                          title="Delete strategy"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -488,7 +513,7 @@ export function SignalsView() {
               </p>
               <p className="text-xs text-[var(--e-muted)] max-w-md mx-auto">
                 Click <span className="text-[var(--e-secondary)]">Scan All</span> to run your
-                enabled rules or adjust your strategy / affordability filters.
+                enabled strategies or adjust your structure / affordability filters.
               </p>
             </div>
           ) : (
@@ -587,19 +612,19 @@ export function SignalsView() {
         )}
       </div>
 
-      {/* Rule Create/Edit Drawer */}
-      <RuleDrawer
+      {/* Strategy Create/Edit Drawer */}
+      <StrategyDrawer
         open={drawerOpen}
-        rule={editingRule}
-        isSaving={saveRuleMutation.isPending}
+        strategy={editingStrategy}
+        isSaving={saveStrategyMutation.isPending}
         errorMessage={
-          saveRuleMutation.isError ? (saveRuleMutation.error as Error).message : null
+          saveStrategyMutation.isError ? (saveStrategyMutation.error as Error).message : null
         }
         onClose={() => {
           setDrawerOpen(false)
-          setEditingRule(null)
+          setEditingStrategy(null)
         }}
-        onSave={(payload) => saveRuleMutation.mutate(payload)}
+        onSave={(payload) => saveStrategyMutation.mutate(payload)}
       />
     </div>
   )

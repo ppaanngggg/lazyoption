@@ -1,7 +1,7 @@
-import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
-import { Loader2, X } from 'lucide-react'
+import { Loader2, Send, X } from 'lucide-react'
 import { EChart } from '../EChart'
 import { api, type Signal } from '../../lib/api'
 import { getChartPalette, useTheme } from '../../lib/theme'
@@ -13,12 +13,32 @@ interface SignalDetailPanelProps {
 }
 
 export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
+  const queryClient = useQueryClient()
   const { theme } = useTheme()
   const palette = useMemo(() => getChartPalette(theme), [theme])
+  const [execNotice, setExecNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   const payoffQuery = useQuery({
     queryKey: ['signal-payoff', signal.id],
     queryFn: () => api.getSignalPayoff(signal.id),
+  })
+
+  const executeMutation = useMutation({
+    mutationFn: () => api.executeSignal(signal.id, { quantity: 1 }),
+    onSuccess: (order) => {
+      setExecNotice({
+        type: 'ok',
+        text: `Submitted Sandbox order #${order.broker_order_id} (${order.status}).`,
+      })
+      queryClient.invalidateQueries({ queryKey: ['orders'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
+    },
+    onError: (err) => {
+      setExecNotice({
+        type: 'err',
+        text: (err as Error).message || 'Failed to execute order.',
+      })
+    },
   })
 
   const strategyMeta = STRATEGY_META[signal.strategy]
@@ -146,17 +166,48 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
-          title="Close detail panel"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setExecNotice(null)
+              executeMutation.mutate()
+            }}
+            disabled={executeMutation.isPending}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            title="Submit 1x limit order to Tradier Sandbox"
+          >
+            {executeMutation.isPending ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Send className="w-3 h-3" />
+            )}
+            Execute on Sandbox
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+            title="Close detail panel"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       <div className="p-5 space-y-5">
+        {execNotice && (
+          <div
+            className={`rounded-[var(--r-sm)] border px-3 py-2 text-xs ${
+              execNotice.type === 'ok'
+                ? 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
+                : 'border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] text-[var(--e-loss)]'
+            }`}
+          >
+            {execNotice.text}
+          </div>
+        )}
         {/* Compact 2x2 Key-Value Ledger */}
         <div className="grid grid-cols-2 border border-[var(--e-hairline)] rounded-[var(--r-sm)]">
           <div className="p-3 border-b border-r border-[var(--e-hairline)]">

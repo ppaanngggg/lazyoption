@@ -71,82 +71,121 @@ func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httpte
 	return rec
 }
 
-func TestRulesCRUD(t *testing.T) {
+func TestStrategiesCRUD(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 	h := srv.Handler()
 
 	// Initially empty
-	rec := doJSON(t, h, http.MethodGet, "/api/rules", nil)
+	rec := doJSON(t, h, http.MethodGet, "/api/strategies", nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/rules status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/strategies status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var initial []store.RuleRecord
+	var initial []store.StrategyRecord
 	if err := json.Unmarshal(rec.Body.Bytes(), &initial); err != nil {
-		t.Fatalf("unmarshal rules: %v", err)
+		t.Fatalf("unmarshal strategies: %v", err)
 	}
 	if len(initial) != 0 {
-		t.Fatalf("expected 0 rules, got %d", len(initial))
+		t.Fatalf("expected 0 strategies, got %d", len(initial))
 	}
 
-	// Create rule
+	// Create strategy
 	createPayload := map[string]any{
-		"name":              "AAPL CSP",
-		"strategy":          "csp",
-		"symbols":           []string{"aapl", "nvda"},
-		"min_dte":           14,
-		"max_dte":           45,
-		"min_delta":         0.15,
-		"max_delta":         0.35,
-		"min_annual_return": 0.05,
-		"pricing_mode":      "mid",
-		"min_open_interest": 50,
-		"max_spread_pct":    0.25,
-		"enabled":           true,
+		"name":               "AAPL CSP",
+		"strategy":           "csp",
+		"symbols":            []string{"aapl", "nvda"},
+		"min_dte":            14,
+		"max_dte":            45,
+		"min_delta":          0.15,
+		"max_delta":          0.35,
+		"min_annual_return":  0.05,
+		"pricing_mode":       "mid",
+		"min_open_interest":  50,
+		"max_spread_pct":     0.25,
+		"enabled":            true,
+		"auto_execute":       true,
+		"order_quantity":     2,
+		"max_open_positions": 3,
+		"max_orders_per_run": 1,
+		"order_type":         "limit",
+		"order_duration":     "gtc",
 	}
-	rec = doJSON(t, h, http.MethodPost, "/api/rules", createPayload)
+	rec = doJSON(t, h, http.MethodPost, "/api/strategies", createPayload)
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/rules status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/strategies status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var created store.RuleRecord
+	var created store.StrategyRecord
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
-		t.Fatalf("unmarshal created rule: %v", err)
+		t.Fatalf("unmarshal created strategy: %v", err)
 	}
-	if created.ID == 0 || created.Name != "AAPL CSP" || len(created.Symbols) != 2 || created.Symbols[0] != "AAPL" {
-		t.Fatalf("unexpected created rule: %+v", created)
+	if created.ID == 0 || created.Name != "AAPL CSP" || len(created.Symbols) != 2 || created.Symbols[0] != "AAPL" ||
+		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 || created.OrderDuration != "gtc" {
+		t.Fatalf("unexpected created strategy: %+v", created)
 	}
 
-	// Update rule
+	// Update strategy
 	createPayload["name"] = "AAPL CSP Updated"
 	createPayload["enabled"] = false
-	rec = doJSON(t, h, http.MethodPut, fmt.Sprintf("/api/rules/%d", created.ID), createPayload)
+	createPayload["auto_execute"] = false
+	rec = doJSON(t, h, http.MethodPut, fmt.Sprintf("/api/strategies/%d", created.ID), createPayload)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT /api/rules/%d status=%d body=%s", created.ID, rec.Code, rec.Body.String())
+		t.Fatalf("PUT /api/strategies/%d status=%d body=%s", created.ID, rec.Code, rec.Body.String())
 	}
-	var updated store.RuleRecord
+	var updated store.StrategyRecord
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
-		t.Fatalf("unmarshal updated rule: %v", err)
+		t.Fatalf("unmarshal updated strategy: %v", err)
 	}
-	if updated.Name != "AAPL CSP Updated" || updated.Enabled {
-		t.Fatalf("unexpected updated rule: %+v", updated)
+	if updated.Name != "AAPL CSP Updated" || updated.Enabled || updated.AutoExecute {
+		t.Fatalf("unexpected updated strategy: %+v", updated)
 	}
 
-	// Delete rule
-	rec = doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/rules/%d", created.ID), nil)
+	// Delete strategy
+	rec = doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/strategies/%d", created.ID), nil)
 	if rec.Code != http.StatusNoContent {
-		t.Fatalf("DELETE /api/rules/%d status=%d body=%s", created.ID, rec.Code, rec.Body.String())
+		t.Fatalf("DELETE /api/strategies/%d status=%d body=%s", created.ID, rec.Code, rec.Body.String())
 	}
 
-	rec = doJSON(t, h, http.MethodGet, "/api/rules", nil)
+	rec = doJSON(t, h, http.MethodGet, "/api/strategies", nil)
 	if err := json.Unmarshal(rec.Body.Bytes(), &initial); err != nil {
-		t.Fatalf("unmarshal rules after delete: %v", err)
+		t.Fatalf("unmarshal strategies after delete: %v", err)
 	}
 	if len(initial) != 0 {
-		t.Fatalf("expected 0 rules after delete, got %d", len(initial))
+		t.Fatalf("expected 0 strategies after delete, got %d", len(initial))
 	}
 }
 
 type stubBroker struct {
-	exp string
+	exp          string
+	placedOrders []broker.OrderRequest
+	brokerOrders []broker.BrokerOrder
+	canceledIDs  []string
+	nextOrderID  int
+}
+
+func (b *stubBroker) PlaceOrder(_ context.Context, _ string, req broker.OrderRequest) (broker.OrderResponse, error) {
+	b.nextOrderID++
+	id := fmt.Sprintf("ORD-%d", b.nextOrderID)
+	b.placedOrders = append(b.placedOrders, req)
+	b.brokerOrders = append(b.brokerOrders, broker.BrokerOrder{
+		ID:           id,
+		Class:        req.Class,
+		Symbol:       req.Symbol,
+		Type:         req.OrderType,
+		Duration:     req.Duration,
+		Price:        req.Price,
+		AvgFillPrice: req.Price,
+		Status:       "filled",
+		Tag:          req.Tag,
+	})
+	return broker.OrderResponse{ID: id, Status: "ok"}, nil
+}
+
+func (b *stubBroker) GetOrders(_ context.Context, _ string) ([]broker.BrokerOrder, error) {
+	return b.brokerOrders, nil
+}
+
+func (b *stubBroker) CancelOrder(_ context.Context, _ string, orderID string) error {
+	b.canceledIDs = append(b.canceledIDs, orderID)
+	return nil
 }
 
 func (b *stubBroker) Name() string { return "stub" }
@@ -568,5 +607,172 @@ func TestRiskFreeRateSettingsAndTreasurySync(t *testing.T) {
 	}
 	if updated.RiskFreeRateMode != "manual" || updated.RiskFreeRateManual != 0.038 {
 		t.Fatalf("unexpected updated rate settings: %+v", updated)
+	}
+}
+
+func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
+	srv, _, _ := setupTestServer(t)
+	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
+	sb := &stubBroker{exp: exp}
+	mode := "sandbox"
+	srv.SetBrokerFactory(func(_ map[string]string) (broker.Broker, string, error) {
+		return sb, mode, nil
+	})
+	h := srv.Handler()
+
+	// Strategy A: auto_execute = true
+	stratA := map[string]any{
+		"name":               "Auto Bull Put",
+		"strategy":           "bull_put_spread",
+		"symbols":            []string{"NVDA"},
+		"min_dte":            14,
+		"max_dte":            45,
+		"min_delta":          0.15,
+		"max_delta":          0.35,
+		"wing_mode":          "width",
+		"wing_width":         5.0,
+		"min_annual_return":  0.01,
+		"pricing_mode":       "mid",
+		"min_open_interest":  10,
+		"max_spread_pct":     0.50,
+		"enabled":            true,
+		"auto_execute":       true,
+		"order_quantity":     1,
+		"max_open_positions": 2,
+		"max_orders_per_run": 1,
+		"order_type":         "limit",
+		"order_duration":     "day",
+	}
+	rec := doJSON(t, h, http.MethodPost, "/api/strategies", stratA)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create stratA status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Strategy B: auto_execute = false
+	stratB := map[string]any{
+		"name":              "Manual CSP",
+		"strategy":          "csp",
+		"symbols":           []string{"AAPL"},
+		"min_dte":           14,
+		"max_dte":           45,
+		"min_delta":         0.15,
+		"max_delta":         0.35,
+		"min_annual_return": 0.01,
+		"pricing_mode":      "mid",
+		"min_open_interest": 10,
+		"max_spread_pct":    0.50,
+		"enabled":           true,
+		"auto_execute":      false,
+	}
+	rec = doJSON(t, h, http.MethodPost, "/api/strategies", stratB)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create stratB status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Run scan in sandbox -> only Strategy A executes 1 order
+	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/scans/run status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var run1 store.ScanRunRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &run1); err != nil {
+		t.Fatalf("unmarshal run1: %v", err)
+	}
+	if run1.OrderCount != 1 || len(sb.placedOrders) != 1 {
+		t.Fatalf("expected 1 auto-executed order, got run.OrderCount=%d placed=%d", run1.OrderCount, len(sb.placedOrders))
+	}
+
+	// 2. Run scan a second time -> dedupe prevents re-ordering exact same contract
+	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second scan status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var run2 store.ScanRunRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &run2)
+	if run2.OrderCount != 0 || len(sb.placedOrders) != 1 {
+		t.Fatalf("expected dedupe to prevent duplicate order, got run2.OrderCount=%d placed=%d", run2.OrderCount, len(sb.placedOrders))
+	}
+
+	// 3. Verify /api/orders and /api/strategies/performance
+	rec = doJSON(t, h, http.MethodGet, "/api/orders", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/orders status=%d", rec.Code)
+	}
+	var orders []store.TradeOrderRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &orders)
+	if len(orders) != 1 || orders[0].Symbol != "NVDA" {
+		t.Fatalf("unexpected orders: %+v", orders)
+	}
+
+	// Sync orders -> should update to filled from stubBroker
+	rec = doJSON(t, h, http.MethodPost, "/api/orders/sync", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/orders/sync status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &orders)
+	if len(orders) != 1 || orders[0].Status != "filled" {
+		t.Fatalf("expected synced order status=filled, got %+v", orders)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/strategies/performance", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/strategies/performance status=%d", rec.Code)
+	}
+	var perfs []store.StrategyPerformance
+	_ = json.Unmarshal(rec.Body.Bytes(), &perfs)
+	if len(perfs) != 2 || perfs[0].FilledOrders != 1 || perfs[1].TotalOrders != 0 {
+		t.Fatalf("unexpected strategy performance: %+v", perfs)
+	}
+
+	// 4. Production mode guardrail -> 0 orders placed, warning recorded
+	mode = "production"
+	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("production scan status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var prodRun store.ScanRunRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &prodRun)
+	if prodRun.OrderCount != 0 || !strings.Contains(prodRun.ErrorMsg, "sandbox") {
+		t.Fatalf("expected production guardrail warning, got %+v", prodRun)
+	}
+
+	// 5. Manual signal execution on sandbox & cancel order
+	mode = "sandbox"
+	rec = doJSON(t, h, http.MethodGet, "/api/signals?run_id=latest", nil)
+	var sigResp struct {
+		Signals []store.SignalRecord `json:"signals"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &sigResp)
+	var aaplSigID int64
+	for _, s := range sigResp.Signals {
+		if s.Symbol == "AAPL" {
+			aaplSigID = s.ID
+			break
+		}
+	}
+	if aaplSigID == 0 {
+		t.Fatalf("expected AAPL signal for manual execute")
+	}
+
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/signals/%d/execute", aaplSigID), map[string]any{
+		"quantity": 1,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/signals/%d/execute status=%d body=%s", aaplSigID, rec.Code, rec.Body.String())
+	}
+	var manualOrd store.TradeOrderRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &manualOrd)
+	if manualOrd.TriggerSource != "manual" || manualOrd.BrokerOrderID == "" {
+		t.Fatalf("unexpected manual order: %+v", manualOrd)
+	}
+
+	rec = doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/orders/%d", manualOrd.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/orders/%d status=%d body=%s", manualOrd.ID, rec.Code, rec.Body.String())
+	}
+	var canceled store.TradeOrderRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &canceled)
+	if canceled.Status != "canceled" || len(sb.canceledIDs) != 1 {
+		t.Fatalf("expected canceled order, got %+v canceledIDs=%v", canceled, sb.canceledIDs)
 	}
 }

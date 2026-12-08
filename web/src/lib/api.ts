@@ -47,8 +47,10 @@ export type StrategyType =
 
 export type PricingMode = 'mid' | 'natural'
 export type WingMode = 'width' | 'delta'
+export type OrderType = 'limit' | 'market'
+export type OrderDuration = 'day' | 'gtc'
 
-export interface Rule {
+export interface Strategy {
   id: number
   name: string
   strategy: StrategyType
@@ -68,19 +70,26 @@ export interface Rule {
   auto_cc_positions: boolean
   filter_by_bp: boolean
   enabled: boolean
+  auto_execute: boolean
+  order_quantity: number
+  max_open_positions: number
+  max_orders_per_run: number
+  order_type: OrderType
+  order_duration: OrderDuration
   created_at: string
   updated_at: string
 }
 
-export type RulePayload = Omit<Rule, 'id' | 'created_at' | 'updated_at'>
+export type StrategyPayload = Omit<Strategy, 'id' | 'created_at' | 'updated_at'>
 
 export interface ScanRun {
   id: number
   trigger_type: string
-  rule_id: number | null
+  strategy_id: number | null
   mode: string
   status: string
   signal_count: number
+  order_count: number
   error_msg: string
   started_at: string
   finished_at: string
@@ -108,7 +117,7 @@ export interface SignalLeg {
 export interface Signal {
   id: number
   run_id: number
-  rule_id: number
+  strategy_id: number | null
   symbol: string
   underlying_price: number
   strategy: StrategyType
@@ -176,6 +185,56 @@ export interface DashboardSummary {
   error?: string
 }
 
+export interface TradeOrder {
+  id: number
+  strategy_id: number | null
+  strategy_name: string
+  signal_id: number | null
+  run_id: number | null
+  broker_order_id: string
+  mode: string
+  symbol: string
+  structure: StrategyType
+  expiration: string
+  legs: SignalLeg[]
+  contract_key: string
+  quantity: number
+  order_type: string
+  duration: string
+  limit_price: number
+  avg_fill_price: number
+  collateral: number
+  max_profit: number
+  max_loss: number
+  status: string
+  trigger_source: string
+  error_msg: string
+  created_at: string
+  updated_at: string
+}
+
+export interface StrategyPerformance {
+  strategy_id: number
+  strategy_name: string
+  structure: StrategyType
+  enabled: boolean
+  auto_execute: boolean
+  total_orders: number
+  filled_orders: number
+  open_orders: number
+  rejected_orders: number
+  canceled_orders: number
+  credit_collected: number
+  collateral_deployed: number
+  estimated_roc: number
+}
+
+export interface ExecuteSignalPayload {
+  quantity?: number
+  order_type?: OrderType
+  duration?: OrderDuration
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: {
@@ -216,28 +275,29 @@ export const api = {
       method: 'POST',
     }),
 
-  // Rules
-  getRules: () => request<Rule[]>('/api/rules'),
-  createRule: (payload: RulePayload) =>
-    request<Rule>('/api/rules', {
+  // Strategies
+  getStrategies: () => request<Strategy[]>('/api/strategies'),
+  createStrategy: (payload: StrategyPayload) =>
+    request<Strategy>('/api/strategies', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateRule: (id: number, payload: RulePayload) =>
-    request<Rule>(`/api/rules/${id}`, {
+  updateStrategy: (id: number, payload: StrategyPayload) =>
+    request<Strategy>(`/api/strategies/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  deleteRule: (id: number) =>
-    request<void>(`/api/rules/${id}`, {
+  deleteStrategy: (id: number) =>
+    request<void>(`/api/strategies/${id}`, {
       method: 'DELETE',
     }),
+  getStrategyPerformance: () => request<StrategyPerformance[]>('/api/strategies/performance'),
 
   // Scans & Signals
-  runScan: (ruleId?: number | null) =>
+  runScan: (strategyId?: number | null) =>
     request<ScanRun>('/api/scans/run', {
       method: 'POST',
-      body: JSON.stringify(ruleId != null ? { rule_id: ruleId } : {}),
+      body: JSON.stringify(strategyId != null ? { strategy_id: strategyId } : {}),
     }),
   getScanRuns: () => request<ScanRun[]>('/api/scans/runs'),
   getSignals: (params: GetSignalsParams = {}) => {
@@ -249,4 +309,26 @@ export const api = {
     return request<SignalsResponse>(`/api/signals?${query.toString()}`)
   },
   getSignalPayoff: (id: number) => request<SignalPayoffResponse>(`/api/signals/${id}/payoff`),
+  executeSignal: (id: number, payload: ExecuteSignalPayload = {}) =>
+    request<TradeOrder>(`/api/signals/${id}/execute`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Orders
+  getOrders: (params: { strategy_id?: number | null; status?: string } = {}) => {
+    const query = new URLSearchParams()
+    if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
+    if (params.status) query.set('status', params.status)
+    const qs = query.toString()
+    return request<TradeOrder[]>(`/api/orders${qs ? `?${qs}` : ''}`)
+  },
+  syncOrders: () =>
+    request<TradeOrder[]>('/api/orders/sync', {
+      method: 'POST',
+    }),
+  cancelOrder: (id: number) =>
+    request<TradeOrder>(`/api/orders/${id}`, {
+      method: 'DELETE',
+    }),
 }

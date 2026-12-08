@@ -1,38 +1,45 @@
 package store
 
-// RuleRecord represents a persisted option-scanning rule.
-type RuleRecord struct {
-	ID              int64    `json:"id"`
-	Name            string   `json:"name"`
-	Strategy        string   `json:"strategy"`
-	Symbols         []string `json:"symbols"`
-	MinDTE          int      `json:"min_dte"`
-	MaxDTE          int      `json:"max_dte"`
-	MinDelta        float64  `json:"min_delta"`
-	MaxDelta        float64  `json:"max_delta"`
-	MinAnnualReturn float64  `json:"min_annual_return"`
-	PricingMode     string   `json:"pricing_mode"`
-	MinOpenInterest int      `json:"min_open_interest"`
-	MaxSpreadPct    float64  `json:"max_spread_pct"`
-	WingMode        string   `json:"wing_mode"`
-	WingWidth       float64  `json:"wing_width"`
-	LongMinDelta    float64  `json:"long_min_delta"`
-	LongMaxDelta    float64  `json:"long_max_delta"`
-	AutoCCPositions bool     `json:"auto_cc_positions"`
-	FilterByBP      bool     `json:"filter_by_bp"`
-	Enabled         bool     `json:"enabled"`
-	CreatedAt       string   `json:"created_at"`
-	UpdatedAt       string   `json:"updated_at"`
+// StrategyRecord represents a persisted option-scanning and auto-execution strategy.
+type StrategyRecord struct {
+	ID               int64    `json:"id"`
+	Name             string   `json:"name"`
+	Strategy         string   `json:"strategy"`
+	Symbols          []string `json:"symbols"`
+	MinDTE           int      `json:"min_dte"`
+	MaxDTE           int      `json:"max_dte"`
+	MinDelta         float64  `json:"min_delta"`
+	MaxDelta         float64  `json:"max_delta"`
+	MinAnnualReturn  float64  `json:"min_annual_return"`
+	PricingMode      string   `json:"pricing_mode"`
+	MinOpenInterest  int      `json:"min_open_interest"`
+	MaxSpreadPct     float64  `json:"max_spread_pct"`
+	WingMode         string   `json:"wing_mode"`
+	WingWidth        float64  `json:"wing_width"`
+	LongMinDelta     float64  `json:"long_min_delta"`
+	LongMaxDelta     float64  `json:"long_max_delta"`
+	AutoCCPositions  bool     `json:"auto_cc_positions"`
+	FilterByBP       bool     `json:"filter_by_bp"`
+	Enabled          bool     `json:"enabled"`
+	AutoExecute      bool     `json:"auto_execute"`
+	OrderQuantity    int      `json:"order_quantity"`
+	MaxOpenPositions int      `json:"max_open_positions"`
+	MaxOrdersPerRun  int      `json:"max_orders_per_run"`
+	OrderType        string   `json:"order_type"`
+	OrderDuration    string   `json:"order_duration"`
+	CreatedAt        string   `json:"created_at"`
+	UpdatedAt        string   `json:"updated_at"`
 }
 
 // ScanRunRecord represents a single scan execution batch.
 type ScanRunRecord struct {
 	ID          int64   `json:"id"`
 	TriggerType string  `json:"trigger_type"`
-	RuleID      *int64  `json:"rule_id"`
+	StrategyID  *int64  `json:"strategy_id"`
 	Mode        string  `json:"mode"`
 	Status      string  `json:"status"`
 	SignalCount int     `json:"signal_count"`
+	OrderCount  int     `json:"order_count"`
 	ErrorMsg    string  `json:"error_msg"`
 	StartedAt   string  `json:"started_at"`
 	FinishedAt  *string `json:"finished_at"`
@@ -64,7 +71,7 @@ type SignalLegRecord struct {
 type SignalRecord struct {
 	ID              int64             `json:"id"`
 	RunID           int64             `json:"run_id"`
-	RuleID          *int64            `json:"rule_id"`
+	StrategyID      *int64            `json:"strategy_id"`
 	Symbol          string            `json:"symbol"`
 	ContractSymbol  string            `json:"contract_symbol"`
 	UnderlyingPrice float64           `json:"underlying_price"`
@@ -95,4 +102,57 @@ type SignalFilter struct {
 	Strategy       string
 	Symbol         string
 	OnlyAffordable bool
+}
+
+// TradeOrderRecord represents a persisted broker order placed manually or automatically by a strategy.
+type TradeOrderRecord struct {
+	ID            int64             `json:"id"`
+	StrategyID    *int64            `json:"strategy_id"`
+	StrategyName  string            `json:"strategy_name"`
+	SignalID      *int64            `json:"signal_id"`
+	RunID         *int64            `json:"run_id"`
+	BrokerOrderID string            `json:"broker_order_id"`
+	Mode          string            `json:"mode"`
+	Symbol        string            `json:"symbol"`
+	Structure     string            `json:"structure"`
+	Expiration    string            `json:"expiration"`
+	Legs          []SignalLegRecord `json:"legs"`
+	ContractKey   string            `json:"contract_key"`
+	Quantity      int               `json:"quantity"`
+	OrderType     string            `json:"order_type"`
+	Duration      string            `json:"duration"`
+	LimitPrice    float64           `json:"limit_price"`
+	AvgFillPrice  float64           `json:"avg_fill_price"`
+	Collateral    float64           `json:"collateral"`
+	MaxProfit     float64           `json:"max_profit"`
+	MaxLoss       float64           `json:"max_loss"`
+	Status        string            `json:"status"`
+	TriggerSource string            `json:"trigger_source"`
+	ErrorMsg      string            `json:"error_msg"`
+	CreatedAt     string            `json:"created_at"`
+	UpdatedAt     string            `json:"updated_at"`
+}
+
+// TradeOrderFilter filters persisted trade orders when querying.
+type TradeOrderFilter struct {
+	StrategyID *int64
+	Status     string
+	Limit      int
+}
+
+// StrategyPerformance aggregates execution metrics for a single strategy.
+type StrategyPerformance struct {
+	StrategyID         int64   `json:"strategy_id"`
+	StrategyName       string  `json:"strategy_name"`
+	Structure          string  `json:"structure"`
+	Enabled            bool    `json:"enabled"`
+	AutoExecute        bool    `json:"auto_execute"`
+	TotalOrders        int     `json:"total_orders"`
+	FilledOrders       int     `json:"filled_orders"`
+	OpenOrders         int     `json:"open_orders"`
+	RejectedOrders     int     `json:"rejected_orders"`
+	CanceledOrders     int     `json:"canceled_orders"`
+	CreditCollected    float64 `json:"credit_collected"`
+	CollateralDeployed float64 `json:"collateral_deployed"`
+	EstimatedROC       float64 `json:"estimated_roc"`
 }

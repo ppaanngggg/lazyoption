@@ -1,18 +1,26 @@
 import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
-import type { PricingMode, Rule, RulePayload, StrategyType, WingMode } from '../../lib/api'
+import type {
+  OrderDuration,
+  OrderType,
+  PricingMode,
+  Strategy,
+  StrategyPayload,
+  StrategyType,
+  WingMode,
+} from '../../lib/api'
 import { isSpreadStrategy, STRATEGY_META, STRATEGY_OPTIONS } from './constants'
 
-interface RuleDrawerProps {
+interface StrategyDrawerProps {
   open: boolean
-  rule: Rule | null
+  strategy: Strategy | null
   isSaving: boolean
   errorMessage?: string | null
   onClose: () => void
-  onSave: (payload: RulePayload) => void
+  onSave: (payload: StrategyPayload) => void
 }
 
-interface RuleFormState {
+interface StrategyFormState {
   name: string
   strategy: StrategyType
   symbolsText: string
@@ -31,10 +39,16 @@ interface RuleFormState {
   auto_cc_positions: boolean
   filter_by_bp: boolean
   enabled: boolean
+  auto_execute: boolean
+  order_quantity: string
+  max_open_positions: string
+  max_orders_per_run: string
+  order_type: OrderType
+  order_duration: OrderDuration
 }
 
-function buildInitialState(rule: Rule | null): RuleFormState {
-  if (!rule) {
+function buildInitialState(strategy: Strategy | null): StrategyFormState {
+  if (!strategy) {
     return {
       name: '',
       strategy: 'csp',
@@ -54,48 +68,60 @@ function buildInitialState(rule: Rule | null): RuleFormState {
       auto_cc_positions: false,
       filter_by_bp: false,
       enabled: true,
+      auto_execute: false,
+      order_quantity: '1',
+      max_open_positions: '1',
+      max_orders_per_run: '1',
+      order_type: 'limit',
+      order_duration: 'day',
     }
   }
 
   return {
-    name: rule.name,
-    strategy: rule.strategy,
-    symbolsText: rule.symbols.join(', '),
-    min_dte: String(rule.min_dte),
-    max_dte: String(rule.max_dte),
-    min_delta: String(rule.min_delta),
-    max_delta: String(rule.max_delta),
-    min_annual_return_pct: String(Number((rule.min_annual_return * 100).toFixed(2))),
-    pricing_mode: rule.pricing_mode,
-    min_open_interest: String(rule.min_open_interest),
-    max_spread_pct: String(Number((rule.max_spread_pct * 100).toFixed(2))),
-    wing_mode: rule.wing_mode || 'width',
-    wing_width: String(rule.wing_width || 5),
-    long_min_delta: String(rule.long_min_delta || 0.05),
-    long_max_delta: String(rule.long_max_delta || 0.15),
-    auto_cc_positions: rule.auto_cc_positions,
-    filter_by_bp: rule.filter_by_bp,
-    enabled: rule.enabled,
+    name: strategy.name,
+    strategy: strategy.strategy,
+    symbolsText: strategy.symbols.join(', '),
+    min_dte: String(strategy.min_dte),
+    max_dte: String(strategy.max_dte),
+    min_delta: String(strategy.min_delta),
+    max_delta: String(strategy.max_delta),
+    min_annual_return_pct: String(Number((strategy.min_annual_return * 100).toFixed(2))),
+    pricing_mode: strategy.pricing_mode,
+    min_open_interest: String(strategy.min_open_interest),
+    max_spread_pct: String(Number((strategy.max_spread_pct * 100).toFixed(2))),
+    wing_mode: strategy.wing_mode || 'width',
+    wing_width: String(strategy.wing_width || 5),
+    long_min_delta: String(strategy.long_min_delta || 0.05),
+    long_max_delta: String(strategy.long_max_delta || 0.15),
+    auto_cc_positions: strategy.auto_cc_positions,
+    filter_by_bp: strategy.filter_by_bp,
+    enabled: strategy.enabled,
+    auto_execute: Boolean(strategy.auto_execute),
+    order_quantity: String(strategy.order_quantity || 1),
+    max_open_positions: String(strategy.max_open_positions || 1),
+    max_orders_per_run: String(strategy.max_orders_per_run || 1),
+    order_type: strategy.order_type || 'limit',
+    order_duration: strategy.order_duration || 'day',
   }
 }
 
-export function RuleDrawer({
+export function StrategyDrawer({
   open,
-  rule,
+  strategy,
   isSaving,
   errorMessage,
   onClose,
   onSave,
-}: RuleDrawerProps) {
-  const [form, setForm] = useState<RuleFormState>(() => buildInitialState(rule))
+}: StrategyDrawerProps) {
+  const [form, setForm] = useState<StrategyFormState>(() => buildInitialState(strategy))
   const [validationError, setValidationError] = useState<string | null>(null)
 
   useEffect(() => {
     if (open) {
-      setForm(buildInitialState(rule))
+      setForm(buildInitialState(strategy))
       setValidationError(null)
     }
-  }, [open, rule])
+  }, [open, strategy])
 
   if (!open) return null
 
@@ -112,7 +138,7 @@ export function RuleDrawer({
       .filter(Boolean)
 
     if (!form.name.trim()) {
-      setValidationError('Rule name is required.')
+      setValidationError('Strategy name is required.')
       return
     }
     if (symbols.length === 0 && !(showAutoCC && form.auto_cc_positions)) {
@@ -131,6 +157,10 @@ export function RuleDrawer({
     const longMinDelta = Number(form.long_min_delta)
     const longMaxDelta = Number(form.long_max_delta)
 
+    const orderQty = Math.max(1, Math.floor(Number(form.order_quantity) || 1))
+    const maxOpenPos = Math.max(1, Math.floor(Number(form.max_open_positions) || 1))
+    const maxOrdersRun = Math.max(1, Math.floor(Number(form.max_orders_per_run) || 1))
+
     if (Number.isNaN(minDte) || Number.isNaN(maxDte) || minDte < 0 || maxDte < minDte) {
       setValidationError('DTE range is invalid (Max DTE must be >= Min DTE).')
       return
@@ -140,7 +170,7 @@ export function RuleDrawer({
       return
     }
 
-    const payload: RulePayload = {
+    const payload: StrategyPayload = {
       name: form.name.trim(),
       strategy: form.strategy,
       symbols,
@@ -159,6 +189,12 @@ export function RuleDrawer({
       auto_cc_positions: showAutoCC ? form.auto_cc_positions : false,
       filter_by_bp: form.filter_by_bp,
       enabled: form.enabled,
+      auto_execute: form.auto_execute,
+      order_quantity: orderQty,
+      max_open_positions: maxOpenPos,
+      max_orders_per_run: maxOrdersRun,
+      order_type: form.order_type,
+      order_duration: form.order_duration,
     }
 
     onSave(payload)
@@ -174,10 +210,10 @@ export function RuleDrawer({
         <div className="px-6 py-4 border-b border-[var(--e-hairline)] flex items-center justify-between">
           <div>
             <h3 className="font-serif-editorial text-xl font-normal text-[var(--e-ink)]">
-              {rule ? 'Edit Scan Rule' : 'New Scan Rule'}
+              {strategy ? 'Edit Strategy' : 'New Strategy'}
             </h3>
             <p className="text-xs text-[var(--e-muted)] mt-0.5">
-              Define deterministic option chain filters for Stage 1 scanning.
+              Define deterministic option chain filters and optional Tradier Sandbox auto-execution.
             </p>
           </div>
           <button
@@ -193,7 +229,7 @@ export function RuleDrawer({
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-xs sm:col-span-2">
-              <span className="text-[var(--e-secondary)] font-medium">Rule Name</span>
+              <span className="text-[var(--e-secondary)] font-medium">Strategy Name</span>
               <input
                 type="text"
                 value={form.name}
@@ -204,7 +240,7 @@ export function RuleDrawer({
             </label>
 
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Strategy</span>
+              <span className="text-[var(--e-secondary)] font-medium">Structure</span>
               <select
                 value={form.strategy}
                 onChange={(e) =>
@@ -323,23 +359,24 @@ export function RuleDrawer({
 
               <label className="block text-xs">
                 <span className="text-[var(--e-secondary)] font-medium">Max Delta</span>
-              <input
-                type="number"
-                step="0.01"
-                min={0}
-                max={1}
-                value={form.max_delta}
-                onChange={(e) => setForm((f) => ({ ...f, max_delta: e.target.value }))}
-                className={`${inputClass} font-mono-num`}
-              />
-            </label>
-          </div>
-          {form.max_dte === '0' && (
-            <p className="text-xs text-[var(--e-caution)]">
-              0DTE mode uses intraday time remaining until 16:00 ET close for Black-Scholes Greeks
-              and 1-day effective DTE for annualized yield.
-            </p>
-          )}
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  max={1}
+                  value={form.max_delta}
+                  onChange={(e) => setForm((f) => ({ ...f, max_delta: e.target.value }))}
+                  className={`${inputClass} font-mono-num`}
+                />
+              </label>
+            </div>
+
+            {form.max_dte === '0' && (
+              <p className="text-xs text-[var(--e-caution)]">
+                0DTE mode uses intraday time remaining until 16:00 ET close for Black-Scholes Greeks
+                and 1-day effective DTE for annualized yield.
+              </p>
+            )}
           </div>
 
           {/* Return & Liquidity */}
@@ -470,6 +507,96 @@ export function RuleDrawer({
             </div>
           )}
 
+          {/* Auto-Execution (Tradier Sandbox) */}
+          <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] p-4 space-y-3">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.auto_execute}
+                onChange={(e) => setForm((f) => ({ ...f, auto_execute: e.target.checked }))}
+                className="mt-0.5 accent-[var(--e-ink)]"
+              />
+              <div>
+                <span className="text-xs font-medium text-[var(--e-ink)]">
+                  Enable Auto-Execution on Sandbox
+                </span>
+                <p className="text-xs text-[var(--e-muted)] mt-0.5">
+                  Automatically submit top-ranked signals as orders on Tradier Sandbox after each
+                  scan. Blocked in production mode.
+                </p>
+              </div>
+            </label>
+
+            {form.auto_execute && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-[var(--e-hairline)]">
+                <label className="block text-xs">
+                  <span className="text-[var(--e-secondary)] font-medium">Contracts / Order</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={form.order_quantity}
+                    onChange={(e) => setForm((f) => ({ ...f, order_quantity: e.target.value }))}
+                    className={`${inputClass} font-mono-num`}
+                  />
+                </label>
+
+                <label className="block text-xs">
+                  <span className="text-[var(--e-secondary)] font-medium">Max Open Positions</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={form.max_open_positions}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, max_open_positions: e.target.value }))
+                    }
+                    className={`${inputClass} font-mono-num`}
+                  />
+                </label>
+
+                <label className="block text-xs">
+                  <span className="text-[var(--e-secondary)] font-medium">Max Orders / Scan</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={form.max_orders_per_run}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, max_orders_per_run: e.target.value }))
+                    }
+                    className={`${inputClass} font-mono-num`}
+                  />
+                </label>
+
+                <label className="block text-xs">
+                  <span className="text-[var(--e-secondary)] font-medium">Order Type</span>
+                  <select
+                    value={form.order_type}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, order_type: e.target.value as OrderType }))
+                    }
+                    className={inputClass}
+                  >
+                    <option value="limit">Limit Credit</option>
+                    <option value="market">Market</option>
+                  </select>
+                </label>
+
+                <label className="block text-xs">
+                  <span className="text-[var(--e-secondary)] font-medium">Duration</span>
+                  <select
+                    value={form.order_duration}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, order_duration: e.target.value as OrderDuration }))
+                    }
+                    className={inputClass}
+                  >
+                    <option value="day">Day</option>
+                    <option value="gtc">GTC</option>
+                  </select>
+                </label>
+              </div>
+            )}
+          </div>
+
           {/* Flags */}
           <div className="space-y-2.5 pt-1">
             <label className="flex items-center gap-2.5 text-xs text-[var(--e-secondary)] cursor-pointer">
@@ -489,7 +616,7 @@ export function RuleDrawer({
                 onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
                 className="accent-[var(--e-ink)]"
               />
-              <span>Rule Enabled (include in Scan All &amp; scheduled scans)</span>
+              <span>Strategy Enabled (include in Scan All &amp; scheduled scans)</span>
             </label>
           </div>
 
@@ -513,7 +640,7 @@ export function RuleDrawer({
               disabled={isSaving}
               className="px-4 py-2 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
-              {isSaving ? 'Saving...' : rule ? 'Save Changes' : 'Create Rule'}
+              {isSaving ? 'Saving...' : strategy ? 'Save Changes' : 'Create Strategy'}
             </button>
           </div>
         </form>

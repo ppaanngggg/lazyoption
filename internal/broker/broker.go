@@ -43,6 +43,50 @@ type OptionContract struct {
 	Greeks         Greeks  `json:"greeks"`
 }
 
+// OrderLeg represents a single leg in a broker order request.
+type OrderLeg struct {
+	Action       string `json:"action"`        // "sell" or "buy"
+	OptionSymbol string `json:"option_symbol"` // OCC option symbol
+	Quantity     int    `json:"quantity"`
+}
+
+// OrderRequest represents an order submission to the brokerage.
+type OrderRequest struct {
+	Symbol    string     `json:"symbol"`
+	Class     string     `json:"class"`      // "option" or "multileg"
+	OrderType string     `json:"order_type"` // "limit", "credit", "market"
+	Duration  string     `json:"duration"`   // "day" or "gtc"
+	Price     float64    `json:"price"`
+	Tag       string     `json:"tag"`
+	Legs      []OrderLeg `json:"legs"`
+}
+
+// OrderResponse represents the brokerage acknowledgment for a placed order.
+type OrderResponse struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+// BrokerOrder represents an order retrieved from the brokerage.
+type BrokerOrder struct {
+	ID              string  `json:"id"`
+	Class           string  `json:"class"`
+	Symbol          string  `json:"symbol"`
+	OptionSymbol    string  `json:"option_symbol"`
+	Side            string  `json:"side"`
+	Quantity        float64 `json:"quantity"`
+	Type            string  `json:"type"`
+	Duration        string  `json:"duration"`
+	Price           float64 `json:"price"`
+	AvgFillPrice    float64 `json:"avg_fill_price"`
+	ExecQuantity    float64 `json:"exec_quantity"`
+	Status          string  `json:"status"`
+	Tag             string  `json:"tag"`
+	Reason          string  `json:"reason"`
+	CreateDate      string  `json:"create_date"`
+	TransactionDate string  `json:"transaction_date"`
+}
+
 // Broker defines the pluggable brokerage interface (Tradier, IBKR, tastytrade, etc.).
 type Broker interface {
 	Name() string
@@ -51,4 +95,7 @@ type Broker interface {
 	GetQuotes(ctx context.Context, symbols []string) (map[string]float64, error)
 	GetExpirations(ctx context.Context, symbol string) ([]string, error)
 	GetOptionChain(ctx context.Context, symbol, expiration string) ([]OptionContract, error)
+	PlaceOrder(ctx context.Context, accountID string, req OrderRequest) (OrderResponse, error)
+	GetOrders(ctx context.Context, accountID string) ([]BrokerOrder, error)
+	CancelOrder(ctx context.Context, accountID string, orderID string) error
 }
