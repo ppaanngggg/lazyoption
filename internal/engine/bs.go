@@ -1,0 +1,213 @@
+package engine
+
+import (
+	"math"
+	"strings"
+
+	"lazyoption/internal/broker"
+)
+
+// DefaultRiskFreeRate is the annualized risk-free rate used when MarketContext.RiskFreeRate <= 0.
+const DefaultRiskFreeRate = 0.045
+
+const (
+	minBSVol = 0.005
+	maxBSVol = 5.0
+)
+
+func normCDF(x float64) float64 {
+	return 0.5 * math.Erfc(-x/math.Sqrt2)
+}
+
+func normPDF(x float64) float64 {
+	return math.Exp(-0.5*x*x) / math.Sqrt(2*math.Pi)
+}
+
+// BSPrice computes the European Black-Scholes option price for "call" or "put".
+func BSPrice(optionType string, spot, strike, t, r, sigma float64) float64 {
+	if spot <= 0 || strike <= 0 {
+		return 0
+	}
+	isPut := strings.EqualFold(optionType, "put")
+	if t <= 0 || sigma <= 0 {
+		if isPut {
+			return math.Max(0, strike-spot)
+		}
+		return math.Max(0, spot-strike)
+	}
+
+	sqrtT := math.Sqrt(t)
+	volSqrtT := sigma * sqrtT
+	d1 := (math.Log(spot/strike) + (r+0.5*sigma*sigma)*t) / volSqrtT
+	d2 := d1 - volSqrtT
+	discK := strike * math.Exp(-r*t)
+
+	if isPut {
+		return discK*normCDF(-d2) - spot*normCDF(-d1)
+	}
+	return spot*normCDF(d1) - discK*normCDF(d2)
+}
+
+// BSGreeks computes Black-Scholes Greeks for a European "call" or "put".
+// Theta is returned per calendar day (/365) and Vega per 1% IV change (/100).
+func BSGreeks(optionType string, spot, strike, t, r, sigma float64) broker.Greeks {
+	if spot <= 0 || strike <= 0 || t <= 0 || sigma <= 0 {
+		return broker.Greeks{}
+	}
+
+	sqrtT := math.Sqrt(t)
+	volSqrtT := sigma * sqrtT
+	d1 := (math.Log(spot/strike) + (r+0.5*sigma*sigma)*t) / volSqrtT
+	d2 := d1 - volSqrtT
+
+	pdfD1 := normPDF(d1)
+	discK := strike * math.Exp(-r*t)
+
+	gamma := pdfD1 / (spot * volSqrtT)
+	vega := (spot * pdfD1 * sqrtT) / 100.0
+
+	var delta, thetaAnnual float64
+	if strings.EqualFold(optionType, "put") {
+		delta = normCDF(d1) - 1.0
+		thetaAnnual = -(spot*pdfD1*sigma)/(2*sqrtT) + r*discK*normCDF(-d2)
+	} else {
+		delta = normCDF(d1)
+		thetaAnnual = -(spot*pdfD1*sigma)/(2*sqrtT) - r*discK*normCDF(d2)
+	}
+
+	return broker.Greeks{
+		Delta: delta,
+		Gamma: gamma,
+		Theta: thetaAnnual / 365.0,
+		Vega:  vega,
+		MidIV: sigma,
+	}
+}
+
+// ImpliedVolatility solves for Black-Scholes implied volatility using hybrid Newton-Raphson + bisection.
+func ImpliedVolatility(optionType string, marketPrice, spot, strike, t, r float64) (float64, bool) {
+	if marketPrice <= 0 || spot <= 0 || strike <= 0 || t <= 0 {
+		return 0, false
+	}
+
+	isPut := strings.EqualFold(optionType, "put")
+	discK := strike * math.Exp(-r*t)
+
+	var intrinsic, upperBound float64
+	if isPut {
+		intrinsic = math.Max(0, discK-spot)
+		upperBound = discK
+	} else {
+		intrinsic = math.Max(0, spot-discK)
+		upperBound = spot
+	}
+	if marketPrice <= intrinsic+1e-6 || marketPrice >= upperBound {
+		return 0, false
+	}
+
+	low := minBSVol
+	high := maxBSVol
+	fLow := BSPrice(optionType, spot, strike, t, r, low) - marketPrice
+	fHigh := BSPrice(optionType, spot, strike, t, r, high) - marketPrice
+	if fLow > 0 || fHigh < 0 {
+		return 0, false
+	}
+
+	sigma := 0.30
+	if sigma <= low || sigma >= high {
+		sigma = 0.5 * (low + high)
+	}
+
+	sqrtT := math.Sqrt(t)
+	for i := 0; i < 64; i++ {
+		price := BSPrice(optionType, spot, strike, t, r, sigma)
+		diff := price - marketPrice
+		if math.Abs(diff) < 1e-6 {
+			return sigma, true
+		}
+
+		if diff < 0 {
+			low = sigma
+		} else {
+			high = sigma
+		}
+
+		// Raw vega dPrice/dSigma = S * n(d1) * sqrt(T)
+		d1 := (math.Log(spot/strike) + (r+0.5*sigma*sigma)*t) / (sigma * sqrtT)
+		vega := spot * normPDF(d1) * sqrtT
+
+		next := 0.5 * (low + high)
+		if vega > 1e-8 {
+			cand := sigma - diff/vega
+			if cand > low && cand < high {
+				next = cand
+			}
+		}
+		if math.Abs(next-sigma) < 1e-7 {
+			return next, true
+		}
+		sigma = next
+	}
+
+	return 0.5 * (low + high), true
+}
+
+// ComputeContractGreeks derives local Black-Scholes IV and Greeks from raw market quotes using whole-day DTE.
+func ComputeContractGreeks(c broker.OptionContract, spot float64, dte int, r float64) broker.OptionContract {
+	if dte <= 0 {
+		return c
+	}
+	return ComputeContractGreeksWithTime(c, spot, float64(dte)/365.0, r)
+}
+
+// ComputeContractGreeksWithTime derives local Black-Scholes IV and Greeks using an exact year fraction tYears.
+func ComputeContractGreeksWithTime(c broker.OptionContract, spot, tYears, r float64) broker.OptionContract {
+	if spot <= 0 || tYears <= 0 {
+		return c
+	}
+	if r <= 0 {
+		r = DefaultRiskFreeRate
+	}
+
+	var marketPrice float64
+	if c.Bid > 0 && c.Ask > 0 {
+		marketPrice = 0.5 * (c.Bid + c.Ask)
+	} else if c.Last > 0 {
+		marketPrice = c.Last
+	}
+	if marketPrice <= 0 {
+		return c
+	}
+
+	iv, ok := ImpliedVolatility(c.OptionType, marketPrice, spot, c.Strike, tYears, r)
+	if !ok {
+		return c
+	}
+	c.Greeks = BSGreeks(c.OptionType, spot, c.Strike, tYears, r, iv)
+	return c
+}
+
+// EnrichChainGreeks computes local Black-Scholes IV and Greeks across an option chain using whole-day DTE.
+func EnrichChainGreeks(chain []broker.OptionContract, spot float64, dte int, r float64, overwrite bool) []broker.OptionContract {
+	if dte <= 0 {
+		return chain
+	}
+	return EnrichChainGreeksWithTime(chain, spot, float64(dte)/365.0, r, overwrite)
+}
+
+// EnrichChainGreeksWithTime computes local Black-Scholes IV and Greeks across an option chain using tYears.
+// When overwrite is true, all contracts are recomputed from raw quotes; otherwise only missing Greeks are filled.
+func EnrichChainGreeksWithTime(chain []broker.OptionContract, spot, tYears, r float64, overwrite bool) []broker.OptionContract {
+	if len(chain) == 0 || spot <= 0 || tYears <= 0 {
+		return chain
+	}
+	out := make([]broker.OptionContract, len(chain))
+	for i, c := range chain {
+		if overwrite || (c.Greeks.Delta == 0 && c.Greeks.MidIV == 0) {
+			out[i] = ComputeContractGreeksWithTime(c, spot, tYears, r)
+		} else {
+			out[i] = c
+		}
+	}
+	return out
+}

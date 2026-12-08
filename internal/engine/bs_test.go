@@ -1,0 +1,458 @@
+package engine
+
+import (
+	"math"
+	"testing"
+	"time"
+
+	"lazyoption/internal/broker"
+)
+
+func TestBSPrice_PutCallParity(t *testing.T) {
+	spot := 190.0
+	strike := 185.0
+	r := DefaultRiskFreeRate
+	sigma := 0.30
+	tYears := 30.0 / 365.0
+
+	call := BSPrice("call", spot, strike, tYears, r, sigma)
+	put := BSPrice("put", spot, strike, tYears, r, sigma)
+	lhs := call - put
+	rhs := spot - strike*math.Exp(-r*tYears)
+
+	if math.Abs(lhs-rhs) > 1e-6 {
+		t.Fatalf("put-call parity mismatch: C-P=%v, S-Ke^-rT=%v", lhs, rhs)
+	}
+}
+
+func TestImpliedVolatility_RoundTrip(t *testing.T) {
+	cases := []struct {
+		name       string
+		optionType string
+		spot       float64
+		strike     float64
+		dte        int
+		sigma      float64
+	}{
+		{"OTM Put", "put", 190, 175, 30, 0.32},
+		{"ATM Put", "put", 190, 190, 21, 0.25},
+		{"ITM Put", "put", 190, 205, 45, 0.40},
+		{"OTM Call", "call", 190, 205, 30, 0.28},
+		{"ATM Call", "call", 190, 190, 21, 0.35},
+		{"ITM Call", "call", 190, 175, 45, 0.22},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tYears := float64(tc.dte) / 365.0
+			price := BSPrice(tc.optionType, tc.spot, tc.strike, tYears, DefaultRiskFreeRate, tc.sigma)
+			gotIV, ok := ImpliedVolatility(tc.optionType, price, tc.spot, tc.strike, tYears, DefaultRiskFreeRate)
+			if !ok {
+				t.Fatalf("ImpliedVolatility failed for %s (price=%v)", tc.name, price)
+			}
+			if math.Abs(gotIV-tc.sigma) > 1e-4 {
+				t.Fatalf("recovered IV=%v, want %v", gotIV, tc.sigma)
+			}
+		})
+	}
+}
+
+func TestBSGreeks_SignsAndParity(t *testing.T) {
+	spot := 190.0
+	strike := 185.0
+	tYears := 30.0 / 365.0
+	sigma := 0.30
+
+	callG := BSGreeks("call", spot, strike, tYears, DefaultRiskFreeRate, sigma)
+	putG := BSGreeks("put", spot, strike, tYears, DefaultRiskFreeRate, sigma)
+
+	if callG.Delta <= 0 || callG.Delta >= 1 {
+		t.Fatalf("unexpected call delta: %v", callG.Delta)
+	}
+	if putG.Delta >= 0 || putG.Delta <= -1 {
+		t.Fatalf("unexpected put delta: %v", putG.Delta)
+	}
+	if math.Abs((callG.Delta-putG.Delta)-1.0) > 1e-6 {
+		t.Fatalf("expected callDelta - putDelta = 1, got %v", callG.Delta-putG.Delta)
+	}
+	if callG.Gamma <= 0 || callG.Vega <= 0 || callG.Theta >= 0 {
+		t.Fatalf("unexpected call greeks: %+v", callG)
+	}
+	if putG.Gamma <= 0 || putG.Vega <= 0 || putG.Theta >= 0 {
+		t.Fatalf("unexpected put greeks: %+v", putG)
+	}
+}
+
+func TestEvaluateRule_RawZeroGreeks(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	exp := "2027-01-07" // 30 DTE
+	spot := 190.0
+	tYears := 30.0 / 365.0
+	sigma := 0.30
+
+	mkRaw := func(sym, optType string, strike float64) broker.OptionContract {
+		mid := BSPrice(optType, spot, strike, tYears, DefaultRiskFreeRate, sigma)
+		return broker.OptionContract{
+			Symbol:         sym,
+			Underlying:     "AAPL",
+			OptionType:     optType,
+			Strike:         strike,
+			ExpirationDate: exp,
+			Bid:            math.Max(0.05, mid-0.05),
+			Ask:            mid + 0.05,
+			OpenInterest:   500,
+			Volume:         120,
+			// Intentionally zero Greeks — must be computed locally.
+		}
+	}
+
+	chains := map[string][]broker.OptionContract{
+		exp: {
+			mkRaw("AAPL_170P", "put", 170),
+			mkRaw("AAPL_175P", "put", 175),
+			mkRaw("AAPL_180P", "put", 180),
+			mkRaw("AAPL_200C", "call", 200),
+			mkRaw("AAPL_205C", "call", 205),
+		},
+	}
+
+	ctx := MarketContext{
+		UnderlyingPrice: spot,
+		Now:             now,
+	}
+
+	for _, strat := range []StrategyType{StrategyCSP, StrategyBullPutSpread, StrategyIronCondor} {
+		rule := RuleConfig{
+			Symbol:          "AAPL",
+			Strategy:        strat,
+			MinDTE:          15,
+			MaxDTE:          45,
+			MinDelta:        0.10,
+			MaxDelta:        0.40,
+			WingMode:        WingWidth,
+			WingWidth:       5,
+			PricingMode:     PricingMid,
+			MinAnnualReturn: 0.05,
+			MinOpenInterest: 100,
+			MaxSpreadPct:    0.20,
+		}
+		cands, err := EvaluateRule(rule, ctx, chains)
+		if err != nil {
+			t.Fatalf("EvaluateRule(%s) error: %v", strat, err)
+		}
+		if len(cands) == 0 {
+			t.Fatalf("expected candidates for %s from raw zero-Greek chain, got 0", strat)
+		}
+		for _, leg := range cands[0].Legs {
+			if leg.IV <= 0 || leg.Delta == 0 {
+				t.Fatalf("expected locally computed IV and Delta on leg %+v", leg)
+			}
+		}
+	}
+}
+
+func TestTimeToExpirationYears_0DTE(t *testing.T) {
+	loc := nyLocation()
+	exp := "2026-12-08"
+
+	morning := time.Date(2026, 12, 8, 10, 0, 0, 0, loc)
+	tMorning, err := TimeToExpirationYears(exp, morning)
+	if err != nil {
+		t.Fatalf("TimeToExpirationYears morning error: %v", err)
+	}
+	wantMorning := 6.0 / (365.0 * 24.0)
+	if math.Abs(tMorning-wantMorning) > 1e-6 {
+		t.Fatalf("morning tYears = %v, want %v", tMorning, wantMorning)
+	}
+
+	afterClose := time.Date(2026, 12, 8, 16, 5, 0, 0, loc)
+	tClose, err := TimeToExpirationYears(exp, afterClose)
+	if err != nil {
+		t.Fatalf("TimeToExpirationYears afterClose error: %v", err)
+	}
+	if tClose != 0 {
+		t.Fatalf("expected 0 after market close, got %v", tClose)
+	}
+}
+
+func TestEvaluateRule_0DTE_Intraday(t *testing.T) {
+	loc := nyLocation()
+	expToday := "2026-12-08"
+	expLater := "2027-01-07"
+	morning := time.Date(2026, 12, 8, 10, 0, 0, 0, loc)
+	tIntraday := 6.0 / (365.0 * 24.0)
+	spot := 580.0
+	sigma := 0.28
+
+	mkRaw := func(sym, exp, optType string, strike, tYears float64) broker.OptionContract {
+		mid := BSPrice(optType, spot, strike, tYears, DefaultRiskFreeRate, sigma)
+		spread := math.Max(0.01, mid*0.05)
+		bid := math.Max(0.01, mid-spread)
+		ask := mid + spread
+		return broker.OptionContract{
+			Symbol:         sym,
+			Underlying:     "SPY",
+			OptionType:     optType,
+			Strike:         strike,
+			ExpirationDate: exp,
+			Bid:            bid,
+			Ask:            ask,
+			OpenInterest:   1000,
+			Volume:         500,
+		}
+	}
+
+	chains := map[string][]broker.OptionContract{
+		expToday: {
+			mkRaw("SPY_0DTE_573P", expToday, "put", 573, tIntraday),
+			mkRaw("SPY_0DTE_578P", expToday, "put", 578, tIntraday),
+			mkRaw("SPY_0DTE_582C", expToday, "call", 582, tIntraday),
+			mkRaw("SPY_0DTE_587C", expToday, "call", 587, tIntraday),
+		},
+		expLater: {
+			mkRaw("SPY_30D_555P", expLater, "put", 555, 30.0/365.0),
+			mkRaw("SPY_30D_560P", expLater, "put", 560, 30.0/365.0),
+			mkRaw("SPY_30D_600C", expLater, "call", 600, 30.0/365.0),
+			mkRaw("SPY_30D_605C", expLater, "call", 605, 30.0/365.0),
+		},
+	}
+
+	rule := RuleConfig{
+		Symbol:          "SPY",
+		Strategy:        StrategyIronCondor,
+		MinDTE:          0,
+		MaxDTE:          0,
+		MinDelta:        0.10,
+		MaxDelta:        0.45,
+		WingMode:        WingWidth,
+		WingWidth:       5,
+		PricingMode:     PricingMid,
+		MinAnnualReturn: 0.05,
+		MinOpenInterest: 100,
+		MaxSpreadPct:    0.30,
+	}
+
+	cands, err := EvaluateRule(rule, MarketContext{UnderlyingPrice: spot, Now: morning}, chains)
+	if err != nil {
+		t.Fatalf("EvaluateRule 0DTE error: %v", err)
+	}
+	if len(cands) == 0 {
+		t.Fatal("expected at least 1 0DTE iron condor candidate at 10:00 ET, got 0")
+	}
+	for _, c := range cands {
+		if c.DTE != 0 || c.Expiration != expToday {
+			t.Fatalf("expected only 0DTE (%s), got DTE=%d exp=%s", expToday, c.DTE, c.Expiration)
+		}
+		if c.AnnualizedReturn <= 0 {
+			t.Fatalf("expected positive annualized return for 0DTE, got %v", c.AnnualizedReturn)
+		}
+		for _, leg := range c.Legs {
+			if leg.IV <= 0 || leg.Delta == 0 || leg.Theta >= 0 {
+				t.Fatalf("expected intraday BS Greeks on 0DTE leg %+v", leg)
+			}
+		}
+	}
+
+	// After 16:00 ET close, 0DTE must return 0 candidates.
+	afterClose := time.Date(2026, 12, 8, 16, 5, 0, 0, loc)
+	closedCands, err := EvaluateRule(rule, MarketContext{UnderlyingPrice: spot, Now: afterClose}, chains)
+	if err != nil {
+		t.Fatalf("EvaluateRule after close error: %v", err)
+	}
+	if len(closedCands) != 0 {
+		t.Fatalf("expected 0 candidates after 16:00 ET close, got %d", len(closedCands))
+	}
+}
+
+func TestBSPriceAndGreeks_GoldenVectors(t *testing.T) {
+	// Hull textbook example: S=42, K=40, T=0.5, r=0.10, sigma=0.20
+	// d1 = (ln(42/40) + (0.10 + 0.02)*0.5) / (0.20*sqrt(0.5)) = 0.7692626
+	// d2 = d1 - 0.141421356 = 0.6278412
+	// Call = 4.759422, Put = 0.808599
+	// CallDelta = 0.77913, PutDelta = -0.22087
+	// Gamma = 0.04996, Vega(per 1%) = 0.08813
+	// CallTheta(annual) = -4.55909 (/365 = -0.012491), PutTheta(annual) = -0.75399 (/365 = -0.002066)
+	s, k, tYears, r, sigma := 42.0, 40.0, 0.5, 0.10, 0.20
+
+	callPrice := BSPrice("call", s, k, tYears, r, sigma)
+	putPrice := BSPrice("put", s, k, tYears, r, sigma)
+	if math.Abs(callPrice-4.7594) > 1e-3 {
+		t.Fatalf("Hull call price = %v, want ~4.7594", callPrice)
+	}
+	if math.Abs(putPrice-0.8086) > 1e-3 {
+		t.Fatalf("Hull put price = %v, want ~0.8086", putPrice)
+	}
+
+	cg := BSGreeks("call", s, k, tYears, r, sigma)
+	pg := BSGreeks("put", s, k, tYears, r, sigma)
+
+	if math.Abs(cg.Delta-0.7791) > 1e-3 {
+		t.Fatalf("Hull call delta = %v, want ~0.7791", cg.Delta)
+	}
+	if math.Abs(pg.Delta-(-0.2209)) > 1e-3 {
+		t.Fatalf("Hull put delta = %v, want ~-0.2209", pg.Delta)
+	}
+	if math.Abs(cg.Gamma-0.0500) > 1e-3 || math.Abs(pg.Gamma-0.0500) > 1e-3 {
+		t.Fatalf("Hull gamma call=%v put=%v, want ~0.0500", cg.Gamma, pg.Gamma)
+	}
+	if math.Abs(cg.Vega-0.0881) > 1e-3 || math.Abs(pg.Vega-0.0881) > 1e-3 {
+		t.Fatalf("Hull vega call=%v put=%v, want ~0.0881", cg.Vega, pg.Vega)
+	}
+	if math.Abs(cg.Theta-(-4.5591/365.0)) > 1e-4 {
+		t.Fatalf("Hull call theta = %v, want ~%v", cg.Theta, -4.5591/365.0)
+	}
+	if math.Abs(pg.Theta-(-0.7540/365.0)) > 1e-4 {
+		t.Fatalf("Hull put theta = %v, want ~%v", pg.Theta, -0.7540/365.0)
+	}
+}
+
+func TestBSGreeks_FiniteDifference(t *testing.T) {
+	cases := []struct {
+		name       string
+		optionType string
+		spot       float64
+		strike     float64
+		tYears     float64
+		r          float64
+		sigma      float64
+	}{
+		{"OTM Call", "call", 190, 200, 30.0 / 365.0, 0.045, 0.30},
+		{"ATM Put", "put", 190, 190, 21.0 / 365.0, 0.045, 0.28},
+		{"ITM Put", "put", 190, 205, 45.0 / 365.0, 0.045, 0.35},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := BSGreeks(tc.optionType, tc.spot, tc.strike, tc.tYears, tc.r, tc.sigma)
+
+			ds := 1e-3
+			pUp := BSPrice(tc.optionType, tc.spot+ds, tc.strike, tc.tYears, tc.r, tc.sigma)
+			pMid := BSPrice(tc.optionType, tc.spot, tc.strike, tc.tYears, tc.r, tc.sigma)
+			pDn := BSPrice(tc.optionType, tc.spot-ds, tc.strike, tc.tYears, tc.r, tc.sigma)
+
+			fdDelta := (pUp - pDn) / (2 * ds)
+			fdGamma := (pUp - 2*pMid + pDn) / (ds * ds)
+
+			dv := 1e-4
+			vUp := BSPrice(tc.optionType, tc.spot, tc.strike, tc.tYears, tc.r, tc.sigma+dv)
+			vDn := BSPrice(tc.optionType, tc.spot, tc.strike, tc.tYears, tc.r, tc.sigma-dv)
+			fdVega := ((vUp - vDn) / (2 * dv)) / 100.0
+
+			dt := 1e-5
+			tUp := BSPrice(tc.optionType, tc.spot, tc.strike, tc.tYears+dt, tc.r, tc.sigma)
+			tDn := BSPrice(tc.optionType, tc.spot, tc.strike, tc.tYears-dt, tc.r, tc.sigma)
+			fdTheta := (-(tUp - tDn) / (2 * dt)) / 365.0
+
+			if math.Abs(g.Delta-fdDelta) > 1e-5 {
+				t.Errorf("Delta=%v, FD=%v", g.Delta, fdDelta)
+			}
+			if math.Abs(g.Gamma-fdGamma) > 1e-4 {
+				t.Errorf("Gamma=%v, FD=%v", g.Gamma, fdGamma)
+			}
+			if math.Abs(g.Vega-fdVega) > 1e-5 {
+				t.Errorf("Vega=%v, FD=%v", g.Vega, fdVega)
+			}
+			if math.Abs(g.Theta-fdTheta) > 1e-5 {
+				t.Errorf("Theta=%v, FD=%v", g.Theta, fdTheta)
+			}
+		})
+	}
+}
+
+func TestImpliedVolatility_EdgeCases(t *testing.T) {
+	// Invalid inputs -> false, never NaN/Inf
+	invalidCases := []struct {
+		name       string
+		optionType string
+		price      float64
+		spot       float64
+		strike     float64
+		tYears     float64
+	}{
+		{"zero price", "put", 0, 190, 185, 30.0 / 365.0},
+		{"negative spot", "call", 5, -190, 185, 30.0 / 365.0},
+		{"zero strike", "call", 5, 190, 0, 30.0 / 365.0},
+		{"zero time", "put", 5, 190, 185, 0},
+		{"below intrinsic put", "put", 5.0, 180, 190, 30.0 / 365.0},
+		{"above upper bound call", "call", 195.0, 190, 185, 30.0 / 365.0},
+		{"above max vol 500%", "call", BSPrice("call", 190, 190, 30.0/365.0, DefaultRiskFreeRate, 5.5), 190, 190, 30.0 / 365.0},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			iv, ok := ImpliedVolatility(tc.optionType, tc.price, tc.spot, tc.strike, tc.tYears, DefaultRiskFreeRate)
+			if ok || math.IsNaN(iv) || math.IsInf(iv, 0) {
+				t.Fatalf("expected (0, false), got (%v, %v)", iv, ok)
+			}
+		})
+	}
+
+	// Short 0DTE windows (5 min and 1 min) and extreme valid vols (5% and 250%)
+	validCases := []struct {
+		name       string
+		optionType string
+		spot       float64
+		strike     float64
+		tYears     float64
+		sigma      float64
+	}{
+		{"0DTE 5 minutes", "call", 580, 581, 5.0 / (365.0 * 24.0 * 60.0), 0.30},
+		{"0DTE 1 minute", "put", 580, 579.5, 1.0 / (365.0 * 24.0 * 60.0), 0.35},
+		{"low vol 5%", "put", 190, 188, 30.0 / 365.0, 0.05},
+		{"high vol 250%", "call", 190, 210, 30.0 / 365.0, 2.50},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			px := BSPrice(tc.optionType, tc.spot, tc.strike, tc.tYears, DefaultRiskFreeRate, tc.sigma)
+			iv, ok := ImpliedVolatility(tc.optionType, px, tc.spot, tc.strike, tc.tYears, DefaultRiskFreeRate)
+			if !ok {
+				t.Fatalf("expected convergence for %s (px=%v)", tc.name, px)
+			}
+			if math.Abs(iv-tc.sigma) > 5e-4 {
+				t.Fatalf("recovered IV=%v, want %v", iv, tc.sigma)
+			}
+		})
+	}
+}
+
+func TestComputeAndEnrichGreeks_FallbacksAndOverwrite(t *testing.T) {
+	spot := 190.0
+	dte := 30
+	tYears := float64(dte) / 365.0
+	lastPx := BSPrice("put", spot, 180, tYears, DefaultRiskFreeRate, 0.30)
+
+	// Bid=0, Ask=0, Last>0 falls back to Last
+	cLast := ComputeContractGreeks(broker.OptionContract{
+		OptionType: "put",
+		Strike:     180,
+		Last:       lastPx,
+	}, spot, dte, 0)
+	if cLast.Greeks.Delta == 0 || math.Abs(cLast.Greeks.MidIV-0.30) > 1e-3 {
+		t.Fatalf("expected Last fallback to compute Greeks, got %+v", cLast.Greeks)
+	}
+
+	// All-zero prices leave Greeks zeroed without panic
+	cZero := ComputeContractGreeks(broker.OptionContract{
+		OptionType: "put",
+		Strike:     180,
+	}, spot, dte, DefaultRiskFreeRate)
+	if cZero.Greeks.Delta != 0 || cZero.Greeks.MidIV != 0 {
+		t.Fatalf("expected zero Greeks for zero-price contract, got %+v", cZero.Greeks)
+	}
+
+	// overwrite=false preserves existing Greeks; overwrite=true recomputes
+	existing := broker.OptionContract{
+		OptionType: "put",
+		Strike:     180,
+		Bid:        lastPx - 0.05,
+		Ask:        lastPx + 0.05,
+		Greeks:     broker.Greeks{Delta: -0.99, MidIV: 0.99},
+	}
+	kept := EnrichChainGreeksWithTime([]broker.OptionContract{existing}, spot, tYears, DefaultRiskFreeRate, false)
+	if kept[0].Greeks.Delta != -0.99 || kept[0].Greeks.MidIV != 0.99 {
+		t.Fatalf("expected overwrite=false to preserve existing Greeks, got %+v", kept[0].Greeks)
+	}
+	recomputed := EnrichChainGreeksWithTime([]broker.OptionContract{existing}, spot, tYears, DefaultRiskFreeRate, true)
+	if math.Abs(recomputed[0].Greeks.MidIV-0.30) > 1e-3 {
+		t.Fatalf("expected overwrite=true to recompute IV~0.30, got %+v", recomputed[0].Greeks)
+	}
+}

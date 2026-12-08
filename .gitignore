@@ -1,0 +1,31 @@
+# Binaries & build artifacts
+bin/
+web/dist/
+web/node_modules/
+web/.vite/
+*.tsbuildinfo
+*.test
+*.out
+coverage.out
+
+# Local data & SQLite databases
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Environment, logs & IDE/OS
+.env
+.env.local
+.env.*.local
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --e-canvas: #11100E;
+  --e-surface: #171613;
+  --e-subtle: #211F1B;
+  --e-hairline: rgba(245, 240, 230, 0.10);
+  --e-hairline-strong: rgba(245, 240, 230, 0.20);
+  --e-ink: #F2EFE9;
+  --e-secondary: #A8A298;
+  --e-muted: #736D65;
+  --e-btn-bg: #F2EFE9;
+  --e-btn-text: #11100E;
+  --e-profit: #34D399;
+  --e-profit-fill: rgba(52, 211, 153, 0.13);
+  --e-loss: #F87171;
+  --e-loss-fill: rgba(248, 113, 113, 0.13);
+  --e-caution: #FBBF24;
+  --e-caution-fill: rgba(251, 191, 36, 0.12);
+  --e-spot: #E7E2D8;
+  --e-row-active: rgba(245, 240, 230, 0.04);
+  --r-md: 4px;
+  --r-sm: 3px;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --e-canvas: #F7F5F0;
+  --e-surface: #FDFCFA;
+  --e-subtle: #EFECE4;
+  --e-hairline: rgba(28, 25, 23, 0.10);
+  --e-hairline-strong: rgba(28, 25, 23, 0.20);
+  --e-ink: #191715;
+  --e-secondary: #5C564E;
+  --e-muted: #8C8478;
+  --e-btn-bg: #191715;
+  --e-btn-text: #FDFCFA;
+  --e-profit: #166534;
+  --e-profit-fill: rgba(22, 101, 52, 0.09);
+  --e-loss: #B91C1C;
+  --e-loss-fill: rgba(185, 28, 28, 0.09);
+  --e-caution: #A16207;
+  --e-caution-fill: rgba(161, 98, 7, 0.09);
+  --e-spot: #191715;
+  --e-row-active: rgba(28, 25, 23, 0.035);
+  --r-md: 4px;
+  --r-sm: 3px;
+}
+
+@layer base {
+  body {
+    background-color: var(--e-canvas);
+    color: var(--e-ink);
+    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  ::selection {
+    background-color: var(--e-hairline-strong);
+    color: var(--e-ink);
+  }
+}
+
+.font-serif-editorial {
+  font-family: ui-serif, Georgia, "New York", Cambria, serif;
+}
+
+.font-mono-num {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
