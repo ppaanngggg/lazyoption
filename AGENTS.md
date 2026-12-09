@@ -10,6 +10,7 @@
 - **Clean Boundaries**: Isolate external providers and persistence behind interfaces (`MarketDataProvider` vs. `TradingBroker`, `Store`), centralize runtime configuration in a single thread-safe manager, and keep the HTTP layer thin.
 - **Execution Safety**: Automated order execution is restricted to sandbox/paper mode by default.
 - **Clean v1 Schema (No Migrations)**: The SQLite database is currently a full v1 schema—define all tables and columns directly in `CREATE TABLE IF NOT EXISTS` statements. Do **not** design or add `ALTER TABLE` schema migrations or legacy data-migration logic unless the user explicitly requests migrations.
+- **API Documentation First**: Before implementing or modifying any external API integration, always consult the official API documentation (endpoints, auth headers, request/response schemas, pagination, sign conventions, and error codes)—never guess or fabricate API fields.
 
 ## 3. UI Design Principles (Minimalist Editorial Pair)
 - **Theme & Single Source of Truth**: Support Dark (default) and Light modes using `var(--e-*)` semantic tokens and `--r-*` radii defined in `web/src/index.css`—do not duplicate token tables or hardcode colors (`slate-*`, `gray-*`, `bg-white`, `text-white`, `bg-emerald-600`, `rounded-xl`).
