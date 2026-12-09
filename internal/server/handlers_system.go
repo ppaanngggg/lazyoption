@@ -13,11 +13,42 @@ import (
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := s.settings.Get()
+	accounts, _ := s.store.ListBrokerAccounts()
+
+	var defaultSummary map[string]any
+	tradierConfigured := cfg.TradierConfigured()
+	mode := cfg.ModeLabel()
+
+	if len(accounts) > 0 {
+		def := accounts[0]
+		for _, a := range accounts {
+			if a.IsDefault {
+				def = a
+				break
+			}
+		}
+		tradierConfigured = true
+		if strings.EqualFold(def.Env, "production") {
+			mode = "live"
+		} else {
+			mode = "sandbox"
+		}
+		defaultSummary = map[string]any{
+			"id":       def.ID,
+			"name":     def.Name,
+			"provider": def.Provider,
+			"env":      def.Env,
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":             "ok",
-		"version":            Version,
-		"tradier_configured": cfg.TradierConfigured(),
-		"mode":               cfg.ModeLabel(),
+		"status":                 "ok",
+		"version":                Version,
+		"tradier_configured":     tradierConfigured,
+		"mode":                   mode,
+		"broker_accounts_count":  len(accounts),
+		"default_broker_account": defaultSummary,
+		"databento_configured":   cfg.ResolveDatabentoAPIKey("") != "",
 	})
 }
 
@@ -55,14 +86,14 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncTreasuryRates(w http.ResponseWriter, r *http.Request) {
-	curve, err := rates.FetchLatestTreasuryCurve(r.Context(), nil, s.treasuryBaseURL, time.Now())
+	curves, err := rates.FetchRecentTreasuryCurves(r.Context(), nil, s.treasuryBaseURL, time.Now())
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "failed to sync US Treasury yield curve: "+err.Error())
 		return
 	}
-	if err := s.settings.SetTreasuryCurve(curve); err != nil {
+	if err := s.settings.SaveTreasuryCurves(curves); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to cache treasury curve")
 		return
 	}
-	writeJSON(w, http.StatusOK, curve)
+	writeJSON(w, http.StatusOK, curves[0])
 }

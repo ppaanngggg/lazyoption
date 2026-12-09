@@ -68,17 +68,32 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 		t.Fatalf("expected preserved token & live mode, got %+v", updated2)
 	}
 
-	// Treasury curve update
-	curve := rates.YieldCurve{
-		AsOf:   "2026-12-08",
-		Source: "us_treasury",
-		Points: []rates.YieldPoint{{Days: 30, Rate: 0.042}},
-	}
-	if err := mgr.SetTreasuryCurve(curve); err != nil {
-		t.Fatalf("SetTreasuryCurve failed: %v", err)
+	// Treasury curve batch save persists all dates in treasury_yield_curves (not in settings KV)
+	err = mgr.SaveTreasuryCurves([]rates.YieldCurve{
+		{
+			AsOf:      "2026-12-04",
+			Source:    "us_treasury",
+			FetchedAt: "2026-12-08T12:00:00Z",
+			Points:    []rates.YieldPoint{{Days: 30, Rate: 0.043}},
+		},
+		{
+			AsOf:      "2026-12-08",
+			Source:    "us_treasury",
+			FetchedAt: "2026-12-08T12:00:00Z",
+			Points:    []rates.YieldPoint{{Days: 30, Rate: 0.042}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveTreasuryCurves failed: %v", err)
 	}
 	if got := mgr.Get(); got.TreasuryCurve == nil || got.TreasuryCurve.AsOf != "2026-12-08" {
-		t.Fatalf("expected cached treasury curve, got %+v", got.TreasuryCurve)
+		t.Fatalf("expected latest cached treasury curve 2026-12-08, got %+v", got.TreasuryCurve)
+	}
+	if hist, err := st.ListTreasuryCurves("", "", 0); err != nil || len(hist) != 2 {
+		t.Fatalf("expected 2 historical curves in store, got %+v (err=%v)", hist, err)
+	}
+	if kvVal, err := st.GetSetting("treasury_curve_json"); err != nil || kvVal != "" {
+		t.Fatalf("expected no treasury_curve_json in settings KV, got %q (err=%v)", kvVal, err)
 	}
 
 	// Reload in a fresh Manager confirms persistence
@@ -88,7 +103,8 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 	}
 	reloaded := mgr2.Get()
 	if reloaded.TradierAccountID != "VA999" || reloaded.TradierToken != "secret-tok" ||
-		reloaded.RiskFreeRateMode != "manual" || reloaded.TreasuryCurve == nil {
+		reloaded.RiskFreeRateMode != "manual" || reloaded.TreasuryCurve == nil ||
+		reloaded.TreasuryCurve.AsOf != "2026-12-08" {
 		t.Fatalf("unexpected reloaded config: %+v", reloaded)
 	}
 }

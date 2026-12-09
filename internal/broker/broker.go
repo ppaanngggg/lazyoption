@@ -119,6 +119,7 @@ type Broker interface {
 
 // Credentials holds brokerage connection credentials.
 type Credentials struct {
+	Provider  string
 	Env       string
 	AccountID string
 	Token     string

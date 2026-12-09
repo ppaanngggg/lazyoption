@@ -46,6 +46,17 @@ func (s *Server) handleCreateStrategy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "unsupported strategy structure")
 		return
 	}
+	if body.BrokerAccountID != nil {
+		acc, err := s.store.GetBrokerAccount(*body.BrokerAccountID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to validate broker account")
+			return
+		}
+		if acc == nil {
+			writeError(w, http.StatusBadRequest, "selected broker account not found")
+			return
+		}
+	}
 
 	created, err := s.store.CreateStrategy(body)
 	if err != nil {
@@ -74,6 +85,17 @@ func (s *Server) handleUpdateStrategy(w http.ResponseWriter, r *http.Request) {
 	if !isValidStructure(body.Structure) {
 		writeError(w, http.StatusBadRequest, "unsupported strategy structure")
 		return
+	}
+	if body.BrokerAccountID != nil {
+		acc, err := s.store.GetBrokerAccount(*body.BrokerAccountID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to validate broker account")
+			return
+		}
+		if acc == nil {
+			writeError(w, http.StatusBadRequest, "selected broker account not found")
+			return
+		}
 	}
 	body.ID = id
 

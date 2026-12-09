@@ -11,7 +11,7 @@ const (
 	KeyScanScheduleCron    = "scan_schedule_cron"
 	KeyRiskFreeRateMode    = "risk_free_rate_mode"
 	KeyRiskFreeRateManual  = "risk_free_rate_manual"
-	KeyTreasuryCurveJSON   = "treasury_curve_json"
+	KeyDatabentoAPIKey     = "databento_api_key"
 )
 
 // ErrNotFound is returned when a requested record does not exist.
@@ -25,6 +25,15 @@ type Store interface {
 	GetSetting(key string) (string, error)
 	SetSetting(key, value string) error
 	GetAllSettings() (map[string]string, error)
+
+	// Broker Accounts
+	ListBrokerAccounts() ([]BrokerAccountRecord, error)
+	GetBrokerAccount(id int64) (*BrokerAccountRecord, error)
+	GetDefaultBrokerAccount() (*BrokerAccountRecord, error)
+	CreateBrokerAccount(a BrokerAccountRecord) (BrokerAccountRecord, error)
+	UpdateBrokerAccount(a BrokerAccountRecord) (BrokerAccountRecord, error)
+	DeleteBrokerAccount(id int64) error
+	SetDefaultBrokerAccount(id int64) error
 
 	// Strategies
 	ListStrategies() ([]StrategyRecord, error)
@@ -66,4 +75,10 @@ type Store interface {
 	ListExperimentLedger(experimentID int64) ([]LedgerEventRecord, error)
 	SaveExperimentEquityPoints(experimentID int64, points []EquityPointRecord) error
 	ListExperimentEquityPoints(experimentID int64) ([]EquityPointRecord, error)
+
+	// Treasury yield curves (daily historical snapshots)
+	SaveTreasuryCurves(curves []TreasuryCurveRecord) error
+	GetLatestTreasuryCurve() (*TreasuryCurveRecord, error)
+	GetTreasuryCurveOnOrBefore(asOf string) (*TreasuryCurveRecord, error)
+	ListTreasuryCurves(fromDate, toDate string, limit int) ([]TreasuryCurveRecord, error)
 }

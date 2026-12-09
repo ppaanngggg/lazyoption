@@ -47,6 +47,14 @@ func setupTestServer(t *testing.T) (*server.Server, store.Store, *scheduler.Sche
 		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">
   <entry><content type="application/xml"><m:properties>
+    <d:NEW_DATE>2026-12-04T00:00:00</d:NEW_DATE>
+    <d:BC_1MONTH>4.30</d:BC_1MONTH>
+    <d:BC_2MONTH>4.32</d:BC_2MONTH>
+    <d:BC_3MONTH>4.35</d:BC_3MONTH>
+    <d:BC_6MONTH>4.28</d:BC_6MONTH>
+    <d:BC_1YEAR>4.15</d:BC_1YEAR>
+  </m:properties></content></entry>
+  <entry><content type="application/xml"><m:properties>
     <d:NEW_DATE>2026-12-07T00:00:00</d:NEW_DATE>
     <d:BC_1MONTH>4.20</d:BC_1MONTH>
     <d:BC_2MONTH>4.24</d:BC_2MONTH>
@@ -513,7 +521,7 @@ func TestScheduleSettingsUpdate(t *testing.T) {
 }
 
 func TestRiskFreeRateSettingsAndTreasurySync(t *testing.T) {
-	srv, _, _ := setupTestServer(t)
+	srv, st, _ := setupTestServer(t)
 	h := srv.Handler()
 
 	// Check default risk-free rate settings
@@ -565,6 +573,12 @@ func TestRiskFreeRateSettingsAndTreasurySync(t *testing.T) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &afterSync); err != nil || afterSync.TreasuryCurve == nil || afterSync.TreasuryCurve.AsOf != "2026-12-07" {
 		t.Fatalf("expected cached treasury_curve in settings, got %s (err=%v)", rec.Body.String(), err)
+	}
+
+	// Historical daily curves from the synced month are also stored in treasury_yield_curves
+	storedCurves, err := st.ListTreasuryCurves("", "", 0)
+	if err != nil || len(storedCurves) != 2 || storedCurves[0].AsOf != "2026-12-07" || storedCurves[1].AsOf != "2026-12-04" {
+		t.Fatalf("expected 2 historical curves stored [2026-12-07, 2026-12-04], got %+v (err=%v)", storedCurves, err)
 	}
 
 	// Switch to manual override

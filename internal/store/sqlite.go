@@ -114,9 +114,22 @@ CREATE TABLE IF NOT EXISTS settings (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS broker_accounts (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	provider TEXT NOT NULL DEFAULT 'tradier',
+	env TEXT NOT NULL DEFAULT 'sandbox',
+	account_id TEXT NOT NULL,
+	token TEXT NOT NULL,
+	is_default INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS strategies (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
+	broker_account_id INTEGER,
 	structure TEXT NOT NULL,
 	symbols TEXT NOT NULL,
 	min_dte INTEGER NOT NULL DEFAULT 21,
@@ -197,6 +210,8 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 	experiment_id INTEGER,
 	strategy_id INTEGER,
 	strategy_name TEXT NOT NULL DEFAULT '',
+	broker_account_id INTEGER,
+	broker_account_name TEXT NOT NULL DEFAULT '',
 	signal_id INTEGER,
 	run_id INTEGER,
 	broker_order_id TEXT NOT NULL DEFAULT '',
@@ -291,7 +306,14 @@ CREATE TABLE IF NOT EXISTS experiment_equity_points (
 	realized_pl REAL NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_exp_equity_exp_id ON experiment_equity_points(experiment_id, id);`
+CREATE INDEX IF NOT EXISTS idx_exp_equity_exp_id ON experiment_equity_points(experiment_id, id);
+
+CREATE TABLE IF NOT EXISTS treasury_yield_curves (
+	as_of TEXT PRIMARY KEY,
+	source TEXT NOT NULL DEFAULT 'us_treasury',
+	points_json TEXT NOT NULL,
+	fetched_at TEXT NOT NULL
+);`
 
 	_, err := s.db.Exec(schema)
 	return err
@@ -371,6 +393,244 @@ func (s *SQLiteStore) GetAllSettings() (map[string]string, error) {
 	return out, nil
 }
 
+// --- Broker Accounts CRUD ---
+
+const brokerAccountSelectCols = `id, name, provider, env, account_id, token, is_default, created_at, updated_at`
+
+func scanBrokerAccount(sc rowScanner) (BrokerAccountRecord, error) {
+	var (
+		rec       BrokerAccountRecord
+		isDefault int
+		updatedAt sql.NullString
+	)
+	err := sc.Scan(
+		&rec.ID, &rec.Name, &rec.Provider, &rec.Env, &rec.AccountID, &rec.Token,
+		&isDefault, &rec.CreatedAt, &updatedAt,
+	)
+	if err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	rec.IsDefault = isDefault != 0
+	rec.TokenSet = strings.TrimSpace(rec.Token) != ""
+	if updatedAt.Valid {
+		rec.UpdatedAt = updatedAt.String
+	} else {
+		rec.UpdatedAt = rec.CreatedAt
+	}
+	return rec, nil
+}
+
+// ListBrokerAccounts returns all configured broker accounts ordered by default-first then ID ascending.
+func (s *SQLiteStore) ListBrokerAccounts() ([]BrokerAccountRecord, error) {
+	rows, err := s.db.Query(`SELECT ` + brokerAccountSelectCols + ` FROM broker_accounts ORDER BY is_default DESC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []BrokerAccountRecord{}
+	for rows.Next() {
+		rec, err := scanBrokerAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// GetBrokerAccount returns a broker account by ID, or nil if not found.
+func (s *SQLiteStore) GetBrokerAccount(id int64) (*BrokerAccountRecord, error) {
+	row := s.db.QueryRow(`SELECT `+brokerAccountSelectCols+` FROM broker_accounts WHERE id = ?`, id)
+	rec, err := scanBrokerAccount(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// GetDefaultBrokerAccount returns the default broker account (or first account if none marked), or nil if none exist.
+func (s *SQLiteStore) GetDefaultBrokerAccount() (*BrokerAccountRecord, error) {
+	row := s.db.QueryRow(`SELECT ` + brokerAccountSelectCols + ` FROM broker_accounts ORDER BY is_default DESC, id ASC LIMIT 1`)
+	rec, err := scanBrokerAccount(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// CreateBrokerAccount inserts a new broker account; the first account is automatically marked default.
+func (s *SQLiteStore) CreateBrokerAccount(a BrokerAccountRecord) (BrokerAccountRecord, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM broker_accounts`).Scan(&count); err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	isDefault := a.IsDefault || count == 0
+	if isDefault {
+		if _, err := tx.Exec(`UPDATE broker_accounts SET is_default = 0`); err != nil {
+			return BrokerAccountRecord{}, err
+		}
+	}
+
+	provider := strings.ToLower(strings.TrimSpace(a.Provider))
+	if provider == "" {
+		provider = "tradier"
+	}
+	env := strings.ToLower(strings.TrimSpace(a.Env))
+	if env != "production" {
+		env = "sandbox"
+	}
+
+	res, err := tx.Exec(
+		`INSERT INTO broker_accounts (name, provider, env, account_id, token, is_default, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), strings.TrimSpace(a.Token), boolToInt(isDefault),
+	)
+	if err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	created, err := s.GetBrokerAccount(id)
+	if err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	if created == nil {
+		return BrokerAccountRecord{}, fmt.Errorf("created broker account %d not found", id)
+	}
+	return *created, nil
+}
+
+// UpdateBrokerAccount updates a broker account, preserving existing token if blank.
+func (s *SQLiteStore) UpdateBrokerAccount(a BrokerAccountRecord) (BrokerAccountRecord, error) {
+	existing, err := s.GetBrokerAccount(a.ID)
+	if err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	if existing == nil {
+		return BrokerAccountRecord{}, ErrNotFound
+	}
+
+	tok := strings.TrimSpace(a.Token)
+	if tok == "" {
+		tok = existing.Token
+	}
+	provider := strings.ToLower(strings.TrimSpace(a.Provider))
+	if provider == "" {
+		provider = "tradier"
+	}
+	env := strings.ToLower(strings.TrimSpace(a.Env))
+	if env != "production" {
+		env = "sandbox"
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	isDefault := existing.IsDefault || a.IsDefault
+	if a.IsDefault {
+		if _, err := tx.Exec(`UPDATE broker_accounts SET is_default = 0 WHERE id != ?`, a.ID); err != nil {
+			return BrokerAccountRecord{}, err
+		}
+	}
+
+	if _, err := tx.Exec(
+		`UPDATE broker_accounts SET
+			name = ?, provider = ?, env = ?, account_id = ?, token = ?, is_default = ?, updated_at = CURRENT_TIMESTAMP
+		 WHERE id = ?`,
+		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), tok, boolToInt(isDefault), a.ID,
+	); err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return BrokerAccountRecord{}, err
+	}
+
+	updated, err := s.GetBrokerAccount(a.ID)
+	if err != nil {
+		return BrokerAccountRecord{}, err
+	}
+	if updated == nil {
+		return BrokerAccountRecord{}, ErrNotFound
+	}
+	return *updated, nil
+}
+
+// DeleteBrokerAccount deletes a broker account, unbinds any strategies, and promotes a remaining account if needed.
+func (s *SQLiteStore) DeleteBrokerAccount(id int64) error {
+	existing, err := s.GetBrokerAccount(id)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		return ErrNotFound
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`UPDATE strategies SET broker_account_id = NULL WHERE broker_account_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM broker_accounts WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if existing.IsDefault {
+		if _, err := tx.Exec(`UPDATE broker_accounts SET is_default = 1 WHERE id = (SELECT id FROM broker_accounts ORDER BY id ASC LIMIT 1)`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetDefaultBrokerAccount marks the given broker account as default.
+func (s *SQLiteStore) SetDefaultBrokerAccount(id int64) error {
+	existing, err := s.GetBrokerAccount(id)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		return ErrNotFound
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`UPDATE broker_accounts SET is_default = 0`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE broker_accounts SET is_default = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // --- Strategies CRUD ---
 
 func normalizeSymbols(symbols []string) string {
@@ -446,16 +706,17 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 
 func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 	var (
-		r           StrategyRecord
-		symbols     string
-		autoCC      int
-		filterBP    int
-		enabled     int
-		autoExecute int
-		updatedAt   sql.NullString
+		r               StrategyRecord
+		brokerAccountID sql.NullInt64
+		symbols         string
+		autoCC          int
+		filterBP        int
+		enabled         int
+		autoExecute     int
+		updatedAt       sql.NullString
 	)
 	err := sc.Scan(
-		&r.ID, &r.Name, &r.Structure, &symbols,
+		&r.ID, &r.Name, &brokerAccountID, &r.Structure, &symbols,
 		&r.MinDTE, &r.MaxDTE, &r.MinDelta, &r.MaxDelta, &r.MinAnnualReturn,
 		&r.PricingMode, &r.MinOpenInterest, &r.MaxSpreadPct,
 		&r.WingMode, &r.WingWidth, &r.LongMinDelta, &r.LongMaxDelta,
@@ -466,6 +727,10 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 	)
 	if err != nil {
 		return StrategyRecord{}, err
+	}
+	if brokerAccountID.Valid {
+		v := brokerAccountID.Int64
+		r.BrokerAccountID = &v
 	}
 	r.Symbols = splitSymbols(symbols)
 	r.AutoCCPositions = autoCC != 0
@@ -481,7 +746,7 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 	return r, nil
 }
 
-const strategySelectCols = `id, name, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
+const strategySelectCols = `id, name, broker_account_id, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
 	pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
 	auto_cc_positions, filter_by_bp, enabled,
 	auto_execute, order_quantity, max_open_positions, max_orders_per_run, order_type, order_duration,
@@ -536,15 +801,19 @@ func (s *SQLiteStore) GetStrategy(id int64) (*StrategyRecord, error) {
 // CreateStrategy inserts a new strategy and returns the persisted record.
 func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	normalizeStrategyDefaults(&r)
+	var brokerAccArg any
+	if r.BrokerAccountID != nil {
+		brokerAccArg = *r.BrokerAccountID
+	}
 	res, err := s.db.Exec(
 		`INSERT INTO strategies (
-			name, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
+			name, broker_account_id, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
 			pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
 			auto_cc_positions, filter_by_bp, enabled,
 			auto_execute, order_quantity, max_open_positions, max_orders_per_run, order_type, order_duration,
 			updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		r.Name, r.Structure, normalizeSymbols(r.Symbols),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+		r.Name, brokerAccArg, r.Structure, normalizeSymbols(r.Symbols),
 		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
 		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
 		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
@@ -572,9 +841,13 @@ func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 // UpdateStrategy updates an existing strategy and returns the persisted record.
 func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	normalizeStrategyDefaults(&r)
+	var brokerAccArg any
+	if r.BrokerAccountID != nil {
+		brokerAccArg = *r.BrokerAccountID
+	}
 	res, err := s.db.Exec(
 		`UPDATE strategies SET
-			name = ?, structure = ?, symbols = ?,
+			name = ?, broker_account_id = ?, structure = ?, symbols = ?,
 			min_dte = ?, max_dte = ?, min_delta = ?, max_delta = ?, min_annual_return = ?,
 			pricing_mode = ?, min_open_interest = ?, max_spread_pct = ?,
 			wing_mode = ?, wing_width = ?, long_min_delta = ?, long_max_delta = ?,
@@ -583,7 +856,7 @@ func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 			order_type = ?, order_duration = ?,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
-		r.Name, r.Structure, normalizeSymbols(r.Symbols),
+		r.Name, brokerAccArg, r.Structure, normalizeSymbols(r.Symbols),
 		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
 		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
 		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
@@ -942,21 +1215,22 @@ func (s *SQLiteStore) GetSignalByID(id int64) (*SignalRecord, error) {
 
 // --- Trade Orders & Strategy Performance ---
 
-const tradeOrderSelectCols = `id, strategy_id, strategy_name, signal_id, run_id, broker_order_id, mode,
+const tradeOrderSelectCols = `id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, mode,
 	symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
 	limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
 	error_msg, created_at, updated_at`
 
 func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 	var (
-		rec        TradeOrderRecord
-		strategyID sql.NullInt64
-		signalID   sql.NullInt64
-		runID      sql.NullInt64
-		legsJSON   string
+		rec             TradeOrderRecord
+		strategyID      sql.NullInt64
+		brokerAccountID sql.NullInt64
+		signalID        sql.NullInt64
+		runID           sql.NullInt64
+		legsJSON        string
 	)
 	err := sc.Scan(
-		&rec.ID, &strategyID, &rec.StrategyName, &signalID, &runID, &rec.BrokerOrderID, &rec.Mode,
+		&rec.ID, &strategyID, &rec.StrategyName, &brokerAccountID, &rec.BrokerAccountName, &signalID, &runID, &rec.BrokerOrderID, &rec.Mode,
 		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.Quantity, &rec.OrderType, &rec.Duration,
 		&rec.LimitPrice, &rec.AvgFillPrice, &rec.Collateral, &rec.MaxProfit, &rec.MaxLoss, &rec.Status, &rec.TriggerSource,
 		&rec.ErrorMsg, &rec.CreatedAt, &rec.UpdatedAt,
@@ -967,6 +1241,10 @@ func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 	if strategyID.Valid {
 		v := strategyID.Int64
 		rec.StrategyID = &v
+	}
+	if brokerAccountID.Valid {
+		v := brokerAccountID.Int64
+		rec.BrokerAccountID = &v
 	}
 	if signalID.Valid {
 		v := signalID.Int64
@@ -1011,9 +1289,12 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 		o.TriggerSource = "auto"
 	}
 
-	var stratArg, sigArg, runArg any
+	var stratArg, brokerAccArg, sigArg, runArg any
 	if o.StrategyID != nil {
 		stratArg = *o.StrategyID
+	}
+	if o.BrokerAccountID != nil {
+		brokerAccArg = *o.BrokerAccountID
 	}
 	if o.SignalID != nil {
 		sigArg = *o.SignalID
@@ -1025,12 +1306,12 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 	nowTS := s.nowUTC()
 	res, err := s.db.Exec(
 		`INSERT INTO trade_orders (
-			experiment_id, strategy_id, strategy_name, signal_id, run_id, broker_order_id, mode,
+			experiment_id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, mode,
 			symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
 			limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
 			error_msg, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.expIDArg(), stratArg, o.StrategyName, sigArg, runArg, o.BrokerOrderID, o.Mode,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.expIDArg(), stratArg, o.StrategyName, brokerAccArg, o.BrokerAccountName, sigArg, runArg, o.BrokerOrderID, o.Mode,
 		strings.ToUpper(strings.TrimSpace(o.Symbol)), o.Structure, o.Expiration, string(legsBytes), o.ContractKey,
 		o.Quantity, o.OrderType, o.Duration, o.LimitPrice, o.AvgFillPrice, o.Collateral, o.MaxProfit, o.MaxLoss,
 		o.Status, o.TriggerSource, o.ErrorMsg, nowTS, nowTS,
@@ -1542,6 +1823,131 @@ func (s *SQLiteStore) ListExperimentEquityPoints(experimentID int64) ([]EquityPo
 			return nil, err
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SaveTreasuryCurves upserts daily US Treasury yield curve snapshots.
+// Scoped experiment views are no-ops so replay runs do not mutate global reference data.
+func (s *SQLiteStore) SaveTreasuryCurves(curves []TreasuryCurveRecord) error {
+	if len(curves) == 0 || s.experimentID != nil {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`
+		INSERT INTO treasury_yield_curves (as_of, source, points_json, fetched_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(as_of) DO UPDATE SET
+			source = excluded.source,
+			points_json = excluded.points_json,
+			fetched_at = excluded.fetched_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, c := range curves {
+		asOf := strings.TrimSpace(c.AsOf)
+		pointsJSON := strings.TrimSpace(c.PointsJSON)
+		if asOf == "" || pointsJSON == "" {
+			continue
+		}
+		source := strings.TrimSpace(c.Source)
+		if source == "" {
+			source = "us_treasury"
+		}
+		fetchedAt := strings.TrimSpace(c.FetchedAt)
+		if fetchedAt == "" {
+			fetchedAt = s.nowUTC()
+		}
+		if _, err := stmt.Exec(asOf, source, pointsJSON, fetchedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// GetLatestTreasuryCurve returns the most recent stored Treasury yield curve, or nil if none exists.
+func (s *SQLiteStore) GetLatestTreasuryCurve() (*TreasuryCurveRecord, error) {
+	var rec TreasuryCurveRecord
+	err := s.db.QueryRow(
+		`SELECT as_of, source, points_json, fetched_at
+		 FROM treasury_yield_curves
+		 ORDER BY as_of DESC
+		 LIMIT 1`,
+	).Scan(&rec.AsOf, &rec.Source, &rec.PointsJSON, &rec.FetchedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// GetTreasuryCurveOnOrBefore returns the most recent Treasury yield curve on or before asOf, or nil if none exists.
+func (s *SQLiteStore) GetTreasuryCurveOnOrBefore(asOf string) (*TreasuryCurveRecord, error) {
+	var rec TreasuryCurveRecord
+	err := s.db.QueryRow(
+		`SELECT as_of, source, points_json, fetched_at
+		 FROM treasury_yield_curves
+		 WHERE as_of <= ?
+		 ORDER BY as_of DESC
+		 LIMIT 1`,
+		strings.TrimSpace(asOf),
+	).Scan(&rec.AsOf, &rec.Source, &rec.PointsJSON, &rec.FetchedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// ListTreasuryCurves returns stored Treasury yield curves ordered newest-first, optionally filtered by date range and limit.
+func (s *SQLiteStore) ListTreasuryCurves(fromDate, toDate string, limit int) ([]TreasuryCurveRecord, error) {
+	var (
+		clauses []string
+		args    []any
+	)
+	if f := strings.TrimSpace(fromDate); f != "" {
+		clauses = append(clauses, "as_of >= ?")
+		args = append(args, f)
+	}
+	if t := strings.TrimSpace(toDate); t != "" {
+		clauses = append(clauses, "as_of <= ?")
+		args = append(args, t)
+	}
+
+	query := `SELECT as_of, source, points_json, fetched_at FROM treasury_yield_curves`
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, " AND ")
+	}
+	query += ` ORDER BY as_of DESC`
+	if limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, limit)
+	}
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []TreasuryCurveRecord{}
+	for rows.Next() {
+		var rec TreasuryCurveRecord
+		if err := rows.Scan(&rec.AsOf, &rec.Source, &rec.PointsJSON, &rec.FetchedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
 	}
 	return out, rows.Err()
 }

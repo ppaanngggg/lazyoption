@@ -81,10 +81,7 @@ func (s *Server) handleDownloadMarketData(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	apiKey := strings.TrimSpace(req.APIKey)
-	if apiKey == "" {
-		apiKey = strings.TrimSpace(os.Getenv("DATABENTO_API_KEY"))
-	}
+	apiKey := s.settings.Get().ResolveDatabentoAPIKey(req.APIKey)
 
 	dl := databento.NewDownloader(databento.DownloadConfig{
 		APIKey:  apiKey,
@@ -260,10 +257,7 @@ func (s *Server) handleCreateExperiment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	apiKey := strings.TrimSpace(req.APIKey)
-	if apiKey == "" {
-		apiKey = strings.TrimSpace(os.Getenv("DATABENTO_API_KEY"))
-	}
+	apiKey := s.settings.Get().ResolveDatabentoAPIKey(req.APIKey)
 	if !stats.Exists && !(req.AutoDownload && apiKey != "") {
 		writeError(w, http.StatusBadRequest, "no offline market data available; download Databento data first or enable auto-download with an API key")
 		return

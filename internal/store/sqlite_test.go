@@ -364,3 +364,81 @@ func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
 		t.Fatalf("unexpected performance: %+v", perfs[0])
 	}
 }
+
+func TestTreasuryYieldCurvesHistory(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Empty table returns nil without error
+	if got, err := st.GetLatestTreasuryCurve(); err != nil || got != nil {
+		t.Fatalf("expected (nil, nil) on empty table, got (%+v, %v)", got, err)
+	}
+
+	err = st.SaveTreasuryCurves([]TreasuryCurveRecord{
+		{
+			AsOf:       "2026-12-04",
+			Source:     "us_treasury",
+			PointsJSON: `[{"days":30,"rate":0.0430}]`,
+			FetchedAt:  "2026-12-08T12:00:00Z",
+		},
+		{
+			AsOf:       "2026-12-07",
+			Source:     "us_treasury",
+			PointsJSON: `[{"days":30,"rate":0.0420}]`,
+			FetchedAt:  "2026-12-08T12:00:00Z",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save treasury curves: %v", err)
+	}
+
+	// Upsert overwrites existing date without duplicating rows
+	err = st.SaveTreasuryCurves([]TreasuryCurveRecord{
+		{
+			AsOf:       "2026-12-07",
+			Source:     "us_treasury",
+			PointsJSON: `[{"days":30,"rate":0.0421}]`,
+			FetchedAt:  "2026-12-08T13:00:00Z",
+		},
+	})
+	if err != nil {
+		t.Fatalf("upsert treasury curve: %v", err)
+	}
+
+	latest, err := st.GetLatestTreasuryCurve()
+	if err != nil || latest == nil || latest.AsOf != "2026-12-07" || latest.PointsJSON != `[{"days":30,"rate":0.0421}]` {
+		t.Fatalf("unexpected latest curve: %+v (err=%v)", latest, err)
+	}
+
+	// Weekend/holiday lookup falls back to prior trading day
+	weekend, err := st.GetTreasuryCurveOnOrBefore("2026-12-06")
+	if err != nil || weekend == nil || weekend.AsOf != "2026-12-04" {
+		t.Fatalf("expected fallback to 2026-12-04 on weekend, got %+v (err=%v)", weekend, err)
+	}
+
+	// Exact date match
+	exact, err := st.GetTreasuryCurveOnOrBefore("2026-12-07")
+	if err != nil || exact == nil || exact.AsOf != "2026-12-07" {
+		t.Fatalf("expected exact 2026-12-07, got %+v (err=%v)", exact, err)
+	}
+
+	// Before earliest stored date returns nil
+	before, err := st.GetTreasuryCurveOnOrBefore("2026-12-01")
+	if err != nil || before != nil {
+		t.Fatalf("expected (nil, nil) before earliest date, got (%+v, %v)", before, err)
+	}
+
+	// ListTreasuryCurves with date bounds and limit
+	all, err := st.ListTreasuryCurves("", "", 0)
+	if err != nil || len(all) != 2 || all[0].AsOf != "2026-12-07" || all[1].AsOf != "2026-12-04" {
+		t.Fatalf("unexpected ListTreasuryCurves all: %+v (err=%v)", all, err)
+	}
+	bounded, err := st.ListTreasuryCurves("2026-12-05", "2026-12-07", 1)
+	if err != nil || len(bounded) != 1 || bounded[0].AsOf != "2026-12-07" {
+		t.Fatalf("unexpected ListTreasuryCurves bounded: %+v (err=%v)", bounded, err)
+	}
+}

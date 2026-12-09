@@ -1,9 +1,24 @@
 package store
 
+// BrokerAccountRecord represents a configured brokerage profile (provider + credentials).
+type BrokerAccountRecord struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Provider  string `json:"provider"`
+	Env       string `json:"env"`
+	AccountID string `json:"account_id"`
+	Token     string `json:"-"`
+	TokenSet  bool   `json:"token_set"`
+	IsDefault bool   `json:"is_default"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
 // StrategyRecord represents a persisted option-scanning and auto-execution strategy.
 type StrategyRecord struct {
 	ID               int64    `json:"id"`
 	Name             string   `json:"name"`
+	BrokerAccountID  *int64   `json:"broker_account_id"`
 	Structure        string   `json:"structure"`
 	Symbols          []string `json:"symbols"`
 	MinDTE           int      `json:"min_dte"`
@@ -104,10 +119,12 @@ type SignalFilter struct {
 
 // TradeOrderRecord represents a persisted broker order placed manually or automatically by a strategy.
 type TradeOrderRecord struct {
-	ID            int64             `json:"id"`
-	StrategyID    *int64            `json:"strategy_id"`
-	StrategyName  string            `json:"strategy_name"`
-	SignalID      *int64            `json:"signal_id"`
+	ID                int64             `json:"id"`
+	StrategyID        *int64            `json:"strategy_id"`
+	StrategyName      string            `json:"strategy_name"`
+	BrokerAccountID   *int64            `json:"broker_account_id"`
+	BrokerAccountName string            `json:"broker_account_name"`
+	SignalID          *int64            `json:"signal_id"`
 	RunID         *int64            `json:"run_id"`
 	BrokerOrderID string            `json:"broker_order_id"`
 	Mode          string            `json:"mode"`
@@ -220,4 +237,12 @@ type EquityPointRecord struct {
 	OptionBP     float64 `json:"option_bp"`
 	UnrealizedPL float64 `json:"unrealized_pl"`
 	RealizedPL   float64 `json:"realized_pl"`
+}
+
+// TreasuryCurveRecord persists a single daily US Treasury Par Yield Curve snapshot.
+type TreasuryCurveRecord struct {
+	AsOf       string `json:"as_of"`
+	Source     string `json:"source"`
+	PointsJSON string `json:"points_json"`
+	FetchedAt  string `json:"fetched_at"`
 }

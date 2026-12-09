@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,9 +32,10 @@ type Config struct {
 	RiskFreeRateMode    string
 	RiskFreeRateManual  float64
 	TreasuryCurve       *rates.YieldCurve
+	DatabentoAPIKey     string
 }
 
-// PublicConfig is the JSON-safe representation of Config (omitting the raw secret token).
+// PublicConfig is the JSON-safe representation of Config (omitting raw secret tokens).
 type PublicConfig struct {
 	TradierEnv          string            `json:"tradier_env"`
 	TradierAccountID    string            `json:"tradier_account_id"`
@@ -43,6 +45,7 @@ type PublicConfig struct {
 	RiskFreeRateMode    string            `json:"risk_free_rate_mode"`
 	RiskFreeRateManual  float64           `json:"risk_free_rate_manual"`
 	TreasuryCurve       *rates.YieldCurve `json:"treasury_curve"`
+	DatabentoAPIKeySet  bool              `json:"databento_api_key_set"`
 }
 
 // TradierConfigured reports whether both token and account ID are set.
@@ -68,13 +71,25 @@ func (c Config) BrokerCredentials() broker.Credentials {
 		env = "sandbox"
 	}
 	return broker.Credentials{
+		Provider:  "tradier",
 		Env:       env,
 		AccountID: strings.TrimSpace(c.TradierAccountID),
 		Token:     strings.TrimSpace(c.TradierToken),
 	}
 }
 
-// Public returns a JSON-safe DTO without the raw Tradier access token.
+// ResolveDatabentoAPIKey returns the first non-empty key among override, saved settings, and DATABENTO_API_KEY env.
+func (c Config) ResolveDatabentoAPIKey(override string) string {
+	if k := strings.TrimSpace(override); k != "" {
+		return k
+	}
+	if k := strings.TrimSpace(c.DatabentoAPIKey); k != "" {
+		return k
+	}
+	return strings.TrimSpace(os.Getenv("DATABENTO_API_KEY"))
+}
+
+// Public returns a JSON-safe DTO without raw secret tokens.
 func (c Config) Public() PublicConfig {
 	return PublicConfig{
 		TradierEnv:          c.TradierEnv,
@@ -85,6 +100,7 @@ func (c Config) Public() PublicConfig {
 		RiskFreeRateMode:    c.RiskFreeRateMode,
 		RiskFreeRateManual:  c.RiskFreeRateManual,
 		TreasuryCurve:       cloneCurve(c.TreasuryCurve),
+		DatabentoAPIKeySet:  strings.TrimSpace(c.DatabentoAPIKey) != "",
 	}
 }
 
@@ -97,6 +113,7 @@ type UpdateInput struct {
 	ScanScheduleCron    string   `json:"scan_schedule_cron"`
 	RiskFreeRateMode    string   `json:"risk_free_rate_mode"`
 	RiskFreeRateManual  *float64 `json:"risk_free_rate_manual"`
+	DatabentoAPIKey     string   `json:"databento_api_key"`
 }
 
 // Manager maintains a single thread-safe, write-through in-memory Config backed by store.Store.
@@ -112,9 +129,27 @@ func NewManager(st store.Store) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load settings: %w", err)
 	}
+	cfg := parseRawSettings(raw)
+
+	latestRec, err := st.GetLatestTreasuryCurve()
+	if err != nil {
+		return nil, fmt.Errorf("load latest treasury curve: %w", err)
+	}
+	if latestRec != nil {
+		var pts []rates.YieldPoint
+		if err := json.Unmarshal([]byte(latestRec.PointsJSON), &pts); err == nil && len(pts) > 0 {
+			cfg.TreasuryCurve = &rates.YieldCurve{
+				AsOf:      latestRec.AsOf,
+				Source:    latestRec.Source,
+				FetchedAt: latestRec.FetchedAt,
+				Points:    pts,
+			}
+		}
+	}
+
 	return &Manager{
 		store: st,
-		cfg:   parseRawSettings(raw),
+		cfg:   cfg,
 	}, nil
 }
 
@@ -181,6 +216,11 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 		updates[store.KeyTradierToken] = tok
 	}
 
+	if dbKey := strings.TrimSpace(in.DatabentoAPIKey); dbKey != "" {
+		next.DatabentoAPIKey = dbKey
+		updates[store.KeyDatabentoAPIKey] = dbKey
+	}
+
 	for k, v := range updates {
 		if err := m.store.SetSetting(k, v); err != nil {
 			return Config{}, err
@@ -193,21 +233,56 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 	return out, nil
 }
 
-// SetTreasuryCurve persists the US Treasury yield curve and updates the in-memory snapshot.
-func (m *Manager) SetTreasuryCurve(curve rates.YieldCurve) error {
-	raw, err := json.Marshal(curve)
-	if err != nil {
-		return fmt.Errorf("serialize treasury curve: %w", err)
+// SaveTreasuryCurves persists daily US Treasury yield curve snapshots and updates the in-memory latest curve.
+func (m *Manager) SaveTreasuryCurves(curves []rates.YieldCurve) error {
+	records := make([]store.TreasuryCurveRecord, 0, len(curves))
+	var newest *rates.YieldCurve
+	for i := range curves {
+		c := curves[i]
+		asOf := strings.TrimSpace(c.AsOf)
+		if asOf == "" || len(c.Points) == 0 {
+			continue
+		}
+		ptsJSON, err := json.Marshal(c.Points)
+		if err != nil {
+			return fmt.Errorf("serialize treasury curve points: %w", err)
+		}
+		src := strings.TrimSpace(c.Source)
+		if src == "" {
+			src = "us_treasury"
+		}
+		c.AsOf = asOf
+		c.Source = src
+		records = append(records, store.TreasuryCurveRecord{
+			AsOf:       asOf,
+			Source:     src,
+			PointsJSON: string(ptsJSON),
+			FetchedAt:  c.FetchedAt,
+		})
+		if newest == nil || c.AsOf >= newest.AsOf {
+			cp := cloneCurve(&c)
+			newest = cp
+		}
+	}
+	if len(records) == 0 {
+		return nil
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if err := m.store.SetSetting(store.KeyTreasuryCurveJSON, string(raw)); err != nil {
+	if err := m.store.SaveTreasuryCurves(records); err != nil {
 		return err
 	}
-	m.cfg.TreasuryCurve = cloneCurve(&curve)
+	if newest != nil && (m.cfg.TreasuryCurve == nil || newest.AsOf >= m.cfg.TreasuryCurve.AsOf) {
+		m.cfg.TreasuryCurve = newest
+	}
 	return nil
+}
+
+// SetTreasuryCurve persists a single US Treasury yield curve and updates the in-memory snapshot.
+func (m *Manager) SetTreasuryCurve(curve rates.YieldCurve) error {
+	return m.SaveTreasuryCurves([]rates.YieldCurve{curve})
 }
 
 func parseRawSettings(all map[string]string) Config {
@@ -229,13 +304,6 @@ func parseRawSettings(all map[string]string) Config {
 			manualRate = parsed
 		}
 	}
-	var curvePtr *rates.YieldCurve
-	if rawCurve := strings.TrimSpace(all[store.KeyTreasuryCurveJSON]); rawCurve != "" {
-		var c rates.YieldCurve
-		if err := json.Unmarshal([]byte(rawCurve), &c); err == nil && len(c.Points) > 0 {
-			curvePtr = &c
-		}
-	}
 	return Config{
 		TradierEnv:          env,
 		TradierAccountID:    strings.TrimSpace(all[store.KeyTradierAccountID]),
@@ -244,7 +312,7 @@ func parseRawSettings(all map[string]string) Config {
 		ScanScheduleCron:    cronSpec,
 		RiskFreeRateMode:    rateMode,
 		RiskFreeRateManual:  manualRate,
-		TreasuryCurve:       curvePtr,
+		DatabentoAPIKey:     strings.TrimSpace(all[store.KeyDatabentoAPIKey]),
 	}
 }
 

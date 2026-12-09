@@ -27,22 +27,36 @@ var (
 	ErrBrokerRejected = errors.New("broker rejected request")
 )
 
+// AccountContext holds resolved brokerage credentials and account state for a strategy or account group.
+type AccountContext struct {
+	BrokerAccountID   *int64
+	BrokerAccountName string
+	AccountID         string
+	Mode              string
+	Credentials       broker.Credentials
+	Positions         []broker.Position
+	OptionBP          float64
+	HasAccountBP      bool
+}
+
 // AutoExecuteInput holds the scan outcome context needed to auto-execute enabled strategies.
 type AutoExecuteInput struct {
-	RunID        int64
-	Mode         string
-	AccountID    string
-	Strategies   []store.StrategyRecord
-	Positions    []broker.Position
-	OptionBP     float64
-	HasAccountBP bool
+	RunID            int64
+	Mode             string
+	AccountID        string
+	Strategies       []store.StrategyRecord
+	Positions        []broker.Position
+	OptionBP         float64
+	HasAccountBP     bool
+	StrategyAccounts map[int64]AccountContext
 }
 
 // ExecuteOptions specifies parameters for manual single-signal execution.
 type ExecuteOptions struct {
-	Quantity  int
-	OrderType string
-	Duration  string
+	Quantity        int
+	OrderType       string
+	Duration        string
+	BrokerAccountID *int64
 }
 
 // Executor handles order construction, risk guardrails, auto-execution, and broker order synchronization.
@@ -124,6 +138,36 @@ func selectTradingBroker(creds broker.Credentials) (broker.TradingBroker, string
 	return tradier.NewClient(env, token), env, nil
 }
 
+func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccountID *int64) (*store.BrokerAccountRecord, broker.Credentials, error) {
+	var (
+		acc *store.BrokerAccountRecord
+		err error
+	)
+	if brokerAccountID != nil {
+		acc, err = st.GetBrokerAccount(*brokerAccountID)
+		if err != nil {
+			return nil, broker.Credentials{}, fmt.Errorf("get broker account %d: %w", *brokerAccountID, err)
+		}
+		if acc == nil {
+			return nil, broker.Credentials{}, fmt.Errorf("broker account %d: %w", *brokerAccountID, store.ErrNotFound)
+		}
+	} else {
+		acc, err = st.GetDefaultBrokerAccount()
+		if err != nil {
+			return nil, broker.Credentials{}, fmt.Errorf("get default broker account: %w", err)
+		}
+	}
+	if acc != nil {
+		return acc, broker.Credentials{
+			Provider:  acc.Provider,
+			Env:       acc.Env,
+			AccountID: acc.AccountID,
+			Token:     acc.Token,
+		}, nil
+	}
+	return nil, cfg.BrokerCredentials(), nil
+}
+
 // ExecuteAuto evaluates auto-execute strategies for a completed scan run and places orders on Sandbox.
 func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, []string) {
 	hasAuto := false
@@ -137,37 +181,9 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 		return 0, nil
 	}
 
-	if !isSimulatedMode(in.Mode) {
-		return 0, []string{"auto-execution skipped: only allowed in Tradier sandbox mode"}
-	}
-
-	cfg := e.settings.Get()
-	creds := cfg.BrokerCredentials()
-	client, _, err := e.ResolveTradingBroker(creds)
-	if err != nil {
-		return 0, []string{fmt.Sprintf("auto-execution failed to resolve broker: %v", err)}
-	}
-
-	accountID := in.AccountID
-	if accountID == "" {
-		accountID = creds.AccountID
-	}
-
-	if _, err := syncOrdersWithBroker(ctx, e.store, client, accountID); err != nil {
-		log.Printf("executor: pre-execution order sync failed (continuing): %v", err)
-	}
-
 	signals, err := e.store.ListSignals(store.SignalFilter{RunID: &in.RunID})
 	if err != nil {
 		return 0, []string{fmt.Sprintf("auto-execution failed to load signals: %v", err)}
-	}
-
-	heldContracts := make(map[string]struct{}, len(in.Positions))
-	for _, pos := range in.Positions {
-		sym := strings.TrimSpace(pos.Symbol)
-		if sym != "" {
-			heldContracts[sym] = struct{}{}
-		}
 	}
 
 	signalsByStrategy := make(map[int64][]store.SignalRecord)
@@ -178,13 +194,109 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 		signalsByStrategy[*sig.StrategyID] = append(signalsByStrategy[*sig.StrategyID], sig)
 	}
 
+	cfg := e.settings.Get()
 	today := e.now().Format("2006-01-02")
-	remainingBP := in.OptionBP
 	totalPlaced := 0
 	var warnings []string
 
+	type accountRuntime struct {
+		acct          AccountContext
+		client        broker.TradingBroker
+		remainingBP   float64
+		heldContracts map[string]struct{}
+		skipped       bool
+	}
+	runtimes := make(map[int64]*accountRuntime)
+
+	getRuntime := func(strat store.StrategyRecord) (*accountRuntime, bool) {
+		var key int64
+		acct, hasCtx := in.StrategyAccounts[strat.ID]
+		if !hasCtx {
+			acc, creds, err := resolveAccountCredentials(e.store, cfg, strat.BrokerAccountID)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): resolve account: %v", strat.ID, strat.Name, err))
+				return nil, false
+			}
+			var accIDPtr *int64
+			var accName string
+			if acc != nil {
+				idCopy := acc.ID
+				accIDPtr = &idCopy
+				accName = acc.Name
+				key = acc.ID
+			}
+			accountID := in.AccountID
+			if accountID == "" {
+				accountID = creds.AccountID
+			}
+			acct = AccountContext{
+				BrokerAccountID:   accIDPtr,
+				BrokerAccountName: accName,
+				AccountID:         accountID,
+				Mode:              in.Mode,
+				Credentials:       creds,
+				Positions:         in.Positions,
+				OptionBP:          in.OptionBP,
+				HasAccountBP:      in.HasAccountBP,
+			}
+		} else if acct.BrokerAccountID != nil {
+			key = *acct.BrokerAccountID
+		}
+
+		if rt, ok := runtimes[key]; ok {
+			return rt, !rt.skipped
+		}
+
+		if !isSimulatedMode(acct.Mode) {
+			warnings = append(warnings, fmt.Sprintf("auto-execution skipped for account %s: only allowed in Tradier sandbox mode", acct.AccountID))
+			rt := &accountRuntime{acct: acct, skipped: true}
+			runtimes[key] = rt
+			return nil, false
+		}
+
+		client, _, err := e.ResolveTradingBroker(acct.Credentials)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("auto-execution failed to resolve broker: %v", err))
+			rt := &accountRuntime{acct: acct, skipped: true}
+			runtimes[key] = rt
+			return nil, false
+		}
+
+		accountID := acct.AccountID
+		if accountID == "" {
+			accountID = acct.Credentials.AccountID
+		}
+		acct.AccountID = accountID
+
+		if _, err := syncOrdersWithBroker(ctx, e.store, client, accountID, acct.BrokerAccountID); err != nil {
+			log.Printf("executor: pre-execution order sync failed (continuing): %v", err)
+		}
+
+		held := make(map[string]struct{}, len(acct.Positions))
+		for _, pos := range acct.Positions {
+			sym := strings.TrimSpace(pos.Symbol)
+			if sym != "" {
+				held[sym] = struct{}{}
+			}
+		}
+
+		rt := &accountRuntime{
+			acct:          acct,
+			client:        client,
+			remainingBP:   acct.OptionBP,
+			heldContracts: held,
+		}
+		runtimes[key] = rt
+		return rt, true
+	}
+
 	for _, strat := range in.Strategies {
 		if !strat.Enabled || !strat.AutoExecute {
+			continue
+		}
+
+		rt, ok := getRuntime(strat)
+		if !ok {
 			continue
 		}
 
@@ -221,7 +333,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			}
 
 			requiredBP := sig.Collateral * float64(qty)
-			if in.HasAccountBP && requiredBP > remainingBP {
+			if rt.acct.HasAccountBP && requiredBP > rt.remainingBP {
 				continue
 			}
 
@@ -237,7 +349,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 
 			alreadyHeld := false
 			for _, leg := range sig.Legs {
-				if _, ok := heldContracts[strings.TrimSpace(leg.ContractSymbol)]; ok {
+				if _, ok := rt.heldContracts[strings.TrimSpace(leg.ContractSymbol)]; ok {
 					alreadyHeld = true
 					break
 				}
@@ -252,27 +364,29 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			stratID := strat.ID
 
 			orderRec := store.TradeOrderRecord{
-				StrategyID:    &stratID,
-				StrategyName:  strat.Name,
-				SignalID:      &sigID,
-				RunID:         &runIDCopy,
-				Mode:          in.Mode,
-				Symbol:        sig.Symbol,
-				Structure:     sig.Structure,
-				Expiration:    sig.Expiration,
-				Legs:          sig.Legs,
-				ContractKey:   sigKey,
-				Quantity:      qty,
-				OrderType:     req.OrderType,
-				Duration:      req.Duration,
-				LimitPrice:    req.Price,
-				Collateral:    requiredBP,
-				MaxProfit:     sig.MaxProfit * float64(qty),
-				MaxLoss:       sig.MaxLoss * float64(qty),
-				TriggerSource: "auto",
+				StrategyID:        &stratID,
+				StrategyName:      strat.Name,
+				BrokerAccountID:   rt.acct.BrokerAccountID,
+				BrokerAccountName: rt.acct.BrokerAccountName,
+				SignalID:          &sigID,
+				RunID:             &runIDCopy,
+				Mode:              rt.acct.Mode,
+				Symbol:            sig.Symbol,
+				Structure:         sig.Structure,
+				Expiration:        sig.Expiration,
+				Legs:              sig.Legs,
+				ContractKey:       sigKey,
+				Quantity:          qty,
+				OrderType:         req.OrderType,
+				Duration:          req.Duration,
+				LimitPrice:        req.Price,
+				Collateral:        requiredBP,
+				MaxProfit:         sig.MaxProfit * float64(qty),
+				MaxLoss:           sig.MaxLoss * float64(qty),
+				TriggerSource:     "auto",
 			}
 
-			resp, err := client.PlaceOrder(ctx, accountID, req)
+			resp, err := rt.client.PlaceOrder(ctx, rt.acct.AccountID, req)
 			if err != nil {
 				orderRec.Status = "rejected"
 				orderRec.ErrorMsg = err.Error()
@@ -289,11 +403,11 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				log.Printf("executor: failed to record placed order: %v", cErr)
 			}
 
-			if in.HasAccountBP {
-				remainingBP -= requiredBP
+			if rt.acct.HasAccountBP {
+				rt.remainingBP -= requiredBP
 			}
 			for _, leg := range sig.Legs {
-				heldContracts[strings.TrimSpace(leg.ContractSymbol)] = struct{}{}
+				rt.heldContracts[strings.TrimSpace(leg.ContractSymbol)] = struct{}{}
 			}
 			placedForStrategy++
 			totalPlaced++
@@ -326,8 +440,24 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 		return store.TradeOrderRecord{}, ErrNoLegs
 	}
 
+	var stratID int64
+	var stratName string
+	targetBrokerAccountID := opts.BrokerAccountID
+	if sig.StrategyID != nil {
+		stratID = *sig.StrategyID
+		if strat, sErr := e.store.GetStrategy(stratID); sErr == nil && strat != nil {
+			stratName = strat.Name
+			if targetBrokerAccountID == nil {
+				targetBrokerAccountID = strat.BrokerAccountID
+			}
+		}
+	}
+
 	cfg := e.settings.Get()
-	creds := cfg.BrokerCredentials()
+	acc, creds, err := resolveAccountCredentials(e.store, cfg, targetBrokerAccountID)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
 	client, mode, err := e.ResolveTradingBroker(creds)
 	if err != nil {
 		return store.TradeOrderRecord{}, err
@@ -336,13 +466,12 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 		return store.TradeOrderRecord{}, ErrSandboxOnly
 	}
 
-	var stratID int64
-	var stratName string
-	if sig.StrategyID != nil {
-		stratID = *sig.StrategyID
-		if strat, sErr := e.store.GetStrategy(stratID); sErr == nil && strat != nil {
-			stratName = strat.Name
-		}
+	var accIDPtr *int64
+	var accName string
+	if acc != nil {
+		idCopy := acc.ID
+		accIDPtr = &idCopy
+		accName = acc.Name
 	}
 
 	req := buildOrderRequest(*sig, opts.Quantity, opts.OrderType, opts.Duration, stratID)
@@ -350,24 +479,26 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 	runID := sig.RunID
 
 	orderRec := store.TradeOrderRecord{
-		StrategyID:    sig.StrategyID,
-		StrategyName:  stratName,
-		SignalID:      &sigIDCopy,
-		RunID:         &runID,
-		Mode:          mode,
-		Symbol:        sig.Symbol,
-		Structure:     sig.Structure,
-		Expiration:    sig.Expiration,
-		Legs:          sig.Legs,
-		ContractKey:   contractSignature(sig.Legs),
-		Quantity:      opts.Quantity,
-		OrderType:     req.OrderType,
-		Duration:      req.Duration,
-		LimitPrice:    req.Price,
-		Collateral:    sig.Collateral * float64(opts.Quantity),
-		MaxProfit:     sig.MaxProfit * float64(opts.Quantity),
-		MaxLoss:       sig.MaxLoss * float64(opts.Quantity),
-		TriggerSource: "manual",
+		StrategyID:        sig.StrategyID,
+		StrategyName:      stratName,
+		BrokerAccountID:   accIDPtr,
+		BrokerAccountName: accName,
+		SignalID:          &sigIDCopy,
+		RunID:             &runID,
+		Mode:              mode,
+		Symbol:            sig.Symbol,
+		Structure:         sig.Structure,
+		Expiration:        sig.Expiration,
+		Legs:              sig.Legs,
+		ContractKey:       contractSignature(sig.Legs),
+		Quantity:          opts.Quantity,
+		OrderType:         req.OrderType,
+		Duration:          req.Duration,
+		LimitPrice:        req.Price,
+		Collateral:        sig.Collateral * float64(opts.Quantity),
+		MaxProfit:         sig.MaxProfit * float64(opts.Quantity),
+		MaxLoss:           sig.MaxLoss * float64(opts.Quantity),
+		TriggerSource:     "manual",
 	}
 
 	resp, placeErr := client.PlaceOrder(ctx, creds.AccountID, req)
@@ -385,14 +516,46 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 
 // SyncOrders fetches latest order statuses from the trading broker, updates local records, and returns all orders.
 func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, error) {
-	creds := e.settings.Get().BrokerCredentials()
-	client, _, err := e.ResolveTradingBroker(creds)
+	accounts, err := e.store.ListBrokerAccounts()
 	if err != nil {
 		return nil, err
 	}
 
-	if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
+	if len(accounts) == 0 {
+		creds := e.settings.Get().BrokerCredentials()
+		client, _, err := e.ResolveTradingBroker(creds)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, nil); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
+		}
+		return e.store.ListTradeOrders(store.TradeOrderFilter{})
+	}
+
+	var lastErr error
+	syncedAny := false
+	for _, acc := range accounts {
+		creds := broker.Credentials{
+			Provider:  acc.Provider,
+			Env:       acc.Env,
+			AccountID: acc.AccountID,
+			Token:     acc.Token,
+		}
+		client, _, err := e.ResolveTradingBroker(creds)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		accID := acc.ID
+		if _, err := syncOrdersWithBroker(ctx, e.store, client, acc.AccountID, &accID); err != nil {
+			lastErr = fmt.Errorf("%w: %v", ErrBrokerRejected, err)
+			continue
+		}
+		syncedAny = true
+	}
+	if !syncedAny && lastErr != nil {
+		return nil, lastErr
 	}
 	return e.store.ListTradeOrders(store.TradeOrderFilter{})
 }
@@ -410,7 +573,10 @@ func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.Trade
 		return nil, ErrNoBrokerOrderID
 	}
 
-	creds := e.settings.Get().BrokerCredentials()
+	_, creds, err := resolveAccountCredentials(e.store, e.settings.Get(), ord.BrokerAccountID)
+	if err != nil {
+		return nil, err
+	}
 	client, _, err := e.ResolveTradingBroker(creds)
 	if err != nil {
 		return nil, err
@@ -492,7 +658,7 @@ func contractSignature(legs []store.SignalLegRecord) string {
 	return strings.Join(parts, "|")
 }
 
-func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.TradingBroker, accountID string) (int, error) {
+func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.TradingBroker, accountID string, brokerAccountID *int64) (int, error) {
 	brokerOrders, err := client.GetOrders(ctx, accountID)
 	if err != nil {
 		return 0, err
@@ -512,6 +678,9 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 	updated := 0
 	for _, lo := range localOrders {
 		if lo.BrokerOrderID == "" {
+			continue
+		}
+		if brokerAccountID != nil && lo.BrokerAccountID != nil && *lo.BrokerAccountID != *brokerAccountID {
 			continue
 		}
 		bo, ok := byBrokerID[lo.BrokerOrderID]

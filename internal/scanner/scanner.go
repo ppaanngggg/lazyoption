@@ -17,16 +17,29 @@ import (
 	"lazyoption/internal/store"
 )
 
+// AccountContext holds resolved brokerage credentials and account state for a strategy or account group.
+type AccountContext struct {
+	BrokerAccountID   *int64
+	BrokerAccountName string
+	AccountID         string
+	Mode              string
+	Credentials       broker.Credentials
+	Positions         []broker.Position
+	OptionBP          float64
+	HasAccountBP      bool
+}
+
 // ScanOutcome holds the persisted scan run and the context needed by downstream execution.
 type ScanOutcome struct {
-	Run          store.ScanRunRecord
-	Strategies   []store.StrategyRecord
-	Positions    []broker.Position
-	OptionBP     float64
-	HasAccountBP bool
-	Mode         string
-	AccountID    string
-	ScanErrors   []string
+	Run              store.ScanRunRecord
+	Strategies       []store.StrategyRecord
+	Positions        []broker.Position
+	OptionBP         float64
+	HasAccountBP     bool
+	Mode             string
+	AccountID        string
+	StrategyAccounts map[int64]AccountContext
+	ScanErrors       []string
 }
 
 // Scanner orchestrates option-chain fetching, strategy evaluation, and signal persistence.
@@ -110,6 +123,36 @@ func (sc *Scanner) SetTreasuryBaseURL(url string) {
 	sc.treasuryBaseURL = url
 }
 
+func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccountID *int64) (*store.BrokerAccountRecord, broker.Credentials, error) {
+	var (
+		acc *store.BrokerAccountRecord
+		err error
+	)
+	if brokerAccountID != nil {
+		acc, err = st.GetBrokerAccount(*brokerAccountID)
+		if err != nil {
+			return nil, broker.Credentials{}, fmt.Errorf("get broker account %d: %w", *brokerAccountID, err)
+		}
+		if acc == nil {
+			return nil, broker.Credentials{}, fmt.Errorf("broker account %d: %w", *brokerAccountID, store.ErrNotFound)
+		}
+	} else {
+		acc, err = st.GetDefaultBrokerAccount()
+		if err != nil {
+			return nil, broker.Credentials{}, fmt.Errorf("get default broker account: %w", err)
+		}
+	}
+	if acc != nil {
+		return acc, broker.Credentials{
+			Provider:  acc.Provider,
+			Env:       acc.Env,
+			AccountID: acc.AccountID,
+			Token:     acc.Token,
+		}, nil
+	}
+	return nil, cfg.BrokerCredentials(), nil
+}
+
 // Scan executes option screening for a single strategy (when strategyID != nil) or all enabled strategies.
 func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int64) (*ScanOutcome, error) {
 	if triggerType == "" {
@@ -117,7 +160,6 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	}
 
 	cfg := sc.settings.Get()
-	creds := cfg.BrokerCredentials()
 
 	mdFactory := sc.marketDataFactory
 	if mdFactory == nil {
@@ -127,28 +169,6 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	if trFactory == nil {
 		trFactory = selectTradingBroker
 	}
-
-	tradingClient, mode, err := trFactory(creds)
-	if err != nil {
-		return nil, err
-	}
-	mdClient, err := mdFactory(creds)
-	if err != nil {
-		return nil, err
-	}
-
-	accountID := creds.AccountID
-	bal, bErr := tradingClient.GetBalances(ctx, accountID)
-	pos, pErr := tradingClient.GetPositions(ctx, accountID)
-	if bErr != nil || pErr != nil {
-		return nil, fmt.Errorf("fetch broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
-	}
-	optionBP := bal.OptionBP
-	if optionBP == 0 {
-		optionBP = bal.TotalCash
-	}
-	hasAccountBP := optionBP > 0
-	positions := pos
 
 	var strategies []store.StrategyRecord
 	if strategyID != nil {
@@ -172,7 +192,107 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		}
 	}
 
-	run, err := sc.store.CreateScanRun(triggerType, strategyID, mode)
+	type resolvedGroup struct {
+		ctx      AccountContext
+		mdClient broker.MarketDataProvider
+	}
+
+	resolveGroup := func(brokerAccountID *int64) (int64, *resolvedGroup, error) {
+		acc, creds, err := resolveAccountCredentials(sc.store, cfg, brokerAccountID)
+		if err != nil {
+			return 0, nil, err
+		}
+		var key int64
+		var accIDPtr *int64
+		var accName string
+		if acc != nil {
+			key = acc.ID
+			idCopy := acc.ID
+			accIDPtr = &idCopy
+			accName = acc.Name
+		}
+
+		tradingClient, mode, err := trFactory(creds)
+		if err != nil {
+			return 0, nil, err
+		}
+		mdClient, err := mdFactory(creds)
+		if err != nil {
+			return 0, nil, err
+		}
+
+		accountID := creds.AccountID
+		bal, bErr := tradingClient.GetBalances(ctx, accountID)
+		pos, pErr := tradingClient.GetPositions(ctx, accountID)
+		if bErr != nil || pErr != nil {
+			return 0, nil, fmt.Errorf("fetch broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
+		}
+		optionBP := bal.OptionBP
+		if optionBP == 0 {
+			optionBP = bal.TotalCash
+		}
+		hasAccountBP := optionBP > 0
+
+		return key, &resolvedGroup{
+			ctx: AccountContext{
+				BrokerAccountID:   accIDPtr,
+				BrokerAccountName: accName,
+				AccountID:         accountID,
+				Mode:              mode,
+				Credentials:       creds,
+				Positions:         pos,
+				OptionBP:          optionBP,
+				HasAccountBP:      hasAccountBP,
+			},
+			mdClient: mdClient,
+		}, nil
+	}
+
+	groupsByKey := make(map[int64]*resolvedGroup)
+	strategyAccounts := make(map[int64]AccountContext, len(strategies))
+	var firstGroup *resolvedGroup
+
+	if len(strategies) == 0 {
+		key, grp, err := resolveGroup(nil)
+		if err != nil {
+			return nil, err
+		}
+		groupsByKey[key] = grp
+		firstGroup = grp
+	} else {
+		for _, strat := range strategies {
+			acc, _, err := resolveAccountCredentials(sc.store, cfg, strat.BrokerAccountID)
+			if err != nil {
+				return nil, err
+			}
+			var key int64
+			if acc != nil {
+				key = acc.ID
+			}
+			grp, ok := groupsByKey[key]
+			if !ok {
+				_, grp, err = resolveGroup(strat.BrokerAccountID)
+				if err != nil {
+					return nil, err
+				}
+				groupsByKey[key] = grp
+				if firstGroup == nil {
+					firstGroup = grp
+				}
+			}
+			strategyAccounts[strat.ID] = grp.ctx
+		}
+	}
+
+	runMode := firstGroup.ctx.Mode
+	for _, grp := range groupsByKey {
+		if grp.ctx.Mode != runMode {
+			runMode = "multi"
+			break
+		}
+	}
+
+	run, err := sc.store.CreateScanRun(triggerType, strategyID, runMode)
 	if err != nil {
 		return nil, fmt.Errorf("create scan run: %w", err)
 	}
@@ -183,7 +303,13 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	var scanErrors []string
 
 	for _, strat := range strategies {
-		stratSignals, err := sc.evaluateStrategy(ctx, mdClient, strat, positions, optionBP, hasAccountBP, now, run.ID, rateForDTE)
+		acc, _ := strategyAccounts[strat.ID]
+		var key int64
+		if acc.BrokerAccountID != nil {
+			key = *acc.BrokerAccountID
+		}
+		grp := groupsByKey[key]
+		stratSignals, err := sc.evaluateStrategy(ctx, grp.mdClient, strat, grp.ctx.Positions, grp.ctx.OptionBP, grp.ctx.HasAccountBP, now, run.ID, rateForDTE)
 		if err != nil {
 			scanErrors = append(scanErrors, fmt.Sprintf("strategy %d (%s): %v", strat.ID, strat.Name, err))
 			continue
@@ -223,14 +349,15 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	}
 
 	return &ScanOutcome{
-		Run:          run,
-		Strategies:   strategies,
-		Positions:    positions,
-		OptionBP:     optionBP,
-		HasAccountBP: hasAccountBP,
-		Mode:         mode,
-		AccountID:    accountID,
-		ScanErrors:   scanErrors,
+		Run:              run,
+		Strategies:       strategies,
+		Positions:        firstGroup.ctx.Positions,
+		OptionBP:         firstGroup.ctx.OptionBP,
+		HasAccountBP:     firstGroup.ctx.HasAccountBP,
+		Mode:             runMode,
+		AccountID:        firstGroup.ctx.AccountID,
+		StrategyAccounts: strategyAccounts,
+		ScanErrors:       scanErrors,
 	}, nil
 }
 
@@ -364,12 +491,12 @@ func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Confi
 	}
 
 	if needsSync {
-		fresh, err := rates.FetchLatestTreasuryCurve(ctx, nil, sc.treasuryBaseURL, now)
+		curves, err := rates.FetchRecentTreasuryCurves(ctx, nil, sc.treasuryBaseURL, now)
 		if err != nil {
 			log.Printf("scanner: treasury yield curve sync failed (using cached/manual fallback): %v", err)
-		} else if len(fresh.Points) > 0 {
-			curve = fresh
-			_ = sc.settings.SetTreasuryCurve(fresh)
+		} else if len(curves) > 0 {
+			curve = curves[0]
+			_ = sc.settings.SaveTreasuryCurves(curves)
 		}
 	}
 

@@ -75,6 +75,12 @@ func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) (*Se
 		r.Put("/settings", s.handlePutSettings)
 		r.Post("/settings/rates/sync", s.handleSyncTreasuryRates)
 
+		r.Get("/broker-accounts", s.handleListBrokerAccounts)
+		r.Post("/broker-accounts", s.handleCreateBrokerAccount)
+		r.Put("/broker-accounts/{id}", s.handleUpdateBrokerAccount)
+		r.Delete("/broker-accounts/{id}", s.handleDeleteBrokerAccount)
+		r.Post("/broker-accounts/{id}/default", s.handleSetDefaultBrokerAccount)
+
 		r.Get("/strategies", s.handleListStrategies)
 		r.Post("/strategies", s.handleCreateStrategy)
 		r.Put("/strategies/{id}", s.handleUpdateStrategy)
@@ -172,14 +178,29 @@ func (s *Server) runScanAndExecute(ctx context.Context, triggerType string, stra
 		return store.ScanRunRecord{}, err
 	}
 
+	execAccounts := make(map[int64]executor.AccountContext, len(outcome.StrategyAccounts))
+	for stratID, acc := range outcome.StrategyAccounts {
+		execAccounts[stratID] = executor.AccountContext{
+			BrokerAccountID:   acc.BrokerAccountID,
+			BrokerAccountName: acc.BrokerAccountName,
+			AccountID:         acc.AccountID,
+			Mode:              acc.Mode,
+			Credentials:       acc.Credentials,
+			Positions:         acc.Positions,
+			OptionBP:          acc.OptionBP,
+			HasAccountBP:      acc.HasAccountBP,
+		}
+	}
+
 	orderCount, execWarnings := s.executor.ExecuteAuto(ctx, executor.AutoExecuteInput{
-		RunID:        outcome.Run.ID,
-		Mode:         outcome.Mode,
-		AccountID:    outcome.AccountID,
-		Strategies:   outcome.Strategies,
-		Positions:    outcome.Positions,
-		OptionBP:     outcome.OptionBP,
-		HasAccountBP: outcome.HasAccountBP,
+		RunID:            outcome.Run.ID,
+		Mode:             outcome.Mode,
+		AccountID:        outcome.AccountID,
+		Strategies:       outcome.Strategies,
+		Positions:        outcome.Positions,
+		OptionBP:         outcome.OptionBP,
+		HasAccountBP:     outcome.HasAccountBP,
+		StrategyAccounts: execAccounts,
 	})
 
 	if orderCount > 0 || len(execWarnings) > 0 {
