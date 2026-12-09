@@ -27,8 +27,8 @@ func validateBrokerAccountPayload(req *brokerAccountRequest, requireToken bool) 
 	if req.Provider == "" {
 		req.Provider = "tradier"
 	}
-	if req.Provider != "tradier" {
-		return "unsupported broker provider (currently only 'tradier' is supported)"
+	if req.Provider != "tradier" && req.Provider != "alpaca" {
+		return "unsupported broker provider (supported: 'tradier', 'alpaca')"
 	}
 	req.Env = strings.ToLower(strings.TrimSpace(req.Env))
 	if req.Env == "" {

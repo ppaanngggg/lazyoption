@@ -111,4 +111,20 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	if !pub.DatabentoAPIKeySet {
 		t.Fatalf("expected databento_api_key_set=true")
 	}
+
+	// Create an Alpaca paper broker account.
+	alpacaBody := `{"name":"Alpaca Paper","provider":"alpaca","env":"sandbox","account_id":"PKTEST123","token":"SECRET456"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/broker-accounts", bytes.NewBufferString(alpacaBody))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create alpaca broker account status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var alpacaCreated store.BrokerAccountRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &alpacaCreated); err != nil {
+		t.Fatal(err)
+	}
+	if alpacaCreated.Provider != "alpaca" || !alpacaCreated.TokenSet {
+		t.Fatalf("unexpected alpaca account: %+v", alpacaCreated)
+	}
 }

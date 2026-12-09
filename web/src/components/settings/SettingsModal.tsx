@@ -333,7 +333,11 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                       type="text"
                       value={accForm.name}
                       onChange={(e) => setAccForm((f) => ({ ...f, name: e.target.value }))}
-                      placeholder="e.g. Tradier Paper #1"
+                      placeholder={
+                        accForm.provider === 'alpaca'
+                          ? 'e.g. Alpaca Paper #1'
+                          : 'e.g. Tradier Paper #1'
+                      }
                       className={inputClass}
                     />
                   </label>
@@ -346,6 +350,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                       className={inputClass}
                     >
                       <option value="tradier">Tradier</option>
+                      <option value="alpaca">Alpaca</option>
                     </select>
                   </label>
 
@@ -367,12 +372,18 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   </label>
 
                   <label className="block text-xs">
-                    <span className="text-[var(--e-secondary)] font-medium">Account ID</span>
+                    <span className="text-[var(--e-secondary)] font-medium">
+                      {accForm.provider === 'alpaca' ? 'API Key ID' : 'Account ID'}
+                    </span>
                     <input
                       type="text"
                       value={accForm.accountId}
                       onChange={(e) => setAccForm((f) => ({ ...f, accountId: e.target.value }))}
-                      placeholder="e.g. VA00000000"
+                      placeholder={
+                        accForm.provider === 'alpaca'
+                          ? 'e.g. PK... (Paper) or AK... (Live)'
+                          : 'e.g. VA00000000'
+                      }
                       className={`${inputClass} font-mono-num`}
                     />
                   </label>
@@ -380,7 +391,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
 
                 <label className="block text-xs">
                   <span className="text-[var(--e-secondary)] font-medium">
-                    Access Token{' '}
+                    {accForm.provider === 'alpaca' ? 'API Secret Key' : 'Access Token'}{' '}
                     {formMode === 'edit' && editingAccount?.token_set && (
                       <span className="text-[var(--e-profit)] ml-1">(Saved)</span>
                     )}
@@ -391,8 +402,10 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                     onChange={(e) => setAccForm((f) => ({ ...f, token: e.target.value }))}
                     placeholder={
                       formMode === 'edit' && editingAccount?.token_set
-                        ? '•••••••• (leave blank to keep existing token)'
-                        : 'Paste Tradier Bearer Token'
+                        ? '•••••••• (leave blank to keep existing key)'
+                        : accForm.provider === 'alpaca'
+                          ? 'Paste Alpaca Secret Key'
+                          : 'Paste Tradier Bearer Token'
                     }
                     className={`${inputClass} font-mono-num`}
                   />

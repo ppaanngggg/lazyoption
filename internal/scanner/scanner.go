@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/broker/alpaca"
 	"lazyoption/internal/broker/tradier"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/rates"
@@ -521,7 +522,14 @@ func selectBroker(creds broker.Credentials) (broker.Broker, string, error) {
 	if env != "production" {
 		env = "sandbox"
 	}
-	return tradier.NewClient(env, token), env, nil
+	switch strings.ToLower(strings.TrimSpace(creds.Provider)) {
+	case "alpaca":
+		return alpaca.NewClient(env, accountID, token), env, nil
+	case "", "tradier":
+		return tradier.NewClient(env, token), env, nil
+	default:
+		return nil, "", fmt.Errorf("unsupported broker provider %q", creds.Provider)
+	}
 }
 
 func selectMarketData(creds broker.Credentials) (broker.MarketDataProvider, error) {
