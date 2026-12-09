@@ -3,8 +3,8 @@ import {
   formatCurrency,
   formatLegsSummary,
   formatPct,
-  statusBadgeClass,
   STRATEGY_META,
+  statusBadgeClass,
 } from '../../lib/format'
 
 export function ExperimentOrdersTable({
@@ -16,11 +16,7 @@ export function ExperimentOrdersTable({
 }) {
   if (loading) return <div className="text-xs text-(--e-muted) py-4">Loading orders...</div>
   if (orders.length === 0) {
-    return (
-      <div className="text-xs text-(--e-muted) py-4">
-        No orders placed in this experiment.
-      </div>
-    )
+    return <div className="text-xs text-(--e-muted) py-4">No orders placed in this experiment.</div>
   }
   return (
     <table className="w-full text-left text-xs border-collapse">
@@ -78,9 +74,7 @@ export function ExperimentSignalsTable({
   if (loading) return <div className="text-xs text-(--e-muted) py-4">Loading signals...</div>
   if (signals.length === 0) {
     return (
-      <div className="text-xs text-(--e-muted) py-4">
-        No signals generated in this experiment.
-      </div>
+      <div className="text-xs text-(--e-muted) py-4">No signals generated in this experiment.</div>
     )
   }
   return (
@@ -175,8 +169,8 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-(--e-hairline)">
-            {exp.strategies_snapshot.map((st, idx) => (
-              <tr key={`${st.id}-${idx}`}>
+            {exp.strategies_snapshot.map((st) => (
+              <tr key={`${st.id}-${st.name}-${st.structure}`}>
                 <td className="py-2 pr-3 text-(--e-ink)">{st.name}</td>
                 <td className="py-2 pr-3 font-mono-num uppercase text-(--e-secondary)">
                   {st.structure}

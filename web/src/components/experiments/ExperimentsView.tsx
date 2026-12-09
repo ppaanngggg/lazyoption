@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Database, Plus } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { api, type Experiment } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
 import { ExperimentDetail } from './ExperimentDetail'
@@ -107,10 +107,7 @@ export function ExperimentsView() {
           {mStatus?.exists ? (
             <span className="text-(--e-secondary) truncate">
               Offline Lake:{' '}
-              <span className="font-mono-num text-(--e-ink)">
-                {mStatus.symbols.join(', ')}
-              </span>{' '}
-              ·{' '}
+              <span className="font-mono-num text-(--e-ink)">{mStatus.symbols.join(', ')}</span> ·{' '}
               <span className="font-mono-num text-(--e-ink)">
                 {mStatus.min_date} → {mStatus.max_date}
               </span>{' '}

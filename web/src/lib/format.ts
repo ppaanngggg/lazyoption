@@ -41,9 +41,7 @@ export const STRATEGY_OPTIONS: StrategyType[] = [
 
 export function isSpreadStrategy(strategy: StrategyType): boolean {
   return (
-    strategy === 'bull_put_spread' ||
-    strategy === 'bear_call_spread' ||
-    strategy === 'iron_condor'
+    strategy === 'bull_put_spread' || strategy === 'bear_call_spread' || strategy === 'iron_condor'
   )
 }
 

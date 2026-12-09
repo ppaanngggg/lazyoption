@@ -1,5 +1,5 @@
-import { useEffect, type ReactNode } from 'react'
 import { X } from 'lucide-react'
+import { type ReactNode, useEffect } from 'react'
 
 export const INPUT_CLASS =
   'mt-1.5 w-full rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-3 py-2 text-xs text-(--e-ink) placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-hairline-strong)'
@@ -28,13 +28,17 @@ export function Modal({
   }, [onClose])
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <button
+        type="button"
+        aria-label="Close modal"
+        className="fixed inset-0 bg-black/55 cursor-default"
+        onClick={onClose}
+      />
       <div
-        className={`w-full ${maxWidthClass} max-h-[90vh] flex flex-col rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden`}
-        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        className={`relative z-10 w-full ${maxWidthClass} max-h-[90vh] flex flex-col rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden`}
       >
         <div className="px-6 py-4 border-b border-(--e-hairline) flex items-start justify-between gap-4 shrink-0">
           <div>

@@ -25,9 +25,7 @@ export function ExperimentList({
       </div>
 
       {loading ? (
-        <div className="p-6 text-center text-xs text-(--e-muted)">
-          Loading experiments...
-        </div>
+        <div className="p-6 text-center text-xs text-(--e-muted)">Loading experiments...</div>
       ) : experiments.length === 0 ? (
         <div className="p-6 text-center text-xs text-(--e-muted) space-y-2">
           <p>No replay experiments saved yet.</p>
@@ -41,67 +39,61 @@ export function ExperimentList({
             return (
               <div
                 key={exp.id}
-                onClick={() => onSelect(exp.id)}
-                className={`px-4 py-3 cursor-pointer transition-colors ${
+                className={`relative px-4 py-3 transition-colors ${
                   active
                     ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
                     : 'hover:bg-(--e-row-active)'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-(--e-ink) truncate">
-                      {exp.name}
+                <button
+                  type="button"
+                  onClick={() => onSelect(exp.id)}
+                  className="w-full text-left cursor-pointer"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-(--e-ink) truncate">{exp.name}</div>
+                      <div className="font-mono-num text-[11px] text-(--e-muted) mt-0.5">
+                        {exp.from_date} → {exp.to_date}
+                      </div>
                     </div>
-                    <div className="font-mono-num text-[11px] text-(--e-muted) mt-0.5">
-                      {exp.from_date} → {exp.to_date}
-                    </div>
-                  </div>
-                  <span
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase shrink-0 ${statusBadgeClass(
-                      exp.status,
-                    )}`}
-                  >
-                    {exp.status === 'running' && (
-                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                    )}
-                    {exp.status}
-                  </span>
-                </div>
-
-                <div className="mt-2 flex items-center justify-between text-[11px] font-mono-num">
-                  {exp.status === 'completed' ? (
-                    <>
-                      <span
-                        className={
-                          retPositive ? 'text-(--e-profit)' : 'text-(--e-loss)'
-                        }
-                      >
-                        {retPositive ? '+' : ''}
-                        {exp.total_return_pct.toFixed(2)}%
-                      </span>
-                      <span className="text-(--e-muted)">
-                        DD {exp.max_drawdown_pct.toFixed(2)}% · {exp.orders_filled} fills
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-(--e-muted)">
-                      {exp.strategies_snapshot.length} strategies · {exp.fill_model}
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase shrink-0 ${statusBadgeClass(
+                        exp.status,
+                      )}`}
+                    >
+                      {exp.status === 'running' && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+                      {exp.status}
                     </span>
-                  )}
+                  </div>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onDelete(exp.id)
-                    }}
-                    className="p-1 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
-                    title="Delete experiment"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
-                </div>
+                  <div className="mt-2 pr-7 flex items-center justify-between text-[11px] font-mono-num">
+                    {exp.status === 'completed' ? (
+                      <>
+                        <span className={retPositive ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
+                          {retPositive ? '+' : ''}
+                          {exp.total_return_pct.toFixed(2)}%
+                        </span>
+                        <span className="text-(--e-muted)">
+                          DD {exp.max_drawdown_pct.toFixed(2)}% · {exp.orders_filled} fills
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-(--e-muted)">
+                        {exp.strategies_snapshot.length} strategies · {exp.fill_model}
+                      </span>
+                    )}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onDelete(exp.id)}
+                  className="absolute right-3 bottom-2.5 p-1 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                  title="Delete experiment"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
               </div>
             )
           })}

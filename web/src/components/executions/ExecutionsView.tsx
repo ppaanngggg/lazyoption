@@ -1,13 +1,13 @@
-import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, RefreshCw, XCircle } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { api, type TradeOrder } from '../../lib/api'
 import {
   formatCurrency,
   formatLegsSummary,
   formatPct,
-  statusBadgeClass,
   STRATEGY_META,
+  statusBadgeClass,
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 
@@ -130,9 +130,7 @@ export function ExecutionsView() {
           <p className="font-mono-num text-xl font-semibold mt-1 text-(--e-ink)">
             {summary.autoCount}
           </p>
-          <p className="text-xs text-(--e-secondary) mt-0.5">
-            {perfList.length} total configured
-          </p>
+          <p className="text-xs text-(--e-secondary) mt-0.5">{perfList.length} total configured</p>
         </div>
 
         <div className="p-4 border-l border-(--e-hairline)">
@@ -164,9 +162,7 @@ export function ExecutionsView() {
       <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
         <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between">
           <div>
-            <h3 className="font-serif-editorial text-base text-(--e-ink)">
-              Strategy Performance
-            </h3>
+            <h3 className="font-serif-editorial text-base text-(--e-ink)">Strategy Performance</h3>
             <p className="text-xs text-(--e-muted) mt-0.5">
               Click a strategy row to filter the order history below.
             </p>
@@ -214,9 +210,7 @@ export function ExecutionsView() {
                   return (
                     <tr
                       key={p.strategy_id}
-                      onClick={() =>
-                        setSelectedStrategyId(active ? null : p.strategy_id)
-                      }
+                      onClick={() => setSelectedStrategyId(active ? null : p.strategy_id)}
                       className={`cursor-pointer border-b last:border-b-0 border-(--e-hairline) transition-colors ${
                         active
                           ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
@@ -266,9 +260,7 @@ export function ExecutionsView() {
       {/* Order History Table */}
       <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
         <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between">
-          <h3 className="font-serif-editorial text-base text-(--e-ink)">
-            Order History
-          </h3>
+          <h3 className="font-serif-editorial text-base text-(--e-ink)">Order History</h3>
           <span className="text-xs font-mono-num text-(--e-muted)">
             {orders.length} order{orders.length === 1 ? '' : 's'}
           </span>
@@ -329,9 +321,7 @@ export function ExecutionsView() {
                       {ord.quantity}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                      <span className="text-(--e-secondary)">
-                        ${ord.limit_price.toFixed(2)}
-                      </span>
+                      <span className="text-(--e-secondary)">${ord.limit_price.toFixed(2)}</span>
                       {ord.avg_fill_price > 0 && (
                         <span className="text-(--e-profit) ml-1.5">
                           / ${ord.avg_fill_price.toFixed(2)}

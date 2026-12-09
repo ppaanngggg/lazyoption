@@ -71,12 +71,7 @@ export interface UpdateSettingsPayload {
   databento_api_key?: string
 }
 
-export type StrategyType =
-  | 'csp'
-  | 'cc'
-  | 'bull_put_spread'
-  | 'bear_call_spread'
-  | 'iron_condor'
+export type StrategyType = 'csp' | 'cc' | 'bull_put_spread' | 'bear_call_spread' | 'iron_condor'
 
 export type PricingMode = 'mid' | 'natural'
 export type WingMode = 'width' | 'delta'

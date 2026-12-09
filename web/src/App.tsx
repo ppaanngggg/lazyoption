@@ -1,4 +1,3 @@
-import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
@@ -13,6 +12,7 @@ import {
   Sun,
   X,
 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { ExecutionsView } from './components/executions/ExecutionsView'
 import { ExperimentsView } from './components/experiments/ExperimentsView'
 import { SettingsModal } from './components/settings/SettingsModal'
@@ -238,9 +238,7 @@ function AppShell() {
         >
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              healthQuery.data?.tradier_configured
-                ? 'bg-(--e-profit)'
-                : 'bg-(--e-caution)'
+              healthQuery.data?.tradier_configured ? 'bg-(--e-profit)' : 'bg-(--e-caution)'
             }`}
           />
           <span className="truncate">{brokerStatusText}</span>
@@ -257,9 +255,7 @@ function AppShell() {
       {/* Desktop Collapsible Left Sidebar */}
       <aside
         className={`hidden lg:flex sticky top-0 h-screen shrink-0 bg-(--e-surface) flex-col transition-all duration-200 ${
-          sidebarOpen
-            ? 'w-60 border-r border-(--e-hairline)'
-            : 'w-0 overflow-hidden border-r-0'
+          sidebarOpen ? 'w-60 border-r border-(--e-hairline)' : 'w-0 overflow-hidden border-r-0'
         }`}
       >
         {sidebarOpen && renderSidebarContent(false)}
@@ -268,7 +264,9 @@ function AppShell() {
       {/* Mobile Slide-Over Sidebar */}
       {mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
+          <button
+            type="button"
+            aria-label="Close navigation"
             className="fixed inset-0 bg-black/55"
             onClick={() => setMobileDrawerOpen(false)}
           />
@@ -309,9 +307,7 @@ function AppShell() {
             <div className="flex items-center gap-1.5 text-xs text-(--e-muted) truncate">
               <span>{activeBreadcrumb.group}</span>
               <span>/</span>
-              <span className="text-(--e-ink) font-medium truncate">
-                {activeBreadcrumb.item}
-              </span>
+              <span className="text-(--e-ink) font-medium truncate">{activeBreadcrumb.item}</span>
             </div>
           </div>
 
@@ -324,9 +320,7 @@ function AppShell() {
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
-                  healthQuery.data?.tradier_configured
-                    ? 'bg-(--e-profit)'
-                    : 'bg-(--e-caution)'
+                  healthQuery.data?.tradier_configured ? 'bg-(--e-profit)' : 'bg-(--e-caution)'
                 }`}
               />
               <span>{brokerStatusText}</span>

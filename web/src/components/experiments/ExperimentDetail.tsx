@@ -1,6 +1,6 @@
-import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Copy, Loader2 } from 'lucide-react'
+import { useState } from 'react'
 import { api, type Experiment } from '../../lib/api'
 import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
@@ -22,22 +22,26 @@ interface ExperimentDetailProps {
 export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps) {
   const [detailTab, setDetailTab] = useState<DetailTab>('orders')
 
+  const expId = experiment?.id
+  const expEnabled = Boolean(expId && experiment?.status === 'completed')
+
   const expOrdersQuery = useQuery({
-    queryKey: queryKeys.experimentOrders(experiment?.id, experiment?.status),
-    queryFn: () => api.getExperimentOrders(experiment!.id),
-    enabled: Boolean(experiment && experiment.status === 'completed'),
+    queryKey: queryKeys.experimentOrders(expId, experiment?.status),
+    queryFn: () => (expId ? api.getExperimentOrders(expId) : Promise.resolve([])),
+    enabled: expEnabled,
   })
 
   const expSignalsQuery = useQuery({
-    queryKey: queryKeys.experimentSignals(experiment?.id, experiment?.status),
-    queryFn: () => api.getExperimentSignals(experiment!.id),
-    enabled: Boolean(experiment && experiment.status === 'completed'),
+    queryKey: queryKeys.experimentSignals(expId, experiment?.status),
+    queryFn: () =>
+      expId ? api.getExperimentSignals(expId) : Promise.resolve({ runs: [], signals: [] }),
+    enabled: expEnabled,
   })
 
   const expLedgerQuery = useQuery({
-    queryKey: queryKeys.experimentLedger(experiment?.id, experiment?.status),
-    queryFn: () => api.getExperimentLedger(experiment!.id),
-    enabled: Boolean(experiment && experiment.status === 'completed'),
+    queryKey: queryKeys.experimentLedger(expId, experiment?.status),
+    queryFn: () => (expId ? api.getExperimentLedger(expId) : Promise.resolve([])),
+    enabled: expEnabled,
   })
 
   if (!experiment) {
@@ -65,9 +69,7 @@ export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps)
                 experiment.status,
               )}`}
             >
-              {experiment.status === 'running' && (
-                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-              )}
+              {experiment.status === 'running' && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
               {experiment.status}
             </span>
           </div>
@@ -206,11 +208,7 @@ function KpiCard({
   tone?: 'neutral' | 'profit' | 'loss'
 }) {
   const valueClass =
-    tone === 'profit'
-      ? 'text-(--e-profit)'
-      : tone === 'loss'
-        ? 'text-(--e-loss)'
-        : 'text-(--e-ink)'
+    tone === 'profit' ? 'text-(--e-profit)' : tone === 'loss' ? 'text-(--e-loss)' : 'text-(--e-ink)'
 
   return (
     <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) px-3.5 py-3">

@@ -1,4 +1,3 @@
-import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ChevronDown,
@@ -10,6 +9,7 @@ import {
   ScanSearch,
   Trash2,
 } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import {
   api,
   type ScanRun,
@@ -26,8 +26,8 @@ import {
   STRATEGY_OPTIONS,
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
-import { StrategyDrawer } from './StrategyDrawer'
 import { SignalDetailPanel } from './SignalDetailPanel'
+import { StrategyDrawer } from './StrategyDrawer'
 
 function formatRunLabel(run: ScanRun): string {
   const time = new Date(run.started_at).toLocaleString(undefined, {
@@ -380,16 +380,14 @@ export function SignalsView() {
                         </div>
                         <div>
                           Pricing:{' '}
-                          <span className="text-(--e-ink) capitalize">
-                            {strat.pricing_mode}
-                          </span>
+                          <span className="text-(--e-ink) capitalize">{strat.pricing_mode}</span>
                         </div>
                         <div className="col-span-2 truncate">
                           Account:{' '}
                           <span className="text-(--e-ink)">
                             {strat.broker_account_id != null
-                              ? accountNameById.get(strat.broker_account_id) ??
-                                `Account #${strat.broker_account_id}`
+                              ? (accountNameById.get(strat.broker_account_id) ??
+                                `Account #${strat.broker_account_id}`)
                               : 'Default'}
                           </span>
                         </div>
@@ -523,8 +521,8 @@ export function SignalsView() {
                 No signals match your filters
               </p>
               <p className="text-xs text-(--e-muted) max-w-md mx-auto">
-                Click <span className="text-(--e-secondary)">Scan All</span> to run your
-                enabled strategies or adjust your structure / affordability filters.
+                Click <span className="text-(--e-secondary)">Scan All</span> to run your enabled
+                strategies or adjust your structure / affordability filters.
               </p>
             </div>
           ) : (
@@ -596,9 +594,7 @@ export function SignalsView() {
                         </td>
                         <td className="pl-3 pr-4 py-2.5 whitespace-nowrap font-mono-num">
                           <span
-                            className={
-                              sig.sufficient_bp ? 'text-(--e-profit)' : 'text-(--e-loss)'
-                            }
+                            className={sig.sufficient_bp ? 'text-(--e-profit)' : 'text-(--e-loss)'}
                           >
                             {sig.sufficient_bp ? 'OK' : 'Low'}
                           </span>
@@ -615,10 +611,7 @@ export function SignalsView() {
         {/* Right Detail Panel */}
         {selectedSignal && (
           <div className="xl:col-span-5 border-t xl:border-t-0 xl:border-l border-(--e-hairline) min-w-0">
-            <SignalDetailPanel
-              signal={selectedSignal}
-              onClose={() => setSelectedSignalId(null)}
-            />
+            <SignalDetailPanel signal={selectedSignal} onClose={() => setSelectedSignalId(null)} />
           </div>
         )}
       </div>

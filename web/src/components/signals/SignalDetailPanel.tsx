@@ -1,12 +1,12 @@
-import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
 import { Loader2, Send, X } from 'lucide-react'
-import { EChart } from '../EChart'
+import { useMemo, useState } from 'react'
 import { api, type Signal } from '../../lib/api'
 import { formatCurrency, formatPct, STRATEGY_META } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { getChartPalette, useTheme } from '../../lib/theme'
+import { EChart } from '../EChart'
 
 interface SignalDetailPanelProps {
   signal: Signal
@@ -108,13 +108,13 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
       xAxis: {
         type: 'value',
         scale: true,
-        axisLabel: { color: palette.muted, formatter: '${value}', fontSize: 11 },
+        axisLabel: { color: palette.muted, formatter: (val: number) => `$${val}`, fontSize: 11 },
         axisLine: { lineStyle: { color: palette.hairline } },
         splitLine: { lineStyle: { color: palette.hairline } },
       },
       yAxis: {
         type: 'value',
-        axisLabel: { color: palette.muted, formatter: '${value}', fontSize: 11 },
+        axisLabel: { color: palette.muted, formatter: (val: number) => `$${val}`, fontSize: 11 },
         splitLine: { lineStyle: { color: palette.hairline } },
       },
       series: [

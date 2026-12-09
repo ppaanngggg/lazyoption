@@ -1,7 +1,12 @@
-import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Play } from 'lucide-react'
-import { api, type CreateExperimentPayload, type Experiment, type MarketDataStatus } from '../../lib/api'
+import { useState } from 'react'
+import {
+  api,
+  type CreateExperimentPayload,
+  type Experiment,
+  type MarketDataStatus,
+} from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
 
@@ -29,9 +34,7 @@ export function NewExperimentModal({
   })
   const strategies = strategiesQuery.data ?? []
 
-  const [name, setName] = useState(
-    initialExperiment ? `${initialExperiment.name} (Copy)` : '',
-  )
+  const [name, setName] = useState(initialExperiment ? `${initialExperiment.name} (Copy)` : '')
   const [fromDate, setFromDate] = useState(
     initialExperiment?.from_date || marketStatus?.min_date || '2025-01-01',
   )
@@ -39,12 +42,8 @@ export function NewExperimentModal({
     initialExperiment?.to_date || marketStatus?.max_date || '2025-01-31',
   )
   const [cronSpec, setCronSpec] = useState(initialExperiment?.cron_spec || '0 10 * * 1-5')
-  const [initialCash, setInitialCash] = useState(
-    String(initialExperiment?.initial_cash ?? 100000),
-  )
-  const [commission, setCommission] = useState(
-    String(initialExperiment?.commission ?? 0.65),
-  )
+  const [initialCash, setInitialCash] = useState(String(initialExperiment?.initial_cash ?? 100000))
+  const [commission, setCommission] = useState(String(initialExperiment?.commission ?? 0.65))
   const [slippage, setSlippage] = useState(String(initialExperiment?.slippage ?? 0.01))
   const [fillModel, setFillModel] = useState<'mid' | 'natural'>(
     initialExperiment?.fill_model || 'mid',
@@ -55,16 +54,12 @@ export function NewExperimentModal({
   const [stepMode, setStepMode] = useState<'auto' | 'every_bar'>(
     initialExperiment?.step_mode || 'auto',
   )
-  const [selectedIds, setSelectedIds] = useState<number[]>(
-    initialExperiment?.strategy_ids ?? [],
-  )
+  const [selectedIds, setSelectedIds] = useState<number[]>(initialExperiment?.strategy_ids ?? [])
   const [autoDownload, setAutoDownload] = useState(false)
   const [apiKey, setApiKey] = useState('')
 
   const toggleStrategy = (id: number) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    )
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
   const createMutation = useMutation({
@@ -105,233 +100,233 @@ export function NewExperimentModal({
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <label className="block text-xs">
+          <span className="text-(--e-secondary) font-medium">Experiment Name</span>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={`Replay ${fromDate} → ${toDate}`}
+            className={inputClass}
+          />
+        </label>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <label className="block text-xs">
-            <span className="text-(--e-secondary) font-medium">Experiment Name</span>
+            <span className="text-(--e-secondary) font-medium">From Date (NY)</span>
             <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={`Replay ${fromDate} → ${toDate}`}
-              className={inputClass}
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className={`${inputClass} font-mono-num`}
+              required
             />
           </label>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">From Date (NY)</span>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className={`${inputClass} font-mono-num`}
-                required
-              />
-            </label>
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">To Date (NY)</span>
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className={`${inputClass} font-mono-num`}
-                required
-              />
-            </label>
-          </div>
-
-          {/* Strategy Selection */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-(--e-secondary) font-medium">
-                Strategies to Replay (leave unchecked to run all enabled strategies)
-              </span>
-              {selectedIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedIds([])}
-                  className="text-[11px] text-(--e-muted) hover:text-(--e-ink)"
-                >
-                  Reset to all enabled
-                </button>
-              )}
-            </div>
-            <div className="max-h-36 overflow-y-auto rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline)">
-              {strategies.length === 0 ? (
-                <div className="px-3 py-2.5 text-xs text-(--e-muted)">
-                  No strategies configured yet.
-                </div>
-              ) : (
-                strategies.map((st) => {
-                  const checked = selectedIds.includes(st.id)
-                  return (
-                    <label
-                      key={st.id}
-                      className="flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer hover:bg-(--e-row-active)"
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleStrategy(st.id)}
-                          className="accent-(--e-ink)"
-                        />
-                        <span className="text-(--e-ink) truncate">{st.name}</span>
-                        <span className="font-mono-num text-[11px] text-(--e-muted) uppercase">
-                          {st.structure}
-                        </span>
-                      </span>
-                      <span className="font-mono-num text-[11px] text-(--e-secondary) shrink-0">
-                        {st.symbols.join(', ') || 'Auto CC'}
-                      </span>
-                    </label>
-                  )
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Simulation Parameters */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">Initial Cash ($)</span>
-              <input
-                type="number"
-                step="100"
-                min="100"
-                value={initialCash}
-                onChange={(e) => setInitialCash(e.target.value)}
-                className={`${inputClass} font-mono-num`}
-              />
-            </label>
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">Fill Model</span>
-              <select
-                value={fillModel}
-                onChange={(e) => setFillModel(e.target.value as 'mid' | 'natural')}
-                className={inputClass}
-              >
-                <option value="mid">Mid Price</option>
-                <option value="natural">Natural (Bid/Ask)</option>
-              </select>
-            </label>
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">Risk-Free Rate (%)</span>
-              <input
-                type="number"
-                step="0.05"
-                min="0"
-                max="50"
-                value={riskFreePct}
-                onChange={(e) => setRiskFreePct(e.target.value)}
-                className={`${inputClass} font-mono-num`}
-              />
-            </label>
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">Commission ($/contract)</span>
-              <input
-                type="number"
-                step="0.05"
-                min="0"
-                value={commission}
-                onChange={(e) => setCommission(e.target.value)}
-                className={`${inputClass} font-mono-num`}
-              />
-            </label>
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">Slippage ($/sh/leg)</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={slippage}
-                onChange={(e) => setSlippage(e.target.value)}
-                className={`${inputClass} font-mono-num`}
-              />
-            </label>
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">Clock Step Mode</span>
-              <select
-                value={stepMode}
-                onChange={(e) => setStepMode(e.target.value as 'auto' | 'every_bar')}
-                className={inputClass}
-              >
-                <option value="auto">Auto (Accelerated)</option>
-                <option value="every_bar">Every 1-min Bar</option>
-              </select>
-            </label>
-          </div>
-
           <label className="block text-xs">
-            <span className="text-(--e-secondary) font-medium">Scan Cron (US Eastern)</span>
+            <span className="text-(--e-secondary) font-medium">To Date (NY)</span>
             <input
-              type="text"
-              value={cronSpec}
-              onChange={(e) => setCronSpec(e.target.value)}
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className={`${inputClass} font-mono-num`}
+              required
+            />
+          </label>
+        </div>
+
+        {/* Strategy Selection */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-(--e-secondary) font-medium">
+              Strategies to Replay (leave unchecked to run all enabled strategies)
+            </span>
+            {selectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="text-[11px] text-(--e-muted) hover:text-(--e-ink)"
+              >
+                Reset to all enabled
+              </button>
+            )}
+          </div>
+          <div className="max-h-36 overflow-y-auto rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline)">
+            {strategies.length === 0 ? (
+              <div className="px-3 py-2.5 text-xs text-(--e-muted)">
+                No strategies configured yet.
+              </div>
+            ) : (
+              strategies.map((st) => {
+                const checked = selectedIds.includes(st.id)
+                return (
+                  <label
+                    key={st.id}
+                    className="flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer hover:bg-(--e-row-active)"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleStrategy(st.id)}
+                        className="accent-(--e-ink)"
+                      />
+                      <span className="text-(--e-ink) truncate">{st.name}</span>
+                      <span className="font-mono-num text-[11px] text-(--e-muted) uppercase">
+                        {st.structure}
+                      </span>
+                    </span>
+                    <span className="font-mono-num text-[11px] text-(--e-secondary) shrink-0">
+                      {st.symbols.join(', ') || 'Auto CC'}
+                    </span>
+                  </label>
+                )
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Simulation Parameters */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+          <label className="block text-xs">
+            <span className="text-(--e-secondary) font-medium">Initial Cash ($)</span>
+            <input
+              type="number"
+              step="100"
+              min="100"
+              value={initialCash}
+              onChange={(e) => setInitialCash(e.target.value)}
               className={`${inputClass} font-mono-num`}
             />
           </label>
+          <label className="block text-xs">
+            <span className="text-(--e-secondary) font-medium">Fill Model</span>
+            <select
+              value={fillModel}
+              onChange={(e) => setFillModel(e.target.value as 'mid' | 'natural')}
+              className={inputClass}
+            >
+              <option value="mid">Mid Price</option>
+              <option value="natural">Natural (Bid/Ask)</option>
+            </select>
+          </label>
+          <label className="block text-xs">
+            <span className="text-(--e-secondary) font-medium">Risk-Free Rate (%)</span>
+            <input
+              type="number"
+              step="0.05"
+              min="0"
+              max="50"
+              value={riskFreePct}
+              onChange={(e) => setRiskFreePct(e.target.value)}
+              className={`${inputClass} font-mono-num`}
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="text-(--e-secondary) font-medium">Commission ($/contract)</span>
+            <input
+              type="number"
+              step="0.05"
+              min="0"
+              value={commission}
+              onChange={(e) => setCommission(e.target.value)}
+              className={`${inputClass} font-mono-num`}
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="text-(--e-secondary) font-medium">Slippage ($/sh/leg)</span>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={slippage}
+              onChange={(e) => setSlippage(e.target.value)}
+              className={`${inputClass} font-mono-num`}
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="text-(--e-secondary) font-medium">Clock Step Mode</span>
+            <select
+              value={stepMode}
+              onChange={(e) => setStepMode(e.target.value as 'auto' | 'every_bar')}
+              className={inputClass}
+            >
+              <option value="auto">Auto (Accelerated)</option>
+              <option value="every_bar">Every 1-min Bar</option>
+            </select>
+          </label>
+        </div>
 
-          {/* Optional auto-download */}
-          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3 space-y-2.5">
-            <label className="flex items-center gap-2 text-xs text-(--e-ink) cursor-pointer">
+        <label className="block text-xs">
+          <span className="text-(--e-secondary) font-medium">Scan Cron (US Eastern)</span>
+          <input
+            type="text"
+            value={cronSpec}
+            onChange={(e) => setCronSpec(e.target.value)}
+            className={`${inputClass} font-mono-num`}
+          />
+        </label>
+
+        {/* Optional auto-download */}
+        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3 space-y-2.5">
+          <label className="flex items-center gap-2 text-xs text-(--e-ink) cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoDownload}
+              onChange={(e) => setAutoDownload(e.target.checked)}
+              className="accent-(--e-ink)"
+            />
+            <span>Auto-download missing Databento dates before running</span>
+          </label>
+          {autoDownload && (
+            <div className="space-y-1">
+              {settingsQuery.data?.databento_api_key_set && (
+                <p className="text-[11px] text-(--e-profit)">
+                  Databento API Key saved in Settings (leave blank to use it).
+                </p>
+              )}
               <input
-                type="checkbox"
-                checked={autoDownload}
-                onChange={(e) => setAutoDownload(e.target.checked)}
-                className="accent-(--e-ink)"
+                type="password"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={
+                  settingsQuery.data?.databento_api_key_set
+                    ? 'Using key saved in Settings (enter to override)'
+                    : 'Databento API Key (optional if DATABENTO_API_KEY env is set)'
+                }
+                className={`${inputClass} font-mono-num`}
               />
-              <span>Auto-download missing Databento dates before running</span>
-            </label>
-            {autoDownload && (
-              <div className="space-y-1">
-                {settingsQuery.data?.databento_api_key_set && (
-                  <p className="text-[11px] text-(--e-profit)">
-                    Databento API Key saved in Settings (leave blank to use it).
-                  </p>
-                )}
-                <input
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={
-                    settingsQuery.data?.databento_api_key_set
-                      ? 'Using key saved in Settings (enter to override)'
-                      : 'Databento API Key (optional if DATABENTO_API_KEY env is set)'
-                  }
-                  className={`${inputClass} font-mono-num`}
-                />
-              </div>
-            )}
-          </div>
-
-          {createMutation.isError && (
-            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
-              {(createMutation.error as Error).message}
             </div>
           )}
+        </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={createMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
-            >
-              {createMutation.isPending ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Play className="w-3.5 h-3.5" />
-              )}
-              {createMutation.isPending ? 'Starting...' : 'Run Experiment'}
-            </button>
+        {createMutation.isError && (
+          <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
+            {(createMutation.error as Error).message}
           </div>
-        </form>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={createMutation.isPending}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+          >
+            {createMutation.isPending ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Play className="w-3.5 h-3.5" />
+            )}
+            {createMutation.isPending ? 'Starting...' : 'Run Experiment'}
+          </button>
+        </div>
+      </form>
     </Modal>
   )
 }

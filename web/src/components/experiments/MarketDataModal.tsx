@@ -1,6 +1,6 @@
-import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Loader2, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { api, type MarketDataStatus } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
@@ -65,152 +65,151 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
       onClose={onClose}
     >
       <div className="p-6 overflow-y-auto space-y-5">
-          {/* Current Status */}
-          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-(--e-ink)">Local Cache Status</span>
-              {status?.exists && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNotice(null)
-                    clearMutation.mutate()
-                  }}
-                  disabled={clearMutation.isPending}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) text-[11px] text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Clear Cache
-                </button>
-              )}
-            </div>
-            {status?.exists ? (
-              <div className="grid grid-cols-2 gap-2 font-mono-num text-[11px] text-(--e-secondary)">
-                <div>Symbols: {status.symbols.join(', ') || '—'}</div>
-                <div>
-                  Window: {status.min_date} → {status.max_date}
-                </div>
-                <div>Option Quote Files: {status.option_quote_files}</div>
-                <div>
-                  Underlying / OI Files: {status.underlying_files} / {status.oi_files}
-                </div>
-              </div>
-            ) : (
-              <p className="text-(--e-muted)">
-                No offline Parquet files cached yet at <code className="font-mono-num">{status?.root_dir || './data/market'}</code>.
-              </p>
+        {/* Current Status */}
+        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium text-(--e-ink)">Local Cache Status</span>
+            {status?.exists && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotice(null)
+                  clearMutation.mutate()
+                }}
+                disabled={clearMutation.isPending}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) text-[11px] text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+              >
+                <Trash2 className="w-3 h-3" />
+                Clear Cache
+              </button>
             )}
           </div>
+          {status?.exists ? (
+            <div className="grid grid-cols-2 gap-2 font-mono-num text-[11px] text-(--e-secondary)">
+              <div>Symbols: {status.symbols.join(', ') || '—'}</div>
+              <div>
+                Window: {status.min_date} → {status.max_date}
+              </div>
+              <div>Option Quote Files: {status.option_quote_files}</div>
+              <div>
+                Underlying / OI Files: {status.underlying_files} / {status.oi_files}
+              </div>
+            </div>
+          ) : (
+            <p className="text-(--e-muted)">
+              No offline Parquet files cached yet at{' '}
+              <code className="font-mono-num">{status?.root_dir || './data/market'}</code>.
+            </p>
+          )}
+        </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              setNotice(null)
-              downloadMutation.mutate()
-            }}
-            className="space-y-4"
-          >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            setNotice(null)
+            downloadMutation.mutate()
+          }}
+          className="space-y-4"
+        >
+          <label className="block text-xs">
+            <span className="text-(--e-secondary) font-medium">Symbols (comma-separated)</span>
+            <input
+              type="text"
+              value={symbolsInput}
+              onChange={(e) => setSymbolsInput(e.target.value)}
+              placeholder="SPY, QQQ, AAPL"
+              className={`${inputClass} font-mono-num`}
+              required
+            />
+          </label>
+
+          <div className="grid grid-cols-2 gap-4">
             <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">
-                Symbols (comma-separated)
-              </span>
+              <span className="text-(--e-secondary) font-medium">From Date</span>
               <input
-                type="text"
-                value={symbolsInput}
-                onChange={(e) => setSymbolsInput(e.target.value)}
-                placeholder="SPY, QQQ, AAPL"
+                type="date"
+                value={fromDate}
+                onChange={(e) => setFromDate(e.target.value)}
                 className={`${inputClass} font-mono-num`}
                 required
               />
             </label>
-
-            <div className="grid grid-cols-2 gap-4">
-              <label className="block text-xs">
-                <span className="text-(--e-secondary) font-medium">From Date</span>
-                <input
-                  type="date"
-                  value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
-                  className={`${inputClass} font-mono-num`}
-                  required
-                />
-              </label>
-              <label className="block text-xs">
-                <span className="text-(--e-secondary) font-medium">To Date</span>
-                <input
-                  type="date"
-                  value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
-                  className={`${inputClass} font-mono-num`}
-                  required
-                />
-              </label>
-            </div>
-
             <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">
-                Databento API Key{' '}
-                {settingsQuery.data?.databento_api_key_set && (
-                  <span className="text-(--e-profit) ml-1">(Saved in Settings)</span>
-                )}
-              </span>
+              <span className="text-(--e-secondary) font-medium">To Date</span>
               <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={
-                  settingsQuery.data?.databento_api_key_set
-                    ? 'Using key saved in Settings (enter to override)'
-                    : 'db-... (optional if DATABENTO_API_KEY env is set)'
-                }
+                type="date"
+                value={toDate}
+                onChange={(e) => setToDate(e.target.value)}
                 className={`${inputClass} font-mono-num`}
+                required
               />
             </label>
+          </div>
 
-            <label className="flex items-center gap-2 text-xs text-(--e-secondary) cursor-pointer">
-              <input
-                type="checkbox"
-                checked={force}
-                onChange={(e) => setForce(e.target.checked)}
-                className="accent-(--e-ink)"
-              />
-              <span>Force re-download existing cached dates</span>
-            </label>
+          <label className="block text-xs">
+            <span className="text-(--e-secondary) font-medium">
+              Databento API Key{' '}
+              {settingsQuery.data?.databento_api_key_set && (
+                <span className="text-(--e-profit) ml-1">(Saved in Settings)</span>
+              )}
+            </span>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={
+                settingsQuery.data?.databento_api_key_set
+                  ? 'Using key saved in Settings (enter to override)'
+                  : 'db-... (optional if DATABENTO_API_KEY env is set)'
+              }
+              className={`${inputClass} font-mono-num`}
+            />
+          </label>
 
-            {notice && (
-              <div className="rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) px-3 py-2 text-xs text-(--e-profit)">
-                {notice}
-              </div>
-            )}
-            {downloadMutation.isError && (
-              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
-                {(downloadMutation.error as Error).message}
-              </div>
-            )}
+          <label className="flex items-center gap-2 text-xs text-(--e-secondary) cursor-pointer">
+            <input
+              type="checkbox"
+              checked={force}
+              onChange={(e) => setForce(e.target.checked)}
+              className="accent-(--e-ink)"
+            />
+            <span>Force re-download existing cached dates</span>
+          </label>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
-              >
-                Close
-              </button>
-              <button
-                type="submit"
-                disabled={downloadMutation.isPending}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
-              >
-                {downloadMutation.isPending ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-                {downloadMutation.isPending ? 'Downloading...' : 'Download & Cache'}
-              </button>
+          {notice && (
+            <div className="rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) px-3 py-2 text-xs text-(--e-profit)">
+              {notice}
             </div>
-          </form>
-        </div>
+          )}
+          {downloadMutation.isError && (
+            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
+              {(downloadMutation.error as Error).message}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+            >
+              Close
+            </button>
+            <button
+              type="submit"
+              disabled={downloadMutation.isPending}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            >
+              {downloadMutation.isPending ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              {downloadMutation.isPending ? 'Downloading...' : 'Download & Cache'}
+            </button>
+          </div>
+        </form>
+      </div>
     </Modal>
   )
 }

@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import {
   api,
   type OrderDuration,
@@ -263,9 +263,7 @@ export function StrategyDrawer({
               <span className="text-(--e-secondary) font-medium">Broker Account</span>
               <select
                 value={form.broker_account_id}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, broker_account_id: e.target.value }))
-                }
+                onChange={(e) => setForm((f) => ({ ...f, broker_account_id: e.target.value }))}
                 className={inputClass}
               >
                 <option value="">
@@ -275,7 +273,8 @@ export function StrategyDrawer({
                 </option>
                 {brokerAccounts.map((acc) => (
                   <option key={acc.id} value={String(acc.id)}>
-                    {acc.name} ({acc.provider} · {acc.env === 'production' ? 'Live' : 'Sandbox'} · {acc.account_id})
+                    {acc.name} ({acc.provider} · {acc.env === 'production' ? 'Live' : 'Sandbox'} ·{' '}
+                    {acc.account_id})
                   </option>
                 ))}
               </select>
@@ -314,9 +313,7 @@ export function StrategyDrawer({
           </div>
 
           <label className="block text-xs">
-            <span className="text-(--e-secondary) font-medium">
-              Symbols (comma-separated)
-            </span>
+            <span className="text-(--e-secondary) font-medium">Symbols (comma-separated)</span>
             <input
               type="text"
               value={form.symbolsText}
@@ -331,9 +328,7 @@ export function StrategyDrawer({
               <input
                 type="checkbox"
                 checked={form.auto_cc_positions}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, auto_cc_positions: e.target.checked }))
-                }
+                onChange={(e) => setForm((f) => ({ ...f, auto_cc_positions: e.target.checked }))}
                 className="mt-0.5 accent-(--e-ink)"
               />
               <div>
@@ -430,14 +425,10 @@ export function StrategyDrawer({
                 step="0.5"
                 min={0}
                 value={form.min_annual_return_pct}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, min_annual_return_pct: e.target.value }))
-                }
+                onChange={(e) => setForm((f) => ({ ...f, min_annual_return_pct: e.target.value }))}
                 className={`${inputClass} font-mono-num`}
               />
-              <span className="text-xs text-(--e-muted) mt-1 block">
-                e.g. 12 = 12% annualized
-              </span>
+              <span className="text-xs text-(--e-muted) mt-1 block">e.g. 12 = 12% annualized</span>
             </label>
 
             <label className="block text-xs">
@@ -446,9 +437,7 @@ export function StrategyDrawer({
                 type="number"
                 min={0}
                 value={form.min_open_interest}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, min_open_interest: e.target.value }))
-                }
+                onChange={(e) => setForm((f) => ({ ...f, min_open_interest: e.target.value }))}
                 className={`${inputClass} font-mono-num`}
               />
             </label>
@@ -463,9 +452,7 @@ export function StrategyDrawer({
                 onChange={(e) => setForm((f) => ({ ...f, max_spread_pct: e.target.value }))}
                 className={`${inputClass} font-mono-num`}
               />
-              <span className="text-xs text-(--e-muted) mt-1 block">
-                e.g. 15 = 15% of mid
-              </span>
+              <span className="text-xs text-(--e-muted) mt-1 block">e.g. 15 = 15% of mid</span>
             </label>
           </div>
 
@@ -524,9 +511,7 @@ export function StrategyDrawer({
                       min={0}
                       max={1}
                       value={form.long_min_delta}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, long_min_delta: e.target.value }))
-                      }
+                      onChange={(e) => setForm((f) => ({ ...f, long_min_delta: e.target.value }))}
                       className={`${inputClass} font-mono-num`}
                     />
                   </label>
@@ -538,9 +523,7 @@ export function StrategyDrawer({
                       min={0}
                       max={1}
                       value={form.long_max_delta}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, long_max_delta: e.target.value }))
-                      }
+                      onChange={(e) => setForm((f) => ({ ...f, long_max_delta: e.target.value }))}
                       className={`${inputClass} font-mono-num`}
                     />
                   </label>
@@ -588,9 +571,7 @@ export function StrategyDrawer({
                     type="number"
                     min={1}
                     value={form.max_open_positions}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, max_open_positions: e.target.value }))
-                    }
+                    onChange={(e) => setForm((f) => ({ ...f, max_open_positions: e.target.value }))}
                     className={`${inputClass} font-mono-num`}
                   />
                 </label>
@@ -601,9 +582,7 @@ export function StrategyDrawer({
                     type="number"
                     min={1}
                     value={form.max_orders_per_run}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, max_orders_per_run: e.target.value }))
-                    }
+                    onChange={(e) => setForm((f) => ({ ...f, max_orders_per_run: e.target.value }))}
                     className={`${inputClass} font-mono-num`}
                   />
                 </label>
