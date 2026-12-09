@@ -456,3 +456,62 @@ func TestComputeAndEnrichGreeks_FallbacksAndOverwrite(t *testing.T) {
 		t.Fatalf("expected overwrite=true to recompute IV~0.30, got %+v", recomputed[0].Greeks)
 	}
 }
+
+func TestProbAboveAndComputeCandidatePOP(t *testing.T) {
+	spot := 100.0
+	tYears := 30.0 / 365.0
+	r := 0.045
+	sigma := 0.25
+
+	// ATM target has ~50% probability, OTM put BE has >50%, ITM has <50%
+	pATM := ProbAbove(spot, 100, tYears, r, sigma)
+	pBelow := ProbAbove(spot, 90, tYears, r, sigma)
+	pAbove := ProbAbove(spot, 110, tYears, r, sigma)
+	if pBelow <= pATM || pATM <= pAbove {
+		t.Fatalf("unexpected ProbAbove ordering: pBelow=%.4f pATM=%.4f pAbove=%.4f", pBelow, pATM, pAbove)
+	}
+	if ProbAbove(spot, 0, tYears, r, sigma) != 1.0 {
+		t.Fatalf("expected ProbAbove(target<=0) = 1.0")
+	}
+
+	// CSP POP > 0.5 for OTM put
+	popCSP := ComputeCandidatePOP(StrategyCSP, []Leg{{Action: "sell", OptionType: "put", Strike: 95, IV: sigma}}, spot, 0, 1.5, tYears, r)
+	if popCSP <= 0.6 || popCSP >= 1.0 {
+		t.Fatalf("unexpected CSP POP: %.4f", popCSP)
+	}
+
+	// CC POP uses CostBasis - NetCredit
+	popCC := ComputeCandidatePOP(StrategyCC, []Leg{{Action: "sell", OptionType: "call", Strike: 105, IV: sigma}}, spot, 98, 2.0, tYears, r)
+	if popCC <= 0.5 || popCC >= 1.0 {
+		t.Fatalf("unexpected CC POP: %.4f", popCC)
+	}
+
+	// Bull Put Spread POP = P(S_T > shortPut - netCredit)
+	popBPS := ComputeCandidatePOP(StrategyBullPutSpread, []Leg{
+		{Action: "buy", OptionType: "put", Strike: 90, IV: sigma},
+		{Action: "sell", OptionType: "put", Strike: 95, IV: sigma},
+	}, spot, 0, 1.2, tYears, r)
+	if popBPS <= 0.6 || popBPS >= 1.0 {
+		t.Fatalf("unexpected Bull Put Spread POP: %.4f", popBPS)
+	}
+
+	// Bear Call Spread POP = P(S_T <= shortCall + netCredit)
+	popBCS := ComputeCandidatePOP(StrategyBearCallSpread, []Leg{
+		{Action: "sell", OptionType: "call", Strike: 105, IV: sigma},
+		{Action: "buy", OptionType: "call", Strike: 110, IV: sigma},
+	}, spot, 0, 1.2, tYears, r)
+	if popBCS <= 0.6 || popBCS >= 1.0 {
+		t.Fatalf("unexpected Bear Call Spread POP: %.4f", popBCS)
+	}
+
+	// Iron Condor POP < min(popBPS, popBCS) because both tails lose
+	popIC := ComputeCandidatePOP(StrategyIronCondor, []Leg{
+		{Action: "buy", OptionType: "put", Strike: 90, IV: sigma},
+		{Action: "sell", OptionType: "put", Strike: 95, IV: sigma},
+		{Action: "sell", OptionType: "call", Strike: 105, IV: sigma},
+		{Action: "buy", OptionType: "call", Strike: 110, IV: sigma},
+	}, spot, 0, 2.4, tYears, r)
+	if popIC <= 0.4 || popIC >= 0.9 {
+		t.Fatalf("unexpected Iron Condor POP: %.4f", popIC)
+	}
+}

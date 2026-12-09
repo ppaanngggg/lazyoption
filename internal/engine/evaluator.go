@@ -28,7 +28,7 @@ func GetEvaluator(strategy StrategyType) (StrategyEvaluator, error) {
 }
 
 // EvaluateStrategy screens all expirations in chains according to cfg and ctx,
-// returning all passing candidates sorted by AnnualizedReturn descending.
+// returning all passing candidates sorted according to cfg.RankBy.
 func EvaluateStrategy(cfg StrategyConfig, ctx MarketContext, chains map[string][]broker.OptionContract) ([]SignalCandidate, error) {
 	ev, err := GetEvaluator(cfg.Strategy)
 	if err != nil {
@@ -78,25 +78,130 @@ func EvaluateStrategy(cfg StrategyConfig, ctx MarketContext, chains map[string][
 			if cfg.FilterByBP && !cand.SufficientBP {
 				continue
 			}
+			cand.POP = ComputeCandidatePOP(cand.Strategy, cand.Legs, ctx.UnderlyingPrice, ctx.CostBasis, cand.NetCredit, tYears, ctx.RiskFreeRate)
 			cand.Payoff = BuildPayoffSeries(cand.Strategy, cand.Legs, ctx.UnderlyingPrice, ctx.CostBasis, cand.NetCredit)
 			results = append(results, cand)
 		}
 	}
 
+	sortCandidates(results, cfg)
+
+	return results, nil
+}
+
+func sortCandidates(results []SignalCandidate, cfg StrategyConfig) {
+	if len(results) < 2 {
+		return
+	}
+	mode := NormalizeRankBy(string(cfg.RankBy), cfg.Strategy)
+	const eps = 1e-9
+
 	sort.Slice(results, func(i, j int) bool {
-		if results[i].AnnualizedReturn != results[j].AnnualizedReturn {
-			return results[i].AnnualizedReturn > results[j].AnnualizedReturn
+		a, b := results[i], results[j]
+
+		switch mode {
+		case RankTargetFit:
+			da := targetFitDistance(a, cfg)
+			db := targetFitDistance(b, cfg)
+			if math.Abs(da-db) > eps {
+				return da < db
+			}
+		case RankPOP:
+			if math.Abs(a.POP-b.POP) > eps {
+				return a.POP > b.POP
+			}
+			if math.Abs(a.AnnualizedReturn-b.AnnualizedReturn) > eps {
+				return a.AnnualizedReturn > b.AnnualizedReturn
+			}
+		case RankAnnualReturn:
+			if math.Abs(a.AnnualizedReturn-b.AnnualizedReturn) > eps {
+				return a.AnnualizedReturn > b.AnnualizedReturn
+			}
+		default: // RankRiskAdjusted
+			sa := a.AnnualizedReturn * a.POP
+			sb := b.AnnualizedReturn * b.POP
+			if math.Abs(sa-sb) > eps {
+				return sa > sb
+			}
 		}
-		if results[i].Expiration != results[j].Expiration {
-			return results[i].Expiration < results[j].Expiration
+
+		// Tie-breakers: tighter average bid-ask spread -> higher min open interest -> higher AR -> earlier exp -> lower strike
+		spreadA := avgLegSpreadPct(a.Legs)
+		spreadB := avgLegSpreadPct(b.Legs)
+		if math.Abs(spreadA-spreadB) > eps {
+			return spreadA < spreadB
 		}
-		if len(results[i].Legs) > 0 && len(results[j].Legs) > 0 {
-			return results[i].Legs[0].Strike < results[j].Legs[0].Strike
+		oiA := minLegOpenInterest(a.Legs)
+		oiB := minLegOpenInterest(b.Legs)
+		if oiA != oiB {
+			return oiA > oiB
+		}
+		if math.Abs(a.AnnualizedReturn-b.AnnualizedReturn) > eps {
+			return a.AnnualizedReturn > b.AnnualizedReturn
+		}
+		if a.Expiration != b.Expiration {
+			return a.Expiration < b.Expiration
+		}
+		if len(a.Legs) > 0 && len(b.Legs) > 0 {
+			return a.Legs[0].Strike < b.Legs[0].Strike
 		}
 		return false
 	})
+}
 
-	return results, nil
+func targetFitDistance(c SignalCandidate, cfg StrategyConfig) float64 {
+	targetDelta := 0.5 * (cfg.MinDelta + cfg.MaxDelta)
+	deltaSpan := math.Max(0.01, cfg.MaxDelta-cfg.MinDelta)
+
+	var deltaSum float64
+	var shortCount int
+	for _, l := range c.Legs {
+		if strings.EqualFold(l.Action, "sell") {
+			deltaSum += math.Abs(math.Abs(l.Delta)-targetDelta) / deltaSpan
+			shortCount++
+		}
+	}
+	deltaDist := 0.0
+	if shortCount > 0 {
+		deltaDist = deltaSum / float64(shortCount)
+	}
+
+	dteDist := 0.0
+	if cfg.MaxDTE > cfg.MinDTE {
+		targetDTE := 0.5 * float64(cfg.MinDTE+cfg.MaxDTE)
+		dteSpan := math.Max(1.0, float64(cfg.MaxDTE-cfg.MinDTE))
+		dteDist = math.Abs(float64(c.DTE)-targetDTE) / dteSpan
+	}
+
+	return deltaDist + 0.5*dteDist
+}
+
+func avgLegSpreadPct(legs []Leg) float64 {
+	if len(legs) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, l := range legs {
+		if l.Mid > 0 {
+			sum += (l.Ask - l.Bid) / l.Mid
+		} else {
+			sum += 1.0
+		}
+	}
+	return sum / float64(len(legs))
+}
+
+func minLegOpenInterest(legs []Leg) int64 {
+	if len(legs) == 0 {
+		return 0
+	}
+	minOI := legs[0].OpenInterest
+	for _, l := range legs[1:] {
+		if l.OpenInterest < minOI {
+			minOI = l.OpenInterest
+		}
+	}
+	return minOI
 }
 
 func passesLiquidity(c broker.OptionContract, cfg StrategyConfig) bool {

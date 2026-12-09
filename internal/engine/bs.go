@@ -211,3 +211,106 @@ func EnrichChainGreeksWithTime(chain []broker.OptionContract, spot, tYears, r fl
 	}
 	return out
 }
+
+// ProbAbove returns the risk-neutral Black-Scholes probability P(S_T > target) at expiration.
+func ProbAbove(spot, target, t, r, sigma float64) float64 {
+	if target <= 0 {
+		return 1.0
+	}
+	if spot <= 0 {
+		return 0.0
+	}
+	if t <= 0 || sigma <= 0 {
+		if spot > target {
+			return 1.0
+		}
+		return 0.0
+	}
+	d2 := (math.Log(spot/target) + (r-0.5*sigma*sigma)*t) / (sigma * math.Sqrt(t))
+	return clampUnit(normCDF(d2))
+}
+
+// ComputeCandidatePOP estimates the expiration Probability of Profit (POP) in [0, 1]
+// using Black-Scholes lognormal probabilities around the strategy's breakeven(s).
+func ComputeCandidatePOP(strategy StrategyType, legs []Leg, spot, costBasis, netCredit, tYears, r float64) float64 {
+	if r <= 0 {
+		r = DefaultRiskFreeRate
+	}
+
+	shortIV := func(optType string) float64 {
+		for _, l := range legs {
+			if strings.EqualFold(l.Action, "sell") && strings.EqualFold(l.OptionType, optType) && l.IV > 0 {
+				return l.IV
+			}
+		}
+		for _, l := range legs {
+			if strings.EqualFold(l.Action, "sell") && l.IV > 0 {
+				return l.IV
+			}
+		}
+		return 0.30
+	}
+
+	shortLeg := func(optType string) (Leg, bool) {
+		for _, l := range legs {
+			if strings.EqualFold(l.Action, "sell") && strings.EqualFold(l.OptionType, optType) {
+				return l, true
+			}
+		}
+		return Leg{}, false
+	}
+
+	switch strategy {
+	case StrategyCSP, StrategyBullPutSpread:
+		sp, ok := shortLeg("put")
+		if !ok {
+			return 0
+		}
+		be := sp.Strike - netCredit
+		return clampUnit(ProbAbove(spot, be, tYears, r, shortIV("put")))
+
+	case StrategyCC:
+		cb := costBasis
+		if cb <= 0 {
+			cb = spot
+		}
+		be := cb - netCredit
+		return clampUnit(ProbAbove(spot, be, tYears, r, shortIV("call")))
+
+	case StrategyBearCallSpread:
+		sc, ok := shortLeg("call")
+		if !ok {
+			return 0
+		}
+		be := sc.Strike + netCredit
+		return clampUnit(1.0 - ProbAbove(spot, be, tYears, r, shortIV("call")))
+
+	case StrategyIronCondor:
+		sp, okPut := shortLeg("put")
+		sc, okCall := shortLeg("call")
+		if !okPut || !okCall {
+			return 0
+		}
+		bePut := sp.Strike - netCredit
+		beCall := sc.Strike + netCredit
+		pLossBelow := 1.0 - ProbAbove(spot, bePut, tYears, r, shortIV("put"))
+		pLossAbove := ProbAbove(spot, beCall, tYears, r, shortIV("call"))
+		return clampUnit(1.0 - pLossBelow - pLossAbove)
+
+	default:
+		return 0
+	}
+}
+
+func clampUnit(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}

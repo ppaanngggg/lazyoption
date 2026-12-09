@@ -606,3 +606,99 @@ func TestTimeAndDTE_TimezoneAndMixedRange(t *testing.T) {
 		t.Fatalf("unexpected expirations in mixed range: %+v", seenExp)
 	}
 }
+
+func TestDefaultRankBy(t *testing.T) {
+	if got := DefaultRankBy(StrategyCSP); got != RankRiskAdjusted {
+		t.Errorf("CSP default = %q, want %q", got, RankRiskAdjusted)
+	}
+	if got := DefaultRankBy(StrategyBullPutSpread); got != RankRiskAdjusted {
+		t.Errorf("BullPut default = %q, want %q", got, RankRiskAdjusted)
+	}
+	if got := DefaultRankBy(StrategyBearCallSpread); got != RankRiskAdjusted {
+		t.Errorf("BearCall default = %q, want %q", got, RankRiskAdjusted)
+	}
+	if got := DefaultRankBy(StrategyCC); got != RankTargetFit {
+		t.Errorf("CC default = %q, want %q", got, RankTargetFit)
+	}
+	if got := DefaultRankBy(StrategyIronCondor); got != RankTargetFit {
+		t.Errorf("IronCondor default = %q, want %q", got, RankTargetFit)
+	}
+}
+
+func TestEvaluateStrategy_RankingModes(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	exp20 := "2026-12-28" // 20 DTE
+	exp30 := "2027-01-07" // 30 DTE
+	exp40 := "2027-01-17" // 40 DTE
+
+	mkPut := func(sym, exp string, strike, bid, ask, delta, iv float64) broker.OptionContract {
+		return broker.OptionContract{
+			Symbol: sym, Underlying: "AAPL", OptionType: "put", Strike: strike, ExpirationDate: exp,
+			Bid: bid, Ask: ask, OpenInterest: 500, Volume: 100,
+			Greeks: broker.Greeks{Delta: delta, Theta: -0.05, MidIV: iv},
+		}
+	}
+
+	chains := map[string][]broker.OptionContract{
+		exp20: {
+			// High AR, low POP (delta -0.35, 20 DTE)
+			mkPut("P_AGGR", exp20, 185, 3.80, 4.00, -0.35, 0.32),
+		},
+		exp30: {
+			// Midpoint Delta (-0.25) & Midpoint DTE (30) -> target_fit winner
+			mkPut("P_MID", exp30, 180, 2.80, 3.00, -0.25, 0.28),
+		},
+		exp40: {
+			// Highest POP (delta -0.15, 40 DTE) -> pop winner
+			mkPut("P_SAFE", exp40, 170, 1.50, 1.70, -0.15, 0.25),
+		},
+	}
+
+	baseCfg := StrategyConfig{
+		Symbol:          "AAPL",
+		Strategy:        StrategyCSP,
+		MinDTE:          20,
+		MaxDTE:          40,
+		MinDelta:        0.15,
+		MaxDelta:        0.35,
+		PricingMode:     PricingMid,
+		MinOpenInterest: 100,
+		MaxSpreadPct:    0.20,
+	}
+	ctx := MarketContext{UnderlyingPrice: 190, Now: now}
+
+	// annual_return: P_AGGR (20 DTE, 3.90/185) > P_MID > P_SAFE
+	cfgAR := baseCfg
+	cfgAR.RankBy = RankAnnualReturn
+	gotAR, err := EvaluateStrategy(cfgAR, ctx, chains)
+	if err != nil || len(gotAR) != 3 || gotAR[0].Legs[0].ContractSymbol != "P_AGGR" {
+		t.Fatalf("RankAnnualReturn top = %+v (err=%v), want P_AGGR", gotAR, err)
+	}
+
+	// pop: P_SAFE (170P) > P_MID (180P) > P_AGGR (185P)
+	cfgPOP := baseCfg
+	cfgPOP.RankBy = RankPOP
+	gotPOP, err := EvaluateStrategy(cfgPOP, ctx, chains)
+	if err != nil || len(gotPOP) != 3 || gotPOP[0].Legs[0].ContractSymbol != "P_SAFE" {
+		t.Fatalf("RankPOP top = %+v (err=%v), want P_SAFE", gotPOP, err)
+	}
+
+	// target_fit: P_MID (0.25 delta, 30 DTE) is exact midpoint of [0.15,0.35] and [20,40]
+	cfgTF := baseCfg
+	cfgTF.RankBy = RankTargetFit
+	gotTF, err := EvaluateStrategy(cfgTF, ctx, chains)
+	if err != nil || len(gotTF) != 3 || gotTF[0].Legs[0].ContractSymbol != "P_MID" {
+		t.Fatalf("RankTargetFit top = %+v (err=%v), want P_MID", gotTF, err)
+	}
+
+	// risk_adjusted: AR * POP
+	cfgRA := baseCfg
+	cfgRA.RankBy = RankRiskAdjusted
+	gotRA, err := EvaluateStrategy(cfgRA, ctx, chains)
+	if err != nil || len(gotRA) != 3 {
+		t.Fatalf("RankRiskAdjusted len = %d (err=%v)", len(gotRA), err)
+	}
+	if gotRA[0].AnnualizedReturn*gotRA[0].POP < gotRA[1].AnnualizedReturn*gotRA[1].POP {
+		t.Fatalf("RankRiskAdjusted not sorted by AR*POP DESC")
+	}
+}

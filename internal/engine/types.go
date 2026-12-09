@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"time"
 
 	"lazyoption/internal/broker"
@@ -33,6 +34,38 @@ const (
 	WingDelta WingMode = "delta"
 )
 
+// RankBy determines how qualified signal candidates are ranked within a strategy.
+type RankBy string
+
+const (
+	RankRiskAdjusted RankBy = "risk_adjusted"
+	RankTargetFit    RankBy = "target_fit"
+	RankPOP          RankBy = "pop"
+	RankAnnualReturn RankBy = "annual_return"
+)
+
+// DefaultRankBy returns the recommended default ranking mode for a given strategy structure.
+func DefaultRankBy(strategy StrategyType) RankBy {
+	switch strategy {
+	case StrategyCC, StrategyIronCondor:
+		return RankTargetFit
+	case StrategyCSP, StrategyBullPutSpread, StrategyBearCallSpread:
+		return RankRiskAdjusted
+	default:
+		return RankRiskAdjusted
+	}
+}
+
+// NormalizeRankBy validates raw against supported RankBy modes and falls back to DefaultRankBy(strategy).
+func NormalizeRankBy(raw string, strategy StrategyType) RankBy {
+	switch RankBy(strings.ToLower(strings.TrimSpace(raw))) {
+	case RankRiskAdjusted, RankTargetFit, RankPOP, RankAnnualReturn:
+		return RankBy(strings.ToLower(strings.TrimSpace(raw)))
+	default:
+		return DefaultRankBy(strategy)
+	}
+}
+
 // StrategyConfig configures screening and strategy parameters for evaluation.
 type StrategyConfig struct {
 	ID              string       `json:"id,omitempty"`
@@ -52,6 +85,7 @@ type StrategyConfig struct {
 	MinOpenInterest int64        `json:"min_open_interest"`
 	MaxSpreadPct    float64      `json:"max_spread_pct"`
 	FilterByBP      bool         `json:"filter_by_bp"`
+	RankBy          RankBy       `json:"rank_by,omitempty"`
 }
 
 // MarketContext provides underlying, position, and account context for evaluation.
@@ -100,6 +134,7 @@ type SignalCandidate struct {
 	MaxLoss          float64       `json:"max_loss"`
 	Breakevens       []float64     `json:"breakevens"`
 	AnnualizedReturn float64       `json:"annualized_return"`
+	POP              float64       `json:"pop"`
 	SufficientBP     bool          `json:"sufficient_bp"`
 	Payoff           []PayoffPoint `json:"payoff,omitempty"`
 }
