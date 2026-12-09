@@ -51,6 +51,9 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
   const [selectedRunId, setSelectedRunId] = useState<string>('latest')
   const [structureFilter, setStructureFilter] = useState<StrategyType | ''>('')
   const [onlyAffordable, setOnlyAffordable] = useState<boolean>(false)
+  const [viewSortBy, setViewSortBy] = useState<
+    'strategy' | 'risk_adjusted' | 'pop' | 'annual_return'
+  >('strategy')
   const [strategiesExpanded, setStrategiesExpanded] = useState<boolean>(true)
   const [selectedSignalId, setSelectedSignalId] = useState<number | null>(null)
 
@@ -121,13 +124,26 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
         long_max_delta: strat.long_max_delta,
         auto_cc_positions: strat.auto_cc_positions,
         filter_by_bp: strat.filter_by_bp,
+        rank_by: strat.rank_by,
         enabled: !strat.enabled,
         auto_execute: strat.auto_execute,
         order_quantity: strat.order_quantity,
         max_open_positions: strat.max_open_positions,
         max_orders_per_run: strat.max_orders_per_run,
+        max_positions_per_symbol: strat.max_positions_per_symbol ?? 0,
         order_type: strat.order_type,
-        order_duration: strat.order_duration,
+        order_duration: 'day',
+        reprice_enabled: Boolean(strat.reprice_enabled),
+        reprice_interval_sec: strat.reprice_interval_sec ?? 30,
+        reprice_step: strat.reprice_step ?? 0.01,
+        reprice_max_attempts: strat.reprice_max_attempts ?? 3,
+        reprice_max_concession: strat.reprice_max_concession ?? 0.05,
+        cancel_after_min: strat.cancel_after_min ?? 0,
+        exit_enabled: Boolean(strat.exit_enabled),
+        take_profit_pct: strat.take_profit_pct ?? 0,
+        stop_loss_pct: strat.stop_loss_pct ?? 0,
+        exit_dte: strat.exit_dte ?? 0,
+        exit_order_type: strat.exit_order_type === 'market' ? 'market' : 'limit',
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
@@ -195,8 +211,20 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
 
   const sortedSignals = useMemo<Signal[]>(() => {
     const list = signalsQuery.data?.signals ?? []
-    return [...list].sort((a, b) => b.annual_return - a.annual_return)
-  }, [signalsQuery.data])
+    if (viewSortBy === 'strategy') {
+      return list
+    }
+    return [...list].sort((a, b) => {
+      if (viewSortBy === 'risk_adjusted') {
+        return b.annual_return * (b.pop ?? 0) - a.annual_return * (a.pop ?? 0)
+      }
+      if (viewSortBy === 'pop') {
+        const diff = (b.pop ?? 0) - (a.pop ?? 0)
+        return Math.abs(diff) > 1e-9 ? diff : b.annual_return - a.annual_return
+      }
+      return b.annual_return - a.annual_return
+    })
+  }, [signalsQuery.data, viewSortBy])
 
   const selectedSignal = useMemo(
     () => sortedSignals.find((s) => s.id === selectedSignalId) ?? null,
@@ -391,6 +419,27 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                           Pricing:{' '}
                           <span className="text-(--e-ink) capitalize">{strat.pricing_mode}</span>
                         </div>
+                        {strat.exit_enabled &&
+                          (strat.take_profit_pct > 0 ||
+                            strat.stop_loss_pct > 0 ||
+                            strat.exit_dte > 0) && (
+                            <div className="col-span-2 truncate">
+                              Exit:{' '}
+                              <span className="text-(--e-ink) font-mono-num">
+                                {[
+                                  strat.take_profit_pct > 0
+                                    ? `TP ${Math.round(strat.take_profit_pct * 100)}%`
+                                    : null,
+                                  strat.stop_loss_pct > 0
+                                    ? `SL ${Math.round(strat.stop_loss_pct * 100)}%`
+                                    : null,
+                                  strat.exit_dte > 0 ? `≤${strat.exit_dte}d` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            </div>
+                          )}
                         <div className="col-span-2 truncate">
                           Account:{' '}
                           {onInspectAccount ? (
@@ -512,6 +561,22 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
               </label>
 
               <select
+                value={viewSortBy}
+                onChange={(e) =>
+                  setViewSortBy(
+                    e.target.value as 'strategy' | 'risk_adjusted' | 'pop' | 'annual_return',
+                  )
+                }
+                className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1 text-xs text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
+                title="Sort signals table"
+              >
+                <option value="strategy">Sort: Strategy Rank</option>
+                <option value="risk_adjusted">Sort: Risk-Adj (AR × POP)</option>
+                <option value="pop">Sort: POP</option>
+                <option value="annual_return">Sort: Ann. Yield</option>
+              </select>
+
+              <select
                 value={selectedRunId}
                 onChange={(e) => {
                   setSelectedRunId(e.target.value)
@@ -562,6 +627,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                     <th className="px-3 py-2.5 font-medium">Legs</th>
                     <th className="px-3 py-2.5 font-medium text-right">Credit</th>
                     <th className="px-3 py-2.5 font-medium text-right">Risk</th>
+                    <th className="px-3 py-2.5 font-medium text-right">POP</th>
                     <th className="px-3 py-2.5 font-medium text-right">Ann. Yield</th>
                     <th className="pl-3 pr-4 py-2.5 font-medium">BP</th>
                   </tr>
@@ -607,6 +673,9 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
                           {formatCurrency(sig.max_loss || sig.collateral, 0)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
+                          {formatPct(sig.pop ?? 0)}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
                           <div className="font-semibold text-(--e-ink)">

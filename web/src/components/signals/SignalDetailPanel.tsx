@@ -209,7 +209,7 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
             {execNotice.text}
           </div>
         )}
-        {/* Compact 2x2 Key-Value Ledger */}
+        {/* Compact 2x3 Key-Value Ledger */}
         <div className="grid grid-cols-2 border border-(--e-hairline) rounded-(--r-sm)">
           <div className="p-3 border-b border-r border-(--e-hairline)">
             <p className="text-xs text-(--e-muted)">Net Credit</p>
@@ -223,10 +223,22 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
               {formatPct(signal.annual_return)}
             </p>
           </div>
-          <div className="p-3 border-r border-(--e-hairline)">
+          <div className="p-3 border-b border-r border-(--e-hairline)">
+            <p className="text-xs text-(--e-muted)">Prob. of Profit (POP)</p>
+            <p className="font-mono-num text-sm font-semibold text-(--e-ink) mt-0.5">
+              {formatPct(signal.pop ?? 0)}
+            </p>
+          </div>
+          <div className="p-3 border-b border-(--e-hairline)">
             <p className="text-xs text-(--e-muted)">Max Loss / Collat.</p>
             <p className="font-mono-num text-sm font-semibold text-(--e-ink) mt-0.5">
               {formatCurrency(signal.max_loss || signal.collateral, 0)}
+            </p>
+          </div>
+          <div className="p-3 border-r border-(--e-hairline)">
+            <p className="text-xs text-(--e-muted)">Risk-Adj (AR × POP)</p>
+            <p className="font-mono-num text-sm font-semibold text-(--e-ink) mt-0.5">
+              {formatPct(signal.annual_return * (signal.pop ?? 0))}
             </p>
           </div>
           <div className="p-3">

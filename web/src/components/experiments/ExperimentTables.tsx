@@ -26,7 +26,7 @@ export function ExperimentOrdersTable({
           <th className="py-2 pr-3 font-medium">Strategy</th>
           <th className="py-2 pr-3 font-medium">Symbol / Legs</th>
           <th className="py-2 pr-3 font-medium">Exp</th>
-          <th className="py-2 pr-3 font-medium text-right">Limit / Fill</th>
+          <th className="py-2 pr-3 font-medium text-right">Price / Fill</th>
           <th className="py-2 pr-3 font-medium text-right">Collateral</th>
           <th className="py-2 font-medium">Status</th>
         </tr>
@@ -42,8 +42,24 @@ export function ExperimentOrdersTable({
               {o.symbol} · {formatLegsSummary(o.legs)}
             </td>
             <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">{o.expiration}</td>
-            <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
-              ${o.limit_price.toFixed(2)} / ${o.avg_fill_price.toFixed(2)}
+            <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink) whitespace-nowrap">
+              {(() => {
+                const cfTag =
+                  o.order_intent === 'close' || o.order_type?.toLowerCase() === 'debit'
+                    ? 'DB'
+                    : 'CR'
+                const isMarket = o.order_type?.toLowerCase() === 'market'
+                return (
+                  <>
+                    <span>{isMarket ? 'Market' : `$${o.limit_price.toFixed(2)} ${cfTag}`}</span>
+                    {o.avg_fill_price > 0 && (
+                      <span className="text-(--e-profit) ml-1.5">
+                        / ${o.avg_fill_price.toFixed(2)} {cfTag}
+                      </span>
+                    )}
+                  </>
+                )
+              })()}
             </td>
             <td className="py-2 pr-3 font-mono-num text-right text-(--e-secondary)">
               {formatCurrency(o.collateral)}

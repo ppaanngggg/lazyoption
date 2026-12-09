@@ -3,15 +3,22 @@ import { X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import {
   api,
-  type OrderDuration,
   type OrderType,
   type PricingMode,
+  type RankBy,
   type Strategy,
   type StrategyPayload,
   type StrategyType,
   type WingMode,
 } from '../../lib/api'
-import { isSpreadStrategy, STRATEGY_META, STRATEGY_OPTIONS } from '../../lib/format'
+import {
+  DEFAULT_RANK_BY_BY_STRUCTURE,
+  isSpreadStrategy,
+  RANK_BY_META,
+  RANK_BY_OPTIONS,
+  STRATEGY_META,
+  STRATEGY_OPTIONS,
+} from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { INPUT_CLASS } from '../ui/Modal'
 
@@ -43,13 +50,25 @@ interface StrategyFormState {
   long_max_delta: string
   auto_cc_positions: boolean
   filter_by_bp: boolean
+  rank_by: RankBy
   enabled: boolean
   auto_execute: boolean
   order_quantity: string
   max_open_positions: string
   max_orders_per_run: string
+  max_positions_per_symbol: string
   order_type: OrderType
-  order_duration: OrderDuration
+  reprice_enabled: boolean
+  reprice_interval_sec: string
+  reprice_step: string
+  reprice_max_attempts: string
+  reprice_max_concession: string
+  cancel_after_min: string
+  exit_enabled: boolean
+  take_profit_pct: string
+  stop_loss_pct: string
+  exit_dte: string
+  exit_order_type: OrderType
 }
 
 function buildInitialState(strategy: Strategy | null): StrategyFormState {
@@ -73,13 +92,25 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
       long_max_delta: '0.15',
       auto_cc_positions: false,
       filter_by_bp: false,
+      rank_by: DEFAULT_RANK_BY_BY_STRUCTURE.csp,
       enabled: true,
       auto_execute: false,
       order_quantity: '1',
       max_open_positions: '1',
       max_orders_per_run: '1',
+      max_positions_per_symbol: '1',
       order_type: 'limit',
-      order_duration: 'day',
+      reprice_enabled: false,
+      reprice_interval_sec: '30',
+      reprice_step: '0.01',
+      reprice_max_attempts: '3',
+      reprice_max_concession: '0.05',
+      cancel_after_min: '0',
+      exit_enabled: false,
+      take_profit_pct: '50',
+      stop_loss_pct: '100',
+      exit_dte: '21',
+      exit_order_type: 'limit',
     }
   }
 
@@ -102,13 +133,25 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
     long_max_delta: String(strategy.long_max_delta || 0.15),
     auto_cc_positions: strategy.auto_cc_positions,
     filter_by_bp: strategy.filter_by_bp,
+    rank_by: strategy.rank_by || DEFAULT_RANK_BY_BY_STRUCTURE[strategy.structure],
     enabled: strategy.enabled,
     auto_execute: Boolean(strategy.auto_execute),
     order_quantity: String(strategy.order_quantity || 1),
     max_open_positions: String(strategy.max_open_positions || 1),
     max_orders_per_run: String(strategy.max_orders_per_run || 1),
+    max_positions_per_symbol: String(strategy.max_positions_per_symbol ?? 0),
     order_type: strategy.order_type || 'limit',
-    order_duration: strategy.order_duration || 'day',
+    reprice_enabled: Boolean(strategy.reprice_enabled),
+    reprice_interval_sec: String(strategy.reprice_interval_sec || 30),
+    reprice_step: String(strategy.reprice_step || 0.01),
+    reprice_max_attempts: String(strategy.reprice_max_attempts || 3),
+    reprice_max_concession: String(strategy.reprice_max_concession ?? 0.05),
+    cancel_after_min: String(strategy.cancel_after_min || 0),
+    exit_enabled: Boolean(strategy.exit_enabled),
+    take_profit_pct: String(Number(((strategy.take_profit_pct ?? 0) * 100).toFixed(2))),
+    stop_loss_pct: String(Number(((strategy.stop_loss_pct ?? 0) * 100).toFixed(2))),
+    exit_dte: String(strategy.exit_dte ?? 0),
+    exit_order_type: strategy.exit_order_type === 'market' ? 'market' : 'limit',
   }
 }
 
@@ -121,6 +164,7 @@ export function StrategyDrawer({
   onSave,
 }: StrategyDrawerProps) {
   const [form, setForm] = useState<StrategyFormState>(() => buildInitialState(strategy))
+  const [rankByTouched, setRankByTouched] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
 
   const accountsQuery = useQuery({
@@ -134,6 +178,7 @@ export function StrategyDrawer({
   useEffect(() => {
     if (open) {
       setForm(buildInitialState(strategy))
+      setRankByTouched(false)
       setValidationError(null)
     }
   }, [open, strategy])
@@ -175,6 +220,12 @@ export function StrategyDrawer({
     const orderQty = Math.max(1, Math.floor(Number(form.order_quantity) || 1))
     const maxOpenPos = Math.max(1, Math.floor(Number(form.max_open_positions) || 1))
     const maxOrdersRun = Math.max(1, Math.floor(Number(form.max_orders_per_run) || 1))
+    const maxPosPerSym = Math.max(0, Math.floor(Number(form.max_positions_per_symbol) || 0))
+    const repriceIntervalSec = Math.max(5, Math.floor(Number(form.reprice_interval_sec) || 30))
+    const repriceStep = Math.max(0.01, Number(form.reprice_step) || 0.01)
+    const repriceMaxAttempts = Math.max(1, Math.floor(Number(form.reprice_max_attempts) || 3))
+    const repriceMaxConcession = Math.max(0, Number(form.reprice_max_concession) || 0)
+    const cancelAfterMin = Math.max(0, Math.floor(Number(form.cancel_after_min) || 0))
 
     if (Number.isNaN(minDte) || Number.isNaN(maxDte) || minDte < 0 || maxDte < minDte) {
       setValidationError('DTE range is invalid (Max DTE must be >= Min DTE).')
@@ -209,13 +260,26 @@ export function StrategyDrawer({
       long_max_delta: Number.isNaN(longMaxDelta) ? 0.15 : longMaxDelta,
       auto_cc_positions: showAutoCC ? form.auto_cc_positions : false,
       filter_by_bp: form.filter_by_bp,
+      rank_by: form.rank_by,
       enabled: form.enabled,
       auto_execute: form.auto_execute,
       order_quantity: orderQty,
       max_open_positions: maxOpenPos,
       max_orders_per_run: maxOrdersRun,
+      max_positions_per_symbol: maxPosPerSym,
       order_type: form.order_type,
-      order_duration: form.order_duration,
+      order_duration: 'day',
+      reprice_enabled: form.order_type === 'limit' ? form.reprice_enabled : false,
+      reprice_interval_sec: repriceIntervalSec,
+      reprice_step: repriceStep,
+      reprice_max_attempts: repriceMaxAttempts,
+      reprice_max_concession: repriceMaxConcession,
+      cancel_after_min: cancelAfterMin,
+      exit_enabled: form.exit_enabled,
+      take_profit_pct: Math.min(1, Math.max(0, (Number(form.take_profit_pct) || 0) / 100)),
+      stop_loss_pct: Math.max(0, (Number(form.stop_loss_pct) || 0) / 100),
+      exit_dte: Math.max(0, Math.floor(Number(form.exit_dte) || 0)),
+      exit_order_type: form.exit_order_type,
     }
 
     onSave(payload)
@@ -284,9 +348,17 @@ export function StrategyDrawer({
               <span className="text-(--e-secondary) font-medium">Structure</span>
               <select
                 value={form.structure}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, structure: e.target.value as StrategyType }))
-                }
+                onChange={(e) => {
+                  const nextStructure = e.target.value as StrategyType
+                  setForm((f) => ({
+                    ...f,
+                    structure: nextStructure,
+                    rank_by:
+                      !strategy && !rankByTouched
+                        ? DEFAULT_RANK_BY_BY_STRUCTURE[nextStructure]
+                        : f.rank_by,
+                  }))
+                }}
                 className={inputClass}
               >
                 {STRATEGY_OPTIONS.map((s) => (
@@ -309,6 +381,31 @@ export function StrategyDrawer({
                 <option value="mid">Mid ((Bid + Ask) / 2)</option>
                 <option value="natural">Natural (Sell Bid / Buy Ask)</option>
               </select>
+            </label>
+
+            <label className="block text-xs sm:col-span-2">
+              <span className="text-(--e-secondary) font-medium">Rank Signals By</span>
+              <select
+                value={form.rank_by}
+                onChange={(e) => {
+                  setRankByTouched(true)
+                  setForm((f) => ({ ...f, rank_by: e.target.value as RankBy }))
+                }}
+                className={inputClass}
+              >
+                {RANK_BY_OPTIONS.map((opt) => {
+                  const isRec = DEFAULT_RANK_BY_BY_STRUCTURE[form.structure] === opt
+                  return (
+                    <option key={opt} value={opt}>
+                      {RANK_BY_META[opt].label}
+                      {isRec ? ' (Recommended)' : ''}
+                    </option>
+                  )
+                })}
+              </select>
+              <span className="text-[11px] text-(--e-muted) mt-1 block">
+                {RANK_BY_META[form.rank_by].description}
+              </span>
             </label>
           </div>
 
@@ -588,6 +685,20 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-xs">
+                  <span className="text-(--e-secondary) font-medium">Max / Symbol</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.max_positions_per_symbol}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, max_positions_per_symbol: e.target.value }))
+                    }
+                    className={`${inputClass} font-mono-num`}
+                  />
+                  <span className="text-[11px] text-(--e-muted) mt-1 block">0 = Unlimited</span>
+                </label>
+
+                <label className="block text-xs">
                   <span className="text-(--e-secondary) font-medium">Order Type</span>
                   <select
                     value={form.order_type}
@@ -596,22 +707,186 @@ export function StrategyDrawer({
                     }
                     className={inputClass}
                   >
-                    <option value="limit">Limit Credit</option>
+                    <option value="limit">Limit</option>
                     <option value="market">Market</option>
                   </select>
                 </label>
 
                 <label className="block text-xs">
-                  <span className="text-(--e-secondary) font-medium">Duration</span>
+                  <span className="text-(--e-secondary) font-medium">Cancel After (min)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.cancel_after_min}
+                    onChange={(e) => setForm((f) => ({ ...f, cancel_after_min: e.target.value }))}
+                    className={`${inputClass} font-mono-num`}
+                  />
+                  <span className="text-[11px] text-(--e-muted) mt-1 block">0 = End of Day</span>
+                </label>
+
+                {form.order_type === 'limit' && (
+                  <div className="col-span-2 sm:col-span-3 pt-2 border-t border-(--e-hairline) space-y-3">
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.reprice_enabled}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, reprice_enabled: e.target.checked }))
+                        }
+                        className="mt-0.5 accent-(--e-ink)"
+                      />
+                      <div>
+                        <span className="text-xs font-medium text-(--e-ink)">
+                          Auto-Reprice Unfilled Limit Orders (Price Walk)
+                        </span>
+                        <p className="text-xs text-(--e-muted) mt-0.5">
+                          Automatically step down credit limit price on unfilled Day orders up to
+                          your max concession.
+                        </p>
+                      </div>
+                    </label>
+
+                    {form.reprice_enabled && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <label className="block text-xs">
+                          <span className="text-(--e-secondary) font-medium">Interval (sec)</span>
+                          <input
+                            type="number"
+                            min={5}
+                            value={form.reprice_interval_sec}
+                            onChange={(e) =>
+                              setForm((f) => ({ ...f, reprice_interval_sec: e.target.value }))
+                            }
+                            className={`${inputClass} font-mono-num`}
+                          />
+                        </label>
+
+                        <label className="block text-xs">
+                          <span className="text-(--e-secondary) font-medium">Step ($)</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0.01}
+                            value={form.reprice_step}
+                            onChange={(e) =>
+                              setForm((f) => ({ ...f, reprice_step: e.target.value }))
+                            }
+                            className={`${inputClass} font-mono-num`}
+                          />
+                        </label>
+
+                        <label className="block text-xs">
+                          <span className="text-(--e-secondary) font-medium">Max Attempts</span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={form.reprice_max_attempts}
+                            onChange={(e) =>
+                              setForm((f) => ({ ...f, reprice_max_attempts: e.target.value }))
+                            }
+                            className={`${inputClass} font-mono-num`}
+                          />
+                        </label>
+
+                        <label className="block text-xs">
+                          <span className="text-(--e-secondary) font-medium">
+                            Max Concession ($)
+                          </span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={form.reprice_max_concession}
+                            onChange={(e) =>
+                              setForm((f) => ({ ...f, reprice_max_concession: e.target.value }))
+                            }
+                            className={`${inputClass} font-mono-num`}
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Auto-Exit Rules (Sandbox / Replay) */}
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-4 space-y-3">
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.exit_enabled}
+                onChange={(e) => setForm((f) => ({ ...f, exit_enabled: e.target.checked }))}
+                className="mt-0.5 accent-(--e-ink)"
+              />
+              <div>
+                <span className="text-xs font-medium text-(--e-ink)">
+                  Enable Auto-Exit Rules (Sandbox / Replay)
+                </span>
+                <p className="text-xs text-(--e-muted) mt-0.5">
+                  Automatically close open Trade Groups when Take-Profit, Stop-Loss, or DTE
+                  thresholds are reached.
+                </p>
+              </div>
+            </label>
+
+            {form.exit_enabled && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-(--e-hairline)">
+                <label className="block text-xs">
+                  <span className="text-(--e-secondary) font-medium">Take Profit (%)</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min={0}
+                    max={100}
+                    value={form.take_profit_pct}
+                    onChange={(e) => setForm((f) => ({ ...f, take_profit_pct: e.target.value }))}
+                    className={`${inputClass} font-mono-num`}
+                  />
+                  <span className="text-[11px] text-(--e-muted) mt-1 block">
+                    0 = Off · e.g. 50 = +50%
+                  </span>
+                </label>
+
+                <label className="block text-xs">
+                  <span className="text-(--e-secondary) font-medium">Stop Loss (%)</span>
+                  <input
+                    type="number"
+                    step="5"
+                    min={0}
+                    value={form.stop_loss_pct}
+                    onChange={(e) => setForm((f) => ({ ...f, stop_loss_pct: e.target.value }))}
+                    className={`${inputClass} font-mono-num`}
+                  />
+                  <span className="text-[11px] text-(--e-muted) mt-1 block">
+                    0 = Off · 100 = 2x credit
+                  </span>
+                </label>
+
+                <label className="block text-xs">
+                  <span className="text-(--e-secondary) font-medium">Close at DTE (&le;)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.exit_dte}
+                    onChange={(e) => setForm((f) => ({ ...f, exit_dte: e.target.value }))}
+                    className={`${inputClass} font-mono-num`}
+                  />
+                  <span className="text-[11px] text-(--e-muted) mt-1 block">0 = Off</span>
+                </label>
+
+                <label className="block text-xs">
+                  <span className="text-(--e-secondary) font-medium">Exit Order Type</span>
                   <select
-                    value={form.order_duration}
+                    value={form.exit_order_type}
                     onChange={(e) =>
-                      setForm((f) => ({ ...f, order_duration: e.target.value as OrderDuration }))
+                      setForm((f) => ({ ...f, exit_order_type: e.target.value as OrderType }))
                     }
                     className={inputClass}
                   >
-                    <option value="day">Day</option>
-                    <option value="gtc">GTC</option>
+                    <option value="limit">Limit</option>
+                    <option value="market">Market</option>
                   </select>
                 </label>
               </div>

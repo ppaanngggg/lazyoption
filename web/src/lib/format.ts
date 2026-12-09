@@ -1,4 +1,4 @@
-import type { SignalLeg, StrategyType } from './api'
+import type { RankBy, SignalLeg, StrategyType } from './api'
 
 export const STRATEGY_META: Record<
   StrategyType,
@@ -39,6 +39,43 @@ export const STRATEGY_OPTIONS: StrategyType[] = [
   'iron_condor',
 ]
 
+export const DEFAULT_RANK_BY_BY_STRUCTURE: Record<StrategyType, RankBy> = {
+  csp: 'risk_adjusted',
+  cc: 'target_fit',
+  bull_put_spread: 'risk_adjusted',
+  bear_call_spread: 'risk_adjusted',
+  iron_condor: 'target_fit',
+}
+
+export const RANK_BY_META: Record<
+  RankBy,
+  { label: string; shortLabel: string; description: string }
+> = {
+  risk_adjusted: {
+    label: 'Risk-Adjusted (AR × POP)',
+    shortLabel: 'AR × POP',
+    description: 'Balances annualized yield against expiration probability of profit.',
+  },
+  target_fit: {
+    label: 'Target Fit (Delta & DTE Midpoint)',
+    shortLabel: 'Target Fit',
+    description:
+      'Prefers contracts closest to the midpoint of your configured Delta and DTE bounds.',
+  },
+  pop: {
+    label: 'Probability of Profit (POP)',
+    shortLabel: 'POP',
+    description: 'Prioritizes highest expiration probability of profit, then annualized yield.',
+  },
+  annual_return: {
+    label: 'Annualized Return (AR)',
+    shortLabel: 'Ann. Yield',
+    description: 'Ranks strictly by highest annualized yield on collateral.',
+  },
+}
+
+export const RANK_BY_OPTIONS: RankBy[] = ['risk_adjusted', 'target_fit', 'pop', 'annual_return']
+
 export function isSpreadStrategy(strategy: StrategyType): boolean {
   return (
     strategy === 'bull_put_spread' || strategy === 'bear_call_spread' || strategy === 'iron_condor'
@@ -74,7 +111,14 @@ export function statusBadgeClass(status: string): string {
   if (s === 'completed' || s === 'filled') {
     return 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
   }
-  if (s === 'running' || s === 'open' || s === 'pending' || s === 'partially_filled') {
+  if (
+    s === 'running' ||
+    s === 'open' ||
+    s === 'pending' ||
+    s === 'partially_filled' ||
+    s === 'submitting' ||
+    s === 'pending_cancel'
+  ) {
     return 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
   }
   if (s === 'failed' || s === 'rejected' || s === 'error') {

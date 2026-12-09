@@ -1359,7 +1359,7 @@ function OrderHistorySection({
                 <th className="px-3 py-2.5 font-medium">Ticker / Legs</th>
                 <th className="px-3 py-2.5 font-medium">Exp</th>
                 <th className="px-3 py-2.5 font-medium text-right">Qty</th>
-                <th className="px-3 py-2.5 font-medium text-right">Limit / Fill</th>
+                <th className="px-3 py-2.5 font-medium text-right">Price / Fill</th>
                 <th className="px-3 py-2.5 font-medium">Source</th>
                 <th className="px-3 py-2.5 font-medium">Status</th>
                 <th className="pl-3 pr-4 py-2.5 font-medium text-right">Action</th>
@@ -1407,15 +1407,38 @@ function OrderHistorySection({
                     {ord.expiration || '—'}
                   </td>
                   <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
-                    {ord.quantity}
+                    {(ord.filled_quantity ?? 0) > 0 && (ord.filled_quantity ?? 0) < ord.quantity
+                      ? `${ord.filled_quantity} / ${ord.quantity}`
+                      : ord.quantity}
                   </td>
                   <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                    <span className="text-(--e-secondary)">${ord.limit_price.toFixed(2)}</span>
-                    {ord.avg_fill_price > 0 && (
-                      <span className="text-(--e-profit) ml-1.5">
-                        / ${ord.avg_fill_price.toFixed(2)}
-                      </span>
-                    )}
+                    {(() => {
+                      const cfTag =
+                        ord.order_intent === 'close' || ord.order_type?.toLowerCase() === 'debit'
+                          ? 'DB'
+                          : 'CR'
+                      const isMarket = ord.order_type?.toLowerCase() === 'market'
+                      return (
+                        <>
+                          <span className="text-(--e-secondary)">
+                            {isMarket ? 'Market' : `$${ord.limit_price.toFixed(2)} ${cfTag}`}
+                          </span>
+                          {(ord.reprice_count ?? 0) > 0 && (
+                            <span
+                              className="ml-1 text-[10px] text-(--e-muted)"
+                              title={`Initial $${(ord.initial_limit_price ?? ord.limit_price).toFixed(2)} → $${ord.limit_price.toFixed(2)} · repriced ${ord.reprice_count}x`}
+                            >
+                              ×{ord.reprice_count}
+                            </span>
+                          )}
+                          {ord.avg_fill_price > 0 && (
+                            <span className="text-(--e-profit) ml-1.5">
+                              / ${ord.avg_fill_price.toFixed(2)} {cfTag}
+                            </span>
+                          )}
+                        </>
+                      )
+                    })()}
                   </td>
                   <td className="px-3 py-2.5 capitalize text-(--e-muted)">{ord.trigger_source}</td>
                   <td className="px-3 py-2.5 whitespace-nowrap">

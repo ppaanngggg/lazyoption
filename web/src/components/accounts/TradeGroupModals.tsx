@@ -53,7 +53,7 @@ export function CloseTradeGroupModal({
       quantity,
       order_type: orderType,
       limit_price: orderType === 'market' ? 0 : limitPrice,
-      duration,
+      duration: orderType === 'market' ? 'day' : duration,
     })
   }
 
@@ -126,36 +126,38 @@ export function CloseTradeGroupModal({
               onChange={(e) => setOrderType(e.target.value as OrderType)}
               className={INPUT_CLASS}
             >
-              <option value="limit">Limit (Debit)</option>
+              <option value="limit">Limit</option>
               <option value="market">Market</option>
             </select>
           </label>
 
           {orderType === 'limit' && (
-            <label className="block text-xs">
-              <span className="text-(--e-secondary) font-medium">Limit Debit Price ($)</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={limitPrice}
-                onChange={(e) => setLimitPrice(Math.max(0.01, Number(e.target.value) || 0.01))}
-                className={`${INPUT_CLASS} font-mono-num`}
-              />
-            </label>
-          )}
+            <>
+              <label className="block text-xs">
+                <span className="text-(--e-secondary) font-medium">Limit Price (Max Debit $)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={limitPrice}
+                  onChange={(e) => setLimitPrice(Math.max(0.01, Number(e.target.value) || 0.01))}
+                  className={`${INPUT_CLASS} font-mono-num`}
+                />
+              </label>
 
-          <label className="block text-xs">
-            <span className="text-(--e-secondary) font-medium">Duration</span>
-            <select
-              value={duration}
-              onChange={(e) => setDuration(e.target.value as OrderDuration)}
-              className={INPUT_CLASS}
-            >
-              <option value="day">Day</option>
-              <option value="gtc">GTC</option>
-            </select>
-          </label>
+              <label className="block text-xs">
+                <span className="text-(--e-secondary) font-medium">Duration</span>
+                <select
+                  value={duration}
+                  onChange={(e) => setDuration(e.target.value as OrderDuration)}
+                  className={INPUT_CLASS}
+                >
+                  <option value="day">Day</option>
+                  <option value="gtc">GTC</option>
+                </select>
+              </label>
+            </>
+          )}
         </div>
 
         {orderType === 'limit' && (

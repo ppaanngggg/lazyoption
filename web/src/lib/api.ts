@@ -101,6 +101,7 @@ export type StrategyType = 'csp' | 'cc' | 'bull_put_spread' | 'bear_call_spread'
 
 export type PricingMode = 'mid' | 'natural'
 export type WingMode = 'width' | 'delta'
+export type RankBy = 'risk_adjusted' | 'target_fit' | 'pop' | 'annual_return'
 export type OrderType = 'limit' | 'market'
 export type OrderDuration = 'day' | 'gtc'
 
@@ -124,13 +125,26 @@ export interface Strategy {
   long_max_delta: number
   auto_cc_positions: boolean
   filter_by_bp: boolean
+  rank_by: RankBy
   enabled: boolean
   auto_execute: boolean
   order_quantity: number
   max_open_positions: number
   max_orders_per_run: number
+  max_positions_per_symbol: number
   order_type: OrderType
   order_duration: OrderDuration
+  reprice_enabled: boolean
+  reprice_interval_sec: number
+  reprice_step: number
+  reprice_max_attempts: number
+  reprice_max_concession: number
+  cancel_after_min: number
+  exit_enabled: boolean
+  take_profit_pct: number
+  stop_loss_pct: number
+  exit_dte: number
+  exit_order_type: OrderType
   created_at: string
   updated_at: string
 }
@@ -184,6 +198,7 @@ export interface Signal {
   max_loss: number
   collateral: number
   annual_return: number
+  pop: number
   breakevens: number[]
   net_delta: number
   net_theta: number
@@ -236,9 +251,13 @@ export interface TradeOrder {
   legs: SignalLeg[]
   contract_key: string
   quantity: number
+  filled_quantity?: number
   order_type: string
   duration: string
   limit_price: number
+  initial_limit_price?: number
+  reprice_count?: number
+  last_repriced_at?: string | null
   avg_fill_price: number
   collateral: number
   max_profit: number
