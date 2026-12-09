@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -84,6 +85,10 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
 
 func (c *Client) postForm(ctx context.Context, path string, form url.Values) ([]byte, error) {
 	return c.doRequest(ctx, http.MethodPost, path, strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
+}
+
+func (c *Client) putForm(ctx context.Context, path string, form url.Values) ([]byte, error) {
+	return c.doRequest(ctx, http.MethodPut, path, strings.NewReader(form.Encode()), "application/x-www-form-urlencoded")
 }
 
 func (c *Client) delete(ctx context.Context, path string) ([]byte, error) {
@@ -550,4 +555,75 @@ func (c *Client) GetOrders(ctx context.Context, accountID string) ([]broker.Brok
 func (c *Client) CancelOrder(ctx context.Context, accountID string, orderID string) error {
 	_, err := c.delete(ctx, fmt.Sprintf("/accounts/%s/orders/%s", url.PathEscape(accountID), url.PathEscape(orderID)))
 	return err
+}
+
+// ModifyOrder updates price, type, or duration on an existing open order via PUT /accounts/{account_id}/orders/{id}.
+func (c *Client) ModifyOrder(ctx context.Context, accountID string, orderID string, req broker.ModifyOrderRequest) (broker.OrderResponse, error) {
+	duration := strings.ToLower(strings.TrimSpace(req.Duration))
+	if duration != "gtc" {
+		duration = "day"
+	}
+
+	rawType := strings.ToLower(strings.TrimSpace(req.OrderType))
+	var orderType string
+	if req.MultiLeg {
+		switch rawType {
+		case "market":
+			orderType = "market"
+		case "debit":
+			orderType = "debit"
+		default:
+			orderType = "credit"
+		}
+	} else {
+		if rawType == "market" {
+			orderType = "market"
+		} else {
+			orderType = "limit"
+		}
+	}
+
+	form := url.Values{}
+	form.Set("type", orderType)
+	form.Set("duration", duration)
+	if orderType != "market" {
+		form.Set("price", fmt.Sprintf("%.2f", math.Abs(req.Price)))
+	}
+
+	path := fmt.Sprintf("/accounts/%s/orders/%s", url.PathEscape(accountID), url.PathEscape(orderID))
+	raw, err := c.putForm(ctx, path, form)
+	if err != nil {
+		return broker.OrderResponse{}, err
+	}
+
+	var payload struct {
+		Order *struct {
+			ID     json.Number `json:"id"`
+			Status string      `json:"status"`
+		} `json:"order"`
+		Errors *struct {
+			Error json.RawMessage `json:"error"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return broker.OrderResponse{}, fmt.Errorf("decode tradier modify order: %w", err)
+	}
+	if payload.Errors != nil && len(payload.Errors.Error) > 0 && string(payload.Errors.Error) != "null" {
+		return broker.OrderResponse{}, fmt.Errorf("tradier modify order rejected: %s", strings.TrimSpace(string(payload.Errors.Error)))
+	}
+
+	id := orderID
+	status := "open"
+	if payload.Order != nil {
+		if oid := strings.TrimSpace(payload.Order.ID.String()); oid != "" {
+			id = oid
+		}
+		if st := strings.TrimSpace(payload.Order.Status); st != "" {
+			status = st
+		}
+	}
+	return broker.OrderResponse{
+		ID:     id,
+		Status: status,
+	}, nil
 }

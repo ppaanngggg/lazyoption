@@ -256,3 +256,52 @@ func TestPlaceOrderMultilegCloseDebit(t *testing.T) {
 		t.Fatalf("unexpected leg sides: side[0]=%s side[1]=%s", gotForm.Get("side[0]"), gotForm.Get("side[1]"))
 	}
 }
+
+func TestModifyOrder(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotForm url.Values
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		body, _ := io.ReadAll(r.Body)
+		gotForm, _ = url.ParseQuery(string(body))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"order":{"id":777,"status":"ok"}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("sandbox", "test-token")
+	c.baseURL = srv.URL
+
+	// Single-leg modify
+	resp1, err := c.ModifyOrder(context.Background(), "VA123", "777", broker.ModifyOrderRequest{
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     1.45,
+		MultiLeg:  false,
+	})
+	if err != nil {
+		t.Fatalf("ModifyOrder single-leg error: %v", err)
+	}
+	if gotMethod != http.MethodPut || gotPath != "/accounts/VA123/orders/777" {
+		t.Fatalf("unexpected request: %s %s", gotMethod, gotPath)
+	}
+	if resp1.ID != "777" || gotForm.Get("type") != "limit" || gotForm.Get("duration") != "day" || gotForm.Get("price") != "1.45" {
+		t.Fatalf("unexpected single-leg modify: resp=%+v form=%v", resp1, gotForm)
+	}
+
+	// Multileg credit modify
+	resp2, err := c.ModifyOrder(context.Background(), "VA123", "777", broker.ModifyOrderRequest{
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     1.32,
+		MultiLeg:  true,
+	})
+	if err != nil {
+		t.Fatalf("ModifyOrder multileg error: %v", err)
+	}
+	if resp2.ID != "777" || gotForm.Get("type") != "credit" || gotForm.Get("price") != "1.32" {
+		t.Fatalf("unexpected multileg modify: resp=%+v form=%v", resp2, gotForm)
+	}
+}

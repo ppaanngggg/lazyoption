@@ -278,6 +278,34 @@ func (b *Broker) CancelOrder(_ context.Context, _ string, orderID string) error 
 	return fmt.Errorf("order %s not found", orderID)
 }
 
+// ModifyOrder updates price, type, and duration on an open simulated order.
+func (b *Broker) ModifyOrder(_ context.Context, _ string, orderID string, req broker.ModifyOrderRequest) (broker.OrderResponse, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for _, o := range b.orders {
+		if o.record.ID == orderID {
+			if o.record.Status != "open" {
+				return broker.OrderResponse{}, fmt.Errorf("order %s is %s and cannot be modified", orderID, o.record.Status)
+			}
+			px := math.Round(math.Abs(req.Price)*100) / 100
+			if strings.TrimSpace(req.OrderType) != "" {
+				o.record.Type = strings.ToLower(strings.TrimSpace(req.OrderType))
+				o.req.OrderType = o.record.Type
+			}
+			if strings.TrimSpace(req.Duration) != "" {
+				o.record.Duration = strings.ToLower(strings.TrimSpace(req.Duration))
+				o.req.Duration = o.record.Duration
+			}
+			o.record.Price = px
+			o.req.Price = px
+			o.record.TransactionDate = b.clock.Now().Format(time.RFC3339)
+			return broker.OrderResponse{ID: o.record.ID, Status: o.record.Status}, nil
+		}
+	}
+	return broker.OrderResponse{}, fmt.Errorf("order %s not found", orderID)
+}
+
 // HasOpenOrders reports whether there are any unmatched open orders.
 func (b *Broker) HasOpenOrders() bool {
 	b.mu.Lock()
@@ -997,7 +1025,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				unitLegQty = 1
 			}
 			sign := 1.0
-			if strings.EqualFold(l.Action, "buy") {
+			if isBuyAction(l.Action) {
 				sign = -1.0
 			}
 			unitCredit += sign * px * float64(unitLegQty)
@@ -1017,8 +1045,14 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 
 		execCredit := unitCredit - b.cfg.SlippagePerShare*float64(len(o.req.Legs))
 		isMarket := strings.EqualFold(o.req.OrderType, "market")
-		if !isMarket && execCredit+1e-9 < o.req.Price {
-			continue
+		if !isMarket {
+			if isDebitOrder(o.req) {
+				if -execCredit > o.req.Price+1e-9 {
+					continue
+				}
+			} else if execCredit+1e-9 < o.req.Price {
+				continue
+			}
 		}
 
 		commission := b.cfg.CommissionPerContract * float64(totalContracts)
@@ -1033,7 +1067,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		var rawSum float64
 		for _, r := range resolved {
 			sign := 1.0
-			if strings.EqualFold(r.leg.Action, "sell") {
+			if isSellAction(r.leg.Action) {
 				sign = -1.0
 			}
 			rawSum += sign * r.fillPrice * 100.0 * float64(r.leg.Quantity)
@@ -1044,19 +1078,20 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		}
 
 		dateStr := t.Format("2006-01-02")
+		closedPL := 0.0
 		for _, r := range resolved {
 			deltaQty := r.leg.Quantity
 			sign := 1.0
-			if strings.EqualFold(r.leg.Action, "sell") {
+			if isSellAction(r.leg.Action) {
 				deltaQty = -r.leg.Quantity
 				sign = -1.0
 			}
 			legBasis := sign*r.fillPrice*100.0*float64(r.leg.Quantity) + adjPerContract*float64(r.leg.Quantity)
-			b.applyOptionFillLocked(r.leg.OptionSymbol, r.occ, deltaQty, legBasis, dateStr)
+			closedPL += b.applyOptionFillLocked(r.leg.OptionSymbol, r.occ, deltaQty, legBasis, dateStr)
 		}
 
 		o.record.Status = "filled"
-		o.record.AvgFillPrice = math.Round(execCredit*10000) / 10000
+		o.record.AvgFillPrice = math.Round(math.Abs(execCredit)*10000) / 10000
 		o.record.ExecQuantity = float64(orderQty)
 		o.record.TransactionDate = t.Format(time.RFC3339)
 
@@ -1075,7 +1110,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			ContractSymbol:  contractDesc,
 			Quantity:        float64(orderQty),
 			CashDelta:       grossCash - commission,
-			RealizedPLDelta: -commission,
+			RealizedPLDelta: closedPL - commission,
 			CashAfter:       b.cash,
 			Note:            fmt.Sprintf("Order %s filled @ $%.2f (comm $%.2f)", o.record.ID, o.record.AvgFillPrice, commission),
 		})
@@ -1085,7 +1120,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 	return changed, nil
 }
 
-func (b *Broker) applyOptionFillLocked(symbol string, occ OCCContract, deltaQty int, deltaBasis float64, dateAcq string) {
+func (b *Broker) applyOptionFillLocked(symbol string, occ OCCContract, deltaQty int, deltaBasis float64, dateAcq string) float64 {
 	pos, ok := b.options[symbol]
 	if !ok {
 		b.options[symbol] = &optionPos{
@@ -1098,14 +1133,17 @@ func (b *Broker) applyOptionFillLocked(symbol string, occ OCCContract, deltaQty 
 			costBasis:  deltaBasis,
 			dateAcq:    dateAcq,
 		}
-		return
+		return 0
 	}
 	pos.quantity += deltaQty
 	pos.costBasis += deltaBasis
 	if pos.quantity == 0 {
-		b.realizedPL += -pos.costBasis
+		closedPL := -pos.costBasis
+		b.realizedPL += closedPL
 		delete(b.options, symbol)
+		return closedPL
 	}
+	return 0
 }
 
 func (b *Broker) expireDayOrdersLocked(t time.Time) bool {
@@ -1133,9 +1171,34 @@ func (b *Broker) expireDayOrdersLocked(t time.Time) bool {
 	return changed
 }
 
+func isBuyAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "buy", "buy_to_open", "buy_to_close":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSellAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "sell", "sell_to_open", "sell_to_close":
+		return true
+	default:
+		return false
+	}
+}
+
+func isDebitOrder(req broker.OrderRequest) bool {
+	if strings.EqualFold(strings.TrimSpace(req.OrderType), "debit") {
+		return true
+	}
+	return len(req.Legs) == 1 && isBuyAction(req.Legs[0].Action)
+}
+
 func legFillPrice(c broker.OptionContract, action, fillModel string) float64 {
 	if strings.EqualFold(fillModel, "natural") {
-		if strings.EqualFold(action, "sell") {
+		if isSellAction(action) {
 			if c.Bid > 0 {
 				return c.Bid
 			}

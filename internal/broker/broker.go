@@ -67,10 +67,19 @@ type OrderRequest struct {
 	Legs      []OrderLeg `json:"legs"`
 }
 
-// OrderResponse represents the brokerage acknowledgment for a placed order.
+// OrderResponse represents the brokerage acknowledgment for a placed or modified order.
 type OrderResponse struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
+}
+
+// ModifyOrderRequest represents an in-place order modification (price/duration/qty) request.
+type ModifyOrderRequest struct {
+	OrderType string  `json:"order_type"` // "limit", "credit", "debit", "market"
+	Duration  string  `json:"duration"`   // "day" or "gtc"
+	Price     float64 `json:"price"`      // positive limit price magnitude
+	Quantity  int     `json:"quantity"`   // optional (>0 if modifying qty)
+	MultiLeg  bool    `json:"multi_leg"`  // true for multi-leg package orders
 }
 
 // BrokerOrder represents an order retrieved from the brokerage.
@@ -88,6 +97,7 @@ type BrokerOrder struct {
 	ExecQuantity    float64 `json:"exec_quantity"`
 	Status          string  `json:"status"`
 	Tag             string  `json:"tag"`
+	ReplacedBy      string  `json:"replaced_by"`
 	Reason          string  `json:"reason"`
 	CreateDate      string  `json:"create_date"`
 	TransactionDate string  `json:"transaction_date"`
@@ -107,6 +117,7 @@ type TradingBroker interface {
 	GetBalances(ctx context.Context, accountID string) (Balance, error)
 	GetPositions(ctx context.Context, accountID string) ([]Position, error)
 	PlaceOrder(ctx context.Context, accountID string, req OrderRequest) (OrderResponse, error)
+	ModifyOrder(ctx context.Context, accountID string, orderID string, req ModifyOrderRequest) (OrderResponse, error)
 	GetOrders(ctx context.Context, accountID string) ([]BrokerOrder, error)
 	CancelOrder(ctx context.Context, accountID string, orderID string) error
 }

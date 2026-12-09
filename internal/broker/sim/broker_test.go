@@ -242,3 +242,128 @@ func TestSimBroker_SpreadCollateralAndDayExpiration(t *testing.T) {
 		t.Fatalf("expected 1 expired order, got %+v", sum)
 	}
 }
+
+func TestSimBroker_BuyToCloseAndMultiLegDebitClose(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	shortPut := "SPY   260529P00500000"
+	longPut := "SPY   260529P00495000"
+
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 510.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-29": {
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-29", Bid: 2.00, Ask: 2.00},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: "2026-05-29", Bid: 1.00, Ask: 1.00},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{
+		InitialCash:           10000,
+		CommissionPerContract: 0,
+		SlippagePerShare:      0,
+		FillModel:             "mid",
+	})
+
+	// 1. Open single-leg short put @ $2.00 credit.
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     2.00,
+		Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1}},
+	}); err != nil {
+		t.Fatalf("PlaceOrder open single: %v", err)
+	}
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step open single: %v", err)
+	}
+
+	// Price drops to $0.80 -> buy_to_close limit $0.85 fills at $0.80.
+	md.chains["SPY|2026-05-29"][0].Bid = 0.80
+	md.chains["SPY|2026-05-29"][0].Ask = 0.80
+	t1 := t0.Add(time.Hour)
+	clock.Set(t1)
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     0.85,
+		Legs:      []broker.OrderLeg{{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1}},
+	}); err != nil {
+		t.Fatalf("PlaceOrder close single: %v", err)
+	}
+	if _, err := b.Step(ctx, t1); err != nil {
+		t.Fatalf("Step close single: %v", err)
+	}
+
+	pos, _ := b.GetPositions(ctx, "sim")
+	if len(pos) != 0 {
+		t.Fatalf("expected 0 positions after single close, got %+v", pos)
+	}
+	sum := b.Summary(ctx)
+	if math.Abs(sum.RealizedPL-120.0) > 0.01 {
+		t.Fatalf("expected RealizedPL $120.00 after single close, got %.2f", sum.RealizedPL)
+	}
+
+	// 2. Open bull put spread @ $1.00 credit (2.00 - 1.00).
+	md.chains["SPY|2026-05-29"][0].Bid = 2.00
+	md.chains["SPY|2026-05-29"][0].Ask = 2.00
+	t2 := t1.Add(time.Hour)
+	clock.Set(t2)
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     1.00,
+		Legs: []broker.OrderLeg{
+			{Action: "sell", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy", OptionSymbol: longPut, Quantity: 1},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceOrder open spread: %v", err)
+	}
+	if _, err := b.Step(ctx, t2); err != nil {
+		t.Fatalf("Step open spread: %v", err)
+	}
+
+	// Spread narrows to $0.40 (0.90 - 0.50) -> debit close limit $0.45 fills at $0.40 (+$60 profit).
+	md.chains["SPY|2026-05-29"][0].Bid = 0.90
+	md.chains["SPY|2026-05-29"][0].Ask = 0.90
+	md.chains["SPY|2026-05-29"][1].Bid = 0.50
+	md.chains["SPY|2026-05-29"][1].Ask = 0.50
+	t3 := t2.Add(time.Hour)
+	clock.Set(t3)
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     0.45,
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceOrder close spread: %v", err)
+	}
+	if _, err := b.Step(ctx, t3); err != nil {
+		t.Fatalf("Step close spread: %v", err)
+	}
+
+	pos2, _ := b.GetPositions(ctx, "sim")
+	if len(pos2) != 0 {
+		t.Fatalf("expected 0 positions after spread close, got %+v", pos2)
+	}
+	sum2 := b.Summary(ctx)
+	if math.Abs(sum2.RealizedPL-180.0) > 0.01 {
+		t.Fatalf("expected cumulative RealizedPL $180.00, got %.2f", sum2.RealizedPL)
+	}
+}

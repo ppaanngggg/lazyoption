@@ -520,7 +520,7 @@ func (c *Client) PlaceOrder(ctx context.Context, _ string, req broker.OrderReque
 
 	var clientOrderID string
 	if tag := strings.TrimSpace(req.Tag); tag != "" {
-		clientOrderID = fmt.Sprintf("%s-%d", tag, c.nowFunc().UnixNano())
+		clientOrderID = tag
 		if len(clientOrderID) > 48 {
 			clientOrderID = clientOrderID[:48]
 		}
@@ -629,6 +629,7 @@ type alpacaOrder struct {
 	LimitPrice     *string       `json:"limit_price"`
 	FilledAvgPrice *string       `json:"filled_avg_price"`
 	Status         string        `json:"status"`
+	ReplacedBy     *string       `json:"replaced_by"`
 	CreatedAt      string        `json:"created_at"`
 	UpdatedAt      string        `json:"updated_at"`
 	Legs           []alpacaOrder `json:"legs"`
@@ -658,6 +659,10 @@ func (c *Client) GetOrders(ctx context.Context, _ string) ([]broker.BrokerOrder,
 		if len(it.Legs) == 0 && len(it.Symbol) > 6 {
 			optSym = it.Symbol
 		}
+		var replacedBy string
+		if it.ReplacedBy != nil {
+			replacedBy = strings.TrimSpace(*it.ReplacedBy)
+		}
 		out = append(out, broker.BrokerOrder{
 			ID:              it.ID,
 			Class:           it.OrderClass,
@@ -672,6 +677,7 @@ func (c *Client) GetOrders(ctx context.Context, _ string) ([]broker.BrokerOrder,
 			ExecQuantity:    parseFloat(it.FilledQty),
 			Status:          normalizeAlpacaStatus(it.Status),
 			Tag:             it.ClientOrderID,
+			ReplacedBy:      replacedBy,
 			CreateDate:      it.CreatedAt,
 			TransactionDate: it.UpdatedAt,
 		})
@@ -683,6 +689,52 @@ func (c *Client) GetOrders(ctx context.Context, _ string) ([]broker.BrokerOrder,
 func (c *Client) CancelOrder(ctx context.Context, _ string, orderID string) error {
 	_, err := c.doRequest(ctx, http.MethodDelete, c.tradingBaseURL+"/v2/orders/"+url.PathEscape(strings.TrimSpace(orderID)), nil)
 	return err
+}
+
+// ModifyOrder replaces an open order via PATCH /v2/orders/{orderID} and returns the new replacement order ID.
+func (c *Client) ModifyOrder(ctx context.Context, _ string, orderID string, req broker.ModifyOrderRequest) (broker.OrderResponse, error) {
+	tif := "day"
+	if !req.MultiLeg && strings.EqualFold(strings.TrimSpace(req.Duration), "gtc") {
+		tif = "gtc"
+	}
+
+	payload := struct {
+		Qty         string `json:"qty,omitempty"`
+		TimeInForce string `json:"time_in_force,omitempty"`
+		LimitPrice  string `json:"limit_price,omitempty"`
+	}{
+		TimeInForce: tif,
+	}
+	if req.Quantity > 0 {
+		payload.Qty = strconv.Itoa(req.Quantity)
+	}
+	if !strings.EqualFold(strings.TrimSpace(req.OrderType), "market") {
+		price := math.Abs(req.Price)
+		if req.MultiLeg && strings.EqualFold(strings.TrimSpace(req.OrderType), "credit") {
+			price = -price
+		}
+		payload.LimitPrice = fmt.Sprintf("%.2f", price)
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return broker.OrderResponse{}, fmt.Errorf("marshal alpaca modify order: %w", err)
+	}
+	raw, err := c.doRequest(ctx, http.MethodPatch, c.tradingBaseURL+"/v2/orders/"+url.PathEscape(strings.TrimSpace(orderID)), bytes.NewReader(bodyBytes))
+	if err != nil {
+		return broker.OrderResponse{}, err
+	}
+	var resp alpacaOrderResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return broker.OrderResponse{}, fmt.Errorf("decode alpaca modify order: %w", err)
+	}
+	if strings.TrimSpace(resp.ID) == "" {
+		return broker.OrderResponse{}, fmt.Errorf("alpaca modify order returned empty order id: %s", strings.TrimSpace(string(raw)))
+	}
+	return broker.OrderResponse{
+		ID:     resp.ID,
+		Status: normalizeAlpacaStatus(resp.Status),
+	}, nil
 }
 
 func mapLegSideAndIntent(action string) (string, string) {
@@ -706,7 +758,9 @@ func normalizeAlpacaStatus(status string) string {
 		return "partially_filled"
 	case "filled":
 		return "filled"
-	case "canceled", "pending_cancel", "replaced", "done_for_day":
+	case "pending_cancel":
+		return "pending_cancel"
+	case "canceled", "replaced", "done_for_day":
 		return "canceled"
 	case "expired":
 		return "expired"

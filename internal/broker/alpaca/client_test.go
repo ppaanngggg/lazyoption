@@ -113,6 +113,7 @@ func TestAlpacaClient_AllEndpoints(t *testing.T) {
 					"limit_price": "3.50",
 					"filled_avg_price": null,
 					"status": "new",
+					"replaced_by": "ord-125",
 					"created_at": "2026-12-09T15:05:00Z",
 					"updated_at": "2026-12-09T15:05:00Z"
 				}
@@ -264,7 +265,7 @@ func TestAlpacaClient_AllEndpoints(t *testing.T) {
 	if len(capturedOrders) != 2 {
 		t.Fatalf("expected 2 captured orders, got %d", len(capturedOrders))
 	}
-	if capturedOrders[0].Side != "sell" || capturedOrders[0].PositionIntent != "sell_to_open" || capturedOrders[0].LimitPrice != "3.40" {
+	if capturedOrders[0].Side != "sell" || capturedOrders[0].PositionIntent != "sell_to_open" || capturedOrders[0].LimitPrice != "3.40" || capturedOrders[0].ClientOrderID != "lazyoption-s1" {
 		t.Fatalf("unexpected single-leg payload: %+v", capturedOrders[0])
 	}
 	mleg := capturedOrders[1]
@@ -280,11 +281,49 @@ func TestAlpacaClient_AllEndpoints(t *testing.T) {
 	if err != nil || len(orders) != 2 {
 		t.Fatalf("GetOrders: len=%d err=%v", len(orders), err)
 	}
-	if orders[0].Status != "filled" || orders[0].AvgFillPrice != 1.28 || orders[1].Status != "open" {
+	if orders[0].Status != "filled" || orders[0].AvgFillPrice != 1.28 || orders[1].Status != "open" || orders[1].ReplacedBy != "ord-125" {
 		t.Fatalf("unexpected normalized orders: %+v", orders)
 	}
 
 	if err := c.CancelOrder(ctx, "", "ord-124"); err != nil {
 		t.Fatalf("CancelOrder: %v", err)
+	}
+}
+
+func TestAlpacaClient_ModifyOrder(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ord-new-456","status":"accepted"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("sandbox", "PKTEST123", "SECRET456")
+	c.tradingBaseURL = srv.URL
+
+	resp, err := c.ModifyOrder(context.Background(), "", "ord-old-123", broker.ModifyOrderRequest{
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     1.25,
+		Quantity:  2,
+		MultiLeg:  true,
+	})
+	if err != nil {
+		t.Fatalf("ModifyOrder error: %v", err)
+	}
+	if gotMethod != http.MethodPatch || gotPath != "/v2/orders/ord-old-123" {
+		t.Fatalf("unexpected request: %s %s", gotMethod, gotPath)
+	}
+	if resp.ID != "ord-new-456" || resp.Status != "open" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if gotBody["limit_price"] != "-1.25" || gotBody["qty"] != "2" || gotBody["time_in_force"] != "day" {
+		t.Fatalf("unexpected patch payload: %+v", gotBody)
 	}
 }
