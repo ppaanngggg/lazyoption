@@ -17,6 +17,7 @@
 - **Editorial Restraint**: Use `1px` hairlines, small sharp corners, zero drop shadows, and zero decorative gradients.
 - **Typography**: Editorial serif (`.font-serif-editorial`) for brand wordmark and major headings; system sans for UI labels; tabular monospace (`.font-mono-num`) for all prices, strikes, DTE, Greeks, yields, and order statuses.
 - **Monochrome Actions & Semantic Color**: Primary CTAs use monochrome ink (`--e-btn-bg` / `--e-btn-text`). Reserve color strictly for financial semantics (`profit`, `loss`, `caution`) and order/strategy states.
+- **Tailwind CSS v4 Syntax**: Use `utility-(--token)` shorthand (e.g. `bg-(--e-canvas)`, `text-(--e-ink)`, `border-(--e-hairline)`, `rounded-(--r-sm)`, `border-(--e-profit)/35`) instead of v3 `utility-[var(--token)]` arbitrary brackets, and avoid deprecated v3 utility names.
 
 ## 4. Verification & Build Rule
 After **every** backend or frontend code change, verify and rebuild the single binary:
