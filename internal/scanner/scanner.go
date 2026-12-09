@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -318,16 +317,6 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		allSignals = append(allSignals, stratSignals...)
 	}
 
-	sort.Slice(allSignals, func(i, j int) bool {
-		if allSignals[i].AnnualReturn != allSignals[j].AnnualReturn {
-			return allSignals[i].AnnualReturn > allSignals[j].AnnualReturn
-		}
-		if allSignals[i].Expiration != allSignals[j].Expiration {
-			return allSignals[i].Expiration < allSignals[j].Expiration
-		}
-		return allSignals[i].Strike < allSignals[j].Strike
-	})
-
 	if err := sc.store.SaveScanSignals(run.ID, allSignals); err != nil {
 		_ = sc.store.FinishScanRun(run.ID, "failed", 0, 0, err.Error())
 		return nil, fmt.Errorf("save scan signals: %w", err)
@@ -441,6 +430,7 @@ func (sc *Scanner) evaluateStrategy(
 			MinOpenInterest: int64(strat.MinOpenInterest),
 			MaxSpreadPct:    strat.MaxSpreadPct,
 			FilterByBP:      strat.FilterByBP,
+			RankBy:          engine.RankBy(strat.RankBy),
 		}
 
 		mktCtx := engine.MarketContext{
@@ -670,6 +660,7 @@ func candidateToSignalRecord(
 		MaxLoss:         cand.MaxLoss,
 		Collateral:      cand.Collateral,
 		AnnualReturn:    cand.AnnualizedReturn,
+		POP:             cand.POP,
 		Breakevens:      cand.Breakevens,
 		NetDelta:        netDelta,
 		NetTheta:        netTheta,
