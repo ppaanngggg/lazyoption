@@ -9,6 +9,7 @@
 - **Market Data & Greeks Independence**: Market data adapters only supply raw quotes, expirations, and option chains (`bid`/`ask`/`last`/`volume`/`open_interest`). Never depend on broker/ORATS-supplied Greeks—all IV and Greeks are computed locally via Black-Scholes.
 - **Clean Boundaries**: Isolate external providers and persistence behind interfaces (`MarketDataProvider` vs. `TradingBroker`, `Store`), centralize runtime configuration in a single thread-safe manager, and keep the HTTP layer thin.
 - **Execution Safety**: Automated order execution is restricted to sandbox/paper mode by default.
+- **Clean v1 Schema (No Migrations)**: The SQLite database is currently a full v1 schema—define all tables and columns directly in `CREATE TABLE IF NOT EXISTS` statements. Do **not** design or add `ALTER TABLE` schema migrations or legacy data-migration logic unless the user explicitly requests migrations.
 
 ## 3. UI Design Principles (Minimalist Editorial Pair)
 - **Theme & Single Source of Truth**: Support Dark (default) and Light modes using `var(--e-*)` semantic tokens and `--r-*` radii defined in `web/src/index.css`—do not duplicate token tables or hardcode colors (`slate-*`, `gray-*`, `bg-white`, `text-white`, `bg-emerald-600`, `rounded-xl`).
@@ -24,3 +25,6 @@ cd web && npm run build && cd ..
 go test ./...
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyoption
 ```
+
+## 5. TODO Maintenance
+- After **every** feature or implementation change, check `TODO.md` and update its checkboxes (`- [x]` / `- [ ]`) or items whenever an existing task is completed, partially completed, or a new follow-up is deferred.

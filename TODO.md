@@ -2,6 +2,11 @@
 
 ## Market Data & OPRA Architecture
 
-- **Decouple `MarketDataProvider` from `Broker`**: Separate market data fetching (quotes, expirations, option chains) from brokerage account/order operations (`GetBalances`, `GetPositions`), so users can mix and match market data providers independently of their broker.
-- **Optional OPRA Real-Time Feed**: Support switching the market data source to a dedicated OPRA real-time feed (e.g., Polygon/Massive, MarketData.app, Databento, or IBKR/Futu/Longbridge) while keeping LazyOption's local deterministic Black-Scholes Greeks computation as the default.
-- **Quote & Chain Caching / Rate Limiting**: Add a short-TTL in-memory cache (e.g., 30–60s) and per-provider rate limiting in front of market data calls so multi-strategy scans over shared symbols do not trigger redundant API requests.
+- [x] **Decouple `MarketDataProvider` from `TradingBroker` Interfaces**: Separate market data methods (`GetQuotes`, `GetExpirations`, `GetOptionChain`) from brokerage account/order operations (`GetBalances`, `GetPositions`, `PlaceOrder`, etc.) in `internal/broker/broker.go` and `internal/scanner/scanner.go`.
+- [ ] **Independent Market Data & Broker Selection**: Allow configuring and mixing a market data provider independently of the trading broker in Settings and Scanner, instead of resolving both from the same `selectBroker` credentials.
+- [ ] **Optional OPRA Real-Time Feed**: Support switching the market data source to a dedicated OPRA real-time feed (e.g., Polygon/Massive, MarketData.app, Databento, or IBKR/Futu/Longbridge) while keeping LazyOption's local deterministic Black-Scholes Greeks computation as the default.
+- [ ] **Quote & Chain Caching / Rate Limiting**: Add a short-TTL in-memory cache (e.g., 30–60s) and per-provider rate limiting in front of market data calls so multi-strategy scans over shared symbols do not trigger redundant API requests.
+
+## Persistence & Database
+
+- [ ] **SQLite Schema Migrations**: Once the v1 schema stabilizes or existing databases need lossless upgrades, add a `schema_migrations(version, name, applied_at)` tracking table, freeze the current schema as `001_initial_schema` (with baseline detection for existing DBs), run numbered embedded SQL migrations in order on startup, and update `AGENTS.md` to replace the clean-v1-schema rule.
