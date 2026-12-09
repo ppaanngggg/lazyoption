@@ -142,14 +142,31 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 	sc.SetClock(r.clock.Now)
 	ex.SetClock(r.clock.Now)
-	sc.SetMarketDataFactory(func(broker.Credentials) (broker.MarketDataProvider, error) {
+	ex.SetMarketHoursOnly(false)
+	mdFactory := func(broker.Credentials) (broker.MarketDataProvider, error) {
 		return r.md, nil
-	})
+	}
+	sc.SetMarketDataFactory(mdFactory)
+	ex.SetMarketDataFactory(mdFactory)
 	tradingFactory := func(broker.Credentials) (broker.TradingBroker, string, error) {
 		return simBroker, "replay", nil
 	}
 	sc.SetTradingBrokerFactory(tradingFactory)
 	ex.SetTradingBrokerFactory(tradingFactory)
+
+	hasExitStrategies := false
+	if r.cfg.StrategyID != nil {
+		if st, sErr := r.store.GetStrategy(*r.cfg.StrategyID); sErr == nil && st != nil && st.Enabled && st.ExitEnabled {
+			hasExitStrategies = true
+		}
+	} else if strats, sErr := r.store.ListStrategies(); sErr == nil {
+		for _, st := range strats {
+			if st.Enabled && st.ExitEnabled {
+				hasExitStrategies = true
+				break
+			}
+		}
+	}
 
 	if sq, ok := r.store.(*store.SQLiteStore); ok {
 		sq.SetClock(r.clock.Now)
@@ -242,6 +259,24 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		if changed {
 			if _, sErr := ex.SyncOrders(ctx); sErr != nil {
 				return nil, fmt.Errorf("sync orders at %s: %w", t.Format(time.RFC3339), sErr)
+			}
+		}
+
+		if hasExitStrategies && (isCron[ns] || isClose[ns] || stepMode == "every_bar") {
+			exitRes, exitErr := ex.SuperviseExitRules(ctx)
+			if exitErr != nil {
+				return nil, fmt.Errorf("supervise exits at %s: %w", t.Format(time.RFC3339), exitErr)
+			}
+			if exitRes.ExitsTriggered > 0 {
+				exitChanged, stepErr := simBroker.Step(ctx, t)
+				if stepErr != nil {
+					return nil, fmt.Errorf("post-exit sim step at %s: %w", t.Format(time.RFC3339), stepErr)
+				}
+				if exitChanged {
+					if _, sErr := ex.SyncOrders(ctx); sErr != nil {
+						return nil, fmt.Errorf("post-exit sync orders at %s: %w", t.Format(time.RFC3339), sErr)
+					}
+				}
 			}
 		}
 
