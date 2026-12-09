@@ -238,3 +238,30 @@ func TestFetchLatestTreasuryCurve_MissingTenorsAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestFetchRecentTreasuryCurves_ReturnsAllDailyEntriesSortedNewestFirst(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(sampleTreasuryAtomXML))
+	}))
+	defer srv.Close()
+
+	curves, err := FetchRecentTreasuryCurves(context.Background(), srv.Client(), srv.URL, now)
+	if err != nil {
+		t.Fatalf("FetchRecentTreasuryCurves error: %v", err)
+	}
+	if len(curves) != 2 {
+		t.Fatalf("expected 2 daily curves, got %d", len(curves))
+	}
+	if curves[0].AsOf != "2026-12-07" || curves[1].AsOf != "2026-12-04" {
+		t.Fatalf("expected [2026-12-07, 2026-12-04], got [%s, %s]", curves[0].AsOf, curves[1].AsOf)
+	}
+	for _, c := range curves {
+		for i := 1; i < len(c.Points); i++ {
+			if c.Points[i].Days < c.Points[i-1].Days {
+				t.Fatalf("points not sorted ascending for %s: %+v", c.AsOf, c.Points)
+			}
+		}
+	}
+}

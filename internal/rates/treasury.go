@@ -69,6 +69,16 @@ var tenorDays = map[string]int{
 // FetchLatestTreasuryCurve fetches the most recent Daily Treasury Par Yield Curve Rates.
 // It queries the current month first and falls back to the previous month if no entries are published yet.
 func FetchLatestTreasuryCurve(ctx context.Context, httpClient *http.Client, baseURL string, now time.Time) (YieldCurve, error) {
+	curves, err := FetchRecentTreasuryCurves(ctx, httpClient, baseURL, now)
+	if err != nil {
+		return YieldCurve{}, err
+	}
+	return curves[0], nil
+}
+
+// FetchRecentTreasuryCurves fetches all Daily Treasury Par Yield Curve entries for the most recent available month,
+// ordered newest-first by AsOf date.
+func FetchRecentTreasuryCurves(ctx context.Context, httpClient *http.Client, baseURL string, now time.Time) ([]YieldCurve, error) {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = DefaultTreasuryXMLURL
 	}
@@ -82,24 +92,24 @@ func FetchLatestTreasuryCurve(ctx context.Context, httpClient *http.Client, base
 	months := []time.Time{now, now.AddDate(0, -1, 0)}
 	var lastErr error
 	for _, m := range months {
-		curve, err := fetchMonthCurve(ctx, httpClient, baseURL, m, now)
-		if err == nil && len(curve.Points) > 0 {
-			return curve, nil
+		curves, err := fetchMonthCurves(ctx, httpClient, baseURL, m, now)
+		if err == nil && len(curves) > 0 {
+			return curves, nil
 		}
 		if err != nil {
 			lastErr = err
 		}
 	}
 	if lastErr != nil {
-		return YieldCurve{}, lastErr
+		return nil, lastErr
 	}
-	return YieldCurve{}, fmt.Errorf("no treasury yield curve entries found")
+	return nil, fmt.Errorf("no treasury yield curve entries found")
 }
 
-func fetchMonthCurve(ctx context.Context, httpClient *http.Client, baseURL string, monthTime, now time.Time) (YieldCurve, error) {
+func fetchMonthCurves(ctx context.Context, httpClient *http.Client, baseURL string, monthTime, now time.Time) ([]YieldCurve, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil {
-		return YieldCurve{}, fmt.Errorf("parse treasury url: %w", err)
+		return nil, fmt.Errorf("parse treasury url: %w", err)
 	}
 	q := u.Query()
 	q.Set("data", "daily_treasury_yield_curve")
@@ -108,28 +118,28 @@ func fetchMonthCurve(ctx context.Context, httpClient *http.Client, baseURL strin
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return YieldCurve{}, err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/xml, application/atom+xml, text/xml")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return YieldCurve{}, fmt.Errorf("fetch treasury feed: %w", err)
+		return nil, fmt.Errorf("fetch treasury feed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return YieldCurve{}, fmt.Errorf("read treasury feed: %w", err)
+		return nil, fmt.Errorf("read treasury feed: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		return YieldCurve{}, fmt.Errorf("treasury feed HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("treasury feed HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	return parseTreasuryXML(body, now)
 }
 
-func parseTreasuryXML(raw []byte, now time.Time) (YieldCurve, error) {
+func parseTreasuryXML(raw []byte, now time.Time) ([]YieldCurve, error) {
 	dec := xml.NewDecoder(strings.NewReader(string(raw)))
 
 	type entry struct {
@@ -149,7 +159,7 @@ func parseTreasuryXML(raw []byte, now time.Time) (YieldCurve, error) {
 			break
 		}
 		if err != nil {
-			return YieldCurve{}, fmt.Errorf("parse treasury xml: %w", err)
+			return nil, fmt.Errorf("parse treasury xml: %w", err)
 		}
 
 		switch t := tok.(type) {
@@ -200,22 +210,30 @@ func parseTreasuryXML(raw []byte, now time.Time) (YieldCurve, error) {
 	}
 
 	if len(entries) == 0 {
-		return YieldCurve{}, nil
+		return nil, nil
 	}
 
-	// Pick entry with the latest NEW_DATE.
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].date > entries[j].date
-	})
-	latest := entries[0]
-	sort.Slice(latest.points, func(i, j int) bool {
-		return latest.points[i].Days < latest.points[j].Days
-	})
+	// Deduplicate by date (keep last seen) and sort newest-first.
+	byDate := make(map[string][]YieldPoint, len(entries))
+	for _, e := range entries {
+		byDate[e.date] = e.points
+	}
 
-	return YieldCurve{
-		AsOf:      latest.date,
-		Source:    "us_treasury",
-		FetchedAt: now.UTC().Format(time.RFC3339),
-		Points:    latest.points,
-	}, nil
+	fetchedAt := now.UTC().Format(time.RFC3339)
+	out := make([]YieldCurve, 0, len(byDate))
+	for date, pts := range byDate {
+		sort.Slice(pts, func(i, j int) bool {
+			return pts[i].Days < pts[j].Days
+		})
+		out = append(out, YieldCurve{
+			AsOf:      date,
+			Source:    "us_treasury",
+			FetchedAt: fetchedAt,
+			Points:    pts,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].AsOf > out[j].AsOf
+	})
+	return out, nil
 }
