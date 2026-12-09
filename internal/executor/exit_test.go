@@ -1,0 +1,226 @@
+package executor
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"lazyoption/internal/broker"
+	"lazyoption/internal/store"
+)
+
+func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
+	ctx := context.Background()
+
+	runCase := func(t *testing.T, name string, stratCfg store.StrategyRecord, chain []broker.OptionContract, exp string, nowTime time.Time, wantTrigger, wantCloseReason string, fillPx float64) {
+		t.Helper()
+		st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+		*nowPtr = nowTime
+
+		accs, err := st.ListBrokerAccounts()
+		if err != nil || len(accs) == 0 {
+			t.Fatalf("%s: ListBrokerAccounts: %v", name, err)
+		}
+		accID := accs[0].ID
+
+		stratCfg.Name = name
+		stratCfg.BrokerAccountID = &accID
+		stratCfg.Structure = "csp"
+		stratCfg.Symbols = []string{"SPY"}
+		stratCfg.Enabled = true
+		stratCfg.ExitEnabled = true
+		strat, err := st.CreateStrategy(stratCfg)
+		if err != nil {
+			t.Fatalf("%s: CreateStrategy: %v", name, err)
+		}
+
+		mock.chains["SPY|"+exp] = chain
+
+		tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
+			BrokerAccountID:   &accID,
+			BrokerAccountName: accs[0].Name,
+			StrategyID:        &strat.ID,
+			StrategyName:      strat.Name,
+			Symbol:            "SPY",
+			Structure:         "csp",
+			Expiration:        exp,
+			Legs: []store.SignalLegRecord{
+				{
+					LegIndex:       0,
+					Action:         "sell",
+					OptionType:     "put",
+					ContractSymbol: "SPY   260619P00500000",
+					Strike:         500,
+					Expiration:     exp,
+					Quantity:       1,
+				},
+			},
+			ContractKey:       "sell:SPY   260619P00500000",
+			OpenQuantity:      1,
+			RemainingQuantity: 1,
+			EntryCredit:       2.00,
+			Collateral:        50000,
+			Status:            "open",
+			Source:            "order",
+		})
+		if err != nil {
+			t.Fatalf("%s: CreateTradeGroup: %v", name, err)
+		}
+
+		res, err := exec.SuperviseExitRules(ctx)
+		if err != nil {
+			t.Fatalf("%s: SuperviseExitRules: %v", name, err)
+		}
+		if res.ExitsTriggered != 1 {
+			t.Fatalf("%s: ExitsTriggered = %d, want 1", name, res.ExitsTriggered)
+		}
+
+		// Duplicate prevention: second pass while close order is open must not place another order.
+		res2, err := exec.SuperviseExitRules(ctx)
+		if err != nil {
+			t.Fatalf("%s: second SuperviseExitRules: %v", name, err)
+		}
+		if res2.ExitsTriggered != 0 {
+			t.Fatalf("%s: duplicate ExitsTriggered = %d, want 0", name, res2.ExitsTriggered)
+		}
+
+		orders, err := st.ListTradeOrders(store.TradeOrderFilter{StrategyID: &strat.ID})
+		if err != nil || len(orders) != 1 {
+			t.Fatalf("%s: ListTradeOrders = %+v (err=%v), want 1 order", name, orders, err)
+		}
+		ord := orders[0]
+		if ord.OrderIntent != "close" || ord.TriggerSource != wantTrigger {
+			t.Fatalf("%s: order intent=%q trigger=%q, want close/%q", name, ord.OrderIntent, ord.TriggerSource, wantTrigger)
+		}
+
+		// Mark broker order filled and sync -> TradeGroup should close with expected reason.
+		mock.mu.Lock()
+		bo := mock.orders[ord.BrokerOrderID]
+		bo.Status = "filled"
+		bo.AvgFillPrice = fillPx
+		bo.ExecQuantity = 1
+		mock.orders[ord.BrokerOrderID] = bo
+		mock.mu.Unlock()
+
+		if _, err := exec.SyncOrders(ctx); err != nil {
+			t.Fatalf("%s: SyncOrders: %v", name, err)
+		}
+
+		gotTG, err := st.GetTradeGroup(tg.ID)
+		if err != nil || gotTG == nil {
+			t.Fatalf("%s: GetTradeGroup: %v", name, err)
+		}
+		if gotTG.Status != "closed" || gotTG.CloseReason != wantCloseReason {
+			t.Fatalf("%s: TradeGroup status=%q reason=%q, want closed/%q", name, gotTG.Status, gotTG.CloseReason, wantCloseReason)
+		}
+	}
+
+	nowMarket := time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	putSym := "SPY   260619P00500000"
+
+	t.Run("TakeProfit", func(t *testing.T) {
+		runCase(t, "TP Strat", store.StrategyRecord{
+			TakeProfitPct: 0.50,
+			ExitOrderType: "limit",
+		}, []broker.OptionContract{
+			{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-06-19", Bid: 0.90, Ask: 1.00},
+		}, "2026-06-19", nowMarket, "auto_tp", "take_profit", 0.95)
+	})
+
+	t.Run("StopLoss", func(t *testing.T) {
+		runCase(t, "SL Strat", store.StrategyRecord{
+			TakeProfitPct: 0.50,
+			StopLossPct:   1.00,
+			ExitOrderType: "limit",
+		}, []broker.OptionContract{
+			{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-06-19", Bid: 4.10, Ask: 4.30},
+		}, "2026-06-19", nowMarket, "auto_sl", "stop_loss", 4.20)
+	})
+
+	t.Run("DTEExit", func(t *testing.T) {
+		runCase(t, "DTE Strat", store.StrategyRecord{
+			ExitDTE:       21,
+			ExitOrderType: "market",
+		}, []broker.OptionContract{
+			{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 1.40, Ask: 1.60},
+		}, "2026-05-15", nowMarket, "auto_dte", "dte_exit", 1.50)
+	})
+}
+
+func TestSuperviseExitRules_ProductionBlocked(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	*nowPtr = time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+
+	prodAcc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Prod Account",
+		Provider:  "tradier",
+		Env:       "production",
+		AccountID: "PROD-1",
+		Token:     "tok-prod",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	exec.SetTradingBrokerFactory(func(creds broker.Credentials) (broker.TradingBroker, string, error) {
+		return mock, creds.Env, nil
+	})
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:            "Prod Exit Strat",
+		BrokerAccountID: &prodAcc.ID,
+		Structure:       "csp",
+		Symbols:         []string{"SPY"},
+		Enabled:         true,
+		ExitEnabled:     true,
+		ExitDTE:         30,
+		ExitOrderType:   "market",
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	_, err = st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   &prodAcc.ID,
+		BrokerAccountName: prodAcc.Name,
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-15",
+		Legs: []store.SignalLegRecord{
+			{
+				LegIndex:       0,
+				Action:         "sell",
+				OptionType:     "put",
+				ContractSymbol: "SPY   260515P00500000",
+				Strike:         500,
+				Expiration:     "2026-05-15",
+				Quantity:       1,
+			},
+		},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       2.00,
+		Status:            "open",
+		Source:            "order",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	res, err := exec.SuperviseExitRules(ctx)
+	if err != nil {
+		t.Fatalf("SuperviseExitRules: %v", err)
+	}
+	if res.ExitsTriggered != 0 {
+		t.Fatalf("expected 0 exits in production mode, got %d", res.ExitsTriggered)
+	}
+	orders, err := st.ListTradeOrders(store.TradeOrderFilter{})
+	if err != nil {
+		t.Fatalf("ListTradeOrders: %v", err)
+	}
+	if len(orders) != 0 {
+		t.Fatalf("expected 0 orders in production mode, got %d", len(orders))
+	}
+}

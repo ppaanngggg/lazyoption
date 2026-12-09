@@ -23,10 +23,11 @@ var occOptionSymbolRe = regexp.MustCompile(`^[A-Z]{1,6}\d{6}[CP]\d{8}$`)
 
 // CloseTradeGroupOptions specifies parameters for placing a closing order on a TradeGroup.
 type CloseTradeGroupOptions struct {
-	Quantity   int     `json:"quantity"`
-	OrderType  string  `json:"order_type"`
-	LimitPrice float64 `json:"limit_price"`
-	Duration   string  `json:"duration"`
+	Quantity      int     `json:"quantity"`
+	OrderType     string  `json:"order_type"`
+	LimitPrice    float64 `json:"limit_price"`
+	Duration      string  `json:"duration"`
+	TriggerSource string  `json:"-"`
 }
 
 // MarkTradeGroupInput specifies parameters for manually marking a TradeGroup closed, expired, or assigned.
@@ -87,9 +88,23 @@ func isOCCOptionSymbol(sym string) bool {
 	return occOptionSymbolRe.MatchString(normalizeOCCContract(sym))
 }
 
-// syncTradeGroupOnFill creates an open TradeGroup on opening fill or reduces RemainingQuantity on closing fill.
-func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, avgFill float64, nowTS string) error {
-	if !strings.EqualFold(newStatus, "filled") {
+// syncTradeGroupOnFill creates an open TradeGroup on opening fill (or partial fill settled on cancel/expire)
+// or reduces RemainingQuantity on closing fill.
+func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS string) error {
+	isFilled := strings.EqualFold(newStatus, "filled")
+	isTerminalWithPartial := (strings.EqualFold(newStatus, "canceled") || strings.EqualFold(newStatus, "expired")) && filledQty > 0
+	if !isFilled && !isTerminalWithPartial {
+		return nil
+	}
+
+	settledQty := filledQty
+	if settledQty <= 0 {
+		settledQty = lo.FilledQuantity
+	}
+	if isFilled && settledQty <= 0 {
+		settledQty = lo.Quantity
+	}
+	if settledQty <= 0 {
 		return nil
 	}
 
@@ -116,9 +131,9 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 		}
 
 		orderID := lo.ID
-		qty := lo.Quantity
-		if qty < 1 {
-			qty = 1
+		collateral := lo.Collateral
+		if lo.Quantity > 0 && settledQty < lo.Quantity && collateral > 0 {
+			collateral = collateral * (float64(settledQty) / float64(lo.Quantity))
 		}
 		stratName := strings.TrimSpace(lo.StrategyName)
 		if stratName == "" {
@@ -140,10 +155,10 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			Expiration:        lo.Expiration,
 			Legs:              lo.Legs,
 			ContractKey:       lo.ContractKey,
-			OpenQuantity:      qty,
-			RemainingQuantity: qty,
+			OpenQuantity:      settledQty,
+			RemainingQuantity: settledQty,
 			EntryCredit:       fillPx,
-			Collateral:        lo.Collateral,
+			Collateral:        collateral,
 			RealizedPL:        0,
 			Status:            "open",
 			Source:            "order",
@@ -152,7 +167,9 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 		return err
 	}
 
-	if intent == "close" && lo.TradeGroupID != nil && !strings.EqualFold(prevStatus, "filled") {
+	prevWasSettled := strings.EqualFold(prevStatus, "filled") ||
+		((strings.EqualFold(prevStatus, "canceled") || strings.EqualFold(prevStatus, "expired")) && lo.FilledQuantity > 0)
+	if intent == "close" && lo.TradeGroupID != nil && !prevWasSettled {
 		tg, err := st.GetTradeGroup(*lo.TradeGroupID)
 		if err != nil || tg == nil {
 			return err
@@ -161,10 +178,7 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			return nil
 		}
 
-		closedQty := lo.Quantity
-		if closedQty < 1 {
-			closedQty = 1
-		}
+		closedQty := settledQty
 		if closedQty > tg.RemainingQuantity {
 			closedQty = tg.RemainingQuantity
 		}
@@ -178,7 +192,16 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			tg.RemainingQuantity = 0
 			tg.Collateral = 0
 			tg.Status = "closed"
-			tg.CloseReason = "order"
+			switch strings.ToLower(strings.TrimSpace(lo.TriggerSource)) {
+			case "auto_tp":
+				tg.CloseReason = "take_profit"
+			case "auto_sl":
+				tg.CloseReason = "stop_loss"
+			case "auto_dte":
+				tg.CloseReason = "dte_exit"
+			default:
+				tg.CloseReason = "order"
+			}
 			tg.ClosedAt = &nowTS
 		}
 		_, err = st.UpdateTradeGroup(*tg)
@@ -212,6 +235,50 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 		return store.TradeOrderRecord{}, fmt.Errorf("%w: close quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, qty, tg.RemainingQuantity)
 	}
 
+	acc, creds, err := resolveAccountCredentials(e.store, e.settings.Get(), tg.BrokerAccountID)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	accIDPtr := tg.BrokerAccountID
+	accName := tg.BrokerAccountName
+	if acc != nil {
+		idCopy := acc.ID
+		accIDPtr = &idCopy
+		accName = acc.Name
+	}
+
+	unlock := e.lockAccount(accIDPtr)
+	defer unlock()
+
+	client, mode, err := e.ResolveTradingBroker(creds)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	if !isSimulatedMode(mode) {
+		return store.TradeOrderRecord{}, ErrSandboxOnly
+	}
+
+	return e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, opts)
+}
+
+func (e *Executor) submitCloseTradeGroupLocked(
+	ctx context.Context,
+	tg *store.TradeGroupRecord,
+	accIDPtr *int64,
+	accName string,
+	brokerAccountNumber string,
+	client broker.TradingBroker,
+	mode string,
+	opts CloseTradeGroupOptions,
+) (store.TradeOrderRecord, error) {
+	qty := opts.Quantity
+	if qty <= 0 {
+		qty = tg.RemainingQuantity
+	}
+	if qty > tg.RemainingQuantity {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: close quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, qty, tg.RemainingQuantity)
+	}
+
 	orderType := "limit"
 	if strings.EqualFold(strings.TrimSpace(opts.OrderType), "market") {
 		orderType = "market"
@@ -219,18 +286,6 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 	duration := "day"
 	if strings.EqualFold(strings.TrimSpace(opts.Duration), "gtc") {
 		duration = "gtc"
-	}
-
-	acc, creds, err := resolveAccountCredentials(e.store, e.settings.Get(), tg.BrokerAccountID)
-	if err != nil {
-		return store.TradeOrderRecord{}, err
-	}
-	client, mode, err := e.ResolveTradingBroker(creds)
-	if err != nil {
-		return store.TradeOrderRecord{}, err
-	}
-	if !isSimulatedMode(mode) {
-		return store.TradeOrderRecord{}, ErrSandboxOnly
 	}
 
 	brokerLegs := make([]broker.OrderLeg, 0, len(tg.Legs))
@@ -271,30 +326,29 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 		price = 0
 	}
 
+	clientTag := nextClientTag(e.now())
 	req := broker.OrderRequest{
 		Symbol:    strings.ToUpper(strings.TrimSpace(tg.Symbol)),
 		Class:     class,
 		OrderType: brokerOrderType,
 		Duration:  duration,
 		Price:     price,
-		Tag:       fmt.Sprintf("lazyoption-close-g%d", tg.ID),
+		Tag:       clientTag,
 		Legs:      brokerLegs,
 	}
 
-	accIDPtr := tg.BrokerAccountID
-	accName := tg.BrokerAccountName
-	if acc != nil {
-		idCopy := acc.ID
-		accIDPtr = &idCopy
-		accName = acc.Name
-	}
 	tgIDCopy := tg.ID
+	triggerSource := strings.TrimSpace(opts.TriggerSource)
+	if triggerSource == "" {
+		triggerSource = "manual"
+	}
 
 	orderRec := store.TradeOrderRecord{
 		StrategyID:        tg.StrategyID,
 		StrategyName:      tg.StrategyName,
 		BrokerAccountID:   accIDPtr,
 		BrokerAccountName: accName,
+		ClientTag:         clientTag,
 		Mode:              mode,
 		Symbol:            tg.Symbol,
 		Structure:         tg.Structure,
@@ -305,22 +359,33 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 		OrderType:         brokerOrderType,
 		Duration:          duration,
 		LimitPrice:        price,
-		TriggerSource:     "manual",
+		InitialLimitPrice: price,
+		Status:            "submitting",
+		TriggerSource:     triggerSource,
 		OrderIntent:       "close",
 		TradeGroupID:      &tgIDCopy,
 	}
 
-	resp, placeErr := client.PlaceOrder(ctx, creds.AccountID, req)
+	createdOrder, err := e.store.CreateTradeOrder(orderRec)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+
+	resp, placeErr := client.PlaceOrder(ctx, brokerAccountNumber, req)
 	if placeErr != nil {
-		orderRec.Status = "rejected"
-		orderRec.ErrorMsg = placeErr.Error()
-		_, _ = e.store.CreateTradeOrder(orderRec)
+		_ = e.store.UpdateTradeOrderSubmission(createdOrder.ID, "", "rejected", placeErr.Error())
 		return store.TradeOrderRecord{}, fmt.Errorf("%w: %v", ErrBrokerRejected, placeErr)
 	}
 
-	orderRec.BrokerOrderID = resp.ID
-	orderRec.Status = "open"
-	return e.store.CreateTradeOrder(orderRec)
+	if err := e.store.UpdateTradeOrderSubmission(createdOrder.ID, resp.ID, "open", ""); err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	if updated, gErr := e.store.GetTradeOrder(createdOrder.ID); gErr == nil && updated != nil {
+		return *updated, nil
+	}
+	createdOrder.BrokerOrderID = resp.ID
+	createdOrder.Status = "open"
+	return createdOrder, nil
 }
 
 // MarkTradeGroup manually marks an open TradeGroup as closed, expired, or assigned without placing a broker order.

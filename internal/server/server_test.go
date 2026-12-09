@@ -132,7 +132,7 @@ func TestStrategiesCRUD(t *testing.T) {
 		t.Fatalf("unmarshal created strategy: %v", err)
 	}
 	if created.ID == 0 || created.Name != "AAPL CSP" || len(created.Symbols) != 2 || created.Symbols[0] != "AAPL" ||
-		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 || created.OrderDuration != "gtc" {
+		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 || created.OrderDuration != "day" {
 		t.Fatalf("unexpected created strategy: %+v", created)
 	}
 
@@ -168,11 +168,12 @@ func TestStrategiesCRUD(t *testing.T) {
 }
 
 type stubBroker struct {
-	exp          string
-	placedOrders []broker.OrderRequest
-	brokerOrders []broker.BrokerOrder
-	canceledIDs  []string
-	nextOrderID  int
+	exp            string
+	placedOrders   []broker.OrderRequest
+	modifiedOrders []broker.ModifyOrderRequest
+	brokerOrders   []broker.BrokerOrder
+	canceledIDs    []string
+	nextOrderID    int
 }
 
 func (b *stubBroker) PlaceOrder(_ context.Context, _ string, req broker.OrderRequest) (broker.OrderResponse, error) {
@@ -199,7 +200,23 @@ func (b *stubBroker) GetOrders(_ context.Context, _ string) ([]broker.BrokerOrde
 
 func (b *stubBroker) CancelOrder(_ context.Context, _ string, orderID string) error {
 	b.canceledIDs = append(b.canceledIDs, orderID)
+	for i := range b.brokerOrders {
+		if b.brokerOrders[i].ID == orderID {
+			b.brokerOrders[i].Status = "canceled"
+		}
+	}
 	return nil
+}
+
+func (b *stubBroker) ModifyOrder(_ context.Context, _ string, orderID string, req broker.ModifyOrderRequest) (broker.OrderResponse, error) {
+	b.modifiedOrders = append(b.modifiedOrders, req)
+	for i := range b.brokerOrders {
+		if b.brokerOrders[i].ID == orderID {
+			b.brokerOrders[i].Price = req.Price
+			return broker.OrderResponse{ID: orderID, Status: b.brokerOrders[i].Status}, nil
+		}
+	}
+	return broker.OrderResponse{ID: orderID, Status: "open"}, nil
 }
 
 func (b *stubBroker) Name() string { return "stub" }
@@ -433,15 +450,13 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 		t.Fatalf("expected signals, got %+v", sigResp)
 	}
 
-	// Verify all 5 strategies produced at least 1 signal and sorting is DESC
+	// Verify all 5 strategies produced at least 1 signal with valid POP and legs
 	seenStrategies := map[string]bool{}
-	prevReturn := 1e9
 	for _, sig := range sigResp.Signals {
 		seenStrategies[sig.Structure] = true
-		if sig.AnnualReturn > prevReturn+1e-9 {
-			t.Fatalf("signals not sorted by annual_return DESC: prev=%f curr=%f", prevReturn, sig.AnnualReturn)
+		if sig.POP <= 0 || sig.POP > 1 {
+			t.Fatalf("signal %d (%s) has invalid POP=%f", sig.ID, sig.Structure, sig.POP)
 		}
-		prevReturn = sig.AnnualReturn
 		if len(sig.Legs) == 0 {
 			t.Fatalf("signal %d missing legs", sig.ID)
 		}
@@ -802,6 +817,9 @@ func (t *tradingOnlyStub) GetOrders(ctx context.Context, accountID string) ([]br
 }
 func (t *tradingOnlyStub) CancelOrder(ctx context.Context, accountID string, orderID string) error {
 	return t.delegate.CancelOrder(ctx, accountID, orderID)
+}
+func (t *tradingOnlyStub) ModifyOrder(ctx context.Context, accountID string, orderID string, req broker.ModifyOrderRequest) (broker.OrderResponse, error) {
+	return t.delegate.ModifyOrder(ctx, accountID, orderID, req)
 }
 
 func TestSplitMarketDataAndTradingBroker(t *testing.T) {

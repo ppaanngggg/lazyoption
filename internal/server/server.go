@@ -36,6 +36,7 @@ type Server struct {
 	sched            *scheduler.Scheduler
 	scanner          *scanner.Scanner
 	executor         *executor.Executor
+	supervisor       *executor.OrderSupervisor
 	router           chi.Router
 	treasuryBaseURL  string
 	databentoBaseURL string
@@ -54,12 +55,14 @@ func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) (*Se
 		dataDir = sq.DataDir()
 	}
 
+	exec := executor.New(st, cfg)
 	s := &Server{
 		store:           st,
 		settings:        cfg,
 		sched:           sched,
 		scanner:         scanner.New(st, cfg),
-		executor:        executor.New(st, cfg),
+		executor:        exec,
+		supervisor:      executor.NewOrderSupervisor(exec, 15*time.Second),
 		router:          chi.NewRouter(),
 		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
 		dataDir:         dataDir,
@@ -133,6 +136,20 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
+// StartSupervisor starts the background order supervisor loop.
+func (s *Server) StartSupervisor(ctx context.Context) {
+	if s.supervisor != nil {
+		s.supervisor.Start(ctx)
+	}
+}
+
+// StopSupervisor stops the background order supervisor loop.
+func (s *Server) StopSupervisor() {
+	if s.supervisor != nil {
+		s.supervisor.Stop()
+	}
+}
+
 // SetBrokerFactory overrides both market data and trading broker factories (intended for tests).
 func (s *Server) SetBrokerFactory(fn broker.BrokerFactory) {
 	if s.scanner != nil {
@@ -143,10 +160,13 @@ func (s *Server) SetBrokerFactory(fn broker.BrokerFactory) {
 	}
 }
 
-// SetMarketDataFactory overrides the scanner's market data provider factory.
+// SetMarketDataFactory overrides the scanner and executor market data provider factory.
 func (s *Server) SetMarketDataFactory(fn broker.MarketDataFactory) {
 	if s.scanner != nil {
 		s.scanner.SetMarketDataFactory(fn)
+	}
+	if s.executor != nil {
+		s.executor.SetMarketDataFactory(fn)
 	}
 }
 

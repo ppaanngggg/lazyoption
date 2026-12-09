@@ -47,6 +47,8 @@ func main() {
 	if err != nil {
 		log.Fatalf("init server: %v", err)
 	}
+	srv.StartSupervisor(context.Background())
+	defer srv.StopSupervisor()
 
 	addr := net.JoinHostPort(*host, fmt.Sprintf("%d", *port))
 	httpServer := &http.Server{

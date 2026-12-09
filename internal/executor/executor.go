@@ -8,6 +8,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"lazyoption/internal/broker"
@@ -62,20 +64,69 @@ type ExecuteOptions struct {
 
 // Executor handles order construction, risk guardrails, auto-execution, and broker order synchronization.
 type Executor struct {
-	store          store.Store
-	settings       *settings.Manager
-	tradingFactory broker.TradingBrokerFactory
-	nowFunc        func() time.Time
+	store             store.Store
+	settings          *settings.Manager
+	tradingFactory    broker.TradingBrokerFactory
+	marketDataFactory broker.MarketDataFactory
+	marketHoursOnly   bool
+	nowFunc           func() time.Time
+	acctLocksMu       sync.Mutex
+	acctLocks         map[int64]*sync.Mutex
 }
 
 // New constructs an Executor backed by the given store and settings manager.
 func New(st store.Store, cfg *settings.Manager) *Executor {
 	return &Executor{
-		store:          st,
-		settings:       cfg,
-		tradingFactory: selectTradingBroker,
-		nowFunc:        time.Now,
+		store:             st,
+		settings:          cfg,
+		tradingFactory:    selectTradingBroker,
+		marketDataFactory: selectMarketData,
+		marketHoursOnly:   true,
+		nowFunc:           time.Now,
+		acctLocks:         make(map[int64]*sync.Mutex),
 	}
+}
+
+func (e *Executor) lockAccount(brokerAccountID *int64) func() {
+	var key int64
+	if brokerAccountID != nil {
+		key = *brokerAccountID
+	}
+	e.acctLocksMu.Lock()
+	if e.acctLocks == nil {
+		e.acctLocks = make(map[int64]*sync.Mutex)
+	}
+	mu, ok := e.acctLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		e.acctLocks[key] = mu
+	}
+	e.acctLocksMu.Unlock()
+
+	mu.Lock()
+	return mu.Unlock
+}
+
+// SetMarketHoursOnly configures whether auto-reprice is restricted to US regular market hours (09:30-16:00 ET).
+func (e *Executor) SetMarketHoursOnly(enabled bool) {
+	e.marketHoursOnly = enabled
+}
+
+// SetMarketDataFactory overrides how the executor resolves its market data provider.
+func (e *Executor) SetMarketDataFactory(fn broker.MarketDataFactory) {
+	if fn == nil {
+		e.marketDataFactory = selectMarketData
+		return
+	}
+	e.marketDataFactory = fn
+}
+
+// ResolveMarketData resolves the configured MarketDataProvider from brokerage credentials.
+func (e *Executor) ResolveMarketData(creds broker.Credentials) (broker.MarketDataProvider, error) {
+	if e.marketDataFactory != nil {
+		return e.marketDataFactory(creds)
+	}
+	return selectMarketData(creds)
 }
 
 // SetClock overrides the clock used for active-order date checks (intended for replay/tests).
@@ -98,6 +149,13 @@ func isSimulatedMode(mode string) bool {
 	return mode == "sandbox" || mode == "replay"
 }
 
+var clientTagSeq atomic.Uint64
+
+func nextClientTag(now time.Time) string {
+	seq := clientTagSeq.Add(1)
+	return fmt.Sprintf("lo-%d-%d", now.UnixMilli(), seq)
+}
+
 // SetTradingBrokerFactory overrides how the executor resolves its trading broker.
 func (e *Executor) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
 	if fn == nil {
@@ -107,14 +165,19 @@ func (e *Executor) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
 	e.tradingFactory = fn
 }
 
-// SetBrokerFactory overrides the trading broker factory from a composite BrokerFactory.
+// SetBrokerFactory overrides the trading and market data factories from a composite BrokerFactory.
 func (e *Executor) SetBrokerFactory(fn broker.BrokerFactory) {
 	if fn == nil {
 		e.tradingFactory = selectTradingBroker
+		e.marketDataFactory = selectMarketData
 		return
 	}
 	e.tradingFactory = func(creds broker.Credentials) (broker.TradingBroker, string, error) {
 		return fn(creds)
+	}
+	e.marketDataFactory = func(creds broker.Credentials) (broker.MarketDataProvider, error) {
+		b, _, err := fn(creds)
+		return b, err
 	}
 }
 
@@ -143,6 +206,26 @@ func selectTradingBroker(creds broker.Credentials) (broker.TradingBroker, string
 		return tradier.NewClient(env, token), env, nil
 	default:
 		return nil, "", fmt.Errorf("unsupported broker provider %q", creds.Provider)
+	}
+}
+
+func selectMarketData(creds broker.Credentials) (broker.MarketDataProvider, error) {
+	token := strings.TrimSpace(creds.Token)
+	accountID := strings.TrimSpace(creds.AccountID)
+	if token == "" || accountID == "" {
+		return nil, broker.ErrNotConfigured
+	}
+	env := strings.ToLower(strings.TrimSpace(creds.Env))
+	if env != "production" {
+		env = "sandbox"
+	}
+	switch strings.ToLower(strings.TrimSpace(creds.Provider)) {
+	case "alpaca":
+		return alpaca.NewClient(env, accountID, token), nil
+	case "", "tradier":
+		return tradier.NewClient(env, token), nil
+	default:
+		return nil, fmt.Errorf("unsupported broker provider %q", creds.Provider)
 	}
 }
 
@@ -211,7 +294,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 		acct          AccountContext
 		client        broker.TradingBroker
 		remainingBP   float64
-		heldContracts map[string]struct{}
+		contractSides map[string]int
 		skipped       bool
 	}
 	runtimes := make(map[int64]*accountRuntime)
@@ -280,11 +363,19 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			log.Printf("executor: pre-execution order sync failed (continuing): %v", err)
 		}
 
-		held := make(map[string]struct{}, len(acct.Positions))
+		sides := make(map[string]int, len(acct.Positions))
 		for _, pos := range acct.Positions {
-			sym := strings.TrimSpace(pos.Symbol)
-			if sym != "" {
-				held[sym] = struct{}{}
+			if pos.Quantity == 0 {
+				continue
+			}
+			contract := normalizeOCCContract(pos.Symbol)
+			if contract == "" {
+				continue
+			}
+			if pos.Quantity > 0 {
+				sides[contract] = 1
+			} else {
+				sides[contract] = -1
 			}
 		}
 
@@ -292,7 +383,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			acct:          acct,
 			client:        client,
 			remainingBP:   acct.OptionBP,
-			heldContracts: held,
+			contractSides: sides,
 		}
 		runtimes[key] = rt
 		return rt, true
@@ -303,21 +394,25 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			continue
 		}
 
-		rt, ok := getRuntime(strat)
-		if !ok {
-			continue
-		}
+		func() {
+			unlock := e.lockAccount(strat.BrokerAccountID)
+			defer unlock()
 
-		activeCount, err := e.store.CountActiveOrdersForStrategy(strat.ID, today)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count active orders: %v", strat.ID, strat.Name, err))
-			continue
-		}
+			rt, ok := getRuntime(strat)
+			if !ok {
+				return
+			}
 
-		slots := strat.MaxOpenPositions - activeCount
-		if slots <= 0 {
-			continue
-		}
+			activeCount, err := e.store.CountActiveOrdersForStrategy(strat.ID, today)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count active orders: %v", strat.ID, strat.Name, err))
+				return
+			}
+
+			slots := strat.MaxOpenPositions - activeCount
+			if slots <= 0 {
+				return
+			}
 		limit := strat.MaxOrdersPerRun
 		if limit < 1 {
 			limit = 1
@@ -331,12 +426,61 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			qty = 1
 		}
 
+		var activeBySymbol map[string]int
+		if strat.MaxPositionsPerSymbol > 0 {
+			activeBySymbol = make(map[string]int)
+			existingOrders, oErr := e.store.ListTradeOrders(store.TradeOrderFilter{
+				StrategyID: &strat.ID,
+				Limit:      500,
+			})
+			if oErr != nil {
+				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): list orders for symbol cap: %v", strat.ID, strat.Name, oErr))
+				return
+			}
+			for _, o := range existingOrders {
+				if strings.EqualFold(o.OrderIntent, "close") {
+					continue
+				}
+				if !isActiveOrderStatus(o.Status) {
+					continue
+				}
+				if o.Expiration != "" && o.Expiration < today {
+					continue
+				}
+				sym := strings.ToUpper(strings.TrimSpace(o.Symbol))
+				if sym != "" {
+					activeBySymbol[sym]++
+				}
+			}
+		}
+
+		openGroups, tgErr := e.store.ListTradeGroups(store.TradeGroupFilter{
+			StrategyID: &strat.ID,
+			Status:     "open",
+			Limit:      500,
+		})
+		if tgErr != nil {
+			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): list open trade groups: %v", strat.ID, strat.Name, tgErr))
+			return
+		}
+		openGroupKeys := make(map[string]struct{}, len(openGroups))
+		for _, tg := range openGroups {
+			if tg.RemainingQuantity > 0 && tg.ContractKey != "" {
+				openGroupKeys[tg.ContractKey] = struct{}{}
+			}
+		}
+
 		placedForStrategy := 0
 		for _, sig := range signalsByStrategy[strat.ID] {
 			if placedForStrategy >= limit {
 				break
 			}
 			if len(sig.Legs) == 0 {
+				continue
+			}
+
+			sym := strings.ToUpper(strings.TrimSpace(sig.Symbol))
+			if strat.MaxPositionsPerSymbol > 0 && activeBySymbol[sym] >= strat.MaxPositionsPerSymbol {
 				continue
 			}
 
@@ -354,19 +498,29 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			if dup {
 				continue
 			}
-
-			alreadyHeld := false
-			for _, leg := range sig.Legs {
-				if _, ok := rt.heldContracts[strings.TrimSpace(leg.ContractSymbol)]; ok {
-					alreadyHeld = true
-					break
-				}
-			}
-			if alreadyHeld {
+			if _, hasOpenGroup := openGroupKeys[sigKey]; hasOpenGroup {
 				continue
 			}
 
-			req := buildOrderRequest(sig, qty, strat.OrderType, strat.OrderDuration, strat.ID)
+			hasOppositeConflict := false
+			for _, leg := range sig.Legs {
+				contract := normalizeOCCContract(leg.ContractSymbol)
+				if contract == "" {
+					continue
+				}
+				newSide := legOpenSide(leg.Action)
+				if existingSide, ok := rt.contractSides[contract]; ok && existingSide != 0 && newSide != 0 && existingSide != newSide {
+					hasOppositeConflict = true
+					break
+				}
+			}
+			if hasOppositeConflict {
+				continue
+			}
+
+			req := buildOrderRequest(sig, qty, strat.OrderType, "day", strat.ID)
+			clientTag := nextClientTag(e.now())
+			req.Tag = clientTag
 			sigID := sig.ID
 			runIDCopy := in.RunID
 			stratID := strat.ID
@@ -378,6 +532,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				BrokerAccountName: rt.acct.BrokerAccountName,
 				SignalID:          &sigID,
 				RunID:             &runIDCopy,
+				ClientTag:         clientTag,
 				Mode:              rt.acct.Mode,
 				Symbol:            sig.Symbol,
 				Structure:         sig.Structure,
@@ -388,38 +543,51 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				OrderType:         req.OrderType,
 				Duration:          req.Duration,
 				LimitPrice:        req.Price,
+				InitialLimitPrice: req.Price,
 				Collateral:        requiredBP,
 				MaxProfit:         sig.MaxProfit * float64(qty),
 				MaxLoss:           sig.MaxLoss * float64(qty),
+				Status:            "submitting",
 				TriggerSource:     "auto",
+			}
+
+			createdOrder, cErr := e.store.CreateTradeOrder(orderRec)
+			if cErr != nil {
+				warnings = append(warnings, fmt.Sprintf("strategy %d (%s) persist submitting order failed: %v", strat.ID, strat.Name, cErr))
+				continue
 			}
 
 			resp, err := rt.client.PlaceOrder(ctx, rt.acct.AccountID, req)
 			if err != nil {
-				orderRec.Status = "rejected"
-				orderRec.ErrorMsg = err.Error()
-				if _, cErr := e.store.CreateTradeOrder(orderRec); cErr != nil {
-					log.Printf("executor: failed to record rejected order: %v", cErr)
+				if uErr := e.store.UpdateTradeOrderSubmission(createdOrder.ID, "", "rejected", err.Error()); uErr != nil {
+					log.Printf("executor: failed to mark order #%d rejected: %v", createdOrder.ID, uErr)
 				}
 				warnings = append(warnings, fmt.Sprintf("strategy %d (%s) order rejected: %v", strat.ID, strat.Name, err))
 				continue
 			}
 
-			orderRec.BrokerOrderID = resp.ID
-			orderRec.Status = "open"
-			if _, cErr := e.store.CreateTradeOrder(orderRec); cErr != nil {
-				log.Printf("executor: failed to record placed order: %v", cErr)
+			if uErr := e.store.UpdateTradeOrderSubmission(createdOrder.ID, resp.ID, "open", ""); uErr != nil {
+				log.Printf("executor: failed to record placed order #%d (%s): %v", createdOrder.ID, resp.ID, uErr)
 			}
 
 			if rt.acct.HasAccountBP {
 				rt.remainingBP -= requiredBP
 			}
+			if strat.MaxPositionsPerSymbol > 0 && sym != "" {
+				activeBySymbol[sym]++
+			}
+			openGroupKeys[sigKey] = struct{}{}
 			for _, leg := range sig.Legs {
-				rt.heldContracts[strings.TrimSpace(leg.ContractSymbol)] = struct{}{}
+				contract := normalizeOCCContract(leg.ContractSymbol)
+				newSide := legOpenSide(leg.Action)
+				if contract != "" && newSide != 0 {
+					rt.contractSides[contract] = newSide
+				}
 			}
 			placedForStrategy++
 			totalPlaced++
 		}
+		}()
 	}
 
 	return totalPlaced, warnings
@@ -482,7 +650,12 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 		accName = acc.Name
 	}
 
+	unlock := e.lockAccount(accIDPtr)
+	defer unlock()
+
 	req := buildOrderRequest(*sig, opts.Quantity, opts.OrderType, opts.Duration, stratID)
+	clientTag := nextClientTag(e.now())
+	req.Tag = clientTag
 	sigIDCopy := sig.ID
 	runID := sig.RunID
 
@@ -493,6 +666,7 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 		BrokerAccountName: accName,
 		SignalID:          &sigIDCopy,
 		RunID:             &runID,
+		ClientTag:         clientTag,
 		Mode:              mode,
 		Symbol:            sig.Symbol,
 		Structure:         sig.Structure,
@@ -503,23 +677,34 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 		OrderType:         req.OrderType,
 		Duration:          req.Duration,
 		LimitPrice:        req.Price,
+		InitialLimitPrice: req.Price,
 		Collateral:        sig.Collateral * float64(opts.Quantity),
 		MaxProfit:         sig.MaxProfit * float64(opts.Quantity),
 		MaxLoss:           sig.MaxLoss * float64(opts.Quantity),
+		Status:            "submitting",
 		TriggerSource:     "manual",
+	}
+
+	createdOrder, err := e.store.CreateTradeOrder(orderRec)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
 	}
 
 	resp, placeErr := client.PlaceOrder(ctx, creds.AccountID, req)
 	if placeErr != nil {
-		orderRec.Status = "rejected"
-		orderRec.ErrorMsg = placeErr.Error()
-		_, _ = e.store.CreateTradeOrder(orderRec)
+		_ = e.store.UpdateTradeOrderSubmission(createdOrder.ID, "", "rejected", placeErr.Error())
 		return store.TradeOrderRecord{}, fmt.Errorf("%w: %v", ErrBrokerRejected, placeErr)
 	}
 
-	orderRec.BrokerOrderID = resp.ID
-	orderRec.Status = "open"
-	return e.store.CreateTradeOrder(orderRec)
+	if err := e.store.UpdateTradeOrderSubmission(createdOrder.ID, resp.ID, "open", ""); err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	if updated, gErr := e.store.GetTradeOrder(createdOrder.ID); gErr == nil && updated != nil {
+		return *updated, nil
+	}
+	createdOrder.BrokerOrderID = resp.ID
+	createdOrder.Status = "open"
+	return createdOrder, nil
 }
 
 // SyncOrders fetches latest order statuses from the trading broker, updates local records, and returns all orders.
@@ -530,6 +715,8 @@ func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, er
 	}
 
 	if len(accounts) == 0 {
+		unlock := e.lockAccount(nil)
+		defer unlock()
 		creds := e.settings.Get().BrokerCredentials()
 		client, _, err := e.ResolveTradingBroker(creds)
 		if err != nil {
@@ -544,23 +731,27 @@ func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, er
 	var lastErr error
 	syncedAny := false
 	for _, acc := range accounts {
-		creds := broker.Credentials{
-			Provider:  acc.Provider,
-			Env:       acc.Env,
-			AccountID: acc.AccountID,
-			Token:     acc.Token,
-		}
-		client, _, err := e.ResolveTradingBroker(creds)
-		if err != nil {
-			lastErr = err
-			continue
-		}
 		accID := acc.ID
-		if _, err := syncOrdersWithBroker(ctx, e.store, client, acc.AccountID, &accID, e.now().UTC().Format(time.RFC3339)); err != nil {
-			lastErr = fmt.Errorf("%w: %v", ErrBrokerRejected, err)
-			continue
-		}
-		syncedAny = true
+		func() {
+			unlock := e.lockAccount(&accID)
+			defer unlock()
+			creds := broker.Credentials{
+				Provider:  acc.Provider,
+				Env:       acc.Env,
+				AccountID: acc.AccountID,
+				Token:     acc.Token,
+			}
+			client, _, err := e.ResolveTradingBroker(creds)
+			if err != nil {
+				lastErr = err
+				return
+			}
+			if _, err := syncOrdersWithBroker(ctx, e.store, client, acc.AccountID, &accID, e.now().UTC().Format(time.RFC3339)); err != nil {
+				lastErr = fmt.Errorf("%w: %v", ErrBrokerRejected, err)
+				return
+			}
+			syncedAny = true
+		}()
 	}
 	if !syncedAny && lastErr != nil {
 		return nil, lastErr
@@ -627,6 +818,9 @@ func (e *Executor) GetAccountPortfolio(ctx context.Context, brokerAccountID int6
 
 // SyncAccountOrders fetches latest order statuses for a single broker account, updates local records, and returns that account's orders.
 func (e *Executor) SyncAccountOrders(ctx context.Context, brokerAccountID int64) ([]store.TradeOrderRecord, error) {
+	unlock := e.lockAccount(&brokerAccountID)
+	defer unlock()
+
 	acc, err := e.store.GetBrokerAccount(brokerAccountID)
 	if err != nil {
 		return nil, err
@@ -651,7 +845,8 @@ func (e *Executor) SyncAccountOrders(ctx context.Context, brokerAccountID int64)
 	return e.store.ListTradeOrders(store.TradeOrderFilter{BrokerAccountID: &acc.ID})
 }
 
-// CancelOrder cancels an open/pending order on the trading broker and marks it canceled in the store.
+// CancelOrder submits a cancellation to the trading broker, marks the order pending_cancel,
+// and immediately syncs with the broker to capture any last-millisecond fill or terminal cancel.
 func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.TradeOrderRecord, error) {
 	ord, err := e.store.GetTradeOrder(orderID)
 	if err != nil {
@@ -664,7 +859,18 @@ func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.Trade
 		return nil, ErrNoBrokerOrderID
 	}
 
-	_, creds, err := resolveAccountCredentials(e.store, e.settings.Get(), ord.BrokerAccountID)
+	unlock := e.lockAccount(ord.BrokerAccountID)
+	defer unlock()
+
+	ord, err = e.store.GetTradeOrder(orderID)
+	if err != nil {
+		return nil, err
+	}
+	if ord == nil {
+		return nil, store.ErrNotFound
+	}
+
+	acc, creds, err := resolveAccountCredentials(e.store, e.settings.Get(), ord.BrokerAccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -676,8 +882,16 @@ func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.Trade
 	if err := client.CancelOrder(ctx, creds.AccountID, ord.BrokerOrderID); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
 	}
-	if err := e.store.UpdateTradeOrderStatus(ord.ID, "canceled", ord.AvgFillPrice, ""); err != nil {
+	if err := e.store.UpdateTradeOrderStatus(ord.ID, "pending_cancel", ord.FilledQuantity, ord.AvgFillPrice, ""); err != nil {
 		return nil, err
+	}
+	var accIDPtr *int64
+	if acc != nil {
+		idCopy := acc.ID
+		accIDPtr = &idCopy
+	}
+	if _, sErr := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, accIDPtr, e.now().UTC().Format(time.RFC3339)); sErr != nil {
+		log.Printf("executor: post-cancel sync for order #%d failed (supervisor will retry): %v", ord.ID, sErr)
 	}
 	return e.store.GetTradeOrder(ord.ID)
 }
@@ -740,6 +954,26 @@ func buildOrderRequest(sig store.SignalRecord, qty int, orderType, duration stri
 	}
 }
 
+func isActiveOrderStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "submitting", "open", "pending", "partially_filled", "filled":
+		return true
+	default:
+		return false
+	}
+}
+
+func legOpenSide(action string) int {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "sell", "sell_to_open":
+		return -1
+	case "buy", "buy_to_open":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func contractSignature(legs []store.SignalLegRecord) string {
 	parts := make([]string, 0, len(legs))
 	for _, l := range legs {
@@ -755,10 +989,37 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 		return 0, err
 	}
 	byBrokerID := make(map[string]broker.BrokerOrder, len(brokerOrders))
+	byTag := make(map[string]broker.BrokerOrder, len(brokerOrders))
 	for _, bo := range brokerOrders {
 		if bo.ID != "" {
 			byBrokerID[bo.ID] = bo
 		}
+		if tag := strings.TrimSpace(bo.Tag); tag != "" {
+			byTag[tag] = bo
+		}
+	}
+
+	resolveReplacedChain := func(start broker.BrokerOrder) broker.BrokerOrder {
+		cur := start
+		visited := map[string]struct{}{cur.ID: {}}
+		for i := 0; i < 20 && strings.TrimSpace(cur.ReplacedBy) != ""; i++ {
+			nextID := strings.TrimSpace(cur.ReplacedBy)
+			if _, seen := visited[nextID]; seen {
+				break
+			}
+			nextOrder, ok := byBrokerID[nextID]
+			if !ok {
+				break
+			}
+			visited[nextID] = struct{}{}
+			cur = nextOrder
+		}
+		return cur
+	}
+
+	nowTime, hasNow := parseOrderTimestamp(nowTS)
+	if !hasNow {
+		nowTime = time.Now().UTC()
 	}
 
 	localOrders, err := st.ListTradeOrders(store.TradeOrderFilter{Limit: 500})
@@ -768,24 +1029,91 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 
 	updated := 0
 	for _, lo := range localOrders {
-		if lo.BrokerOrderID == "" {
-			continue
-		}
 		if brokerAccountID != nil && lo.BrokerAccountID != nil && *lo.BrokerAccountID != *brokerAccountID {
 			continue
 		}
+
+		// Case A: Write-ahead "submitting" order without broker_order_id — reclaim by client_tag or expire stale.
+		if lo.BrokerOrderID == "" {
+			if !strings.EqualFold(lo.Status, "submitting") {
+				continue
+			}
+			if tag := strings.TrimSpace(lo.ClientTag); tag != "" {
+				if bo, ok := byTag[tag]; ok {
+					bo = resolveReplacedChain(bo)
+					newStatus := strings.ToLower(strings.TrimSpace(bo.Status))
+					if newStatus == "" {
+						newStatus = "open"
+					}
+					errMsg := strings.TrimSpace(bo.Reason)
+					filledQty := int(math.Round(bo.ExecQuantity))
+					if filledQty < lo.FilledQuantity {
+						filledQty = lo.FilledQuantity
+					}
+					if strings.EqualFold(newStatus, "filled") && filledQty <= 0 {
+						filledQty = lo.Quantity
+					}
+					if err := st.UpdateTradeOrderSubmission(lo.ID, bo.ID, newStatus, errMsg); err != nil {
+						return updated, err
+					}
+					if bo.AvgFillPrice > 0 || filledQty > 0 {
+						if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, filledQty, bo.AvgFillPrice, errMsg); err != nil {
+							return updated, err
+						}
+					}
+					lo.BrokerOrderID = bo.ID
+					if err := syncTradeGroupOnFill(st, lo, lo.Status, newStatus, filledQty, bo.AvgFillPrice, nowTS); err != nil {
+						return updated, err
+					}
+					updated++
+					continue
+				}
+			}
+			if createdAt, ok := parseOrderTimestamp(lo.CreatedAt); ok && nowTime.Sub(createdAt) > 2*time.Minute {
+				if err := st.UpdateTradeOrderSubmission(lo.ID, "", "rejected", "submission unconfirmed after restart"); err != nil {
+					return updated, err
+				}
+				updated++
+			}
+			continue
+		}
+
+		// Case B: Tracked order with broker_order_id (follow ReplacedBy chain if replaced).
 		bo, ok := byBrokerID[lo.BrokerOrderID]
 		if !ok {
-			if strings.EqualFold(lo.Status, "filled") {
-				if err := syncTradeGroupOnFill(st, lo, lo.Status, lo.Status, lo.AvgFillPrice, nowTS); err != nil {
+			if strings.EqualFold(lo.Status, "filled") || ((strings.EqualFold(lo.Status, "canceled") || strings.EqualFold(lo.Status, "expired")) && lo.FilledQuantity > 0) {
+				if err := syncTradeGroupOnFill(st, lo, lo.Status, lo.Status, lo.FilledQuantity, lo.AvgFillPrice, nowTS); err != nil {
 					return updated, err
 				}
 			}
 			continue
 		}
+
+		cur := resolveReplacedChain(bo)
+		if cur.ID != "" && cur.ID != lo.BrokerOrderID {
+			newPx := lo.LimitPrice
+			if cur.Price > 0 {
+				newPx = cur.Price
+			}
+			if err := st.UpdateTradeOrderReprice(lo.ID, cur.ID, newPx, lo.RepriceCount, nowTS); err != nil {
+				return updated, err
+			}
+			lo.BrokerOrderID = cur.ID
+			lo.LimitPrice = newPx
+			bo = cur
+			updated++
+		}
+
 		newStatus := strings.ToLower(strings.TrimSpace(bo.Status))
 		if newStatus == "" {
 			newStatus = lo.Status
+		}
+		filledQty := int(math.Round(bo.ExecQuantity))
+		if filledQty < lo.FilledQuantity {
+			filledQty = lo.FilledQuantity
+		}
+		if strings.EqualFold(newStatus, "filled") && filledQty <= 0 {
+			filledQty = lo.Quantity
 		}
 		avgFill := bo.AvgFillPrice
 		if avgFill == 0 {
@@ -796,13 +1124,13 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 			errMsg = strings.TrimSpace(bo.Reason)
 		}
 		prevStatus := lo.Status
-		if newStatus != lo.Status || avgFill != lo.AvgFillPrice || errMsg != lo.ErrorMsg {
-			if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, avgFill, errMsg); err != nil {
+		if newStatus != lo.Status || filledQty != lo.FilledQuantity || avgFill != lo.AvgFillPrice || errMsg != lo.ErrorMsg {
+			if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, filledQty, avgFill, errMsg); err != nil {
 				return updated, err
 			}
 			updated++
 		}
-		if err := syncTradeGroupOnFill(st, lo, prevStatus, newStatus, avgFill, nowTS); err != nil {
+		if err := syncTradeGroupOnFill(st, lo, prevStatus, newStatus, filledQty, avgFill, nowTS); err != nil {
 			return updated, err
 		}
 	}
