@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"lazyoption/internal/engine"
 	_ "modernc.org/sqlite"
 )
 
@@ -146,13 +147,26 @@ CREATE TABLE IF NOT EXISTS strategies (
 	long_max_delta REAL NOT NULL DEFAULT 0.12,
 	auto_cc_positions INTEGER NOT NULL DEFAULT 1,
 	filter_by_bp INTEGER NOT NULL DEFAULT 0,
+	rank_by TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	auto_execute INTEGER NOT NULL DEFAULT 0,
 	order_quantity INTEGER NOT NULL DEFAULT 1,
 	max_open_positions INTEGER NOT NULL DEFAULT 1,
 	max_orders_per_run INTEGER NOT NULL DEFAULT 1,
+	max_positions_per_symbol INTEGER NOT NULL DEFAULT 0,
 	order_type TEXT NOT NULL DEFAULT 'limit',
 	order_duration TEXT NOT NULL DEFAULT 'day',
+	reprice_enabled INTEGER NOT NULL DEFAULT 0,
+	reprice_interval_sec INTEGER NOT NULL DEFAULT 30,
+	reprice_step REAL NOT NULL DEFAULT 0.01,
+	reprice_max_attempts INTEGER NOT NULL DEFAULT 3,
+	reprice_max_concession REAL NOT NULL DEFAULT 0.05,
+	cancel_after_min INTEGER NOT NULL DEFAULT 0,
+	exit_enabled INTEGER NOT NULL DEFAULT 0,
+	take_profit_pct REAL NOT NULL DEFAULT 0,
+	stop_loss_pct REAL NOT NULL DEFAULT 0,
+	exit_dte INTEGER NOT NULL DEFAULT 0,
+	exit_order_type TEXT NOT NULL DEFAULT 'limit',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -188,6 +202,7 @@ CREATE TABLE IF NOT EXISTS signals (
 	delta REAL NOT NULL,
 	premium REAL NOT NULL,
 	annual_return REAL NOT NULL,
+	pop REAL NOT NULL DEFAULT 0,
 	net_credit REAL NOT NULL DEFAULT 0,
 	max_profit REAL NOT NULL DEFAULT 0,
 	max_loss REAL NOT NULL DEFAULT 0,
@@ -215,6 +230,7 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 	signal_id INTEGER,
 	run_id INTEGER,
 	broker_order_id TEXT NOT NULL DEFAULT '',
+	client_tag TEXT NOT NULL DEFAULT '',
 	mode TEXT NOT NULL DEFAULT 'sandbox',
 	symbol TEXT NOT NULL,
 	structure TEXT NOT NULL,
@@ -222,9 +238,13 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 	legs_json TEXT NOT NULL DEFAULT '[]',
 	contract_key TEXT NOT NULL DEFAULT '',
 	quantity INTEGER NOT NULL DEFAULT 1,
+	filled_quantity INTEGER NOT NULL DEFAULT 0,
 	order_type TEXT NOT NULL DEFAULT 'limit',
 	duration TEXT NOT NULL DEFAULT 'day',
 	limit_price REAL NOT NULL DEFAULT 0,
+	initial_limit_price REAL NOT NULL DEFAULT 0,
+	reprice_count INTEGER NOT NULL DEFAULT 0,
+	last_repriced_at DATETIME,
 	avg_fill_price REAL NOT NULL DEFAULT 0,
 	collateral REAL NOT NULL DEFAULT 0,
 	max_profit REAL NOT NULL DEFAULT 0,
@@ -715,6 +735,7 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 	if r.WingMode == "" {
 		r.WingMode = "width"
 	}
+	r.RankBy = string(engine.NormalizeRankBy(r.RankBy, engine.StrategyType(r.Structure)))
 	if r.OrderQuantity < 1 {
 		r.OrderQuantity = 1
 	}
@@ -724,15 +745,50 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 	if r.MaxOrdersPerRun < 1 {
 		r.MaxOrdersPerRun = 1
 	}
+	if r.MaxPositionsPerSymbol < 0 {
+		r.MaxPositionsPerSymbol = 0
+	}
 	if !strings.EqualFold(r.OrderType, "market") {
 		r.OrderType = "limit"
 	} else {
 		r.OrderType = "market"
 	}
-	if !strings.EqualFold(r.OrderDuration, "gtc") {
-		r.OrderDuration = "day"
+	r.OrderDuration = "day"
+	if r.RepriceIntervalSec <= 0 {
+		r.RepriceIntervalSec = 30
+	} else if r.RepriceEnabled && r.RepriceIntervalSec < 5 {
+		r.RepriceIntervalSec = 5
+	}
+	if r.RepriceStep <= 0 {
+		r.RepriceStep = 0.01
+	}
+	if r.RepriceMaxAttempts <= 0 {
+		r.RepriceMaxAttempts = 3
+	}
+	if r.RepriceMaxConcession < 0 {
+		r.RepriceMaxConcession = 0
+	}
+	if r.RepriceEnabled && r.RepriceMaxConcession == 0 {
+		r.RepriceMaxConcession = 0.05
+	}
+	if r.CancelAfterMin < 0 {
+		r.CancelAfterMin = 0
+	}
+	if r.TakeProfitPct < 0 {
+		r.TakeProfitPct = 0
+	} else if r.TakeProfitPct > 1 {
+		r.TakeProfitPct = 1
+	}
+	if r.StopLossPct < 0 {
+		r.StopLossPct = 0
+	}
+	if r.ExitDTE < 0 {
+		r.ExitDTE = 0
+	}
+	if strings.EqualFold(strings.TrimSpace(r.ExitOrderType), "market") {
+		r.ExitOrderType = "market"
 	} else {
-		r.OrderDuration = "gtc"
+		r.ExitOrderType = "limit"
 	}
 }
 
@@ -745,6 +801,8 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 		filterBP        int
 		enabled         int
 		autoExecute     int
+		repriceEnabled  int
+		exitEnabled     int
 		updatedAt       sql.NullString
 	)
 	err := sc.Scan(
@@ -752,9 +810,11 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 		&r.MinDTE, &r.MaxDTE, &r.MinDelta, &r.MaxDelta, &r.MinAnnualReturn,
 		&r.PricingMode, &r.MinOpenInterest, &r.MaxSpreadPct,
 		&r.WingMode, &r.WingWidth, &r.LongMinDelta, &r.LongMaxDelta,
-		&autoCC, &filterBP, &enabled,
-		&autoExecute, &r.OrderQuantity, &r.MaxOpenPositions, &r.MaxOrdersPerRun,
+		&autoCC, &filterBP, &r.RankBy, &enabled,
+		&autoExecute, &r.OrderQuantity, &r.MaxOpenPositions, &r.MaxOrdersPerRun, &r.MaxPositionsPerSymbol,
 		&r.OrderType, &r.OrderDuration,
+		&repriceEnabled, &r.RepriceIntervalSec, &r.RepriceStep, &r.RepriceMaxAttempts, &r.RepriceMaxConcession, &r.CancelAfterMin,
+		&exitEnabled, &r.TakeProfitPct, &r.StopLossPct, &r.ExitDTE, &r.ExitOrderType,
 		&r.CreatedAt, &updatedAt,
 	)
 	if err != nil {
@@ -769,6 +829,8 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 	r.FilterByBP = filterBP != 0
 	r.Enabled = enabled != 0
 	r.AutoExecute = autoExecute != 0
+	r.RepriceEnabled = repriceEnabled != 0
+	r.ExitEnabled = exitEnabled != 0
 	normalizeStrategyDefaults(&r)
 	if updatedAt.Valid {
 		r.UpdatedAt = updatedAt.String
@@ -780,8 +842,10 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 
 const strategySelectCols = `id, name, broker_account_id, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
 	pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
-	auto_cc_positions, filter_by_bp, enabled,
-	auto_execute, order_quantity, max_open_positions, max_orders_per_run, order_type, order_duration,
+	auto_cc_positions, filter_by_bp, rank_by, enabled,
+	auto_execute, order_quantity, max_open_positions, max_orders_per_run, max_positions_per_symbol, order_type, order_duration,
+	reprice_enabled, reprice_interval_sec, reprice_step, reprice_max_attempts, reprice_max_concession, cancel_after_min,
+	exit_enabled, take_profit_pct, stop_loss_pct, exit_dte, exit_order_type,
 	created_at, updated_at`
 
 // ListStrategies returns all configured strategies ordered by ID ascending.
@@ -841,17 +905,21 @@ func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 		`INSERT INTO strategies (
 			name, broker_account_id, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
 			pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
-			auto_cc_positions, filter_by_bp, enabled,
-			auto_execute, order_quantity, max_open_positions, max_orders_per_run, order_type, order_duration,
+			auto_cc_positions, filter_by_bp, rank_by, enabled,
+			auto_execute, order_quantity, max_open_positions, max_orders_per_run, max_positions_per_symbol, order_type, order_duration,
+			reprice_enabled, reprice_interval_sec, reprice_step, reprice_max_attempts, reprice_max_concession, cancel_after_min,
+			exit_enabled, take_profit_pct, stop_loss_pct, exit_dte, exit_order_type,
 			updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
 		r.Name, brokerAccArg, r.Structure, normalizeSymbols(r.Symbols),
 		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
 		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
 		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
-		boolToInt(r.AutoCCPositions), boolToInt(r.FilterByBP), boolToInt(r.Enabled),
-		boolToInt(r.AutoExecute), r.OrderQuantity, r.MaxOpenPositions, r.MaxOrdersPerRun,
+		boolToInt(r.AutoCCPositions), boolToInt(r.FilterByBP), r.RankBy, boolToInt(r.Enabled),
+		boolToInt(r.AutoExecute), r.OrderQuantity, r.MaxOpenPositions, r.MaxOrdersPerRun, r.MaxPositionsPerSymbol,
 		r.OrderType, r.OrderDuration,
+		boolToInt(r.RepriceEnabled), r.RepriceIntervalSec, r.RepriceStep, r.RepriceMaxAttempts, r.RepriceMaxConcession, r.CancelAfterMin,
+		boolToInt(r.ExitEnabled), r.TakeProfitPct, r.StopLossPct, r.ExitDTE, r.ExitOrderType,
 	)
 	if err != nil {
 		return StrategyRecord{}, err
@@ -883,18 +951,22 @@ func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 			min_dte = ?, max_dte = ?, min_delta = ?, max_delta = ?, min_annual_return = ?,
 			pricing_mode = ?, min_open_interest = ?, max_spread_pct = ?,
 			wing_mode = ?, wing_width = ?, long_min_delta = ?, long_max_delta = ?,
-			auto_cc_positions = ?, filter_by_bp = ?, enabled = ?,
-			auto_execute = ?, order_quantity = ?, max_open_positions = ?, max_orders_per_run = ?,
+			auto_cc_positions = ?, filter_by_bp = ?, rank_by = ?, enabled = ?,
+			auto_execute = ?, order_quantity = ?, max_open_positions = ?, max_orders_per_run = ?, max_positions_per_symbol = ?,
 			order_type = ?, order_duration = ?,
+			reprice_enabled = ?, reprice_interval_sec = ?, reprice_step = ?, reprice_max_attempts = ?, reprice_max_concession = ?, cancel_after_min = ?,
+			exit_enabled = ?, take_profit_pct = ?, stop_loss_pct = ?, exit_dte = ?, exit_order_type = ?,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
 		r.Name, brokerAccArg, r.Structure, normalizeSymbols(r.Symbols),
 		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
 		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
 		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
-		boolToInt(r.AutoCCPositions), boolToInt(r.FilterByBP), boolToInt(r.Enabled),
-		boolToInt(r.AutoExecute), r.OrderQuantity, r.MaxOpenPositions, r.MaxOrdersPerRun,
+		boolToInt(r.AutoCCPositions), boolToInt(r.FilterByBP), r.RankBy, boolToInt(r.Enabled),
+		boolToInt(r.AutoExecute), r.OrderQuantity, r.MaxOpenPositions, r.MaxOrdersPerRun, r.MaxPositionsPerSymbol,
 		r.OrderType, r.OrderDuration,
+		boolToInt(r.RepriceEnabled), r.RepriceIntervalSec, r.RepriceStep, r.RepriceMaxAttempts, r.RepriceMaxConcession, r.CancelAfterMin,
+		boolToInt(r.ExitEnabled), r.TakeProfitPct, r.StopLossPct, r.ExitDTE, r.ExitOrderType,
 		r.ID,
 	)
 	if err != nil {
@@ -1053,10 +1125,10 @@ func (s *SQLiteStore) SaveScanSignals(runID int64, signals []SignalRecord) error
 	sigStmt, err := tx.Prepare(`
 		INSERT INTO signals (
 			experiment_id, strategy_id, run_id, symbol, contract_symbol, underlying_price, structure,
-			strike, expiration, dte, delta, premium, annual_return,
+			strike, expiration, dte, delta, premium, annual_return, pop,
 			net_credit, max_profit, max_loss, collateral, breakevens_json, legs_json,
 			net_delta, net_theta, sufficient_bp, pricing_mode, cost_basis, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -1125,7 +1197,7 @@ func (s *SQLiteStore) SaveScanSignals(runID int64, signals []SignalRecord) error
 
 		if _, err := sigStmt.Exec(
 			s.expIDArg(), stratArg, runID, strings.ToUpper(strings.TrimSpace(sig.Symbol)), contractSym, sig.UnderlyingPrice, sig.Structure,
-			strike, sig.Expiration, sig.DTE, delta, premium, sig.AnnualReturn,
+			strike, sig.Expiration, sig.DTE, delta, premium, sig.AnnualReturn, sig.POP,
 			sig.NetCredit, sig.MaxProfit, sig.MaxLoss, sig.Collateral, string(beBytes), string(legsBytes),
 			sig.NetDelta, sig.NetTheta, boolToInt(sig.SufficientBP), pricingMode, sig.CostBasis, nowTS,
 		); err != nil {
@@ -1137,7 +1209,7 @@ func (s *SQLiteStore) SaveScanSignals(runID int64, signals []SignalRecord) error
 }
 
 const signalSelectCols = `id, strategy_id, run_id, symbol, contract_symbol, underlying_price, structure,
-	strike, expiration, dte, delta, premium, annual_return,
+	strike, expiration, dte, delta, premium, annual_return, pop,
 	net_credit, max_profit, max_loss, collateral, breakevens_json, legs_json,
 	net_delta, net_theta, sufficient_bp, pricing_mode, cost_basis, created_at`
 
@@ -1152,7 +1224,7 @@ func scanSignal(sc rowScanner) (SignalRecord, error) {
 	)
 	err := sc.Scan(
 		&sig.ID, &strategyID, &runID, &sig.Symbol, &sig.ContractSymbol, &sig.UnderlyingPrice, &sig.Structure,
-		&sig.Strike, &sig.Expiration, &sig.DTE, &sig.Delta, &sig.Premium, &sig.AnnualReturn,
+		&sig.Strike, &sig.Expiration, &sig.DTE, &sig.Delta, &sig.Premium, &sig.AnnualReturn, &sig.POP,
 		&sig.NetCredit, &sig.MaxProfit, &sig.MaxLoss, &sig.Collateral, &beJSON, &legsJSON,
 		&sig.NetDelta, &sig.NetTheta, &sufficientBP, &sig.PricingMode, &sig.CostBasis, &sig.CreatedAt,
 	)
@@ -1188,7 +1260,7 @@ func scanSignal(sc rowScanner) (SignalRecord, error) {
 	return sig, nil
 }
 
-// ListSignals queries signals matching the filter, ordered by annual_return DESC.
+// ListSignals queries signals matching the filter, preserving persisted strategy rank order.
 func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 	whereExp, expArgs := s.expWhere("experiment_id")
 	clauses := []string{whereExp}
@@ -1213,7 +1285,7 @@ func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 	if len(clauses) > 0 {
 		query += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
-	query += ` ORDER BY annual_return DESC, id ASC`
+	query += ` ORDER BY id ASC`
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -1247,9 +1319,9 @@ func (s *SQLiteStore) GetSignalByID(id int64) (*SignalRecord, error) {
 
 // --- Trade Orders & Strategy Performance ---
 
-const tradeOrderSelectCols = `id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, mode,
-	symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
-	limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
+const tradeOrderSelectCols = `id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, client_tag, mode,
+	symbol, structure, expiration, legs_json, contract_key, quantity, filled_quantity, order_type, duration,
+	limit_price, initial_limit_price, reprice_count, last_repriced_at, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
 	order_intent, trade_group_id, error_msg, created_at, updated_at`
 
 func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
@@ -1260,16 +1332,21 @@ func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 		signalID        sql.NullInt64
 		runID           sql.NullInt64
 		tradeGroupID    sql.NullInt64
+		lastRepricedAt  sql.NullString
 		legsJSON        string
 	)
 	err := sc.Scan(
-		&rec.ID, &strategyID, &rec.StrategyName, &brokerAccountID, &rec.BrokerAccountName, &signalID, &runID, &rec.BrokerOrderID, &rec.Mode,
-		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.Quantity, &rec.OrderType, &rec.Duration,
-		&rec.LimitPrice, &rec.AvgFillPrice, &rec.Collateral, &rec.MaxProfit, &rec.MaxLoss, &rec.Status, &rec.TriggerSource,
+		&rec.ID, &strategyID, &rec.StrategyName, &brokerAccountID, &rec.BrokerAccountName, &signalID, &runID, &rec.BrokerOrderID, &rec.ClientTag, &rec.Mode,
+		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.Quantity, &rec.FilledQuantity, &rec.OrderType, &rec.Duration,
+		&rec.LimitPrice, &rec.InitialLimitPrice, &rec.RepriceCount, &lastRepricedAt, &rec.AvgFillPrice, &rec.Collateral, &rec.MaxProfit, &rec.MaxLoss, &rec.Status, &rec.TriggerSource,
 		&rec.OrderIntent, &tradeGroupID, &rec.ErrorMsg, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if err != nil {
 		return TradeOrderRecord{}, err
+	}
+	if lastRepricedAt.Valid {
+		v := lastRepricedAt.String
+		rec.LastRepricedAt = &v
 	}
 	if strategyID.Valid {
 		v := strategyID.Int64
@@ -1328,8 +1405,14 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 	if o.OrderIntent == "" {
 		o.OrderIntent = "open"
 	}
+	if o.InitialLimitPrice == 0 && o.LimitPrice > 0 {
+		o.InitialLimitPrice = o.LimitPrice
+	}
 
-	var stratArg, brokerAccArg, sigArg, runArg, tgArg any
+	var stratArg, brokerAccArg, sigArg, runArg, tgArg, repricedAtArg any
+	if o.LastRepricedAt != nil {
+		repricedAtArg = *o.LastRepricedAt
+	}
 	if o.StrategyID != nil {
 		stratArg = *o.StrategyID
 	}
@@ -1349,14 +1432,14 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 	nowTS := s.nowUTC()
 	res, err := s.db.Exec(
 		`INSERT INTO trade_orders (
-			experiment_id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, mode,
-			symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
-			limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
+			experiment_id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, client_tag, mode,
+			symbol, structure, expiration, legs_json, contract_key, quantity, filled_quantity, order_type, duration,
+			limit_price, initial_limit_price, reprice_count, last_repriced_at, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
 			order_intent, trade_group_id, error_msg, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.expIDArg(), stratArg, o.StrategyName, brokerAccArg, o.BrokerAccountName, sigArg, runArg, o.BrokerOrderID, o.Mode,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.expIDArg(), stratArg, o.StrategyName, brokerAccArg, o.BrokerAccountName, sigArg, runArg, o.BrokerOrderID, o.ClientTag, o.Mode,
 		strings.ToUpper(strings.TrimSpace(o.Symbol)), o.Structure, o.Expiration, string(legsBytes), o.ContractKey,
-		o.Quantity, o.OrderType, o.Duration, o.LimitPrice, o.AvgFillPrice, o.Collateral, o.MaxProfit, o.MaxLoss,
+		o.Quantity, o.FilledQuantity, o.OrderType, o.Duration, o.LimitPrice, o.InitialLimitPrice, o.RepriceCount, repricedAtArg, o.AvgFillPrice, o.Collateral, o.MaxProfit, o.MaxLoss,
 		o.Status, o.TriggerSource, o.OrderIntent, tgArg, o.ErrorMsg, nowTS, nowTS,
 	)
 	if err != nil {
@@ -1403,8 +1486,12 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 		args = append(args, *f.StrategyID)
 	}
 	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
-		clauses = append(clauses, "LOWER(status) = ?")
-		args = append(args, st)
+		if st == "active" {
+			clauses = append(clauses, "LOWER(status) IN ('submitting', 'pending', 'open', 'partially_filled', 'pending_cancel')")
+		} else {
+			clauses = append(clauses, "LOWER(status) = ?")
+			args = append(args, st)
+		}
 	}
 	limit := f.Limit
 	if limit <= 0 {
@@ -1435,26 +1522,63 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 	return out, rows.Err()
 }
 
-// UpdateTradeOrderStatus updates the status, avg_fill_price, and error_msg for a trade order.
-func (s *SQLiteStore) UpdateTradeOrderStatus(id int64, status string, avgFillPrice float64, errMsg string) error {
+// UpdateTradeOrderStatus updates the status, filled_quantity, avg_fill_price, and error_msg for a trade order.
+func (s *SQLiteStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error {
 	_, err := s.db.Exec(
-		`UPDATE trade_orders SET status = ?, avg_fill_price = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
-		status, avgFillPrice, errMsg, s.nowUTC(), id,
+		`UPDATE trade_orders SET status = ?, filled_quantity = ?, avg_fill_price = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
+		status, filledQuantity, avgFillPrice, errMsg, s.nowUTC(), id,
 	)
 	return err
 }
 
-// CountActiveOrdersForStrategy counts non-canceled/non-rejected orders for a strategy whose expiration >= today (or empty).
+// UpdateTradeOrderSubmission updates broker_order_id, status, and error_msg after broker submission or orphan reclamation.
+func (s *SQLiteStore) UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error {
+	_, err := s.db.Exec(
+		`UPDATE trade_orders SET broker_order_id = ?, status = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
+		brokerOrderID, status, errMsg, s.nowUTC(), id,
+	)
+	return err
+}
+
+// UpdateTradeOrderReprice updates broker_order_id, limit_price, reprice_count, and last_repriced_at for a repriced order.
+func (s *SQLiteStore) UpdateTradeOrderReprice(id int64, brokerOrderID string, newLimitPrice float64, repriceCount int, repricedAt string) error {
+	if strings.TrimSpace(repricedAt) == "" {
+		repricedAt = s.nowUTC()
+	}
+	_, err := s.db.Exec(
+		`UPDATE trade_orders SET broker_order_id = ?, limit_price = ?, reprice_count = ?, last_repriced_at = ?, updated_at = ? WHERE id = ?`,
+		brokerOrderID, newLimitPrice, repriceCount, repricedAt, s.nowUTC(), id,
+	)
+	return err
+}
+
+// CountActiveOrdersForStrategy counts active opening orders or still-open TradeGroups for a strategy.
 func (s *SQLiteStore) CountActiveOrdersForStrategy(strategyID int64, today string) (int, error) {
-	whereExp, expArgs := s.expWhere("experiment_id")
-	args := append(expArgs, strategyID, today)
+	whereExp, expArgs := s.expWhere("o.experiment_id")
+	args := append(expArgs, strategyID, today, today)
 	var count int
 	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM trade_orders
+		`SELECT COUNT(*) FROM trade_orders o
 		 WHERE `+whereExp+`
-		   AND strategy_id = ?
-		   AND LOWER(status) IN ('open', 'pending', 'partially_filled', 'filled')
-		   AND (expiration = '' OR expiration >= ?)`,
+		   AND o.strategy_id = ?
+		   AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
+		   AND (
+		     (LOWER(o.status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel')
+		       AND (o.expiration = '' OR o.expiration >= ?))
+		     OR
+		     (LOWER(o.status) = 'filled' AND (
+		       EXISTS (
+		         SELECT 1 FROM trade_groups tg
+		         WHERE tg.open_order_id = o.id
+		           AND LOWER(tg.status) = 'open'
+		           AND tg.remaining_quantity > 0
+		       )
+		       OR (
+		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)
+		         AND (o.expiration = '' OR o.expiration >= ?)
+		       )
+		     ))
+		   )`,
 		args...,
 	).Scan(&count)
 	return count, err
@@ -1470,7 +1594,7 @@ func (s *SQLiteStore) HasActiveOrderForContracts(strategyID int64, contractKey s
 		 WHERE `+whereExp+`
 		   AND strategy_id = ?
 		   AND contract_key = ?
-		   AND LOWER(status) IN ('open', 'pending', 'partially_filled', 'filled')
+		   AND LOWER(status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel', 'filled')
 		   AND (expiration = '' OR expiration >= ?)`,
 		args...,
 	).Scan(&count)
@@ -1723,8 +1847,12 @@ func (s *SQLiteStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, e
 		args = append(args, *f.StrategyID)
 	}
 	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
-		clauses = append(clauses, "LOWER(status) = ?")
-		args = append(args, st)
+		if st == "active" {
+			clauses = append(clauses, "LOWER(status) IN ('submitting', 'pending', 'open', 'partially_filled', 'pending_cancel')")
+		} else {
+			clauses = append(clauses, "LOWER(status) = ?")
+			args = append(args, st)
+		}
 	}
 	limit := f.Limit
 	if limit <= 0 {

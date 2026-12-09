@@ -26,24 +26,37 @@ type StrategyRecord struct {
 	MinDelta         float64  `json:"min_delta"`
 	MaxDelta         float64  `json:"max_delta"`
 	MinAnnualReturn  float64  `json:"min_annual_return"`
-	PricingMode      string   `json:"pricing_mode"`
-	MinOpenInterest  int      `json:"min_open_interest"`
-	MaxSpreadPct     float64  `json:"max_spread_pct"`
-	WingMode         string   `json:"wing_mode"`
-	WingWidth        float64  `json:"wing_width"`
-	LongMinDelta     float64  `json:"long_min_delta"`
-	LongMaxDelta     float64  `json:"long_max_delta"`
-	AutoCCPositions  bool     `json:"auto_cc_positions"`
-	FilterByBP       bool     `json:"filter_by_bp"`
-	Enabled          bool     `json:"enabled"`
-	AutoExecute      bool     `json:"auto_execute"`
-	OrderQuantity    int      `json:"order_quantity"`
-	MaxOpenPositions int      `json:"max_open_positions"`
-	MaxOrdersPerRun  int      `json:"max_orders_per_run"`
-	OrderType        string   `json:"order_type"`
-	OrderDuration    string   `json:"order_duration"`
-	CreatedAt        string   `json:"created_at"`
-	UpdatedAt        string   `json:"updated_at"`
+	PricingMode           string   `json:"pricing_mode"`
+	MinOpenInterest       int      `json:"min_open_interest"`
+	MaxSpreadPct          float64  `json:"max_spread_pct"`
+	WingMode              string   `json:"wing_mode"`
+	WingWidth             float64  `json:"wing_width"`
+	LongMinDelta          float64  `json:"long_min_delta"`
+	LongMaxDelta          float64  `json:"long_max_delta"`
+	AutoCCPositions       bool     `json:"auto_cc_positions"`
+	FilterByBP            bool     `json:"filter_by_bp"`
+	RankBy                string   `json:"rank_by"`
+	Enabled               bool     `json:"enabled"`
+	AutoExecute           bool     `json:"auto_execute"`
+	OrderQuantity         int      `json:"order_quantity"`
+	MaxOpenPositions      int      `json:"max_open_positions"`
+	MaxOrdersPerRun       int      `json:"max_orders_per_run"`
+	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol"`
+	OrderType             string   `json:"order_type"`
+	OrderDuration        string   `json:"order_duration"`
+	RepriceEnabled       bool     `json:"reprice_enabled"`
+	RepriceIntervalSec   int      `json:"reprice_interval_sec"`
+	RepriceStep          float64  `json:"reprice_step"`
+	RepriceMaxAttempts   int      `json:"reprice_max_attempts"`
+	RepriceMaxConcession float64  `json:"reprice_max_concession"`
+	CancelAfterMin       int      `json:"cancel_after_min"`
+	ExitEnabled          bool     `json:"exit_enabled"`
+	TakeProfitPct        float64  `json:"take_profit_pct"`
+	StopLossPct          float64  `json:"stop_loss_pct"`
+	ExitDTE              int      `json:"exit_dte"`
+	ExitOrderType        string   `json:"exit_order_type"`
+	CreatedAt            string   `json:"created_at"`
+	UpdatedAt            string   `json:"updated_at"`
 }
 
 // ScanRunRecord represents a single scan execution batch.
@@ -100,6 +113,7 @@ type SignalRecord struct {
 	MaxLoss         float64           `json:"max_loss"`
 	Collateral      float64           `json:"collateral"`
 	AnnualReturn    float64           `json:"annual_return"`
+	POP             float64           `json:"pop"`
 	Breakevens      []float64         `json:"breakevens"`
 	NetDelta        float64           `json:"net_delta"`
 	NetTheta        float64           `json:"net_theta"`
@@ -125,19 +139,24 @@ type TradeOrderRecord struct {
 	BrokerAccountID   *int64            `json:"broker_account_id"`
 	BrokerAccountName string            `json:"broker_account_name"`
 	SignalID          *int64            `json:"signal_id"`
-	RunID         *int64            `json:"run_id"`
-	BrokerOrderID string            `json:"broker_order_id"`
-	Mode          string            `json:"mode"`
+	RunID             *int64            `json:"run_id"`
+	BrokerOrderID     string            `json:"broker_order_id"`
+	ClientTag         string            `json:"client_tag"`
+	Mode              string            `json:"mode"`
 	Symbol        string            `json:"symbol"`
 	Structure     string            `json:"structure"`
 	Expiration    string            `json:"expiration"`
 	Legs          []SignalLegRecord `json:"legs"`
-	ContractKey   string            `json:"contract_key"`
-	Quantity      int               `json:"quantity"`
-	OrderType     string            `json:"order_type"`
+	ContractKey       string            `json:"contract_key"`
+	Quantity          int               `json:"quantity"`
+	FilledQuantity    int               `json:"filled_quantity"`
+	OrderType         string            `json:"order_type"`
 	Duration      string            `json:"duration"`
-	LimitPrice    float64           `json:"limit_price"`
-	AvgFillPrice  float64           `json:"avg_fill_price"`
+	LimitPrice        float64           `json:"limit_price"`
+	InitialLimitPrice float64           `json:"initial_limit_price"`
+	RepriceCount      int               `json:"reprice_count"`
+	LastRepricedAt    *string           `json:"last_repriced_at"`
+	AvgFillPrice      float64           `json:"avg_fill_price"`
 	Collateral    float64           `json:"collateral"`
 	MaxProfit     float64           `json:"max_profit"`
 	MaxLoss       float64           `json:"max_loss"`

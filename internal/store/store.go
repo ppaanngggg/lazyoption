@@ -58,7 +58,9 @@ type Store interface {
 	CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error)
 	GetTradeOrder(id int64) (*TradeOrderRecord, error)
 	ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error)
-	UpdateTradeOrderStatus(id int64, status string, avgFillPrice float64, errMsg string) error
+	UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error
+	UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error
+	UpdateTradeOrderReprice(id int64, brokerOrderID string, newLimitPrice float64, repriceCount int, repricedAt string) error
 	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
 	GetStrategyPerformance() ([]StrategyPerformance, error)

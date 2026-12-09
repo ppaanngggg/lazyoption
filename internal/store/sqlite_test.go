@@ -98,7 +98,7 @@ func TestStrategiesCRUD(t *testing.T) {
 	}
 	if !created.FilterByBP || created.AutoCCPositions || created.PricingMode != "natural" ||
 		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 ||
-		created.MaxOrdersPerRun != 2 || created.OrderType != "limit" || created.OrderDuration != "gtc" {
+		created.MaxOrdersPerRun != 2 || created.OrderType != "limit" || created.OrderDuration != "day" {
 		t.Fatalf("unexpected strategy fields: %+v", created)
 	}
 
@@ -266,7 +266,7 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 		t.Fatalf("expected 2 runs newest first, got %+v err=%v", runs, err)
 	}
 
-	// Query all for run1 -> sorted by annual_return DESC (SPY 0.35 first, AAPL 0.22 second).
+	// Query all for run1 -> preserves persisted insertion/rank order (AAPL first, SPY second).
 	list, err := st.ListSignals(SignalFilter{RunID: &run1.ID})
 	if err != nil {
 		t.Fatalf("list signals: %v", err)
@@ -274,11 +274,11 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 	if len(list) != 2 {
 		t.Fatalf("expected 2 signals, got %d", len(list))
 	}
-	if list[0].Symbol != "SPY" || len(list[0].Legs) != 4 || len(list[0].Breakevens) != 2 {
-		t.Fatalf("unexpected first signal (SPY condor): %+v", list[0])
+	if list[0].Symbol != "AAPL" || len(list[0].Legs) != 2 || list[0].ContractSymbol != "AAPL260116P00185000" || list[0].Premium != 1.25 {
+		t.Fatalf("unexpected first signal (AAPL spread): %+v", list[0])
 	}
-	if list[1].Symbol != "AAPL" || len(list[1].Legs) != 2 || list[1].ContractSymbol != "AAPL260116P00185000" || list[1].Premium != 1.25 {
-		t.Fatalf("unexpected second signal (AAPL spread): %+v", list[1])
+	if list[1].Symbol != "SPY" || len(list[1].Legs) != 4 || len(list[1].Breakevens) != 2 {
+		t.Fatalf("unexpected second signal (SPY condor): %+v", list[1])
 	}
 
 	// Filter OnlyAffordable -> only AAPL
@@ -293,7 +293,7 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 		t.Fatalf("expected 1 SPY iron_condor, got %+v err=%v", byStrat, err)
 	}
 
-	aaplID := list[1].ID
+	aaplID := list[0].ID
 	single, err := st.GetSignalByID(aaplID)
 	if err != nil || single == nil {
 		t.Fatalf("get signal by id: %+v err=%v", single, err)
@@ -352,7 +352,7 @@ func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
 		t.Fatalf("expected dup=true, got %v (err=%v)", dup, err)
 	}
 
-	if err := st.UpdateTradeOrderStatus(o1.ID, "filled", 2.55, ""); err != nil {
+	if err := st.UpdateTradeOrderStatus(o1.ID, "filled", 2, 2.55, ""); err != nil {
 		t.Fatalf("update trade order status: %v", err)
 	}
 

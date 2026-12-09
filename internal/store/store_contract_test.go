@@ -161,19 +161,43 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		}
 
 		s1, err := st.CreateStrategy(StrategyRecord{
-			Name:      "SPY Wheel",
-			Structure: "csp",
-			Symbols:   []string{"spy", "AAPL", "SPY"},
-			Enabled:   true,
+			Name:                  "SPY Wheel",
+			Structure:             "csp",
+			Symbols:               []string{"spy", "AAPL", "SPY"},
+			MaxPositionsPerSymbol: 2,
+			Enabled:               true,
+			ExitEnabled:           true,
+			TakeProfitPct:         1.5, // clamped to 1.0
+			StopLossPct:           -0.2, // clamped to 0
+			ExitDTE:               -5,   // clamped to 0
+			ExitOrderType:         "unknown",
 		})
-		if err != nil || s1.ID == 0 || len(s1.Symbols) != 2 {
+		if err != nil || s1.ID == 0 || len(s1.Symbols) != 2 || s1.RankBy != "risk_adjusted" || s1.MaxPositionsPerSymbol != 2 ||
+			!s1.ExitEnabled || s1.TakeProfitPct != 1.0 || s1.StopLossPct != 0 || s1.ExitDTE != 0 || s1.ExitOrderType != "limit" {
 			t.Fatalf("CreateStrategy = %+v (err=%v)", s1, err)
 		}
 
+		// CC defaults to target_fit when RankBy is omitted
+		sCC, err := st.CreateStrategy(StrategyRecord{
+			Name:      "AAPL CC",
+			Structure: "cc",
+			Symbols:   []string{"AAPL"},
+			Enabled:   true,
+		})
+		if err != nil || sCC.RankBy != "target_fit" || sCC.ExitEnabled || sCC.ExitOrderType != "limit" {
+			t.Fatalf("CreateStrategy CC default RankBy = %q (err=%v)", sCC.RankBy, err)
+		}
+		_ = st.DeleteStrategy(sCC.ID)
+
 		s1.Name = "SPY Wheel v2"
 		s1.MaxDTE = 40
+		s1.TakeProfitPct = 0.50
+		s1.StopLossPct = 1.00
+		s1.ExitDTE = 21
+		s1.ExitOrderType = "MARKET"
 		upd, err := st.UpdateStrategy(s1)
-		if err != nil || upd.Name != "SPY Wheel v2" || upd.MaxDTE != 40 {
+		if err != nil || upd.Name != "SPY Wheel v2" || upd.MaxDTE != 40 ||
+			upd.TakeProfitPct != 0.50 || upd.StopLossPct != 1.00 || upd.ExitDTE != 21 || upd.ExitOrderType != "market" {
 			t.Fatalf("UpdateStrategy = %+v (err=%v)", upd, err)
 		}
 		if _, err := st.UpdateStrategy(StrategyRecord{ID: 9999, Name: "Ghost", Structure: "csp"}); !errors.Is(err, ErrNotFound) {
@@ -256,6 +280,7 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 				Premium:      1.20,
 				NetCredit:    1.20,
 				AnnualReturn: 0.25,
+				POP:          0.74,
 				SufficientBP: true,
 				Legs: []SignalLegRecord{
 					{Action: "sell", OptionType: "put", Strike: 490, ContractSymbol: "QQQ261218P00490000", Quantity: 1},
@@ -286,7 +311,7 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			Symbol:         "qqq",
 			OnlyAffordable: true,
 		})
-		if err != nil || len(affordable) != 1 || len(affordable[0].Legs) != 2 {
+		if err != nil || len(affordable) != 1 || len(affordable[0].Legs) != 2 || affordable[0].POP != 0.74 {
 			t.Fatalf("ListSignals filtered = %+v (err=%v)", affordable, err)
 		}
 
@@ -329,7 +354,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			StrategyName:      strat.Name,
 			BrokerAccountID:   &acc.ID,
 			BrokerAccountName: acc.Name,
-			BrokerOrderID:     "alp-1",
+			BrokerOrderID:     "",
+			ClientTag:         "lo-test-1",
 			Mode:              "sandbox",
 			Symbol:            "AAPL",
 			Structure:         "csp",
@@ -340,17 +366,33 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			Collateral:        44000,
 			MaxProfit:         480,
 			MaxLoss:           43520,
-			Status:            "open",
+			Status:            "submitting",
 			TriggerSource:     "auto",
 			Legs:              []SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 220, ContractSymbol: "AAPL261218P00220000", Quantity: 1}},
 		})
 		if err != nil || ord.BrokerAccountID == nil || *ord.BrokerAccountID != acc.ID || ord.BrokerAccountName != acc.Name {
 			t.Fatalf("CreateTradeOrder = %+v (err=%v)", ord, err)
 		}
+		if ord.InitialLimitPrice != 2.40 || strat.OrderDuration != "day" || ord.ClientTag != "lo-test-1" || ord.Status != "submitting" {
+			t.Fatalf("unexpected order/strategy defaults: initial_limit=%v duration=%s tag=%s status=%s", ord.InitialLimitPrice, strat.OrderDuration, ord.ClientTag, ord.Status)
+		}
+
+		activeBefore, err := st.ListTradeOrders(TradeOrderFilter{Status: "active"})
+		if err != nil || len(activeBefore) != 1 || activeBefore[0].ID != ord.ID {
+			t.Fatalf("ListTradeOrders(active) = %+v (err=%v)", activeBefore, err)
+		}
+
+		if err := st.UpdateTradeOrderSubmission(ord.ID, "alp-1", "open", ""); err != nil {
+			t.Fatalf("UpdateTradeOrderSubmission: %v", err)
+		}
+
+		if err := st.UpdateTradeOrderReprice(ord.ID, "alp-2", 2.35, 1, "2026-12-09T15:00:00Z"); err != nil {
+			t.Fatalf("UpdateTradeOrderReprice: %v", err)
+		}
 
 		gotOrd, err := st.GetTradeOrder(ord.ID)
-		if err != nil || gotOrd == nil || gotOrd.BrokerOrderID != "alp-1" {
-			t.Fatalf("GetTradeOrder = %+v (err=%v)", gotOrd, err)
+		if err != nil || gotOrd == nil || gotOrd.BrokerOrderID != "alp-2" || gotOrd.LimitPrice != 2.35 || gotOrd.InitialLimitPrice != 2.40 || gotOrd.RepriceCount != 1 {
+			t.Fatalf("GetTradeOrder after reprice = %+v (err=%v)", gotOrd, err)
 		}
 
 		cnt, err := st.CountActiveOrdersForStrategy(strat.ID, "2026-12-09")
@@ -362,11 +404,11 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("HasActiveOrderForContracts = (%v, %v)", dup, err)
 		}
 
-		if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 2.50, ""); err != nil {
+		if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 2, 2.50, ""); err != nil {
 			t.Fatalf("UpdateTradeOrderStatus: %v", err)
 		}
 		filledOrders, err := st.ListTradeOrders(TradeOrderFilter{StrategyID: &strat.ID, Status: "filled", Limit: 10})
-		if err != nil || len(filledOrders) != 1 || filledOrders[0].AvgFillPrice != 2.50 {
+		if err != nil || len(filledOrders) != 1 || filledOrders[0].AvgFillPrice != 2.50 || filledOrders[0].FilledQuantity != 2 {
 			t.Fatalf("ListTradeOrders = %+v (err=%v)", filledOrders, err)
 		}
 
@@ -399,7 +441,7 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("CreateTradeOrder acc2: %v", err)
 		}
 		acc1Orders, err := st.ListTradeOrders(TradeOrderFilter{BrokerAccountID: &acc.ID})
-		if err != nil || len(acc1Orders) != 1 || acc1Orders[0].BrokerOrderID != "alp-1" {
+		if err != nil || len(acc1Orders) != 1 || acc1Orders[0].BrokerOrderID != "alp-2" {
 			t.Fatalf("ListTradeOrders(BrokerAccountID=acc1) = %+v (err=%v)", acc1Orders, err)
 		}
 		acc2Orders, err := st.ListTradeOrders(TradeOrderFilter{BrokerAccountID: &acc2.ID})
@@ -533,6 +575,11 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("ListTradeGroups(strat, open) = %+v (err=%v)", byStrat, err)
 		}
 
+		activeBeforeClose, err := st.CountActiveOrdersForStrategy(strat.ID, "2026-12-09")
+		if err != nil || activeBeforeClose != 1 {
+			t.Fatalf("CountActiveOrdersForStrategy before close = (%d, %v), want 1", activeBeforeClose, err)
+		}
+
 		closedAt := "2026-12-09T20:00:00Z"
 		tg1.RemainingQuantity = 0
 		tg1.Collateral = 0
@@ -543,6 +590,11 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		updated, err := st.UpdateTradeGroup(tg1)
 		if err != nil || updated.Status != "closed" || updated.RemainingQuantity != 0 || updated.RealizedPL != 250 || updated.ClosedAt == nil {
 			t.Fatalf("UpdateTradeGroup = %+v (err=%v)", updated, err)
+		}
+
+		activeAfterClose, err := st.CountActiveOrdersForStrategy(strat.ID, "2026-12-09")
+		if err != nil || activeAfterClose != 0 {
+			t.Fatalf("CountActiveOrdersForStrategy after close = (%d, %v), want 0", activeAfterClose, err)
 		}
 
 		openOnly, err := st.ListTradeGroups(TradeGroupFilter{Status: "open"})
