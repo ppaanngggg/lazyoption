@@ -1,0 +1,651 @@
+package store
+
+import (
+	"errors"
+	"math"
+	"testing"
+	"time"
+)
+
+func TestSQLiteStore_ContractSuite(t *testing.T) {
+	runStoreContractSuite(t, func(t *testing.T) Store {
+		t.Helper()
+		st, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatalf("Open store: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		return st
+	})
+}
+
+// runStoreContractSuite verifies every method of the Store interface against any Store implementation.
+func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
+	t.Run("Settings", func(t *testing.T) {
+		st := newStore(t)
+
+		if v, err := st.GetSetting("missing_key"); err != nil || v != "" {
+			t.Fatalf("GetSetting missing = (%q, %v), want (\"\", nil)", v, err)
+		}
+		if err := st.SetSetting(KeyRiskFreeRateMode, "auto"); err != nil {
+			t.Fatalf("SetSetting insert: %v", err)
+		}
+		if err := st.SetSetting(KeyRiskFreeRateMode, "manual"); err != nil {
+			t.Fatalf("SetSetting upsert: %v", err)
+		}
+		if err := st.SetSetting(KeyRiskFreeRateManual, "0.042"); err != nil {
+			t.Fatalf("SetSetting second key: %v", err)
+		}
+
+		got, err := st.GetSetting(KeyRiskFreeRateMode)
+		if err != nil || got != "manual" {
+			t.Fatalf("GetSetting = (%q, %v), want (\"manual\", nil)", got, err)
+		}
+
+		all, err := st.GetAllSettings()
+		if err != nil || all[KeyRiskFreeRateMode] != "manual" || all[KeyRiskFreeRateManual] != "0.042" {
+			t.Fatalf("GetAllSettings = %+v (err=%v)", all, err)
+		}
+	})
+
+	t.Run("BrokerAccounts", func(t *testing.T) {
+		st := newStore(t)
+
+		if def, err := st.GetDefaultBrokerAccount(); err != nil || def != nil {
+			t.Fatalf("empty GetDefaultBrokerAccount = (%+v, %v), want (nil, nil)", def, err)
+		}
+		if got, err := st.GetBrokerAccount(999); err != nil || got != nil {
+			t.Fatalf("missing GetBrokerAccount = (%+v, %v), want (nil, nil)", got, err)
+		}
+
+		// First account is auto-marked default.
+		acc1, err := st.CreateBrokerAccount(BrokerAccountRecord{
+			Name:      "Tradier Paper",
+			Provider:  "tradier",
+			Env:       "sandbox",
+			AccountID: "VA100",
+			Token:     "tok-1",
+		})
+		if err != nil || !acc1.IsDefault || !acc1.TokenSet {
+			t.Fatalf("CreateBrokerAccount acc1 = %+v (err=%v)", acc1, err)
+		}
+
+		// Second account with IsDefault=false keeps acc1 as default.
+		acc2, err := st.CreateBrokerAccount(BrokerAccountRecord{
+			Name:      "Alpaca Paper",
+			Provider:  "alpaca",
+			Env:       "sandbox",
+			AccountID: "PK200",
+			Token:     "sec-2",
+			IsDefault: false,
+		})
+		if err != nil || acc2.IsDefault {
+			t.Fatalf("CreateBrokerAccount acc2 = %+v (err=%v)", acc2, err)
+		}
+
+		// Third account with IsDefault=true takes over default.
+		acc3, err := st.CreateBrokerAccount(BrokerAccountRecord{
+			Name:      "Tradier Live",
+			Provider:  "tradier",
+			Env:       "production",
+			AccountID: "VA300",
+			Token:     "tok-3",
+			IsDefault: true,
+		})
+		if err != nil || !acc3.IsDefault {
+			t.Fatalf("CreateBrokerAccount acc3 = %+v (err=%v)", acc3, err)
+		}
+
+		list, err := st.ListBrokerAccounts()
+		if err != nil || len(list) != 3 || list[0].ID != acc3.ID {
+			t.Fatalf("ListBrokerAccounts = %+v (err=%v)", list, err)
+		}
+
+		// Update acc2 with blank token preserves existing token.
+		upd2, err := st.UpdateBrokerAccount(BrokerAccountRecord{
+			ID:        acc2.ID,
+			Name:      "Alpaca Updated",
+			Provider:  "alpaca",
+			Env:       "sandbox",
+			AccountID: "PK200-NEW",
+			Token:     "",
+		})
+		if err != nil || upd2.Token != "sec-2" || upd2.Name != "Alpaca Updated" {
+			t.Fatalf("UpdateBrokerAccount = %+v (err=%v)", upd2, err)
+		}
+		if _, err := st.UpdateBrokerAccount(BrokerAccountRecord{ID: 9999, Name: "X", AccountID: "X"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("UpdateBrokerAccount missing err = %v, want ErrNotFound", err)
+		}
+
+		// SetDefaultBrokerAccount switches default to acc2.
+		if err := st.SetDefaultBrokerAccount(acc2.ID); err != nil {
+			t.Fatalf("SetDefaultBrokerAccount: %v", err)
+		}
+		if err := st.SetDefaultBrokerAccount(9999); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("SetDefaultBrokerAccount missing err = %v, want ErrNotFound", err)
+		}
+		if def, err := st.GetDefaultBrokerAccount(); err != nil || def == nil || def.ID != acc2.ID {
+			t.Fatalf("GetDefaultBrokerAccount after switch = %+v (err=%v)", def, err)
+		}
+
+		// Bind strategy to acc2, then delete acc2 -> strategy unbinds, acc1 promoted.
+		strat, err := st.CreateStrategy(StrategyRecord{
+			Name:            "Bound CSP",
+			BrokerAccountID: &acc2.ID,
+			Structure:       "csp",
+			Symbols:         []string{"SPY"},
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatalf("CreateStrategy: %v", err)
+		}
+		if err := st.DeleteBrokerAccount(acc2.ID); err != nil {
+			t.Fatalf("DeleteBrokerAccount: %v", err)
+		}
+		if err := st.DeleteBrokerAccount(9999); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("DeleteBrokerAccount missing err = %v, want ErrNotFound", err)
+		}
+		if gotStrat, err := st.GetStrategy(strat.ID); err != nil || gotStrat == nil || gotStrat.BrokerAccountID != nil {
+			t.Fatalf("expected unbound strategy after account delete, got %+v (err=%v)", gotStrat, err)
+		}
+		if def, err := st.GetDefaultBrokerAccount(); err != nil || def == nil || def.ID != acc1.ID {
+			t.Fatalf("expected acc1 promoted to default, got %+v (err=%v)", def, err)
+		}
+	})
+
+	t.Run("Strategies", func(t *testing.T) {
+		st := newStore(t)
+
+		if got, err := st.GetStrategy(999); err != nil || got != nil {
+			t.Fatalf("missing GetStrategy = (%+v, %v), want (nil, nil)", got, err)
+		}
+
+		s1, err := st.CreateStrategy(StrategyRecord{
+			Name:      "SPY Wheel",
+			Structure: "csp",
+			Symbols:   []string{"spy", "AAPL", "SPY"},
+			Enabled:   true,
+		})
+		if err != nil || s1.ID == 0 || len(s1.Symbols) != 2 {
+			t.Fatalf("CreateStrategy = %+v (err=%v)", s1, err)
+		}
+
+		s1.Name = "SPY Wheel v2"
+		s1.MaxDTE = 40
+		upd, err := st.UpdateStrategy(s1)
+		if err != nil || upd.Name != "SPY Wheel v2" || upd.MaxDTE != 40 {
+			t.Fatalf("UpdateStrategy = %+v (err=%v)", upd, err)
+		}
+		if _, err := st.UpdateStrategy(StrategyRecord{ID: 9999, Name: "Ghost", Structure: "csp"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("UpdateStrategy missing err = %v, want ErrNotFound", err)
+		}
+
+		list, err := st.ListStrategies()
+		if err != nil || len(list) != 1 {
+			t.Fatalf("ListStrategies = %+v (err=%v)", list, err)
+		}
+
+		if err := st.DeleteStrategy(s1.ID); err != nil {
+			t.Fatalf("DeleteStrategy: %v", err)
+		}
+		if got, err := st.GetStrategy(s1.ID); err != nil || got != nil {
+			t.Fatalf("expected nil after DeleteStrategy, got %+v (err=%v)", got, err)
+		}
+	})
+
+	t.Run("ScanRunsAndSignals", func(t *testing.T) {
+		st := newStore(t)
+
+		if latest, err := st.GetLatestCompletedScanRun(); err != nil || latest != nil {
+			t.Fatalf("empty GetLatestCompletedScanRun = (%+v, %v)", latest, err)
+		}
+		if got, err := st.GetScanRun(999); err != nil || got != nil {
+			t.Fatalf("missing GetScanRun = (%+v, %v)", got, err)
+		}
+		if got, err := st.GetSignalByID(999); err != nil || got != nil {
+			t.Fatalf("missing GetSignalByID = (%+v, %v)", got, err)
+		}
+
+		strat, err := st.CreateStrategy(StrategyRecord{
+			Name:      "QQQ Iron Condor",
+			Structure: "iron_condor",
+			Symbols:   []string{"QQQ"},
+			Enabled:   true,
+		})
+		if err != nil {
+			t.Fatalf("CreateStrategy: %v", err)
+		}
+
+		r1, err := st.CreateScanRun("manual", &strat.ID, "sandbox")
+		if err != nil {
+			t.Fatalf("CreateScanRun r1: %v", err)
+		}
+		if err := st.FinishScanRun(r1.ID, "completed", 2, 0, ""); err != nil {
+			t.Fatalf("FinishScanRun r1: %v", err)
+		}
+
+		r2, err := st.CreateScanRun("schedule", nil, "sandbox")
+		if err != nil {
+			t.Fatalf("CreateScanRun r2: %v", err)
+		}
+		if err := st.FinishScanRun(r2.ID, "failed", 0, 0, "upstream timeout"); err != nil {
+			t.Fatalf("FinishScanRun r2: %v", err)
+		}
+
+		gotR2, err := st.GetScanRun(r2.ID)
+		if err != nil || gotR2 == nil || gotR2.Status != "failed" || gotR2.ErrorMsg != "upstream timeout" {
+			t.Fatalf("GetScanRun r2 = %+v (err=%v)", gotR2, err)
+		}
+		latest, err := st.GetLatestCompletedScanRun()
+		if err != nil || latest == nil || latest.ID != r1.ID {
+			t.Fatalf("GetLatestCompletedScanRun = %+v (err=%v), want ID=%d", latest, err, r1.ID)
+		}
+		runs, err := st.ListScanRuns(1)
+		if err != nil || len(runs) != 1 || runs[0].ID != r2.ID {
+			t.Fatalf("ListScanRuns(1) = %+v (err=%v)", runs, err)
+		}
+
+		err = st.SaveScanSignals(r1.ID, []SignalRecord{
+			{
+				StrategyID:   &strat.ID,
+				Symbol:       "QQQ",
+				Structure:    "put_credit_spread",
+				Expiration:   "2026-12-18",
+				DTE:          30,
+				Strike:       490,
+				Premium:      1.20,
+				NetCredit:    1.20,
+				AnnualReturn: 0.25,
+				SufficientBP: true,
+				Legs: []SignalLegRecord{
+					{Action: "sell", OptionType: "put", Strike: 490, ContractSymbol: "QQQ261218P00490000", Quantity: 1},
+					{Action: "buy", OptionType: "put", Strike: 485, ContractSymbol: "QQQ261218P00485000", Quantity: 1},
+				},
+			},
+			{
+				StrategyID:   &strat.ID,
+				Symbol:       "SPY",
+				Structure:    "csp",
+				Expiration:   "2026-12-18",
+				DTE:          30,
+				Strike:       580,
+				Premium:      3.50,
+				NetCredit:    3.50,
+				AnnualReturn: 0.18,
+				SufficientBP: false,
+				Legs:         []SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 580, ContractSymbol: "SPY261218P00580000", Quantity: 1}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("SaveScanSignals: %v", err)
+		}
+
+		affordable, err := st.ListSignals(SignalFilter{
+			RunID:          &r1.ID,
+			Structure:      "put_credit_spread",
+			Symbol:         "qqq",
+			OnlyAffordable: true,
+		})
+		if err != nil || len(affordable) != 1 || len(affordable[0].Legs) != 2 {
+			t.Fatalf("ListSignals filtered = %+v (err=%v)", affordable, err)
+		}
+
+		byID, err := st.GetSignalByID(affordable[0].ID)
+		if err != nil || byID == nil || byID.Symbol != "QQQ" {
+			t.Fatalf("GetSignalByID = %+v (err=%v)", byID, err)
+		}
+	})
+
+	t.Run("TradeOrdersAndPerformance", func(t *testing.T) {
+		st := newStore(t)
+
+		if got, err := st.GetTradeOrder(999); err != nil || got != nil {
+			t.Fatalf("missing GetTradeOrder = (%+v, %v)", got, err)
+		}
+
+		acc, err := st.CreateBrokerAccount(BrokerAccountRecord{
+			Name:      "Alpaca Paper",
+			Provider:  "alpaca",
+			Env:       "sandbox",
+			AccountID: "PK100",
+			Token:     "SEC100",
+		})
+		if err != nil {
+			t.Fatalf("CreateBrokerAccount: %v", err)
+		}
+		strat, err := st.CreateStrategy(StrategyRecord{
+			Name:            "AAPL CSP",
+			BrokerAccountID: &acc.ID,
+			Structure:       "csp",
+			Symbols:         []string{"AAPL"},
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatalf("CreateStrategy: %v", err)
+		}
+
+		ord, err := st.CreateTradeOrder(TradeOrderRecord{
+			StrategyID:        &strat.ID,
+			StrategyName:      strat.Name,
+			BrokerAccountID:   &acc.ID,
+			BrokerAccountName: acc.Name,
+			BrokerOrderID:     "alp-1",
+			Mode:              "sandbox",
+			Symbol:            "AAPL",
+			Structure:         "csp",
+			Expiration:        "2026-12-18",
+			ContractKey:       "sell:AAPL261218P00220000",
+			Quantity:          2,
+			LimitPrice:        2.40,
+			Collateral:        44000,
+			MaxProfit:         480,
+			MaxLoss:           43520,
+			Status:            "open",
+			TriggerSource:     "auto",
+			Legs:              []SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 220, ContractSymbol: "AAPL261218P00220000", Quantity: 1}},
+		})
+		if err != nil || ord.BrokerAccountID == nil || *ord.BrokerAccountID != acc.ID || ord.BrokerAccountName != acc.Name {
+			t.Fatalf("CreateTradeOrder = %+v (err=%v)", ord, err)
+		}
+
+		gotOrd, err := st.GetTradeOrder(ord.ID)
+		if err != nil || gotOrd == nil || gotOrd.BrokerOrderID != "alp-1" {
+			t.Fatalf("GetTradeOrder = %+v (err=%v)", gotOrd, err)
+		}
+
+		cnt, err := st.CountActiveOrdersForStrategy(strat.ID, "2026-12-09")
+		if err != nil || cnt != 1 {
+			t.Fatalf("CountActiveOrdersForStrategy = (%d, %v)", cnt, err)
+		}
+		dup, err := st.HasActiveOrderForContracts(strat.ID, "sell:AAPL261218P00220000", "2026-12-09")
+		if err != nil || !dup {
+			t.Fatalf("HasActiveOrderForContracts = (%v, %v)", dup, err)
+		}
+
+		if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 2.50, ""); err != nil {
+			t.Fatalf("UpdateTradeOrderStatus: %v", err)
+		}
+		filledOrders, err := st.ListTradeOrders(TradeOrderFilter{StrategyID: &strat.ID, Status: "filled", Limit: 10})
+		if err != nil || len(filledOrders) != 1 || filledOrders[0].AvgFillPrice != 2.50 {
+			t.Fatalf("ListTradeOrders = %+v (err=%v)", filledOrders, err)
+		}
+
+		perfs, err := st.GetStrategyPerformance()
+		if err != nil || len(perfs) != 1 || perfs[0].FilledOrders != 1 || math.Abs(perfs[0].CreditCollected-500) > 1e-6 {
+			t.Fatalf("GetStrategyPerformance = %+v (err=%v)", perfs, err)
+		}
+	})
+
+	t.Run("ExperimentsLedgerAndEquity", func(t *testing.T) {
+		st := newStore(t)
+
+		if got, err := st.GetExperiment(999); err != nil || got != nil {
+			t.Fatalf("missing GetExperiment = (%+v, %v)", got, err)
+		}
+
+		exp1, err := st.CreateExperiment(ExperimentRecord{
+			Name:        "Run 1",
+			Status:      "running",
+			FromDate:    "2026-11-01",
+			ToDate:      "2026-11-30",
+			CronSpec:    "0 10 * * 1-5",
+			InitialCash: 100000,
+			Commission:  0.65,
+			Slippage:    0.01,
+			FillModel:   "mid",
+			RiskFreeRate: 0.045,
+			StepMode:    "auto",
+			StrategyIDs: []int64{1},
+			StrategiesSnapshot: []StrategyRecord{
+				{ID: 1, Name: "SPY CSP", Structure: "csp", Symbols: []string{"SPY"}},
+			},
+		})
+		if err != nil || exp1.ID == 0 {
+			t.Fatalf("CreateExperiment exp1 = %+v (err=%v)", exp1, err)
+		}
+
+		exp1.Status = "completed"
+		exp1.ScanRuns = 20
+		exp1.OrdersFilled = 4
+		exp1.InitialEquity = 100000
+		exp1.FinalEquity = 101250
+		exp1.TotalReturnPct = 1.25
+		if err := st.UpdateExperiment(exp1); err != nil {
+			t.Fatalf("UpdateExperiment: %v", err)
+		}
+
+		gotExp, err := st.GetExperiment(exp1.ID)
+		if err != nil || gotExp == nil || gotExp.Status != "completed" || gotExp.FinishedAt == nil || gotExp.FinalEquity != 101250 {
+			t.Fatalf("GetExperiment after update = %+v (err=%v)", gotExp, err)
+		}
+
+		exp2, err := st.CreateExperiment(ExperimentRecord{
+			Name:     "Run 2",
+			Status:   "running",
+			FromDate: "2026-12-01",
+			ToDate:   "2026-12-08",
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment exp2: %v", err)
+		}
+		exps, err := st.ListExperiments(1)
+		if err != nil || len(exps) != 1 || exps[0].ID != exp2.ID {
+			t.Fatalf("ListExperiments(1) = %+v (err=%v)", exps, err)
+		}
+
+		// Save and overwrite ledger events
+		if err := st.SaveExperimentLedger(exp1.ID, []LedgerEventRecord{
+			{Timestamp: "2026-11-02T15:00:00Z", EventType: "fill", Symbol: "SPY", CashDelta: 250, CashAfter: 100250},
+		}); err != nil {
+			t.Fatalf("SaveExperimentLedger first: %v", err)
+		}
+		if err := st.SaveExperimentLedger(exp1.ID, []LedgerEventRecord{
+			{Timestamp: "2026-11-02T15:00:00Z", EventType: "fill", Symbol: "SPY", CashDelta: 250, CashAfter: 100250},
+			{Timestamp: "2026-11-20T21:00:00Z", EventType: "expiration", Symbol: "SPY", RealizedPLDelta: 250, CashAfter: 100250},
+		}); err != nil {
+			t.Fatalf("SaveExperimentLedger replace: %v", err)
+		}
+		ledger, err := st.ListExperimentLedger(exp1.ID)
+		if err != nil || len(ledger) != 2 || ledger[1].EventType != "expiration" {
+			t.Fatalf("ListExperimentLedger = %+v (err=%v)", ledger, err)
+		}
+
+		// Save and overwrite equity curve points
+		if err := st.SaveExperimentEquityPoints(exp1.ID, []EquityPointRecord{
+			{Timestamp: "2026-11-01", TotalEquity: 100000, TotalCash: 100000, OptionBP: 100000},
+		}); err != nil {
+			t.Fatalf("SaveExperimentEquityPoints first: %v", err)
+		}
+		if err := st.SaveExperimentEquityPoints(exp1.ID, []EquityPointRecord{
+			{Timestamp: "2026-11-01", TotalEquity: 100000, TotalCash: 100000, OptionBP: 100000},
+			{Timestamp: "2026-11-30", TotalEquity: 101250, TotalCash: 101250, OptionBP: 101250, RealizedPL: 1250},
+		}); err != nil {
+			t.Fatalf("SaveExperimentEquityPoints replace: %v", err)
+		}
+		pts, err := st.ListExperimentEquityPoints(exp1.ID)
+		if err != nil || len(pts) != 2 || pts[1].TotalEquity != 101250 {
+			t.Fatalf("ListExperimentEquityPoints = %+v (err=%v)", pts, err)
+		}
+
+		// DeleteExperiment cascades to ledger and equity points
+		if err := st.DeleteExperiment(exp1.ID); err != nil {
+			t.Fatalf("DeleteExperiment: %v", err)
+		}
+		if got, err := st.GetExperiment(exp1.ID); err != nil || got != nil {
+			t.Fatalf("GetExperiment after delete = (%+v, %v)", got, err)
+		}
+		if ledgerAfter, err := st.ListExperimentLedger(exp1.ID); err != nil || len(ledgerAfter) != 0 {
+			t.Fatalf("expected empty ledger after DeleteExperiment, got %+v (err=%v)", ledgerAfter, err)
+		}
+		if ptsAfter, err := st.ListExperimentEquityPoints(exp1.ID); err != nil || len(ptsAfter) != 0 {
+			t.Fatalf("expected empty equity points after DeleteExperiment, got %+v (err=%v)", ptsAfter, err)
+		}
+	})
+
+	t.Run("TreasuryYieldCurves", func(t *testing.T) {
+		st := newStore(t)
+
+		if got, err := st.GetLatestTreasuryCurve(); err != nil || got != nil {
+			t.Fatalf("empty GetLatestTreasuryCurve = (%+v, %v)", got, err)
+		}
+		if err := st.SaveTreasuryCurves([]TreasuryCurveRecord{
+			{AsOf: "2026-12-04", Source: "us_treasury", PointsJSON: `[{"days":30,"rate":0.043}]`, FetchedAt: "2026-12-08T12:00:00Z"},
+			{AsOf: "2026-12-07", Source: "us_treasury", PointsJSON: `[{"days":30,"rate":0.042}]`, FetchedAt: "2026-12-08T12:00:00Z"},
+		}); err != nil {
+			t.Fatalf("SaveTreasuryCurves: %v", err)
+		}
+		if got, err := st.GetTreasuryCurveOnOrBefore("2026-12-06"); err != nil || got == nil || got.AsOf != "2026-12-04" {
+			t.Fatalf("GetTreasuryCurveOnOrBefore weekend = %+v (err=%v)", got, err)
+		}
+		if list, err := st.ListTreasuryCurves("2026-12-05", "", 1); err != nil || len(list) != 1 || list[0].AsOf != "2026-12-07" {
+			t.Fatalf("ListTreasuryCurves = %+v (err=%v)", list, err)
+		}
+	})
+}
+
+func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := OpenSQLite(dir)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	if st.DataDir() != dir {
+		t.Fatalf("DataDir() = %q, want %q", st.DataDir(), dir)
+	}
+
+	// SetClock overrides timestamps; SetClock(nil) restores wall clock.
+	fixedNow := time.Date(2026, 11, 15, 14, 30, 0, 0, time.UTC)
+	st.SetClock(func() time.Time { return fixedNow })
+	liveRun, err := st.CreateScanRun("manual", nil, "sandbox")
+	if err != nil {
+		t.Fatalf("CreateScanRun live: %v", err)
+	}
+	if liveRun.StartedAt != "2026-11-15T14:30:00Z" {
+		t.Fatalf("SetClock StartedAt = %q, want 2026-11-15T14:30:00Z", liveRun.StartedAt)
+	}
+	st.SetClock(nil)
+
+	// Seed live setting, live treasury curve, and live trade order.
+	if err := st.SetSetting(KeyRiskFreeRateMode, "auto"); err != nil {
+		t.Fatalf("SetSetting live: %v", err)
+	}
+	if err := st.SaveTreasuryCurves([]TreasuryCurveRecord{
+		{AsOf: "2026-11-14", Source: "us_treasury", PointsJSON: `[{"days":30,"rate":0.044}]`, FetchedAt: "2026-11-15T00:00:00Z"},
+	}); err != nil {
+		t.Fatalf("SaveTreasuryCurves live: %v", err)
+	}
+	liveStrat, err := st.CreateStrategy(StrategyRecord{
+		Name:      "Live Strategy",
+		Structure: "csp",
+		Symbols:   []string{"SPY"},
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy live: %v", err)
+	}
+
+	exp, err := st.CreateExperiment(ExperimentRecord{
+		Name:     "Isolated Replay",
+		Status:   "running",
+		FromDate: "2026-11-01",
+		ToDate:   "2026-11-15",
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+
+	snap := []StrategyRecord{
+		{ID: 77, Name: "Frozen Strategy", Structure: "cc", Symbols: []string{"AAPL"}, Enabled: true},
+	}
+	expView := st.ForExperiment(exp.ID, func() time.Time { return fixedNow }, snap)
+
+	// Close() on scoped view is a no-op and does not close parent DB.
+	if err := expView.Close(); err != nil {
+		t.Fatalf("expView.Close: %v", err)
+	}
+
+	// Frozen strategy snapshot isolation.
+	strats, err := expView.ListStrategies()
+	if err != nil || len(strats) != 1 || strats[0].ID != 77 {
+		t.Fatalf("expView.ListStrategies = %+v (err=%v)", strats, err)
+	}
+	if got, err := expView.GetStrategy(liveStrat.ID); err != nil || got != nil {
+		t.Fatalf("expView.GetStrategy(liveStrat) = (%+v, %v), want (nil, nil)", got, err)
+	}
+	if got, err := expView.GetStrategy(77); err != nil || got == nil || got.Name != "Frozen Strategy" {
+		t.Fatalf("expView.GetStrategy(77) = %+v (err=%v)", got, err)
+	}
+
+	// Settings isolation in memSettings.
+	if err := expView.SetSetting(KeyRiskFreeRateMode, "manual"); err != nil {
+		t.Fatalf("expView.SetSetting: %v", err)
+	}
+	if v, err := expView.GetSetting(KeyRiskFreeRateMode); err != nil || v != "manual" {
+		t.Fatalf("expView.GetSetting = (%q, %v), want manual", v, err)
+	}
+	if all, err := expView.GetAllSettings(); err != nil || all[KeyRiskFreeRateMode] != "manual" {
+		t.Fatalf("expView.GetAllSettings = %+v (err=%v)", all, err)
+	}
+	if v, err := st.GetSetting(KeyRiskFreeRateMode); err != nil || v != "auto" {
+		t.Fatalf("parent GetSetting mutated to %q (err=%v), want auto", v, err)
+	}
+
+	// Treasury curves: SaveTreasuryCurves is a no-op on scoped views, reads still see parent curves.
+	if err := expView.SaveTreasuryCurves([]TreasuryCurveRecord{
+		{AsOf: "2026-11-15", Source: "us_treasury", PointsJSON: `[{"days":30,"rate":0.05}]`},
+	}); err != nil {
+		t.Fatalf("expView.SaveTreasuryCurves: %v", err)
+	}
+	if latest, err := st.GetLatestTreasuryCurve(); err != nil || latest == nil || latest.AsOf != "2026-11-14" {
+		t.Fatalf("parent treasury curve unexpectedly mutated: %+v (err=%v)", latest, err)
+	}
+
+	// Scan runs, signals, and orders are isolated by experiment_id.
+	expRun, err := expView.CreateScanRun("replay", &snap[0].ID, "sim")
+	if err != nil {
+		t.Fatalf("expView.CreateScanRun: %v", err)
+	}
+	if err := expView.FinishScanRun(expRun.ID, "completed", 1, 0, ""); err != nil {
+		t.Fatalf("expView.FinishScanRun: %v", err)
+	}
+	if err := expView.SaveScanSignals(expRun.ID, []SignalRecord{
+		{StrategyID: &snap[0].ID, Symbol: "AAPL", Structure: "cc", Expiration: "2026-12-18", DTE: 33, Strike: 230, Premium: 2.0, NetCredit: 2.0, AnnualReturn: 0.2, SufficientBP: true},
+	}); err != nil {
+		t.Fatalf("expView.SaveScanSignals: %v", err)
+	}
+	if _, err := expView.CreateTradeOrder(TradeOrderRecord{
+		StrategyID:   &snap[0].ID,
+		StrategyName: "Frozen Strategy",
+		Symbol:       "AAPL",
+		Structure:    "cc",
+		Expiration:   "2026-12-18",
+		ContractKey:  "sell:AAPL261218C00230000",
+		Status:       "open",
+	}); err != nil {
+		t.Fatalf("expView.CreateTradeOrder: %v", err)
+	}
+
+	// Parent store must not see experiment-scoped runs/signals/orders.
+	if liveRuns, err := st.ListScanRuns(10); err != nil || len(liveRuns) != 1 || liveRuns[0].ID != liveRun.ID {
+		t.Fatalf("parent ListScanRuns leaked experiment run: %+v (err=%v)", liveRuns, err)
+	}
+	if liveSigs, err := st.ListSignals(SignalFilter{}); err != nil || len(liveSigs) != 0 {
+		t.Fatalf("parent ListSignals leaked experiment signal: %+v (err=%v)", liveSigs, err)
+	}
+	if liveOrds, err := st.ListTradeOrders(TradeOrderFilter{Limit: 10}); err != nil || len(liveOrds) != 0 {
+		t.Fatalf("parent ListTradeOrders leaked experiment order: %+v (err=%v)", liveOrds, err)
+	}
+
+	// DeleteExperiment removes scoped rows while keeping live rows intact.
+	if err := st.DeleteExperiment(exp.ID); err != nil {
+		t.Fatalf("DeleteExperiment: %v", err)
+	}
+	if expRuns, err := expView.ListScanRuns(10); err != nil || len(expRuns) != 0 {
+		t.Fatalf("expected 0 exp runs after DeleteExperiment, got %+v (err=%v)", expRuns, err)
+	}
+	if liveRuns, err := st.ListScanRuns(10); err != nil || len(liveRuns) != 1 {
+		t.Fatalf("expected live run intact after DeleteExperiment, got %+v (err=%v)", liveRuns, err)
+	}
+}
