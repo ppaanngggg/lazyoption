@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"lazyoption/internal/broker"
+	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
 
@@ -159,4 +161,28 @@ func (s *Server) handleSetDefaultBrokerAccount(w http.ResponseWriter, r *http.Re
 		return
 	}
 	writeJSON(w, http.StatusOK, accounts)
+}
+
+func (s *Server) handleGetBrokerAccountPortfolio(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid broker account id")
+		return
+	}
+
+	portfolio, err := s.executor.GetAccountPortfolio(r.Context(), id)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "broker account not found")
+		case errors.Is(err, broker.ErrNotConfigured):
+			writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, executor.ErrBrokerRejected):
+			writeError(w, http.StatusBadGateway, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, portfolio)
 }

@@ -40,7 +40,11 @@ function formatRunLabel(run: ScanRun): string {
   return `${time} · ${mode} · ${run.signal_count} signals`
 }
 
-export function SignalsView() {
+interface SignalsViewProps {
+  onInspectAccount?: (accountId: number | null) => void
+}
+
+export function SignalsView({ onInspectAccount }: SignalsViewProps) {
   const queryClient = useQueryClient()
 
   // Filters & UI state
@@ -176,6 +180,11 @@ export function SignalsView() {
 
   const strategies = strategiesQuery.data ?? []
   const runs = runsQuery.data ?? []
+  const defaultAccountId = useMemo(() => {
+    const list = accountsQuery.data ?? []
+    const def = list.find((a) => a.is_default)
+    return def ? def.id : (list[0]?.id ?? null)
+  }, [accountsQuery.data])
   const accountNameById = useMemo(() => {
     const map = new Map<number, string>()
     for (const acc of accountsQuery.data ?? []) {
@@ -384,12 +393,29 @@ export function SignalsView() {
                         </div>
                         <div className="col-span-2 truncate">
                           Account:{' '}
-                          <span className="text-(--e-ink)">
-                            {strat.broker_account_id != null
-                              ? (accountNameById.get(strat.broker_account_id) ??
-                                `Account #${strat.broker_account_id}`)
-                              : 'Default'}
-                          </span>
+                          {onInspectAccount ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetId = strat.broker_account_id ?? defaultAccountId
+                                onInspectAccount(targetId)
+                              }}
+                              className="text-(--e-ink) hover:underline text-left"
+                              title="Inspect account balances, positions, and orders"
+                            >
+                              {strat.broker_account_id != null
+                                ? (accountNameById.get(strat.broker_account_id) ??
+                                  `Account #${strat.broker_account_id}`)
+                                : 'Default'}
+                            </button>
+                          ) : (
+                            <span className="text-(--e-ink)">
+                              {strat.broker_account_id != null
+                                ? (accountNameById.get(strat.broker_account_id) ??
+                                  `Account #${strat.broker_account_id}`)
+                                : 'Default'}
+                            </span>
+                          )}
                         </div>
                       </div>
 

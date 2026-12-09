@@ -63,6 +63,14 @@ type Store interface {
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
 	GetStrategyPerformance() ([]StrategyPerformance, error)
 
+	// Trade groups (virtual sub-ledger)
+	CreateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
+	GetTradeGroup(id int64) (*TradeGroupRecord, error)
+	GetTradeGroupByOpenOrderID(openOrderID int64) (*TradeGroupRecord, error)
+	ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, error)
+	UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
+	DeleteTradeGroup(id int64) error
+
 	// Experiments
 	CreateExperiment(e ExperimentRecord) (ExperimentRecord, error)
 	UpdateExperiment(e ExperimentRecord) error

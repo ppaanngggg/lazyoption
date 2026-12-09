@@ -370,9 +370,191 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("ListTradeOrders = %+v (err=%v)", filledOrders, err)
 		}
 
+		// Create a second account and order to verify BrokerAccountID filtering.
+		acc2, err := st.CreateBrokerAccount(BrokerAccountRecord{
+			Name:      "Tradier Paper",
+			Provider:  "tradier",
+			Env:       "sandbox",
+			AccountID: "VA200",
+			Token:     "TOK200",
+		})
+		if err != nil {
+			t.Fatalf("CreateBrokerAccount acc2: %v", err)
+		}
+		_, err = st.CreateTradeOrder(TradeOrderRecord{
+			BrokerAccountID:   &acc2.ID,
+			BrokerAccountName: acc2.Name,
+			BrokerOrderID:     "trd-1",
+			Mode:              "sandbox",
+			Symbol:            "SPY",
+			Structure:         "csp",
+			Expiration:        "2026-12-18",
+			ContractKey:       "sell:SPY261218P00550000",
+			Quantity:          1,
+			LimitPrice:        1.50,
+			Status:            "open",
+			TriggerSource:     "manual",
+		})
+		if err != nil {
+			t.Fatalf("CreateTradeOrder acc2: %v", err)
+		}
+		acc1Orders, err := st.ListTradeOrders(TradeOrderFilter{BrokerAccountID: &acc.ID})
+		if err != nil || len(acc1Orders) != 1 || acc1Orders[0].BrokerOrderID != "alp-1" {
+			t.Fatalf("ListTradeOrders(BrokerAccountID=acc1) = %+v (err=%v)", acc1Orders, err)
+		}
+		acc2Orders, err := st.ListTradeOrders(TradeOrderFilter{BrokerAccountID: &acc2.ID})
+		if err != nil || len(acc2Orders) != 1 || acc2Orders[0].BrokerOrderID != "trd-1" {
+			t.Fatalf("ListTradeOrders(BrokerAccountID=acc2) = %+v (err=%v)", acc2Orders, err)
+		}
+
 		perfs, err := st.GetStrategyPerformance()
-		if err != nil || len(perfs) != 1 || perfs[0].FilledOrders != 1 || math.Abs(perfs[0].CreditCollected-500) > 1e-6 {
+		if err != nil || len(perfs) != 1 || perfs[0].FilledOrders != 1 || math.Abs(perfs[0].CreditCollected-500) > 1e-6 || perfs[0].BrokerAccountID == nil || *perfs[0].BrokerAccountID != acc.ID {
 			t.Fatalf("GetStrategyPerformance = %+v (err=%v)", perfs, err)
+		}
+	})
+
+	t.Run("TradeGroups", func(t *testing.T) {
+		st := newStore(t)
+
+		if got, err := st.GetTradeGroup(999); err != nil || got != nil {
+			t.Fatalf("missing GetTradeGroup = (%+v, %v)", got, err)
+		}
+		if got, err := st.GetTradeGroupByOpenOrderID(999); err != nil || got != nil {
+			t.Fatalf("missing GetTradeGroupByOpenOrderID = (%+v, %v)", got, err)
+		}
+
+		acc1, err := st.CreateBrokerAccount(BrokerAccountRecord{
+			Name:      "Tradier #1",
+			Provider:  "tradier",
+			Env:       "sandbox",
+			AccountID: "VA1",
+			Token:     "T1",
+		})
+		if err != nil {
+			t.Fatalf("CreateBrokerAccount acc1: %v", err)
+		}
+		acc2, err := st.CreateBrokerAccount(BrokerAccountRecord{
+			Name:      "Alpaca #2",
+			Provider:  "alpaca",
+			Env:       "sandbox",
+			AccountID: "PK2",
+			Token:     "T2",
+		})
+		if err != nil {
+			t.Fatalf("CreateBrokerAccount acc2: %v", err)
+		}
+		strat, err := st.CreateStrategy(StrategyRecord{
+			Name:            "SPY Put Spread",
+			BrokerAccountID: &acc1.ID,
+			Structure:       "bull_put_spread",
+			Symbols:         []string{"SPY"},
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatalf("CreateStrategy: %v", err)
+		}
+		ord, err := st.CreateTradeOrder(TradeOrderRecord{
+			StrategyID:        &strat.ID,
+			StrategyName:      strat.Name,
+			BrokerAccountID:   &acc1.ID,
+			BrokerAccountName: acc1.Name,
+			BrokerOrderID:     "ord-10",
+			Mode:              "sandbox",
+			Symbol:            "SPY",
+			Structure:         "bull_put_spread",
+			Expiration:        "2026-12-18",
+			ContractKey:       "sell:SPY261218P00550000|buy:SPY261218P00545000",
+			Quantity:          2,
+			LimitPrice:        1.20,
+			AvgFillPrice:      1.25,
+			Status:            "filled",
+			OrderIntent:       "open",
+		})
+		if err != nil {
+			t.Fatalf("CreateTradeOrder: %v", err)
+		}
+
+		tg1, err := st.CreateTradeGroup(TradeGroupRecord{
+			BrokerAccountID:   &acc1.ID,
+			BrokerAccountName: acc1.Name,
+			StrategyID:        &strat.ID,
+			StrategyName:      strat.Name,
+			OpenOrderID:       &ord.ID,
+			Symbol:            "SPY",
+			Structure:         "bull_put_spread",
+			Expiration:        "2026-12-18",
+			Legs: []SignalLegRecord{
+				{Action: "sell", OptionType: "put", Strike: 550, ContractSymbol: "SPY261218P00550000", Quantity: 1},
+				{Action: "buy", OptionType: "put", Strike: 545, ContractSymbol: "SPY261218P00545000", Quantity: 1},
+			},
+			ContractKey:       ord.ContractKey,
+			OpenQuantity:      2,
+			RemainingQuantity: 2,
+			EntryCredit:       1.25,
+			Collateral:        1000,
+			Status:            "open",
+			Source:            "order",
+		})
+		if err != nil || tg1.ID == 0 || len(tg1.Legs) != 2 {
+			t.Fatalf("CreateTradeGroup tg1 = %+v (err=%v)", tg1, err)
+		}
+
+		byOrder, err := st.GetTradeGroupByOpenOrderID(ord.ID)
+		if err != nil || byOrder == nil || byOrder.ID != tg1.ID {
+			t.Fatalf("GetTradeGroupByOpenOrderID = %+v (err=%v)", byOrder, err)
+		}
+
+		tg2, err := st.CreateTradeGroup(TradeGroupRecord{
+			BrokerAccountID:   &acc2.ID,
+			BrokerAccountName: acc2.Name,
+			StrategyName:      "Manual",
+			Symbol:            "QQQ",
+			Structure:         "csp",
+			Expiration:        "2026-12-18",
+			Legs:              []SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 480, ContractSymbol: "QQQ261218P00480000", Quantity: 1}},
+			ContractKey:       "sell:QQQ261218P00480000",
+			OpenQuantity:      1,
+			RemainingQuantity: 1,
+			EntryCredit:       2.00,
+			Collateral:        48000,
+			Status:            "open",
+			Source:            "claimed",
+		})
+		if err != nil {
+			t.Fatalf("CreateTradeGroup tg2: %v", err)
+		}
+
+		byAcc1, err := st.ListTradeGroups(TradeGroupFilter{BrokerAccountID: &acc1.ID})
+		if err != nil || len(byAcc1) != 1 || byAcc1[0].ID != tg1.ID {
+			t.Fatalf("ListTradeGroups(acc1) = %+v (err=%v)", byAcc1, err)
+		}
+		byStrat, err := st.ListTradeGroups(TradeGroupFilter{StrategyID: &strat.ID, Status: "open"})
+		if err != nil || len(byStrat) != 1 || byStrat[0].ID != tg1.ID {
+			t.Fatalf("ListTradeGroups(strat, open) = %+v (err=%v)", byStrat, err)
+		}
+
+		closedAt := "2026-12-09T20:00:00Z"
+		tg1.RemainingQuantity = 0
+		tg1.Collateral = 0
+		tg1.RealizedPL = 250
+		tg1.Status = "closed"
+		tg1.CloseReason = "expired"
+		tg1.ClosedAt = &closedAt
+		updated, err := st.UpdateTradeGroup(tg1)
+		if err != nil || updated.Status != "closed" || updated.RemainingQuantity != 0 || updated.RealizedPL != 250 || updated.ClosedAt == nil {
+			t.Fatalf("UpdateTradeGroup = %+v (err=%v)", updated, err)
+		}
+
+		openOnly, err := st.ListTradeGroups(TradeGroupFilter{Status: "open"})
+		if err != nil || len(openOnly) != 1 || openOnly[0].ID != tg2.ID {
+			t.Fatalf("ListTradeGroups(open) = %+v (err=%v)", openOnly, err)
+		}
+
+		if err := st.DeleteTradeGroup(tg2.ID); err != nil {
+			t.Fatalf("DeleteTradeGroup: %v", err)
+		}
+		if err := st.DeleteTradeGroup(tg2.ID); err != ErrNotFound {
+			t.Fatalf("expected ErrNotFound on second delete, got %v", err)
 		}
 	})
 

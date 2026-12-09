@@ -80,6 +80,14 @@ func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) (*Se
 		r.Put("/broker-accounts/{id}", s.handleUpdateBrokerAccount)
 		r.Delete("/broker-accounts/{id}", s.handleDeleteBrokerAccount)
 		r.Post("/broker-accounts/{id}/default", s.handleSetDefaultBrokerAccount)
+		r.Get("/broker-accounts/{id}/portfolio", s.handleGetBrokerAccountPortfolio)
+		r.Get("/broker-accounts/{id}/reconciliation", s.handleReconcileBrokerAccount)
+		r.Post("/broker-accounts/{id}/trade-groups/claim", s.handleClaimBrokerPosition)
+
+		r.Get("/trade-groups", s.handleListTradeGroups)
+		r.Post("/trade-groups/{id}/close", s.handleCloseTradeGroup)
+		r.Post("/trade-groups/{id}/mark", s.handleMarkTradeGroup)
+		r.Delete("/trade-groups/{id}", s.handleDeleteTradeGroup)
 
 		r.Get("/strategies", s.handleListStrategies)
 		r.Post("/strategies", s.handleCreateStrategy)

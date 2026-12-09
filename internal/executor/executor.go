@@ -276,7 +276,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 		}
 		acct.AccountID = accountID
 
-		if _, err := syncOrdersWithBroker(ctx, e.store, client, accountID, acct.BrokerAccountID); err != nil {
+		if _, err := syncOrdersWithBroker(ctx, e.store, client, accountID, acct.BrokerAccountID, e.now().UTC().Format(time.RFC3339)); err != nil {
 			log.Printf("executor: pre-execution order sync failed (continuing): %v", err)
 		}
 
@@ -535,7 +535,7 @@ func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, er
 		if err != nil {
 			return nil, err
 		}
-		if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, nil); err != nil {
+		if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, nil, e.now().UTC().Format(time.RFC3339)); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
 		}
 		return e.store.ListTradeOrders(store.TradeOrderFilter{})
@@ -556,7 +556,7 @@ func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, er
 			continue
 		}
 		accID := acc.ID
-		if _, err := syncOrdersWithBroker(ctx, e.store, client, acc.AccountID, &accID); err != nil {
+		if _, err := syncOrdersWithBroker(ctx, e.store, client, acc.AccountID, &accID, e.now().UTC().Format(time.RFC3339)); err != nil {
 			lastErr = fmt.Errorf("%w: %v", ErrBrokerRejected, err)
 			continue
 		}
@@ -566,6 +566,89 @@ func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, er
 		return nil, lastErr
 	}
 	return e.store.ListTradeOrders(store.TradeOrderFilter{})
+}
+
+// AccountPortfolio holds live brokerage balances and positions for a configured broker account.
+type AccountPortfolio struct {
+	BrokerAccountID int64             `json:"broker_account_id"`
+	Name            string            `json:"name"`
+	Provider        string            `json:"provider"`
+	Env             string            `json:"env"`
+	AccountID       string            `json:"account_id"`
+	Balance         broker.Balance    `json:"balance"`
+	Positions       []broker.Position `json:"positions"`
+	FetchedAt       string            `json:"fetched_at"`
+}
+
+// GetAccountPortfolio fetches live balances and positions for a single broker account.
+func (e *Executor) GetAccountPortfolio(ctx context.Context, brokerAccountID int64) (AccountPortfolio, error) {
+	acc, err := e.store.GetBrokerAccount(brokerAccountID)
+	if err != nil {
+		return AccountPortfolio{}, err
+	}
+	if acc == nil {
+		return AccountPortfolio{}, store.ErrNotFound
+	}
+
+	creds := broker.Credentials{
+		Provider:  acc.Provider,
+		Env:       acc.Env,
+		AccountID: acc.AccountID,
+		Token:     acc.Token,
+	}
+	client, _, err := e.ResolveTradingBroker(creds)
+	if err != nil {
+		return AccountPortfolio{}, err
+	}
+
+	bal, err := client.GetBalances(ctx, acc.AccountID)
+	if err != nil {
+		return AccountPortfolio{}, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
+	}
+	pos, err := client.GetPositions(ctx, acc.AccountID)
+	if err != nil {
+		return AccountPortfolio{}, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
+	}
+	if pos == nil {
+		pos = []broker.Position{}
+	}
+
+	return AccountPortfolio{
+		BrokerAccountID: acc.ID,
+		Name:            acc.Name,
+		Provider:        acc.Provider,
+		Env:             acc.Env,
+		AccountID:       acc.AccountID,
+		Balance:         bal,
+		Positions:       pos,
+		FetchedAt:       e.now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+// SyncAccountOrders fetches latest order statuses for a single broker account, updates local records, and returns that account's orders.
+func (e *Executor) SyncAccountOrders(ctx context.Context, brokerAccountID int64) ([]store.TradeOrderRecord, error) {
+	acc, err := e.store.GetBrokerAccount(brokerAccountID)
+	if err != nil {
+		return nil, err
+	}
+	if acc == nil {
+		return nil, store.ErrNotFound
+	}
+
+	creds := broker.Credentials{
+		Provider:  acc.Provider,
+		Env:       acc.Env,
+		AccountID: acc.AccountID,
+		Token:     acc.Token,
+	}
+	client, _, err := e.ResolveTradingBroker(creds)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := syncOrdersWithBroker(ctx, e.store, client, acc.AccountID, &acc.ID, e.now().UTC().Format(time.RFC3339)); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
+	}
+	return e.store.ListTradeOrders(store.TradeOrderFilter{BrokerAccountID: &acc.ID})
 }
 
 // CancelOrder cancels an open/pending order on the trading broker and marks it canceled in the store.
@@ -666,7 +749,7 @@ func contractSignature(legs []store.SignalLegRecord) string {
 	return strings.Join(parts, "|")
 }
 
-func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.TradingBroker, accountID string, brokerAccountID *int64) (int, error) {
+func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.TradingBroker, accountID string, brokerAccountID *int64, nowTS string) (int, error) {
 	brokerOrders, err := client.GetOrders(ctx, accountID)
 	if err != nil {
 		return 0, err
@@ -693,6 +776,11 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 		}
 		bo, ok := byBrokerID[lo.BrokerOrderID]
 		if !ok {
+			if strings.EqualFold(lo.Status, "filled") {
+				if err := syncTradeGroupOnFill(st, lo, lo.Status, lo.Status, lo.AvgFillPrice, nowTS); err != nil {
+					return updated, err
+				}
+			}
 			continue
 		}
 		newStatus := strings.ToLower(strings.TrimSpace(bo.Status))
@@ -707,11 +795,15 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 		if strings.TrimSpace(bo.Reason) != "" {
 			errMsg = strings.TrimSpace(bo.Reason)
 		}
+		prevStatus := lo.Status
 		if newStatus != lo.Status || avgFill != lo.AvgFillPrice || errMsg != lo.ErrorMsg {
 			if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, avgFill, errMsg); err != nil {
 				return updated, err
 			}
 			updated++
+		}
+		if err := syncTradeGroupOnFill(st, lo, prevStatus, newStatus, avgFill, nowTS); err != nil {
+			return updated, err
 		}
 	}
 	return updated, nil

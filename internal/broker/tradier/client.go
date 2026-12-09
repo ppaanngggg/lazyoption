@@ -354,10 +354,14 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 
 func mapTradierOptionSide(action string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "sell":
+	case "sell", "sell_to_open":
 		return "sell_to_open", nil
-	case "buy":
+	case "buy", "buy_to_open":
 		return "buy_to_open", nil
+	case "buy_to_close":
+		return "buy_to_close", nil
+	case "sell_to_close":
+		return "sell_to_close", nil
 	default:
 		return "", fmt.Errorf("unsupported leg action %q", action)
 	}
@@ -405,12 +409,15 @@ func (c *Client) PlaceOrder(ctx context.Context, accountID string, req broker.Or
 		}
 	} else {
 		orderType := "credit"
-		if rawType == "market" {
+		switch rawType {
+		case "market":
 			orderType = "market"
+		case "debit":
+			orderType = "debit"
 		}
 		form.Set("class", "multileg")
 		form.Set("type", orderType)
-		if orderType == "credit" {
+		if orderType == "credit" || orderType == "debit" {
 			form.Set("price", fmt.Sprintf("%.2f", req.Price))
 		}
 		for i, leg := range req.Legs {

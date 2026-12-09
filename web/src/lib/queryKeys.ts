@@ -2,6 +2,11 @@ export const queryKeys = {
   health: ['health'] as const,
   settings: ['settings'] as const,
   brokerAccounts: ['broker-accounts'] as const,
+  accountPortfolio: (accountId: number) => ['account-portfolio', accountId] as const,
+  accountReconciliation: (accountId: number) => ['account-reconciliation', accountId] as const,
+  tradeGroups: (accountId: number | null, strategyId: number | null, status: string) =>
+    ['trade-groups', accountId, strategyId, status] as const,
+  tradeGroupsAll: ['trade-groups'] as const,
   strategies: ['strategies'] as const,
   strategyPerformance: ['strategy-performance'] as const,
   scanRuns: ['scan-runs'] as const,
@@ -9,7 +14,8 @@ export const queryKeys = {
     ['signals', runId, structure, onlyAffordable] as const,
   signalsAll: ['signals'] as const,
   signalPayoff: (id: number) => ['signal-payoff', id] as const,
-  orders: (strategyId: number | null) => ['orders', strategyId] as const,
+  orders: (accountId: number | null, strategyId: number | null, status?: string) =>
+    ['orders', accountId, strategyId, status ?? ''] as const,
   ordersAll: ['orders'] as const,
   marketDataStatus: ['market-data-status'] as const,
   experiments: ['experiments'] as const,

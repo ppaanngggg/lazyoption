@@ -217,3 +217,42 @@ func TestGetOrdersAndCancelOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaceOrderMultilegCloseDebit(t *testing.T) {
+	var gotForm url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotForm, _ = url.ParseQuery(string(body))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"order":{"id":555,"status":"ok"}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient("sandbox", "test-token")
+	c.baseURL = srv.URL
+
+	resp, err := c.PlaceOrder(context.Background(), "VA123", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     1.15,
+		Tag:       "lazyoption-close",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: "SPY261218P00550000", Quantity: 2},
+			{Action: "sell_to_close", OptionSymbol: "SPY261218P00545000", Quantity: 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder error: %v", err)
+	}
+	if resp.ID != "555" {
+		t.Fatalf("resp.ID = %s, want 555", resp.ID)
+	}
+	if gotForm.Get("class") != "multileg" || gotForm.Get("type") != "debit" || gotForm.Get("price") != "1.15" {
+		t.Fatalf("unexpected form params: %v", gotForm)
+	}
+	if gotForm.Get("side[0]") != "buy_to_close" || gotForm.Get("side[1]") != "sell_to_close" {
+		t.Fatalf("unexpected leg sides: side[0]=%s side[1]=%s", gotForm.Get("side[0]"), gotForm.Get("side[1]"))
+	}
+}

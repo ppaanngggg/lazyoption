@@ -143,22 +143,61 @@ type TradeOrderRecord struct {
 	MaxLoss       float64           `json:"max_loss"`
 	Status        string            `json:"status"`
 	TriggerSource string            `json:"trigger_source"`
+	OrderIntent   string            `json:"order_intent"`
+	TradeGroupID  *int64            `json:"trade_group_id"`
 	ErrorMsg      string            `json:"error_msg"`
 	CreatedAt     string            `json:"created_at"`
 	UpdatedAt     string            `json:"updated_at"`
 }
 
+// TradeGroupRecord represents a strategy-level virtual position (lot) created from an opening fill or claimed broker position.
+type TradeGroupRecord struct {
+	ID                int64             `json:"id"`
+	BrokerAccountID   *int64            `json:"broker_account_id"`
+	BrokerAccountName string            `json:"broker_account_name"`
+	StrategyID        *int64            `json:"strategy_id"`
+	StrategyName      string            `json:"strategy_name"`
+	OpenOrderID       *int64            `json:"open_order_id"`
+	Symbol            string            `json:"symbol"`
+	Structure         string            `json:"structure"`
+	Expiration        string            `json:"expiration"`
+	Legs              []SignalLegRecord `json:"legs"`
+	ContractKey       string            `json:"contract_key"`
+	OpenQuantity      int               `json:"open_quantity"`
+	RemainingQuantity int               `json:"remaining_quantity"`
+	EntryCredit       float64           `json:"entry_credit"`
+	Collateral        float64           `json:"collateral"`
+	RealizedPL        float64           `json:"realized_pl"`
+	Status            string            `json:"status"`
+	Source            string            `json:"source"`
+	CloseReason       string            `json:"close_reason"`
+	Notes             string            `json:"notes"`
+	OpenedAt          string            `json:"opened_at"`
+	ClosedAt          *string           `json:"closed_at"`
+	UpdatedAt         string            `json:"updated_at"`
+}
+
+// TradeGroupFilter filters persisted trade groups when querying.
+type TradeGroupFilter struct {
+	BrokerAccountID *int64
+	StrategyID      *int64
+	Status          string
+	Limit           int
+}
+
 // TradeOrderFilter filters persisted trade orders when querying.
 type TradeOrderFilter struct {
-	StrategyID *int64
-	Status     string
-	Limit      int
+	BrokerAccountID *int64
+	StrategyID      *int64
+	Status          string
+	Limit           int
 }
 
 // StrategyPerformance aggregates execution metrics for a single strategy.
 type StrategyPerformance struct {
 	StrategyID         int64   `json:"strategy_id"`
 	StrategyName       string  `json:"strategy_name"`
+	BrokerAccountID    *int64  `json:"broker_account_id"`
 	Structure          string  `json:"structure"`
 	Enabled            bool    `json:"enabled"`
 	AutoExecute        bool    `json:"auto_execute"`

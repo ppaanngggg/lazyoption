@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
 import {
-  Activity,
   ChevronDown,
   ChevronRight,
   FlaskConical,
@@ -10,10 +9,11 @@ import {
   ScanSearch,
   Settings,
   Sun,
+  Wallet,
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { ExecutionsView } from './components/executions/ExecutionsView'
+import { AccountsView } from './components/accounts/AccountsView'
 import { ExperimentsView } from './components/experiments/ExperimentsView'
 import { SettingsModal } from './components/settings/SettingsModal'
 import { SignalsView } from './components/signals/SignalsView'
@@ -21,7 +21,7 @@ import { api } from './lib/api'
 import { queryKeys } from './lib/queryKeys'
 import { ThemeProvider, useTheme } from './lib/theme'
 
-type Tab = 'signals' | 'executions' | 'experiments'
+type Tab = 'signals' | 'accounts' | 'experiments'
 
 interface NavLeaf {
   id: Tab
@@ -41,7 +41,7 @@ const NAV_TREE: NavGroup[] = [
     label: 'Trading',
     children: [
       { id: 'signals', label: 'Signals & Strategies', icon: ScanSearch },
-      { id: 'executions', label: 'Executions & Orders', icon: Activity },
+      { id: 'accounts', label: 'Accounts & Orders', icon: Wallet },
     ],
   },
   {
@@ -63,6 +63,7 @@ export default function App() {
 
 function AppShell() {
   const [activeTab, setActiveTab] = useState<Tab>('signals')
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null)
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false)
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
@@ -351,8 +352,21 @@ function AppShell() {
 
         {/* Main Workspace */}
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
-          {activeTab === 'signals' && <SignalsView />}
-          {activeTab === 'executions' && <ExecutionsView />}
+          {activeTab === 'signals' && (
+            <SignalsView
+              onInspectAccount={(accountId) => {
+                setSelectedAccountId(accountId)
+                setActiveTab('accounts')
+              }}
+            />
+          )}
+          {activeTab === 'accounts' && (
+            <AccountsView
+              selectedAccountId={selectedAccountId}
+              onSelectAccount={setSelectedAccountId}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          )}
           {activeTab === 'experiments' && <ExperimentsView />}
         </main>
       </div>

@@ -58,6 +58,14 @@ func (s *Server) handleExecuteSignal(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var filter store.TradeOrderFilter
+	if rawAcc := strings.TrimSpace(q.Get("broker_account_id")); rawAcc != "" {
+		parsed, err := strconv.ParseInt(rawAcc, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid broker_account_id")
+			return
+		}
+		filter.BrokerAccountID = &parsed
+	}
 	if rawStrat := strings.TrimSpace(q.Get("strategy_id")); rawStrat != "" {
 		parsed, err := strconv.ParseInt(rawStrat, 10, 64)
 		if err != nil || parsed <= 0 {
@@ -77,9 +85,25 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncOrders(w http.ResponseWriter, r *http.Request) {
-	orders, err := s.executor.SyncOrders(r.Context())
+	rawAcc := strings.TrimSpace(r.URL.Query().Get("broker_account_id"))
+	var (
+		orders []store.TradeOrderRecord
+		err    error
+	)
+	if rawAcc != "" {
+		parsed, parseErr := strconv.ParseInt(rawAcc, 10, 64)
+		if parseErr != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid broker_account_id")
+			return
+		}
+		orders, err = s.executor.SyncAccountOrders(r.Context(), parsed)
+	} else {
+		orders, err = s.executor.SyncOrders(r.Context())
+	}
 	if err != nil {
 		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "broker account not found")
 		case errors.Is(err, broker.ErrNotConfigured):
 			writeError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, executor.ErrBrokerRejected):

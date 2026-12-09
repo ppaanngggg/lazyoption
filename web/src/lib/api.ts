@@ -36,6 +36,32 @@ export interface BrokerAccountPayload {
   is_default?: boolean
 }
 
+export interface BrokerBalance {
+  total_equity: number
+  total_cash: number
+  option_buying_power: number
+  market_value: number
+  unrealized_pl: number
+}
+
+export interface BrokerPosition {
+  symbol: string
+  quantity: number
+  cost_basis: number
+  date_acquired: string
+}
+
+export interface AccountPortfolio {
+  broker_account_id: number
+  name: string
+  provider: string
+  env: 'sandbox' | 'production'
+  account_id: string
+  balance: BrokerBalance
+  positions: BrokerPosition[]
+  fetched_at: string
+}
+
 export interface YieldPoint {
   days: number
   rate: number
@@ -219,14 +245,95 @@ export interface TradeOrder {
   max_loss: number
   status: string
   trigger_source: string
+  order_intent?: string
+  trade_group_id?: number | null
   error_msg: string
   created_at: string
   updated_at: string
 }
 
+export interface TradeGroup {
+  id: number
+  broker_account_id: number | null
+  broker_account_name: string
+  strategy_id: number | null
+  strategy_name: string
+  open_order_id: number | null
+  symbol: string
+  structure: StrategyType
+  expiration: string
+  legs: SignalLeg[]
+  contract_key: string
+  open_quantity: number
+  remaining_quantity: number
+  entry_credit: number
+  collateral: number
+  realized_pl: number
+  status: 'open' | 'closed' | 'expired' | 'assigned' | string
+  source: 'order' | 'claimed' | string
+  close_reason: string
+  notes: string
+  opened_at: string
+  closed_at: string | null
+  updated_at: string
+}
+
+export interface ReconciliationGroupRef {
+  trade_group_id: number
+  strategy_name: string
+  structure: StrategyType
+  remaining_quantity: number
+  signed_leg_qty: number
+}
+
+export interface ReconciliationItem {
+  contract_symbol: string
+  local_qty: number
+  broker_qty: number
+  delta: number
+  status: 'matched' | 'local_excess' | 'broker_excess' | 'mismatch'
+  trade_groups: ReconciliationGroupRef[]
+}
+
+export interface AccountReconciliation {
+  broker_account_id: number
+  synced: boolean
+  drift_count: number
+  matched_count: number
+  items: ReconciliationItem[]
+  fetched_at: string
+}
+
+export interface CloseTradeGroupPayload {
+  quantity: number
+  order_type: OrderType
+  limit_price: number
+  duration: OrderDuration
+}
+
+export interface MarkTradeGroupPayload {
+  status: 'closed' | 'expired' | 'assigned'
+  quantity?: number
+  close_price?: number
+  notes?: string
+}
+
+export interface ClaimPositionPayload {
+  strategy_id?: number | null
+  symbol: string
+  structure: StrategyType
+  expiration: string
+  legs: SignalLeg[]
+  quantity: number
+  entry_credit: number
+  collateral?: number
+  notes?: string
+}
+
 export interface StrategyPerformance {
   strategy_id: number
   strategy_name: string
+  broker_account_id: number | null
   structure: StrategyType
   enabled: boolean
   auto_execute: boolean
@@ -425,6 +532,8 @@ export const api = {
     request<BrokerAccount[]>(`/api/broker-accounts/${id}/default`, {
       method: 'POST',
     }),
+  getAccountPortfolio: (id: number) =>
+    request<AccountPortfolio>(`/api/broker-accounts/${id}/portfolio`),
 
   // Strategies
   getStrategies: () => request<Strategy[]>('/api/strategies'),
@@ -467,20 +576,71 @@ export const api = {
     }),
 
   // Orders
-  getOrders: (params: { strategy_id?: number | null; status?: string } = {}) => {
+  getOrders: (
+    params: {
+      broker_account_id?: number | null
+      strategy_id?: number | null
+      status?: string
+    } = {},
+  ) => {
     const query = new URLSearchParams()
+    if (params.broker_account_id != null) {
+      query.set('broker_account_id', String(params.broker_account_id))
+    }
     if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
     if (params.status) query.set('status', params.status)
     const qs = query.toString()
     return request<TradeOrder[]>(`/api/orders${qs ? `?${qs}` : ''}`)
   },
-  syncOrders: () =>
-    request<TradeOrder[]>('/api/orders/sync', {
+  syncOrders: (brokerAccountId?: number | null) => {
+    const qs =
+      brokerAccountId != null ? `?broker_account_id=${encodeURIComponent(brokerAccountId)}` : ''
+    return request<TradeOrder[]>(`/api/orders/sync${qs}`, {
       method: 'POST',
-    }),
+    })
+  },
   cancelOrder: (id: number) =>
     request<TradeOrder>(`/api/orders/${id}/cancel`, {
       method: 'POST',
+    }),
+
+  // Trade Groups & Reconciliation
+  getTradeGroups: (
+    params: {
+      broker_account_id?: number | null
+      strategy_id?: number | null
+      status?: string
+    } = {},
+  ) => {
+    const query = new URLSearchParams()
+    if (params.broker_account_id != null) {
+      query.set('broker_account_id', String(params.broker_account_id))
+    }
+    if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
+    if (params.status) query.set('status', params.status)
+    const qs = query.toString()
+    return request<TradeGroup[]>(`/api/trade-groups${qs ? `?${qs}` : ''}`)
+  },
+  closeTradeGroup: (id: number, payload: CloseTradeGroupPayload) =>
+    request<TradeOrder>(`/api/trade-groups/${id}/close`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  markTradeGroup: (id: number, payload: MarkTradeGroupPayload) =>
+    request<TradeGroup>(`/api/trade-groups/${id}/mark`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteTradeGroup: (id: number) =>
+    request<void>(`/api/trade-groups/${id}`, {
+      method: 'DELETE',
+    }),
+  getAccountReconciliation: (accountId: number) =>
+    request<AccountReconciliation>(`/api/broker-accounts/${accountId}/reconciliation`),
+  claimBrokerPosition: (accountId: number, payload: ClaimPositionPayload) =>
+    request<TradeGroup>(`/api/broker-accounts/${accountId}/trade-groups/claim`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   // Offline Market Data & Experiments

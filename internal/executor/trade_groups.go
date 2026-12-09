@@ -1,0 +1,587 @@
+package executor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"lazyoption/internal/broker"
+	"lazyoption/internal/store"
+)
+
+var (
+	// ErrInvalidTradeGroupOp is returned when a TradeGroup operation has invalid state or parameters.
+	ErrInvalidTradeGroupOp = errors.New("invalid trade group operation")
+)
+
+var occOptionSymbolRe = regexp.MustCompile(`^[A-Z]{1,6}\d{6}[CP]\d{8}$`)
+
+// CloseTradeGroupOptions specifies parameters for placing a closing order on a TradeGroup.
+type CloseTradeGroupOptions struct {
+	Quantity   int     `json:"quantity"`
+	OrderType  string  `json:"order_type"`
+	LimitPrice float64 `json:"limit_price"`
+	Duration   string  `json:"duration"`
+}
+
+// MarkTradeGroupInput specifies parameters for manually marking a TradeGroup closed, expired, or assigned.
+type MarkTradeGroupInput struct {
+	Status     string  `json:"status"`
+	Quantity   int     `json:"quantity"`
+	ClosePrice float64 `json:"close_price"`
+	Notes      string  `json:"notes"`
+}
+
+// ClaimPositionInput specifies parameters for claiming an unattributed broker position into a TradeGroup.
+type ClaimPositionInput struct {
+	StrategyID  *int64                  `json:"strategy_id"`
+	Symbol      string                  `json:"symbol"`
+	Structure   string                  `json:"structure"`
+	Expiration  string                  `json:"expiration"`
+	Legs        []store.SignalLegRecord `json:"legs"`
+	Quantity    int                     `json:"quantity"`
+	EntryCredit float64                 `json:"entry_credit"`
+	Collateral  float64                 `json:"collateral"`
+	Notes       string                  `json:"notes"`
+}
+
+// ReconciliationGroupRef identifies an open TradeGroup contributing to a contract's local net quantity.
+type ReconciliationGroupRef struct {
+	TradeGroupID      int64  `json:"trade_group_id"`
+	StrategyName      string `json:"strategy_name"`
+	Structure         string `json:"structure"`
+	RemainingQuantity int    `json:"remaining_quantity"`
+	SignedLegQty      int    `json:"signed_leg_qty"`
+}
+
+// ReconciliationItem compares local sub-ledger net quantity against broker net quantity for one OCC contract.
+type ReconciliationItem struct {
+	ContractSymbol string                   `json:"contract_symbol"`
+	LocalQty       int                      `json:"local_qty"`
+	BrokerQty      int                      `json:"broker_qty"`
+	Delta          int                      `json:"delta"`  // broker_qty - local_qty
+	Status         string                   `json:"status"` // "matched", "local_excess", "broker_excess", "mismatch"
+	TradeGroups    []ReconciliationGroupRef `json:"trade_groups"`
+}
+
+// AccountReconciliation summarizes account-level option position drift between local TradeGroups and broker positions.
+type AccountReconciliation struct {
+	BrokerAccountID int64                `json:"broker_account_id"`
+	Synced          bool                 `json:"synced"`
+	DriftCount      int                  `json:"drift_count"`
+	MatchedCount    int                  `json:"matched_count"`
+	Items           []ReconciliationItem `json:"items"`
+	FetchedAt       string               `json:"fetched_at"`
+}
+
+func normalizeOCCContract(sym string) string {
+	return strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(sym)), " ", "")
+}
+
+func isOCCOptionSymbol(sym string) bool {
+	return occOptionSymbolRe.MatchString(normalizeOCCContract(sym))
+}
+
+// syncTradeGroupOnFill creates an open TradeGroup on opening fill or reduces RemainingQuantity on closing fill.
+func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, avgFill float64, nowTS string) error {
+	if !strings.EqualFold(newStatus, "filled") {
+		return nil
+	}
+
+	intent := strings.ToLower(strings.TrimSpace(lo.OrderIntent))
+	if intent == "" {
+		intent = "open"
+	}
+
+	fillPx := avgFill
+	if fillPx <= 0 {
+		fillPx = lo.AvgFillPrice
+	}
+	if fillPx <= 0 {
+		fillPx = lo.LimitPrice
+	}
+
+	if intent == "open" {
+		existing, err := st.GetTradeGroupByOpenOrderID(lo.ID)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			return nil
+		}
+
+		orderID := lo.ID
+		qty := lo.Quantity
+		if qty < 1 {
+			qty = 1
+		}
+		stratName := strings.TrimSpace(lo.StrategyName)
+		if stratName == "" {
+			stratName = "Manual"
+		}
+		openedAt := strings.TrimSpace(lo.CreatedAt)
+		if openedAt == "" {
+			openedAt = nowTS
+		}
+
+		_, err = st.CreateTradeGroup(store.TradeGroupRecord{
+			BrokerAccountID:   lo.BrokerAccountID,
+			BrokerAccountName: lo.BrokerAccountName,
+			StrategyID:        lo.StrategyID,
+			StrategyName:      stratName,
+			OpenOrderID:       &orderID,
+			Symbol:            lo.Symbol,
+			Structure:         lo.Structure,
+			Expiration:        lo.Expiration,
+			Legs:              lo.Legs,
+			ContractKey:       lo.ContractKey,
+			OpenQuantity:      qty,
+			RemainingQuantity: qty,
+			EntryCredit:       fillPx,
+			Collateral:        lo.Collateral,
+			RealizedPL:        0,
+			Status:            "open",
+			Source:            "order",
+			OpenedAt:          openedAt,
+		})
+		return err
+	}
+
+	if intent == "close" && lo.TradeGroupID != nil && !strings.EqualFold(prevStatus, "filled") {
+		tg, err := st.GetTradeGroup(*lo.TradeGroupID)
+		if err != nil || tg == nil {
+			return err
+		}
+		if tg.RemainingQuantity <= 0 {
+			return nil
+		}
+
+		closedQty := lo.Quantity
+		if closedQty < 1 {
+			closedQty = 1
+		}
+		if closedQty > tg.RemainingQuantity {
+			closedQty = tg.RemainingQuantity
+		}
+
+		tg.RealizedPL += (tg.EntryCredit - fillPx) * 100.0 * float64(closedQty)
+		tg.RemainingQuantity -= closedQty
+		if tg.OpenQuantity > 0 && tg.Collateral > 0 {
+			tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(tg.OpenQuantity))
+		}
+		if tg.RemainingQuantity <= 0 {
+			tg.RemainingQuantity = 0
+			tg.Collateral = 0
+			tg.Status = "closed"
+			tg.CloseReason = "order"
+			tg.ClosedAt = &nowTS
+		}
+		_, err = st.UpdateTradeGroup(*tg)
+		return err
+	}
+
+	return nil
+}
+
+// CloseTradeGroup submits a reversed closing order for a single TradeGroup in sandbox/paper mode.
+func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts CloseTradeGroupOptions) (store.TradeOrderRecord, error) {
+	tg, err := e.store.GetTradeGroup(tradeGroupID)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	if tg == nil {
+		return store.TradeOrderRecord{}, store.ErrNotFound
+	}
+	if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: trade group #%d is not open", ErrInvalidTradeGroupOp, tg.ID)
+	}
+	if len(tg.Legs) == 0 {
+		return store.TradeOrderRecord{}, ErrNoLegs
+	}
+
+	qty := opts.Quantity
+	if qty <= 0 {
+		qty = tg.RemainingQuantity
+	}
+	if qty > tg.RemainingQuantity {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: close quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, qty, tg.RemainingQuantity)
+	}
+
+	orderType := "limit"
+	if strings.EqualFold(strings.TrimSpace(opts.OrderType), "market") {
+		orderType = "market"
+	}
+	duration := "day"
+	if strings.EqualFold(strings.TrimSpace(opts.Duration), "gtc") {
+		duration = "gtc"
+	}
+
+	acc, creds, err := resolveAccountCredentials(e.store, e.settings.Get(), tg.BrokerAccountID)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	client, mode, err := e.ResolveTradingBroker(creds)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	if !isSimulatedMode(mode) {
+		return store.TradeOrderRecord{}, ErrSandboxOnly
+	}
+
+	brokerLegs := make([]broker.OrderLeg, 0, len(tg.Legs))
+	orderLegs := make([]store.SignalLegRecord, 0, len(tg.Legs))
+	for _, l := range tg.Legs {
+		legQty := l.Quantity
+		if legQty < 1 {
+			legQty = 1
+		}
+		closeAction := "buy_to_close"
+		if strings.EqualFold(strings.TrimSpace(l.Action), "buy") || strings.EqualFold(strings.TrimSpace(l.Action), "buy_to_open") {
+			closeAction = "sell_to_close"
+		}
+		brokerLegs = append(brokerLegs, broker.OrderLeg{
+			Action:       closeAction,
+			OptionSymbol: l.ContractSymbol,
+			Quantity:     legQty * qty,
+		})
+		lCopy := l
+		lCopy.Action = closeAction
+		orderLegs = append(orderLegs, lCopy)
+	}
+
+	class := "option"
+	brokerOrderType := orderType
+	if len(brokerLegs) > 1 {
+		class = "multileg"
+		if orderType == "limit" {
+			brokerOrderType = "debit"
+		}
+	}
+
+	price := math.Round(math.Abs(opts.LimitPrice)*100) / 100
+	if orderType == "limit" && price < 0.01 {
+		price = 0.01
+	}
+	if orderType == "market" {
+		price = 0
+	}
+
+	req := broker.OrderRequest{
+		Symbol:    strings.ToUpper(strings.TrimSpace(tg.Symbol)),
+		Class:     class,
+		OrderType: brokerOrderType,
+		Duration:  duration,
+		Price:     price,
+		Tag:       fmt.Sprintf("lazyoption-close-g%d", tg.ID),
+		Legs:      brokerLegs,
+	}
+
+	accIDPtr := tg.BrokerAccountID
+	accName := tg.BrokerAccountName
+	if acc != nil {
+		idCopy := acc.ID
+		accIDPtr = &idCopy
+		accName = acc.Name
+	}
+	tgIDCopy := tg.ID
+
+	orderRec := store.TradeOrderRecord{
+		StrategyID:        tg.StrategyID,
+		StrategyName:      tg.StrategyName,
+		BrokerAccountID:   accIDPtr,
+		BrokerAccountName: accName,
+		Mode:              mode,
+		Symbol:            tg.Symbol,
+		Structure:         tg.Structure,
+		Expiration:        tg.Expiration,
+		Legs:              orderLegs,
+		ContractKey:       tg.ContractKey,
+		Quantity:          qty,
+		OrderType:         brokerOrderType,
+		Duration:          duration,
+		LimitPrice:        price,
+		TriggerSource:     "manual",
+		OrderIntent:       "close",
+		TradeGroupID:      &tgIDCopy,
+	}
+
+	resp, placeErr := client.PlaceOrder(ctx, creds.AccountID, req)
+	if placeErr != nil {
+		orderRec.Status = "rejected"
+		orderRec.ErrorMsg = placeErr.Error()
+		_, _ = e.store.CreateTradeOrder(orderRec)
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: %v", ErrBrokerRejected, placeErr)
+	}
+
+	orderRec.BrokerOrderID = resp.ID
+	orderRec.Status = "open"
+	return e.store.CreateTradeOrder(orderRec)
+}
+
+// MarkTradeGroup manually marks an open TradeGroup as closed, expired, or assigned without placing a broker order.
+func (e *Executor) MarkTradeGroup(tradeGroupID int64, input MarkTradeGroupInput) (store.TradeGroupRecord, error) {
+	tg, err := e.store.GetTradeGroup(tradeGroupID)
+	if err != nil {
+		return store.TradeGroupRecord{}, err
+	}
+	if tg == nil {
+		return store.TradeGroupRecord{}, store.ErrNotFound
+	}
+	if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+		return store.TradeGroupRecord{}, fmt.Errorf("%w: trade group #%d is already closed", ErrInvalidTradeGroupOp, tg.ID)
+	}
+
+	status := strings.ToLower(strings.TrimSpace(input.Status))
+	var closeReason string
+	switch status {
+	case "closed":
+		closeReason = "manual_close"
+	case "expired":
+		closeReason = "expired"
+	case "assigned":
+		closeReason = "assigned"
+	default:
+		return store.TradeGroupRecord{}, fmt.Errorf("%w: status must be 'closed', 'expired', or 'assigned'", ErrInvalidTradeGroupOp)
+	}
+
+	qty := input.Quantity
+	if qty <= 0 {
+		qty = tg.RemainingQuantity
+	}
+	if qty > tg.RemainingQuantity {
+		return store.TradeGroupRecord{}, fmt.Errorf("%w: quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, qty, tg.RemainingQuantity)
+	}
+
+	closePx := math.Max(0, input.ClosePrice)
+	if status == "expired" {
+		closePx = 0
+	}
+
+	tg.RealizedPL += (tg.EntryCredit - closePx) * 100.0 * float64(qty)
+	tg.RemainingQuantity -= qty
+	if tg.OpenQuantity > 0 && tg.Collateral > 0 {
+		tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(tg.OpenQuantity))
+	}
+	if strings.TrimSpace(input.Notes) != "" {
+		tg.Notes = strings.TrimSpace(input.Notes)
+	}
+	if tg.RemainingQuantity <= 0 {
+		tg.RemainingQuantity = 0
+		tg.Collateral = 0
+		tg.Status = status
+		tg.CloseReason = closeReason
+		nowTS := e.now().UTC().Format(time.RFC3339)
+		tg.ClosedAt = &nowTS
+	}
+
+	return e.store.UpdateTradeGroup(*tg)
+}
+
+// ClaimBrokerPosition creates an open local TradeGroup from an unattributed broker position.
+func (e *Executor) ClaimBrokerPosition(brokerAccountID int64, input ClaimPositionInput) (store.TradeGroupRecord, error) {
+	acc, err := e.store.GetBrokerAccount(brokerAccountID)
+	if err != nil {
+		return store.TradeGroupRecord{}, err
+	}
+	if acc == nil {
+		return store.TradeGroupRecord{}, store.ErrNotFound
+	}
+	if len(input.Legs) == 0 {
+		return store.TradeGroupRecord{}, ErrNoLegs
+	}
+	qty := input.Quantity
+	if qty < 1 {
+		return store.TradeGroupRecord{}, fmt.Errorf("%w: quantity must be at least 1", ErrInvalidTradeGroupOp)
+	}
+
+	stratName := "Manual"
+	if input.StrategyID != nil {
+		st, err := e.store.GetStrategy(*input.StrategyID)
+		if err != nil {
+			return store.TradeGroupRecord{}, err
+		}
+		if st == nil {
+			return store.TradeGroupRecord{}, fmt.Errorf("strategy %d: %w", *input.StrategyID, store.ErrNotFound)
+		}
+		stratName = st.Name
+	}
+
+	structure := strings.TrimSpace(input.Structure)
+	if structure == "" {
+		structure = "csp"
+	}
+	symbol := strings.ToUpper(strings.TrimSpace(input.Symbol))
+	if symbol == "" {
+		symbol = strings.ToUpper(strings.TrimSpace(input.Legs[0].ContractSymbol))
+	}
+
+	accID := acc.ID
+	return e.store.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   &accID,
+		BrokerAccountName: acc.Name,
+		StrategyID:        input.StrategyID,
+		StrategyName:      stratName,
+		Symbol:            symbol,
+		Structure:         structure,
+		Expiration:        strings.TrimSpace(input.Expiration),
+		Legs:              input.Legs,
+		ContractKey:       contractSignature(input.Legs),
+		OpenQuantity:      qty,
+		RemainingQuantity: qty,
+		EntryCredit:       input.EntryCredit,
+		Collateral:        input.Collateral,
+		Status:            "open",
+		Source:            "claimed",
+		Notes:             strings.TrimSpace(input.Notes),
+		OpenedAt:          e.now().UTC().Format(time.RFC3339),
+	})
+}
+
+// ReconcileAccount compares open local TradeGroups against live broker option positions for an account.
+func (e *Executor) ReconcileAccount(ctx context.Context, brokerAccountID int64) (AccountReconciliation, error) {
+	portfolio, err := e.GetAccountPortfolio(ctx, brokerAccountID)
+	if err != nil {
+		return AccountReconciliation{}, err
+	}
+
+	groups, err := e.store.ListTradeGroups(store.TradeGroupFilter{
+		BrokerAccountID: &brokerAccountID,
+		Status:          "open",
+		Limit:           500,
+	})
+	if err != nil {
+		return AccountReconciliation{}, err
+	}
+
+	type localAgg struct {
+		qty  int
+		refs []ReconciliationGroupRef
+	}
+	localByContract := make(map[string]*localAgg)
+	for _, tg := range groups {
+		if tg.RemainingQuantity <= 0 {
+			continue
+		}
+		for _, leg := range tg.Legs {
+			contract := normalizeOCCContract(leg.ContractSymbol)
+			if contract == "" {
+				continue
+			}
+			legRatio := leg.Quantity
+			if legRatio < 1 {
+				legRatio = 1
+			}
+			signedQty := legRatio * tg.RemainingQuantity
+			act := strings.ToLower(strings.TrimSpace(leg.Action))
+			if act == "sell" || act == "sell_to_open" {
+				signedQty = -signedQty
+			}
+
+			agg, ok := localByContract[contract]
+			if !ok {
+				agg = &localAgg{}
+				localByContract[contract] = agg
+			}
+			agg.qty += signedQty
+			agg.refs = append(agg.refs, ReconciliationGroupRef{
+				TradeGroupID:      tg.ID,
+				StrategyName:      tg.StrategyName,
+				Structure:         tg.Structure,
+				RemainingQuantity: tg.RemainingQuantity,
+				SignedLegQty:      signedQty,
+			})
+		}
+	}
+
+	brokerByContract := make(map[string]int)
+	for _, pos := range portfolio.Positions {
+		if !isOCCOptionSymbol(pos.Symbol) {
+			continue
+		}
+		contract := normalizeOCCContract(pos.Symbol)
+		brokerByContract[contract] += int(math.Round(pos.Quantity))
+	}
+
+	allContractsMap := make(map[string]struct{}, len(localByContract)+len(brokerByContract))
+	for c := range localByContract {
+		allContractsMap[c] = struct{}{}
+	}
+	for c := range brokerByContract {
+		allContractsMap[c] = struct{}{}
+	}
+	contracts := make([]string, 0, len(allContractsMap))
+	for c := range allContractsMap {
+		contracts = append(contracts, c)
+	}
+	sort.Strings(contracts)
+
+	items := make([]ReconciliationItem, 0, len(contracts))
+	driftCount := 0
+	matchedCount := 0
+	for _, contract := range contracts {
+		var localQty int
+		refs := []ReconciliationGroupRef{}
+		if agg, ok := localByContract[contract]; ok {
+			localQty = agg.qty
+			refs = agg.refs
+		}
+		brokerQty := brokerByContract[contract]
+		delta := brokerQty - localQty
+		status := classifyReconciliationStatus(localQty, brokerQty)
+		if status == "matched" {
+			matchedCount++
+		} else {
+			driftCount++
+		}
+		items = append(items, ReconciliationItem{
+			ContractSymbol: contract,
+			LocalQty:       localQty,
+			BrokerQty:      brokerQty,
+			Delta:          delta,
+			Status:         status,
+			TradeGroups:    refs,
+		})
+	}
+
+	return AccountReconciliation{
+		BrokerAccountID: brokerAccountID,
+		Synced:          driftCount == 0,
+		DriftCount:      driftCount,
+		MatchedCount:    matchedCount,
+		Items:           items,
+		FetchedAt:       portfolio.FetchedAt,
+	}, nil
+}
+
+func classifyReconciliationStatus(localQty, brokerQty int) string {
+	if localQty == brokerQty {
+		return "matched"
+	}
+	if brokerQty == 0 && localQty != 0 {
+		return "local_excess"
+	}
+	if localQty == 0 && brokerQty != 0 {
+		return "broker_excess"
+	}
+	// Same sign: compare magnitude
+	if (localQty > 0 && brokerQty > 0) || (localQty < 0 && brokerQty < 0) {
+		absLocal := localQty
+		if absLocal < 0 {
+			absLocal = -absLocal
+		}
+		absBroker := brokerQty
+		if absBroker < 0 {
+			absBroker = -absBroker
+		}
+		if absLocal > absBroker {
+			return "local_excess"
+		}
+		return "broker_excess"
+	}
+	return "mismatch"
+}

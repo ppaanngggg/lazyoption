@@ -851,3 +851,358 @@ func TestSplitMarketDataAndTradingBroker(t *testing.T) {
 		t.Fatalf("expected scan+auto-execute with split providers, got run=%+v placed=%d", run, len(backing.placedOrders))
 	}
 }
+
+func TestAccountPortfolioAndAccountScopedOrders(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
+	backing := &stubBroker{exp: exp}
+	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return backing, "sandbox", nil
+	})
+	h := srv.Handler()
+
+	acc1, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Tradier Sandbox #1",
+		Provider:  "tradier",
+		Env:       "sandbox",
+		AccountID: "VA1111",
+		Token:     "tok-1",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount acc1: %v", err)
+	}
+	acc2, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Alpaca Paper #2",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK2222",
+		Token:     "tok-2",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount acc2: %v", err)
+	}
+
+	// Portfolio endpoint: 404 for unknown account
+	rec := doJSON(t, h, http.MethodGet, "/api/broker-accounts/9999/portfolio", nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing account portfolio, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Portfolio endpoint: 200 with balances and positions
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/broker-accounts/%d/portfolio", acc1.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET portfolio status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var portfolio struct {
+		BrokerAccountID int64             `json:"broker_account_id"`
+		Name            string            `json:"name"`
+		Balance         broker.Balance    `json:"balance"`
+		Positions       []broker.Position `json:"positions"`
+		FetchedAt       string            `json:"fetched_at"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &portfolio); err != nil {
+		t.Fatalf("unmarshal portfolio: %v", err)
+	}
+	if portfolio.BrokerAccountID != acc1.ID || portfolio.Name != acc1.Name || portfolio.Balance.OptionBP <= 0 || portfolio.FetchedAt == "" {
+		t.Fatalf("unexpected portfolio response: %+v", portfolio)
+	}
+
+	// Seed orders across two accounts
+	_, err = st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID:   &acc1.ID,
+		BrokerAccountName: acc1.Name,
+		BrokerOrderID:     "ord-100",
+		Mode:              "sandbox",
+		Symbol:            "AAPL",
+		Structure:         "csp",
+		Expiration:        exp,
+		ContractKey:       "sell:AAPL",
+		Quantity:          1,
+		LimitPrice:        1.50,
+		Status:            "open",
+		TriggerSource:     "manual",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder acc1: %v", err)
+	}
+	_, err = st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID:   &acc2.ID,
+		BrokerAccountName: acc2.Name,
+		BrokerOrderID:     "ord-200",
+		Mode:              "sandbox",
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        exp,
+		ContractKey:       "sell:SPY",
+		Quantity:          1,
+		LimitPrice:        2.50,
+		Status:            "open",
+		TriggerSource:     "manual",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder acc2: %v", err)
+	}
+
+	// Filter orders by broker_account_id
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/orders?broker_account_id=%d", acc2.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/orders?broker_account_id=%d status=%d body=%s", acc2.ID, rec.Code, rec.Body.String())
+	}
+	var filtered []store.TradeOrderRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &filtered); err != nil {
+		t.Fatalf("unmarshal filtered orders: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].BrokerOrderID != "ord-200" {
+		t.Fatalf("expected only ord-200 for acc2, got %+v", filtered)
+	}
+
+	// Sync orders scoped to acc1
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/orders/sync?broker_account_id=%d", acc1.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/orders/sync?broker_account_id=%d status=%d body=%s", acc1.ID, rec.Code, rec.Body.String())
+	}
+	var synced []store.TradeOrderRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &synced); err != nil {
+		t.Fatalf("unmarshal synced orders: %v", err)
+	}
+	if len(synced) != 1 || synced[0].BrokerOrderID != "ord-100" {
+		t.Fatalf("expected only acc1 orders after scoped sync, got %+v", synced)
+	}
+}
+
+type reconcileStubBroker struct {
+	*stubBroker
+	positions []broker.Position
+}
+
+func (r *reconcileStubBroker) GetPositions(_ context.Context, _ string) ([]broker.Position, error) {
+	return r.positions, nil
+}
+
+func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
+	backing := &reconcileStubBroker{
+		stubBroker: &stubBroker{exp: exp},
+	}
+	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return backing, "sandbox", nil
+	})
+	h := srv.Handler()
+
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Tradier Sandbox",
+		Provider:  "tradier",
+		Env:       "sandbox",
+		AccountID: "VA9001",
+		Token:     "tok-9001",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	strat1, err := st.CreateStrategy(store.StrategyRecord{
+		Name:            "SPY CSP #1",
+		BrokerAccountID: &acc.ID,
+		Structure:       "csp",
+		Symbols:         []string{"SPY"},
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy strat1: %v", err)
+	}
+	strat2, err := st.CreateStrategy(store.StrategyRecord{
+		Name:            "SPY CSP #2",
+		BrokerAccountID: &acc.ID,
+		Structure:       "csp",
+		Symbols:         []string{"SPY"},
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy strat2: %v", err)
+	}
+
+	occ := "SPY261218P00550000"
+	// Two separate orders from two strategies selling the SAME contract.
+	_, err = st.CreateTradeOrder(store.TradeOrderRecord{
+		StrategyID:        &strat1.ID,
+		StrategyName:      strat1.Name,
+		BrokerAccountID:   &acc.ID,
+		BrokerAccountName: acc.Name,
+		BrokerOrderID:     "B-1",
+		Mode:              "sandbox",
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        exp,
+		Legs:              []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 550, ContractSymbol: occ, Quantity: 1}},
+		ContractKey:       "sell:" + occ,
+		Quantity:          1,
+		LimitPrice:        2.00,
+		Collateral:        55000,
+		Status:            "open",
+		OrderIntent:       "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder B-1: %v", err)
+	}
+	_, err = st.CreateTradeOrder(store.TradeOrderRecord{
+		StrategyID:        &strat2.ID,
+		StrategyName:      strat2.Name,
+		BrokerAccountID:   &acc.ID,
+		BrokerAccountName: acc.Name,
+		BrokerOrderID:     "B-2",
+		Mode:              "sandbox",
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        exp,
+		Legs:              []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 550, ContractSymbol: occ, Quantity: 1}},
+		ContractKey:       "sell:" + occ,
+		Quantity:          2,
+		LimitPrice:        2.10,
+		Collateral:        110000,
+		Status:            "open",
+		OrderIntent:       "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder B-2: %v", err)
+	}
+
+	// Broker reports both filled.
+	backing.brokerOrders = []broker.BrokerOrder{
+		{ID: "B-1", Status: "filled", AvgFillPrice: 2.00},
+		{ID: "B-2", Status: "filled", AvgFillPrice: 2.20},
+	}
+	// Broker nets both into -3 contracts (+ 100 shares stock which should be ignored by option reconciliation).
+	backing.positions = []broker.Position{
+		{Symbol: "AAPL", Quantity: 100, CostBasis: 18000},
+		{Symbol: occ, Quantity: -3, CostBasis: -640},
+	}
+
+	// Sync orders -> should auto-create 2 TradeGroups.
+	rec := doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/orders/sync?broker_account_id=%d", acc.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sync orders status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/trade-groups?broker_account_id=%d&status=open", acc.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list trade-groups status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var groups []store.TradeGroupRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &groups); err != nil {
+		t.Fatalf("unmarshal trade-groups: %v", err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 trade groups, got %d", len(groups))
+	}
+
+	// Reconciliation should report Synced=true (local -3 vs broker -3).
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/broker-accounts/%d/reconciliation", acc.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reconcile status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var recon struct {
+		Synced     bool `json:"synced"`
+		DriftCount int  `json:"drift_count"`
+		Items      []struct {
+			ContractSymbol string `json:"contract_symbol"`
+			LocalQty       int    `json:"local_qty"`
+			BrokerQty      int    `json:"broker_qty"`
+			Delta          int    `json:"delta"`
+			Status         string `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &recon); err != nil {
+		t.Fatalf("unmarshal reconciliation: %v", err)
+	}
+	if !recon.Synced || recon.DriftCount != 0 || len(recon.Items) != 1 || recon.Items[0].LocalQty != -3 || recon.Items[0].BrokerQty != -3 {
+		t.Fatalf("expected synced reconciliation, got %+v", recon)
+	}
+
+	// Add an external broker option position -> broker_excess drift.
+	extraOCC := "QQQ261218P00480000"
+	backing.positions = append(backing.positions, broker.Position{Symbol: extraOCC, Quantity: -1, CostBasis: -150})
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/broker-accounts/%d/reconciliation", acc.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reconcile drift status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &recon)
+	if recon.Synced || recon.DriftCount != 1 {
+		t.Fatalf("expected DriftCount=1, got %+v", recon)
+	}
+
+	// Claim the extra position -> resolves drift.
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/broker-accounts/%d/trade-groups/claim", acc.ID), map[string]any{
+		"symbol":       "QQQ",
+		"structure":    "csp",
+		"expiration":   "2026-12-18",
+		"quantity":     1,
+		"entry_credit": 1.50,
+		"legs": []map[string]any{
+			{"action": "sell", "option_type": "put", "strike": 480, "contract_symbol": extraOCC, "quantity": 1},
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("claim status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var claimed store.TradeGroupRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &claimed)
+
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/broker-accounts/%d/reconciliation", acc.ID), nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &recon)
+	if !recon.Synced || recon.DriftCount != 0 {
+		t.Fatalf("expected synced after claim, got %+v", recon)
+	}
+
+	// Close 1 contract of strat2's group (which had 2 contracts at $2.20).
+	var strat2GroupID int64
+	for _, g := range groups {
+		if g.StrategyID != nil && *g.StrategyID == strat2.ID {
+			strat2GroupID = g.ID
+			break
+		}
+	}
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/trade-groups/%d/close", strat2GroupID), map[string]any{
+		"quantity":    1,
+		"order_type":  "limit",
+		"limit_price": 0.90,
+		"duration":    "day",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("close trade-group status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var closeOrd store.TradeOrderRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &closeOrd)
+	if closeOrd.OrderIntent != "close" || closeOrd.TradeGroupID == nil || *closeOrd.TradeGroupID != strat2GroupID {
+		t.Fatalf("unexpected close order: %+v", closeOrd)
+	}
+	if len(closeOrd.Legs) != 1 || closeOrd.Legs[0].Action != "buy_to_close" {
+		t.Fatalf("expected buy_to_close leg, got %+v", closeOrd.Legs)
+	}
+
+	// Sync orders -> close order fills, reducing remaining_quantity to 1 and recording RealizedPL = (2.20 - 0.90) * 100 = 130.
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/orders/sync?broker_account_id=%d", acc.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sync after close status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	updatedG, err := st.GetTradeGroup(strat2GroupID)
+	if err != nil || updatedG == nil || updatedG.RemainingQuantity != 1 || math.Abs(updatedG.RealizedPL-130) > 1e-6 {
+		t.Fatalf("expected remaining=1 and realized_pl=130, got %+v (err=%v)", updatedG, err)
+	}
+
+	// Mark claimed group as expired -> RealizedPL = 1.50 * 100 = 150 and status = expired.
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/trade-groups/%d/mark", claimed.ID), map[string]any{
+		"status": "expired",
+		"notes":  "expired worthless",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mark expired status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var marked store.TradeGroupRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &marked)
+	if marked.Status != "expired" || marked.RemainingQuantity != 0 || math.Abs(marked.RealizedPL-150) > 1e-6 {
+		t.Fatalf("expected expired group with realized_pl=150, got %+v", marked)
+	}
+}

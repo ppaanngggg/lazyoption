@@ -231,6 +231,8 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 	max_loss REAL NOT NULL DEFAULT 0,
 	status TEXT NOT NULL DEFAULT 'open',
 	trigger_source TEXT NOT NULL DEFAULT 'auto',
+	order_intent TEXT NOT NULL DEFAULT 'open',
+	trade_group_id INTEGER,
 	error_msg TEXT NOT NULL DEFAULT '',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -239,6 +241,36 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 CREATE INDEX IF NOT EXISTS idx_trade_orders_strategy_id ON trade_orders(strategy_id);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_broker_order_id ON trade_orders(broker_order_id);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_exp_id ON trade_orders(experiment_id, id);
+
+CREATE TABLE IF NOT EXISTS trade_groups (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	experiment_id INTEGER,
+	broker_account_id INTEGER,
+	broker_account_name TEXT NOT NULL DEFAULT '',
+	strategy_id INTEGER,
+	strategy_name TEXT NOT NULL DEFAULT '',
+	open_order_id INTEGER,
+	symbol TEXT NOT NULL,
+	structure TEXT NOT NULL,
+	expiration TEXT NOT NULL DEFAULT '',
+	legs_json TEXT NOT NULL DEFAULT '[]',
+	contract_key TEXT NOT NULL DEFAULT '',
+	open_quantity INTEGER NOT NULL DEFAULT 1,
+	remaining_quantity INTEGER NOT NULL DEFAULT 1,
+	entry_credit REAL NOT NULL DEFAULT 0,
+	collateral REAL NOT NULL DEFAULT 0,
+	realized_pl REAL NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'open',
+	source TEXT NOT NULL DEFAULT 'order',
+	close_reason TEXT NOT NULL DEFAULT '',
+	notes TEXT NOT NULL DEFAULT '',
+	opened_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	closed_at DATETIME,
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_trade_groups_exp_acc_status ON trade_groups(experiment_id, broker_account_id, status);
+CREATE INDEX IF NOT EXISTS idx_trade_groups_open_order_id ON trade_groups(open_order_id);
 
 CREATE TABLE IF NOT EXISTS experiments (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1218,7 +1250,7 @@ func (s *SQLiteStore) GetSignalByID(id int64) (*SignalRecord, error) {
 const tradeOrderSelectCols = `id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, mode,
 	symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
 	limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
-	error_msg, created_at, updated_at`
+	order_intent, trade_group_id, error_msg, created_at, updated_at`
 
 func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 	var (
@@ -1227,13 +1259,14 @@ func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 		brokerAccountID sql.NullInt64
 		signalID        sql.NullInt64
 		runID           sql.NullInt64
+		tradeGroupID    sql.NullInt64
 		legsJSON        string
 	)
 	err := sc.Scan(
 		&rec.ID, &strategyID, &rec.StrategyName, &brokerAccountID, &rec.BrokerAccountName, &signalID, &runID, &rec.BrokerOrderID, &rec.Mode,
 		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.Quantity, &rec.OrderType, &rec.Duration,
 		&rec.LimitPrice, &rec.AvgFillPrice, &rec.Collateral, &rec.MaxProfit, &rec.MaxLoss, &rec.Status, &rec.TriggerSource,
-		&rec.ErrorMsg, &rec.CreatedAt, &rec.UpdatedAt,
+		&rec.OrderIntent, &tradeGroupID, &rec.ErrorMsg, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if err != nil {
 		return TradeOrderRecord{}, err
@@ -1253,6 +1286,10 @@ func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 	if runID.Valid {
 		v := runID.Int64
 		rec.RunID = &v
+	}
+	if tradeGroupID.Valid {
+		v := tradeGroupID.Int64
+		rec.TradeGroupID = &v
 	}
 	rec.Legs = []SignalLegRecord{}
 	if strings.TrimSpace(legsJSON) != "" {
@@ -1288,8 +1325,11 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 	if o.TriggerSource == "" {
 		o.TriggerSource = "auto"
 	}
+	if o.OrderIntent == "" {
+		o.OrderIntent = "open"
+	}
 
-	var stratArg, brokerAccArg, sigArg, runArg any
+	var stratArg, brokerAccArg, sigArg, runArg, tgArg any
 	if o.StrategyID != nil {
 		stratArg = *o.StrategyID
 	}
@@ -1302,6 +1342,9 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 	if o.RunID != nil {
 		runArg = *o.RunID
 	}
+	if o.TradeGroupID != nil {
+		tgArg = *o.TradeGroupID
+	}
 
 	nowTS := s.nowUTC()
 	res, err := s.db.Exec(
@@ -1309,12 +1352,12 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 			experiment_id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, mode,
 			symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
 			limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
-			error_msg, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			order_intent, trade_group_id, error_msg, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.expIDArg(), stratArg, o.StrategyName, brokerAccArg, o.BrokerAccountName, sigArg, runArg, o.BrokerOrderID, o.Mode,
 		strings.ToUpper(strings.TrimSpace(o.Symbol)), o.Structure, o.Expiration, string(legsBytes), o.ContractKey,
 		o.Quantity, o.OrderType, o.Duration, o.LimitPrice, o.AvgFillPrice, o.Collateral, o.MaxProfit, o.MaxLoss,
-		o.Status, o.TriggerSource, o.ErrorMsg, nowTS, nowTS,
+		o.Status, o.TriggerSource, o.OrderIntent, tgArg, o.ErrorMsg, nowTS, nowTS,
 	)
 	if err != nil {
 		return TradeOrderRecord{}, err
@@ -1351,6 +1394,10 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 	whereExp, expArgs := s.expWhere("experiment_id")
 	clauses := []string{whereExp}
 	args := append([]any{}, expArgs...)
+	if f.BrokerAccountID != nil {
+		clauses = append(clauses, "broker_account_id = ?")
+		args = append(args, *f.BrokerAccountID)
+	}
 	if f.StrategyID != nil {
 		clauses = append(clauses, "strategy_id = ?")
 		args = append(args, *f.StrategyID)
@@ -1445,11 +1492,12 @@ func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 	ordered := make([]*StrategyPerformance, 0, len(strategies))
 	for _, st := range strategies {
 		perf := &StrategyPerformance{
-			StrategyID:   st.ID,
-			StrategyName: st.Name,
-			Structure:    st.Structure,
-			Enabled:      st.Enabled,
-			AutoExecute:  st.AutoExecute,
+			StrategyID:      st.ID,
+			StrategyName:    st.Name,
+			BrokerAccountID: st.BrokerAccountID,
+			Structure:       st.Structure,
+			Enabled:         st.Enabled,
+			AutoExecute:     st.AutoExecute,
 		}
 		byID[st.ID] = perf
 		ordered = append(ordered, perf)
@@ -1462,27 +1510,33 @@ func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 		perf, ok := byID[*o.StrategyID]
 		if !ok {
 			perf = &StrategyPerformance{
-				StrategyID:   *o.StrategyID,
-				StrategyName: o.StrategyName,
-				Structure:    o.Structure,
+				StrategyID:      *o.StrategyID,
+				StrategyName:    o.StrategyName,
+				BrokerAccountID: o.BrokerAccountID,
+				Structure:       o.Structure,
 			}
 			byID[*o.StrategyID] = perf
 			ordered = append(ordered, perf)
 		}
 		perf.TotalOrders++
+		isCloseOrder := strings.EqualFold(o.OrderIntent, "close")
 		status := strings.ToLower(o.Status)
 		switch status {
 		case "filled":
 			perf.FilledOrders++
-			price := o.AvgFillPrice
-			if price <= 0 {
-				price = o.LimitPrice
+			if !isCloseOrder {
+				price := o.AvgFillPrice
+				if price <= 0 {
+					price = o.LimitPrice
+				}
+				perf.CreditCollected += price * 100.0 * float64(o.Quantity)
+				perf.CollateralDeployed += o.Collateral
 			}
-			perf.CreditCollected += price * 100.0 * float64(o.Quantity)
-			perf.CollateralDeployed += o.Collateral
 		case "open", "pending", "partially_filled":
 			perf.OpenOrders++
-			perf.CollateralDeployed += o.Collateral
+			if !isCloseOrder {
+				perf.CollateralDeployed += o.Collateral
+			}
 		case "rejected", "error":
 			perf.RejectedOrders++
 		case "canceled", "expired":
@@ -1498,6 +1552,284 @@ func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 		out = append(out, *p)
 	}
 	return out, nil
+}
+
+// --- Trade Groups (Virtual Sub-Ledger) ---
+
+const tradeGroupSelectCols = `id, broker_account_id, broker_account_name, strategy_id, strategy_name, open_order_id,
+	symbol, structure, expiration, legs_json, contract_key, open_quantity, remaining_quantity,
+	entry_credit, collateral, realized_pl, status, source, close_reason, notes,
+	opened_at, closed_at, updated_at`
+
+func scanTradeGroup(sc rowScanner) (TradeGroupRecord, error) {
+	var (
+		rec             TradeGroupRecord
+		brokerAccountID sql.NullInt64
+		strategyID      sql.NullInt64
+		openOrderID     sql.NullInt64
+		closedAt        sql.NullString
+		legsJSON        string
+	)
+	err := sc.Scan(
+		&rec.ID, &brokerAccountID, &rec.BrokerAccountName, &strategyID, &rec.StrategyName, &openOrderID,
+		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.OpenQuantity, &rec.RemainingQuantity,
+		&rec.EntryCredit, &rec.Collateral, &rec.RealizedPL, &rec.Status, &rec.Source, &rec.CloseReason, &rec.Notes,
+		&rec.OpenedAt, &closedAt, &rec.UpdatedAt,
+	)
+	if err != nil {
+		return TradeGroupRecord{}, err
+	}
+	if brokerAccountID.Valid {
+		v := brokerAccountID.Int64
+		rec.BrokerAccountID = &v
+	}
+	if strategyID.Valid {
+		v := strategyID.Int64
+		rec.StrategyID = &v
+	}
+	if openOrderID.Valid {
+		v := openOrderID.Int64
+		rec.OpenOrderID = &v
+	}
+	if closedAt.Valid {
+		v := closedAt.String
+		rec.ClosedAt = &v
+	}
+	rec.Legs = []SignalLegRecord{}
+	if strings.TrimSpace(legsJSON) != "" {
+		if err := json.Unmarshal([]byte(legsJSON), &rec.Legs); err != nil {
+			rec.Legs = []SignalLegRecord{}
+		}
+	}
+	if rec.Legs == nil {
+		rec.Legs = []SignalLegRecord{}
+	}
+	return rec, nil
+}
+
+// CreateTradeGroup inserts a new trade group record and returns it.
+func (s *SQLiteStore) CreateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error) {
+	legs := g.Legs
+	if legs == nil {
+		legs = []SignalLegRecord{}
+	}
+	legsBytes, err := json.Marshal(legs)
+	if err != nil {
+		return TradeGroupRecord{}, fmt.Errorf("marshal trade group legs: %w", err)
+	}
+	if g.OpenQuantity <= 0 {
+		g.OpenQuantity = 1
+	}
+	if g.RemainingQuantity < 0 {
+		g.RemainingQuantity = 0
+	}
+	if g.Status == "" {
+		g.Status = "open"
+	}
+	if g.Source == "" {
+		g.Source = "order"
+	}
+
+	var brokerAccArg, stratArg, openOrdArg, closedAtArg any
+	if g.BrokerAccountID != nil {
+		brokerAccArg = *g.BrokerAccountID
+	}
+	if g.StrategyID != nil {
+		stratArg = *g.StrategyID
+	}
+	if g.OpenOrderID != nil {
+		openOrdArg = *g.OpenOrderID
+	}
+	if g.ClosedAt != nil && strings.TrimSpace(*g.ClosedAt) != "" {
+		closedAtArg = *g.ClosedAt
+	}
+
+	nowTS := s.nowUTC()
+	openedAt := strings.TrimSpace(g.OpenedAt)
+	if openedAt == "" {
+		openedAt = nowTS
+	}
+
+	res, err := s.db.Exec(
+		`INSERT INTO trade_groups (
+			experiment_id, broker_account_id, broker_account_name, strategy_id, strategy_name, open_order_id,
+			symbol, structure, expiration, legs_json, contract_key, open_quantity, remaining_quantity,
+			entry_credit, collateral, realized_pl, status, source, close_reason, notes,
+			opened_at, closed_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.expIDArg(), brokerAccArg, g.BrokerAccountName, stratArg, g.StrategyName, openOrdArg,
+		strings.ToUpper(strings.TrimSpace(g.Symbol)), g.Structure, g.Expiration, string(legsBytes), g.ContractKey,
+		g.OpenQuantity, g.RemainingQuantity, g.EntryCredit, g.Collateral, g.RealizedPL,
+		g.Status, g.Source, g.CloseReason, g.Notes, openedAt, closedAtArg, nowTS,
+	)
+	if err != nil {
+		return TradeGroupRecord{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return TradeGroupRecord{}, err
+	}
+	created, err := s.GetTradeGroup(id)
+	if err != nil {
+		return TradeGroupRecord{}, err
+	}
+	if created == nil {
+		return TradeGroupRecord{}, fmt.Errorf("created trade group %d not found", id)
+	}
+	return *created, nil
+}
+
+// GetTradeGroup returns a trade group by ID, or nil if not found.
+func (s *SQLiteStore) GetTradeGroup(id int64) (*TradeGroupRecord, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := append([]any{id}, expArgs...)
+	row := s.db.QueryRow(`SELECT `+tradeGroupSelectCols+` FROM trade_groups WHERE id = ? AND `+whereExp, args...)
+	rec, err := scanTradeGroup(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// GetTradeGroupByOpenOrderID returns the trade group created for a given opening order ID, or nil if none.
+func (s *SQLiteStore) GetTradeGroupByOpenOrderID(openOrderID int64) (*TradeGroupRecord, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := append([]any{openOrderID}, expArgs...)
+	row := s.db.QueryRow(`SELECT `+tradeGroupSelectCols+` FROM trade_groups WHERE open_order_id = ? AND `+whereExp+` LIMIT 1`, args...)
+	rec, err := scanTradeGroup(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// ListTradeGroups returns trade groups matching the filter, newest first.
+func (s *SQLiteStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	clauses := []string{whereExp}
+	args := append([]any{}, expArgs...)
+	if f.BrokerAccountID != nil {
+		clauses = append(clauses, "broker_account_id = ?")
+		args = append(args, *f.BrokerAccountID)
+	}
+	if f.StrategyID != nil {
+		clauses = append(clauses, "strategy_id = ?")
+		args = append(args, *f.StrategyID)
+	}
+	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
+		clauses = append(clauses, "LOWER(status) = ?")
+		args = append(args, st)
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+
+	query := `SELECT ` + tradeGroupSelectCols + ` FROM trade_groups`
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, " AND ")
+	}
+	query += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []TradeGroupRecord{}
+	for rows.Next() {
+		rec, err := scanTradeGroup(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// UpdateTradeGroup updates mutable fields of an existing trade group and returns it.
+func (s *SQLiteStore) UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error) {
+	legs := g.Legs
+	if legs == nil {
+		legs = []SignalLegRecord{}
+	}
+	legsBytes, err := json.Marshal(legs)
+	if err != nil {
+		return TradeGroupRecord{}, fmt.Errorf("marshal trade group legs: %w", err)
+	}
+
+	var closedAtArg any
+	if g.ClosedAt != nil && strings.TrimSpace(*g.ClosedAt) != "" {
+		closedAtArg = *g.ClosedAt
+	}
+
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := []any{
+		g.RemainingQuantity,
+		g.Collateral,
+		g.RealizedPL,
+		g.Status,
+		g.CloseReason,
+		g.Notes,
+		string(legsBytes),
+		g.ContractKey,
+		closedAtArg,
+		s.nowUTC(),
+		g.ID,
+	}
+	args = append(args, expArgs...)
+
+	res, err := s.db.Exec(
+		`UPDATE trade_groups
+		 SET remaining_quantity = ?, collateral = ?, realized_pl = ?, status = ?, close_reason = ?, notes = ?,
+		     legs_json = ?, contract_key = ?, closed_at = ?, updated_at = ?
+		 WHERE id = ? AND `+whereExp,
+		args...,
+	)
+	if err != nil {
+		return TradeGroupRecord{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return TradeGroupRecord{}, err
+	}
+	if n == 0 {
+		return TradeGroupRecord{}, ErrNotFound
+	}
+	updated, err := s.GetTradeGroup(g.ID)
+	if err != nil {
+		return TradeGroupRecord{}, err
+	}
+	if updated == nil {
+		return TradeGroupRecord{}, ErrNotFound
+	}
+	return *updated, nil
+}
+
+// DeleteTradeGroup deletes a trade group by ID.
+func (s *SQLiteStore) DeleteTradeGroup(id int64) error {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := append([]any{id}, expArgs...)
+	res, err := s.db.Exec(`DELETE FROM trade_groups WHERE id = ? AND `+whereExp, args...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // --- Experiments CRUD ---
