@@ -4,8 +4,9 @@ import type { EChartsOption } from 'echarts'
 import { Loader2, Send, X } from 'lucide-react'
 import { EChart } from '../EChart'
 import { api, type Signal } from '../../lib/api'
+import { formatCurrency, formatPct, STRATEGY_META } from '../../lib/format'
+import { queryKeys } from '../../lib/queryKeys'
 import { getChartPalette, useTheme } from '../../lib/theme'
-import { formatCurrency, formatPct, STRATEGY_META } from './constants'
 
 interface SignalDetailPanelProps {
   signal: Signal
@@ -19,7 +20,7 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
   const [execNotice, setExecNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   const payoffQuery = useQuery({
-    queryKey: ['signal-payoff', signal.id],
+    queryKey: queryKeys.signalPayoff(signal.id),
     queryFn: () => api.getSignalPayoff(signal.id),
   })
 
@@ -30,8 +31,8 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
         type: 'ok',
         text: `Submitted Sandbox order #${order.broker_order_id} (${order.status}).`,
       })
-      queryClient.invalidateQueries({ queryKey: ['orders'] })
-      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
     },
     onError: (err) => {
       setExecNotice({

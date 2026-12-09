@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react'
-import * as echarts from 'echarts'
+import { useMemo } from 'react'
+import type { EChartsOption } from 'echarts'
 import type { EquityPoint } from '../../lib/api'
-import { useTheme } from '../../lib/theme'
-import { formatCurrency } from '../signals/constants'
+import { formatCurrency } from '../../lib/format'
+import { getChartPalette, useTheme } from '../../lib/theme'
+import { EChart } from '../EChart'
 
 interface EquityCurveChartProps {
   points: EquityPoint[]
@@ -10,43 +11,18 @@ interface EquityCurveChartProps {
 }
 
 export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null)
-  const chartRef = useRef<echarts.ECharts | null>(null)
   const { theme } = useTheme()
+  const palette = useMemo(() => getChartPalette(theme), [theme])
 
-  useEffect(() => {
-    if (!containerRef.current) return
-    const chart = echarts.init(containerRef.current)
-    chartRef.current = chart
-
-    const onResize = () => chart.resize()
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      chart.dispose()
-      chartRef.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    const chart = chartRef.current
-    if (!chart) return
-
-    const styles = getComputedStyle(document.documentElement)
-    const ink = styles.getPropertyValue('--e-ink').trim() || '#F2EFE9'
-    const muted = styles.getPropertyValue('--e-muted').trim() || '#736D65'
-    const hairline = styles.getPropertyValue('--e-hairline').trim() || 'rgba(245, 240, 230, 0.1)'
-    const surface = styles.getPropertyValue('--e-surface').trim() || '#171613'
-    const profit = styles.getPropertyValue('--e-profit').trim() || '#34D399'
-    const loss = styles.getPropertyValue('--e-loss').trim() || '#F87171'
-
+  const option = useMemo<EChartsOption>(() => {
     const dates = points.map((p) => p.timestamp.slice(0, 10))
     const values = points.map((p) => Number(p.total_equity.toFixed(2)))
     const finalEquity = values.length > 0 ? values[values.length - 1] : initialEquity
-    const lineColor = finalEquity >= initialEquity ? profit : loss
+    const lineColor = finalEquity >= initialEquity ? palette.profit : palette.loss
 
-    chart.setOption({
+    return {
       animation: false,
+      backgroundColor: 'transparent',
       grid: {
         top: 20,
         right: 20,
@@ -55,11 +31,11 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
       },
       tooltip: {
         trigger: 'axis',
-        backgroundColor: surface,
-        borderColor: hairline,
+        backgroundColor: palette.surface,
+        borderColor: palette.hairline,
         borderWidth: 1,
         textStyle: {
-          color: ink,
+          color: palette.ink,
           fontSize: 11,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
         },
@@ -83,10 +59,10 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
         type: 'category',
         data: dates,
         boundaryGap: false,
-        axisLine: { lineStyle: { color: hairline } },
+        axisLine: { lineStyle: { color: palette.hairline } },
         axisTick: { show: false },
         axisLabel: {
-          color: muted,
+          color: palette.muted,
           fontSize: 10,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
         },
@@ -94,9 +70,9 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
       yAxis: {
         type: 'value',
         scale: true,
-        splitLine: { lineStyle: { color: hairline } },
+        splitLine: { lineStyle: { color: palette.hairline } },
         axisLabel: {
-          color: muted,
+          color: palette.muted,
           fontSize: 10,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           formatter: (val: number) => `$${Math.round(val).toLocaleString()}`,
@@ -116,12 +92,12 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
               ? {
                   silent: true,
                   symbol: 'none',
-                  lineStyle: { color: muted, type: 'dashed', width: 1 },
+                  lineStyle: { color: palette.muted, type: 'dashed', width: 1 },
                   label: {
                     show: true,
                     position: 'insideEndTop',
                     formatter: `Start ${formatCurrency(initialEquity)}`,
-                    color: muted,
+                    color: palette.muted,
                     fontSize: 10,
                   },
                   data: [{ yAxis: initialEquity }],
@@ -129,8 +105,8 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
               : undefined,
         },
       ],
-    })
-  }, [points, initialEquity, theme])
+    }
+  }, [points, initialEquity, palette])
 
   if (points.length === 0) {
     return (
@@ -142,7 +118,7 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
 
   return (
     <div className="border border-[var(--e-hairline)] rounded-[var(--r-md)] bg-[var(--e-canvas)] p-3">
-      <div ref={containerRef} className="w-full h-56" />
+      <EChart option={option} height={224} />
     </div>
   )
 }

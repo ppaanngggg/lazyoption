@@ -1,15 +1,19 @@
 import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
-import type {
-  OrderDuration,
-  OrderType,
-  PricingMode,
-  Strategy,
-  StrategyPayload,
-  StrategyType,
-  WingMode,
+import {
+  api,
+  type OrderDuration,
+  type OrderType,
+  type PricingMode,
+  type Strategy,
+  type StrategyPayload,
+  type StrategyType,
+  type WingMode,
 } from '../../lib/api'
-import { isSpreadStrategy, STRATEGY_META, STRATEGY_OPTIONS } from './constants'
+import { isSpreadStrategy, STRATEGY_META, STRATEGY_OPTIONS } from '../../lib/format'
+import { queryKeys } from '../../lib/queryKeys'
+import { INPUT_CLASS } from '../ui/Modal'
 
 interface StrategyDrawerProps {
   open: boolean
@@ -22,6 +26,7 @@ interface StrategyDrawerProps {
 
 interface StrategyFormState {
   name: string
+  broker_account_id: string
   structure: StrategyType
   symbolsText: string
   min_dte: string
@@ -51,6 +56,7 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
   if (!strategy) {
     return {
       name: '',
+      broker_account_id: '',
       structure: 'csp',
       symbolsText: 'SPY, QQQ, AAPL, MSFT',
       min_dte: '21',
@@ -79,6 +85,7 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
 
   return {
     name: strategy.name,
+    broker_account_id: strategy.broker_account_id != null ? String(strategy.broker_account_id) : '',
     structure: strategy.structure,
     symbolsText: strategy.symbols.join(', '),
     min_dte: String(strategy.min_dte),
@@ -115,6 +122,14 @@ export function StrategyDrawer({
 }: StrategyDrawerProps) {
   const [form, setForm] = useState<StrategyFormState>(() => buildInitialState(strategy))
   const [validationError, setValidationError] = useState<string | null>(null)
+
+  const accountsQuery = useQuery({
+    queryKey: queryKeys.brokerAccounts,
+    queryFn: api.getBrokerAccounts,
+    enabled: open,
+  })
+  const brokerAccounts = accountsQuery.data ?? []
+  const defaultAccount = brokerAccounts.find((a) => a.is_default) ?? brokerAccounts[0]
 
   useEffect(() => {
     if (open) {
@@ -170,8 +185,14 @@ export function StrategyDrawer({
       return
     }
 
+    const parsedBrokerAccountId = form.broker_account_id ? Number(form.broker_account_id) : null
+
     const payload: StrategyPayload = {
       name: form.name.trim(),
+      broker_account_id:
+        parsedBrokerAccountId && Number.isFinite(parsedBrokerAccountId)
+          ? parsedBrokerAccountId
+          : null,
       structure: form.structure,
       symbols,
       min_dte: minDte,
@@ -200,8 +221,7 @@ export function StrategyDrawer({
     onSave(payload)
   }
 
-  const inputClass =
-    'mt-1.5 w-full rounded-[var(--r-sm)] bg-[var(--e-canvas)] border border-[var(--e-hairline)] px-3 py-2 text-xs text-[var(--e-ink)] placeholder:text-[var(--e-muted)] focus:outline-none focus:border-[var(--e-hairline-strong)]'
+  const inputClass = INPUT_CLASS
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/55">
@@ -237,6 +257,28 @@ export function StrategyDrawer({
                 placeholder="e.g. Blue-Chip 30-45 DTE CSP"
                 className={inputClass}
               />
+            </label>
+
+            <label className="block text-xs sm:col-span-2">
+              <span className="text-[var(--e-secondary)] font-medium">Broker Account</span>
+              <select
+                value={form.broker_account_id}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, broker_account_id: e.target.value }))
+                }
+                className={inputClass}
+              >
+                <option value="">
+                  {defaultAccount
+                    ? `Default Account (${defaultAccount.name} · ${defaultAccount.env === 'production' ? 'Live' : 'Sandbox'})`
+                    : 'Default Account (Not Configured)'}
+                </option>
+                {brokerAccounts.map((acc) => (
+                  <option key={acc.id} value={String(acc.id)}>
+                    {acc.name} ({acc.provider} · {acc.env === 'production' ? 'Live' : 'Sandbox'} · {acc.account_id})
+                  </option>
+                ))}
+              </select>
             </label>
 
             <label className="block text-xs">

@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Play, X } from 'lucide-react'
+import { Loader2, Play } from 'lucide-react'
 import { api, type CreateExperimentPayload, type Experiment, type MarketDataStatus } from '../../lib/api'
+import { queryKeys } from '../../lib/queryKeys'
+import { INPUT_CLASS, Modal } from '../ui/Modal'
 
 interface NewExperimentModalProps {
   marketStatus: MarketDataStatus | undefined
@@ -18,8 +20,12 @@ export function NewExperimentModal({
 }: NewExperimentModalProps) {
   const queryClient = useQueryClient()
   const strategiesQuery = useQuery({
-    queryKey: ['strategies'],
+    queryKey: queryKeys.strategies,
     queryFn: api.getStrategies,
+  })
+  const settingsQuery = useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: api.getSettings,
   })
   const strategies = strategiesQuery.data ?? []
 
@@ -64,7 +70,7 @@ export function NewExperimentModal({
   const createMutation = useMutation({
     mutationFn: (payload: CreateExperimentPayload) => api.createExperiment(payload),
     onSuccess: (exp) => {
-      queryClient.invalidateQueries({ queryKey: ['experiments'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
       onCreated(exp)
       onClose()
     },
@@ -90,38 +96,15 @@ export function NewExperimentModal({
     })
   }
 
-  const inputClass =
-    'mt-1.5 w-full rounded-[var(--r-sm)] bg-[var(--e-canvas)] border border-[var(--e-hairline)] px-3 py-2 text-xs text-[var(--e-ink)] placeholder:text-[var(--e-muted)] focus:outline-none focus:border-[var(--e-hairline-strong)]'
+  const inputClass = INPUT_CLASS
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55"
-      onClick={onClose}
+    <Modal
+      title="New Replay Experiment"
+      subtitle="Runs your real strategy scanner & executor over offline Databento data with a virtual clock."
+      onClose={onClose}
     >
-      <div
-        className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-6 py-4 border-b border-[var(--e-hairline)] flex items-start justify-between gap-4 shrink-0">
-          <div>
-            <h2 className="font-serif-editorial text-xl font-normal tracking-tight text-[var(--e-ink)]">
-              New Replay Experiment
-            </h2>
-            <p className="text-xs text-[var(--e-secondary)] mt-1">
-              Runs your real strategy scanner &amp; executor over offline Databento data with a virtual clock.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
-            title="Close"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+      <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
           <label className="block text-xs">
             <span className="text-[var(--e-secondary)] font-medium">Experiment Name</span>
             <input
@@ -300,13 +283,24 @@ export function NewExperimentModal({
               <span>Auto-download missing Databento dates before running</span>
             </label>
             {autoDownload && (
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Databento API Key (optional if DATABENTO_API_KEY env is set)"
-                className={`${inputClass} font-mono-num`}
-              />
+              <div className="space-y-1">
+                {settingsQuery.data?.databento_api_key_set && (
+                  <p className="text-[11px] text-[var(--e-profit)]">
+                    Databento API Key saved in Settings (leave blank to use it).
+                  </p>
+                )}
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={
+                    settingsQuery.data?.databento_api_key_set
+                      ? 'Using key saved in Settings (enter to override)'
+                      : 'Databento API Key (optional if DATABENTO_API_KEY env is set)'
+                  }
+                  className={`${inputClass} font-mono-num`}
+                />
+              </div>
             )}
           </div>
 
@@ -338,7 +332,6 @@ export function NewExperimentModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </Modal>
   )
 }

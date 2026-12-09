@@ -14,31 +14,20 @@ import {
   api,
   type ScanRun,
   type Signal,
-  type SignalLeg,
   type Strategy,
   type StrategyPayload,
   type StrategyType,
 } from '../../lib/api'
-import { StrategyDrawer } from './StrategyDrawer'
-import { SignalDetailPanel } from './SignalDetailPanel'
 import {
   formatCurrency,
+  formatLegsSummary,
   formatPct,
   STRATEGY_META,
   STRATEGY_OPTIONS,
-} from './constants'
-
-function formatLegsSummary(legs: SignalLeg[]): string {
-  if (!legs || legs.length === 0) return '—'
-  return legs
-    .map((leg) => {
-      const action = leg.action === 'sell' ? 'Sell' : 'Buy'
-      const typeChar = leg.option_type === 'put' ? 'P' : 'C'
-      const strikeStr = Number.isInteger(leg.strike) ? String(leg.strike) : leg.strike.toFixed(1)
-      return `${action} ${strikeStr}${typeChar}`
-    })
-    .join(' / ')
-}
+} from '../../lib/format'
+import { queryKeys } from '../../lib/queryKeys'
+import { StrategyDrawer } from './StrategyDrawer'
+import { SignalDetailPanel } from './SignalDetailPanel'
 
 function formatRunLabel(run: ScanRun): string {
   const time = new Date(run.started_at).toLocaleString(undefined, {
@@ -69,17 +58,22 @@ export function SignalsView() {
 
   // Queries
   const strategiesQuery = useQuery({
-    queryKey: ['strategies'],
+    queryKey: queryKeys.strategies,
     queryFn: api.getStrategies,
   })
 
+  const accountsQuery = useQuery({
+    queryKey: queryKeys.brokerAccounts,
+    queryFn: api.getBrokerAccounts,
+  })
+
   const runsQuery = useQuery({
-    queryKey: ['scan-runs'],
+    queryKey: queryKeys.scanRuns,
     queryFn: api.getScanRuns,
   })
 
   const signalsQuery = useQuery({
-    queryKey: ['signals', selectedRunId, structureFilter, onlyAffordable],
+    queryKey: queryKeys.signals(selectedRunId, structureFilter, onlyAffordable),
     queryFn: () =>
       api.getSignals({
         run_id: selectedRunId,
@@ -95,8 +89,8 @@ export function SignalsView() {
         ? api.updateStrategy(editingStrategy.id, payload)
         : api.createStrategy(payload),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['strategies'] })
-      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
       setDrawerOpen(false)
       setEditingStrategy(null)
     },
@@ -106,6 +100,7 @@ export function SignalsView() {
     mutationFn: (strat: Strategy) =>
       api.updateStrategy(strat.id, {
         name: strat.name,
+        broker_account_id: strat.broker_account_id ?? null,
         structure: strat.structure,
         symbols: strat.symbols,
         min_dte: strat.min_dte,
@@ -131,16 +126,16 @@ export function SignalsView() {
         order_duration: strat.order_duration,
       }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['strategies'] })
-      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
     },
   })
 
   const deleteStrategyMutation = useMutation({
     mutationFn: (id: number) => api.deleteStrategy(id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['strategies'] })
-      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
     },
   })
 
@@ -152,10 +147,10 @@ export function SignalsView() {
     },
     onSuccess: (run) => {
       setScanningStrategyId(null)
-      queryClient.invalidateQueries({ queryKey: ['scan-runs'] })
-      queryClient.invalidateQueries({ queryKey: ['signals'] })
-      queryClient.invalidateQueries({ queryKey: ['orders'] })
-      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.scanRuns })
+      queryClient.invalidateQueries({ queryKey: queryKeys.signalsAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
       setSelectedRunId('latest')
       if (run.status === 'failed' && run.error_msg) {
         setScanBanner({ type: 'err', text: `Scan finished with error: ${run.error_msg}` })
@@ -181,6 +176,13 @@ export function SignalsView() {
 
   const strategies = strategiesQuery.data ?? []
   const runs = runsQuery.data ?? []
+  const accountNameById = useMemo(() => {
+    const map = new Map<number, string>()
+    for (const acc of accountsQuery.data ?? []) {
+      map.set(acc.id, acc.name)
+    }
+    return map
+  }, [accountsQuery.data])
 
   const sortedSignals = useMemo<Signal[]>(() => {
     const list = signalsQuery.data?.signals ?? []
@@ -380,6 +382,15 @@ export function SignalsView() {
                           Pricing:{' '}
                           <span className="text-[var(--e-ink)] capitalize">
                             {strat.pricing_mode}
+                          </span>
+                        </div>
+                        <div className="col-span-2 truncate">
+                          Account:{' '}
+                          <span className="text-[var(--e-ink)]">
+                            {strat.broker_account_id != null
+                              ? accountNameById.get(strat.broker_account_id) ??
+                                `Account #${strat.broker_account_id}`
+                              : 'Default'}
                           </span>
                         </div>
                       </div>

@@ -1,34 +1,15 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, RefreshCw, XCircle } from 'lucide-react'
-import { api, type SignalLeg, type TradeOrder } from '../../lib/api'
-import { formatCurrency, formatPct, STRATEGY_META } from '../signals/constants'
-
-function formatLegsSummary(legs: SignalLeg[]): string {
-  if (!legs || legs.length === 0) return '—'
-  return legs
-    .map((leg) => {
-      const action = leg.action === 'sell' ? 'Sell' : 'Buy'
-      const typeChar = leg.option_type === 'put' ? 'P' : 'C'
-      const strikeStr = Number.isInteger(leg.strike) ? String(leg.strike) : leg.strike.toFixed(1)
-      return `${action} ${strikeStr}${typeChar}`
-    })
-    .join(' / ')
-}
-
-function statusBadgeClass(status: string): string {
-  const s = status.toLowerCase()
-  if (s === 'filled') {
-    return 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
-  }
-  if (s === 'open' || s === 'pending' || s === 'partially_filled') {
-    return 'border-[var(--e-caution)]/35 bg-[var(--e-caution-fill)] text-[var(--e-caution)]'
-  }
-  if (s === 'rejected' || s === 'error') {
-    return 'border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] text-[var(--e-loss)]'
-  }
-  return 'border-[var(--e-hairline)] bg-[var(--e-subtle)] text-[var(--e-muted)]'
-}
+import { api, type TradeOrder } from '../../lib/api'
+import {
+  formatCurrency,
+  formatLegsSummary,
+  formatPct,
+  statusBadgeClass,
+  STRATEGY_META,
+} from '../../lib/format'
+import { queryKeys } from '../../lib/queryKeys'
 
 function isCancelableStatus(status: string): boolean {
   const s = status.toLowerCase()
@@ -41,20 +22,20 @@ export function ExecutionsView() {
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   const perfQuery = useQuery({
-    queryKey: ['strategy-performance'],
+    queryKey: queryKeys.strategyPerformance,
     queryFn: api.getStrategyPerformance,
   })
 
   const ordersQuery = useQuery({
-    queryKey: ['orders', selectedStrategyId],
+    queryKey: queryKeys.orders(selectedStrategyId),
     queryFn: () => api.getOrders({ strategy_id: selectedStrategyId }),
   })
 
   const syncMutation = useMutation({
     mutationFn: api.syncOrders,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['orders'] })
-      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
       setBanner({ type: 'ok', text: 'Order statuses synced with Tradier.' })
     },
     onError: (err) => {
@@ -65,8 +46,8 @@ export function ExecutionsView() {
   const cancelMutation = useMutation({
     mutationFn: (id: number) => api.cancelOrder(id),
     onSuccess: (ord) => {
-      queryClient.invalidateQueries({ queryKey: ['orders'] })
-      queryClient.invalidateQueries({ queryKey: ['strategy-performance'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
       setBanner({
         type: 'ok',
         text: `Order #${ord.broker_order_id} canceled.`,
@@ -309,6 +290,7 @@ export function ExecutionsView() {
               <thead>
                 <tr className="border-b border-[var(--e-hairline)] text-[var(--e-muted)]">
                   <th className="pl-4 pr-3 py-2.5 font-medium">Broker ID</th>
+                  <th className="px-3 py-2.5 font-medium">Account</th>
                   <th className="px-3 py-2.5 font-medium">Strategy</th>
                   <th className="px-3 py-2.5 font-medium">Ticker / Legs</th>
                   <th className="px-3 py-2.5 font-medium">Exp</th>
@@ -327,6 +309,9 @@ export function ExecutionsView() {
                   >
                     <td className="pl-4 pr-3 py-2.5 font-mono-num text-[var(--e-ink)] whitespace-nowrap">
                       {ord.broker_order_id || '—'}
+                    </td>
+                    <td className="px-3 py-2.5 text-[var(--e-secondary)] whitespace-nowrap">
+                      {ord.broker_account_name || '—'}
                     </td>
                     <td className="px-3 py-2.5 text-[var(--e-secondary)] whitespace-nowrap">
                       {ord.strategy_name || 'Manual'}

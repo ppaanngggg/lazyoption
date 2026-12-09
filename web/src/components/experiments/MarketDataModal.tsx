@@ -1,7 +1,9 @@
 import { useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Download, Loader2, Trash2, X } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Download, Loader2, Trash2 } from 'lucide-react'
 import { api, type MarketDataStatus } from '../../lib/api'
+import { queryKeys } from '../../lib/queryKeys'
+import { INPUT_CLASS, Modal } from '../ui/Modal'
 
 interface MarketDataModalProps {
   status: MarketDataStatus | undefined
@@ -10,6 +12,10 @@ interface MarketDataModalProps {
 
 export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
   const queryClient = useQueryClient()
+  const settingsQuery = useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: api.getSettings,
+  })
   const [symbolsInput, setSymbolsInput] = useState(
     status?.symbols && status.symbols.length > 0 ? status.symbols.join(', ') : 'SPY',
   )
@@ -34,7 +40,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
       })
     },
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['market-data-status'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.marketDataStatus })
       setNotice(
         `Synced: ${res.summary.DownloadedFiles} downloaded, ${res.summary.SkippedFiles} cached, ${res.summary.RowsWritten.toLocaleString()} rows written.`,
       )
@@ -44,43 +50,21 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
   const clearMutation = useMutation({
     mutationFn: api.clearMarketData,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['market-data-status'] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.marketDataStatus })
       setNotice('Local Parquet market lake cleared.')
     },
   })
 
-  const inputClass =
-    'mt-1.5 w-full rounded-[var(--r-sm)] bg-[var(--e-canvas)] border border-[var(--e-hairline)] px-3 py-2 text-xs text-[var(--e-ink)] placeholder:text-[var(--e-muted)] focus:outline-none focus:border-[var(--e-hairline-strong)]'
+  const inputClass = INPUT_CLASS
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55"
-      onClick={onClose}
+    <Modal
+      title="Databento Offline Market Lake"
+      subtitle="Download 1-minute OPRA option quotes, open interest, and equity bars into partitioned local Parquet files."
+      maxWidthClass="max-w-xl"
+      onClose={onClose}
     >
-      <div
-        className="w-full max-w-xl max-h-[88vh] flex flex-col rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-6 py-4 border-b border-[var(--e-hairline)] flex items-start justify-between gap-4">
-          <div>
-            <h2 className="font-serif-editorial text-xl font-normal tracking-tight text-[var(--e-ink)]">
-              Databento Offline Market Lake
-            </h2>
-            <p className="text-xs text-[var(--e-secondary)] mt-1">
-              Download 1-minute OPRA option quotes, open interest, and equity bars into partitioned local Parquet files.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
-            title="Close"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-6 overflow-y-auto space-y-5">
+      <div className="p-6 overflow-y-auto space-y-5">
           {/* Current Status */}
           <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] p-3.5 space-y-2 text-xs">
             <div className="flex items-center justify-between gap-2">
@@ -165,13 +149,20 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
 
             <label className="block text-xs">
               <span className="text-[var(--e-secondary)] font-medium">
-                Databento API Key (optional if DATABENTO_API_KEY env is set)
+                Databento API Key{' '}
+                {settingsQuery.data?.databento_api_key_set && (
+                  <span className="text-[var(--e-profit)] ml-1">(Saved in Settings)</span>
+                )}
               </span>
               <input
                 type="password"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
-                placeholder="db-..."
+                placeholder={
+                  settingsQuery.data?.databento_api_key_set
+                    ? 'Using key saved in Settings (enter to override)'
+                    : 'db-... (optional if DATABENTO_API_KEY env is set)'
+                }
                 className={`${inputClass} font-mono-num`}
               />
             </label>
@@ -220,7 +211,6 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
             </div>
           </form>
         </div>
-      </div>
-    </div>
+    </Modal>
   )
 }

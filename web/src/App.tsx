@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   FlaskConical,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  RefreshCw,
   ScanSearch,
   Settings,
   Sun,
@@ -17,8 +15,10 @@ import {
 } from 'lucide-react'
 import { ExecutionsView } from './components/executions/ExecutionsView'
 import { ExperimentsView } from './components/experiments/ExperimentsView'
+import { SettingsModal } from './components/settings/SettingsModal'
 import { SignalsView } from './components/signals/SignalsView'
-import { api, type UpdateSettingsPayload } from './lib/api'
+import { api } from './lib/api'
+import { queryKeys } from './lib/queryKeys'
 import { ThemeProvider, useTheme } from './lib/theme'
 
 type Tab = 'signals' | 'executions' | 'experiments'
@@ -80,7 +80,7 @@ function AppShell() {
   const { theme, toggleTheme } = useTheme()
 
   const healthQuery = useQuery({
-    queryKey: ['health'],
+    queryKey: queryKeys.health,
     queryFn: api.getHealth,
   })
 
@@ -91,15 +91,6 @@ function AppShell() {
       // ignore storage errors
     }
   }, [sidebarOpen])
-
-  useEffect(() => {
-    if (!settingsOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSettingsOpen(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [settingsOpen])
 
   const toggleGroup = (groupId: string) => {
     setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }))
@@ -115,9 +106,20 @@ function AppShell() {
     return { group: 'Trading', item: 'Signals & Strategies' }
   }, [activeTab])
 
-  const tradierStatusText = healthQuery.data?.tradier_configured
-    ? `Tradier (${healthQuery.data.mode})`
-    : 'Not Configured'
+  const brokerStatusText = useMemo(() => {
+    const h = healthQuery.data
+    if (!h) return 'Not Configured'
+    if (h.default_broker_account) {
+      const count = h.broker_accounts_count ?? 1
+      return count > 1
+        ? `${h.default_broker_account.name} (+${count - 1})`
+        : h.default_broker_account.name
+    }
+    if (h.tradier_configured) {
+      return `Tradier (${h.mode})`
+    }
+    return 'Not Configured'
+  }, [healthQuery.data])
 
   const renderSidebarContent = (isMobile: boolean) => (
     <div className="flex flex-col h-full">
@@ -225,7 +227,15 @@ function AppShell() {
       </div>
 
       <div className="px-4 py-3 border-t border-[var(--e-hairline)] flex items-center justify-between gap-2 text-[11px] text-[var(--e-muted)] shrink-0">
-        <span className="inline-flex items-center gap-1.5 truncate">
+        <button
+          type="button"
+          onClick={() => {
+            setSettingsOpen(true)
+            if (isMobile) setMobileDrawerOpen(false)
+          }}
+          className="inline-flex items-center gap-1.5 truncate hover:text-[var(--e-ink)] transition-colors text-left"
+          title="Configure broker accounts"
+        >
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               healthQuery.data?.tradier_configured
@@ -233,8 +243,8 @@ function AppShell() {
                 : 'bg-[var(--e-caution)]'
             }`}
           />
-          <span className="truncate">{tradierStatusText}</span>
-        </span>
+          <span className="truncate">{brokerStatusText}</span>
+        </button>
         {healthQuery.data?.version && (
           <span className="font-mono-num shrink-0">v{healthQuery.data.version}</span>
         )}
@@ -306,7 +316,12 @@ function AppShell() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <div className="hidden sm:flex items-center gap-2 text-xs text-[var(--e-secondary)]">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="hidden sm:inline-flex items-center gap-2 text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] transition-colors"
+              title="Configure broker accounts"
+            >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
                   healthQuery.data?.tradier_configured
@@ -314,8 +329,8 @@ function AppShell() {
                     : 'bg-[var(--e-caution)]'
                 }`}
               />
-              <span>{tradierStatusText}</span>
-            </div>
+              <span>{brokerStatusText}</span>
+            </button>
 
             <button
               type="button"
@@ -349,316 +364,6 @@ function AppShell() {
       </div>
 
       {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
-    </div>
-  )
-}
-
-function SettingsModal({ onClose }: { onClose: () => void }) {
-  const queryClient = useQueryClient()
-  const settingsQuery = useQuery({
-    queryKey: ['settings'],
-    queryFn: api.getSettings,
-  })
-
-  const [tradierEnv, setTradierEnv] = useState<'sandbox' | 'production'>('sandbox')
-  const [tradierAccountId, setTradierAccountId] = useState('')
-  const [tradierToken, setTradierToken] = useState('')
-  const [scanScheduleEnabled, setScanScheduleEnabled] = useState(false)
-  const [scanScheduleCron, setScanScheduleCron] = useState('0 10 * * 1-5')
-  const [riskFreeRateMode, setRiskFreeRateMode] = useState<'auto' | 'manual'>('auto')
-  const [riskFreeRatePct, setRiskFreeRatePct] = useState('4.50')
-  const [savedNotice, setSavedNotice] = useState(false)
-
-  useEffect(() => {
-    if (!settingsQuery.data) return
-    setTradierEnv(settingsQuery.data.tradier_env || 'sandbox')
-    setTradierAccountId(settingsQuery.data.tradier_account_id || '')
-    setScanScheduleEnabled(Boolean(settingsQuery.data.scan_schedule_enabled))
-    setScanScheduleCron(settingsQuery.data.scan_schedule_cron || '0 10 * * 1-5')
-    setRiskFreeRateMode(settingsQuery.data.risk_free_rate_mode || 'auto')
-    const pct = ((settingsQuery.data.risk_free_rate_manual ?? 0.045) * 100).toFixed(2)
-    setRiskFreeRatePct(pct)
-  }, [settingsQuery.data])
-
-  const mutation = useMutation({
-    mutationFn: (payload: UpdateSettingsPayload) => api.updateSettings(payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['settings'] })
-      queryClient.invalidateQueries({ queryKey: ['health'] })
-      setTradierToken('')
-      setSavedNotice(true)
-      setTimeout(() => setSavedNotice(false), 3000)
-    },
-  })
-
-  const syncRatesMutation = useMutation({
-    mutationFn: api.syncTreasuryRates,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['settings'] })
-    },
-  })
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    const parsedPct = parseFloat(riskFreeRatePct)
-    const manualDecimal = Number.isFinite(parsedPct) ? Math.max(0, Math.min(50, parsedPct)) / 100 : 0.045
-    mutation.mutate({
-      tradier_env: tradierEnv,
-      tradier_account_id: tradierAccountId.trim(),
-      tradier_token: tradierToken.trim() || undefined,
-      scan_schedule_enabled: scanScheduleEnabled,
-      scan_schedule_cron: scanScheduleCron.trim() || '0 10 * * 1-5',
-      risk_free_rate_mode: riskFreeRateMode,
-      risk_free_rate_manual: manualDecimal,
-    })
-  }
-
-  const inputClass =
-    'mt-1.5 w-full rounded-[var(--r-sm)] bg-[var(--e-canvas)] border border-[var(--e-hairline)] px-3 py-2 text-xs text-[var(--e-ink)] placeholder:text-[var(--e-muted)] focus:outline-none focus:border-[var(--e-hairline-strong)]'
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Modal Header */}
-        <div className="px-6 py-4 border-b border-[var(--e-hairline)] flex items-start justify-between gap-4 shrink-0">
-          <div>
-            <h2 className="font-serif-editorial text-xl font-normal tracking-tight text-[var(--e-ink)]">
-              Settings (BYOK)
-            </h2>
-            <p className="text-xs text-[var(--e-secondary)] mt-1">
-              All credentials are stored locally in your SQLite database. Leave secret fields blank
-              to keep existing saved tokens.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors shrink-0"
-            title="Close settings"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <form
-          onSubmit={handleSubmit}
-          className="flex-1 overflow-y-auto p-6 space-y-6"
-        >
-        <div className="space-y-4">
-          <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
-            Tradier Broker API
-          </h3>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Environment</span>
-              <select
-                value={tradierEnv}
-                onChange={(e) => setTradierEnv(e.target.value as 'sandbox' | 'production')}
-                className={inputClass}
-              >
-                <option value="sandbox">Sandbox (Paper Trading)</option>
-                <option value="production">Production (Live)</option>
-              </select>
-            </label>
-
-            <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Account ID</span>
-              <input
-                type="text"
-                value={tradierAccountId}
-                onChange={(e) => setTradierAccountId(e.target.value)}
-                placeholder="e.g. VA00000000"
-                className={`${inputClass} font-mono-num`}
-              />
-            </label>
-          </div>
-
-          <label className="block text-xs">
-            <span className="text-[var(--e-secondary)] font-medium">
-              Tradier Access Token{' '}
-              {settingsQuery.data?.tradier_token_set && (
-                <span className="text-[var(--e-profit)] ml-1">(Saved)</span>
-              )}
-            </span>
-            <input
-              type="password"
-              value={tradierToken}
-              onChange={(e) => setTradierToken(e.target.value)}
-              placeholder={
-                settingsQuery.data?.tradier_token_set
-                  ? '•••••••• (enter new token to replace)'
-                  : 'Paste Tradier Sandbox Bearer Token'
-              }
-              className={`${inputClass} font-mono-num`}
-            />
-          </label>
-        </div>
-
-        <hr className="border-[var(--e-hairline)]" />
-
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
-                Risk-Free Rate (Black-Scholes)
-              </h3>
-              <p className="text-xs text-[var(--e-muted)] mt-0.5">
-                Used by the local Black-Scholes IV &amp; Greeks calculator.
-              </p>
-            </div>
-            {riskFreeRateMode === 'auto' && (
-              <button
-                type="button"
-                onClick={() => syncRatesMutation.mutate()}
-                disabled={syncRatesMutation.isPending}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] hover:border-[var(--e-hairline-strong)] text-xs font-medium text-[var(--e-ink)] disabled:opacity-50 transition-colors"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 ${syncRatesMutation.isPending ? 'animate-spin' : ''}`}
-                />
-                {syncRatesMutation.isPending ? 'Syncing...' : 'Sync Now'}
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Rate Source</span>
-              <select
-                value={riskFreeRateMode}
-                onChange={(e) => setRiskFreeRateMode(e.target.value as 'auto' | 'manual')}
-                className={inputClass}
-              >
-                <option value="auto">Auto — US Treasury Curve (DTE Interpolated)</option>
-                <option value="manual">Manual Override</option>
-              </select>
-            </label>
-
-            <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">
-                {riskFreeRateMode === 'auto' ? 'Fallback Rate (%)' : 'Manual Rate (%)'}
-              </span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                max="50"
-                value={riskFreeRatePct}
-                onChange={(e) => setRiskFreeRatePct(e.target.value)}
-                className={`${inputClass} font-mono-num`}
-              />
-            </label>
-          </div>
-
-          {riskFreeRateMode === 'auto' && (
-            <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] px-3 py-2.5 text-xs space-y-1.5">
-              {settingsQuery.data?.treasury_curve ? (
-                <>
-                  <div className="flex items-center justify-between text-[var(--e-secondary)]">
-                    <span>Cached US Treasury Par Yield Curve</span>
-                    <span className="font-mono-num text-[var(--e-muted)]">
-                      As of {settingsQuery.data.treasury_curve.as_of}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono-num text-[var(--e-ink)]">
-                    {settingsQuery.data.treasury_curve.points
-                      .filter((p) => [30, 90, 180, 365].includes(p.days))
-                      .map((p) => (
-                        <span key={p.days}>
-                          <span className="text-[var(--e-muted)]">
-                            {p.days === 365 ? '1Y' : `${Math.round(p.days / 30)}M`}:
-                          </span>{' '}
-                          {(p.rate * 100).toFixed(2)}%
-                        </span>
-                      ))}
-                  </div>
-                </>
-              ) : (
-                <p className="text-[var(--e-muted)]">
-                  No cached Treasury curve yet. It will auto-sync on the next scan or click Sync Now.
-                </p>
-              )}
-              {syncRatesMutation.isError && (
-                <p className="text-[var(--e-loss)]">
-                  {(syncRatesMutation.error as Error).message}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-
-        <hr className="border-[var(--e-hairline)]" />
-
-        <div className="space-y-4">
-          <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
-            Scheduled Scan (US Eastern)
-          </h3>
-
-          <label className="flex items-start gap-3 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={scanScheduleEnabled}
-              onChange={(e) => setScanScheduleEnabled(e.target.checked)}
-              className="mt-0.5 accent-[var(--e-ink)]"
-            />
-            <div>
-              <span className="text-xs font-medium text-[var(--e-ink)]">
-                Enable Automated Signal Scans
-              </span>
-              <p className="text-xs text-[var(--e-muted)] mt-0.5">
-                Automatically run all enabled strategies on schedule in America/New_York timezone.
-              </p>
-            </div>
-          </label>
-
-          <label className="block text-xs">
-            <span className="text-[var(--e-secondary)] font-medium">
-              Cron Expression (US Eastern)
-            </span>
-            <input
-              type="text"
-              value={scanScheduleCron}
-              onChange={(e) => setScanScheduleCron(e.target.value)}
-              placeholder="0 10 * * 1-5"
-              className={`${inputClass} font-mono-num`}
-            />
-            <span className="text-xs text-[var(--e-muted)] mt-1 block">
-              Default: <code className="font-mono-num text-[var(--e-secondary)]">0 10 * * 1-5</code>{' '}
-              (10:00 AM ET, Monday–Friday)
-            </span>
-          </label>
-        </div>
-
-        <div className="flex items-center justify-between pt-2 border-t border-[var(--e-hairline)]">
-          <div className="text-xs">
-            {savedNotice && (
-              <span className="inline-flex items-center gap-1.5 text-[var(--e-profit)]">
-                <CheckCircle2 className="w-4 h-4" />
-                Settings saved
-              </span>
-            )}
-            {mutation.isError && (
-              <span className="text-[var(--e-loss)]">{(mutation.error as Error).message}</span>
-            )}
-          </div>
-
-          <button
-            type="submit"
-            disabled={mutation.isPending}
-            className="px-4 py-2 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
-          >
-            {mutation.isPending ? 'Saving...' : 'Save Settings'}
-          </button>
-        </div>
-      </form>
-      </div>
     </div>
   )
 }

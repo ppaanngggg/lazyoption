@@ -1,8 +1,39 @@
+export interface BrokerAccountSummary {
+  id: number
+  name: string
+  provider: string
+  env: 'sandbox' | 'production'
+}
+
 export interface HealthResponse {
   status: string
   version: string
   tradier_configured: boolean
   mode: 'unconfigured' | 'live' | 'sandbox'
+  broker_accounts_count?: number
+  default_broker_account?: BrokerAccountSummary | null
+  databento_configured?: boolean
+}
+
+export interface BrokerAccount {
+  id: number
+  name: string
+  provider: string
+  env: 'sandbox' | 'production'
+  account_id: string
+  token_set: boolean
+  is_default: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface BrokerAccountPayload {
+  name: string
+  provider?: string
+  env: 'sandbox' | 'production'
+  account_id: string
+  token?: string
+  is_default?: boolean
 }
 
 export interface YieldPoint {
@@ -26,16 +57,18 @@ export interface SettingsResponse {
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
   treasury_curve: YieldCurve | null
+  databento_api_key_set: boolean
 }
 
 export interface UpdateSettingsPayload {
-  tradier_env: 'sandbox' | 'production'
-  tradier_account_id: string
+  tradier_env?: 'sandbox' | 'production'
+  tradier_account_id?: string
   tradier_token?: string
   scan_schedule_enabled: boolean
   scan_schedule_cron: string
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
+  databento_api_key?: string
 }
 
 export type StrategyType =
@@ -53,6 +86,7 @@ export type OrderDuration = 'day' | 'gtc'
 export interface Strategy {
   id: number
   name: string
+  broker_account_id: number | null
   structure: StrategyType
   symbols: string[]
   min_dte: number
@@ -169,6 +203,8 @@ export interface TradeOrder {
   id: number
   strategy_id: number | null
   strategy_name: string
+  broker_account_id: number | null
+  broker_account_name: string
   signal_id: number | null
   run_id: number | null
   broker_order_id: string
@@ -371,6 +407,27 @@ export const api = {
     }),
   syncTreasuryRates: () =>
     request<YieldCurve>('/api/settings/rates/sync', {
+      method: 'POST',
+    }),
+
+  // Broker Accounts
+  getBrokerAccounts: () => request<BrokerAccount[]>('/api/broker-accounts'),
+  createBrokerAccount: (payload: BrokerAccountPayload) =>
+    request<BrokerAccount>('/api/broker-accounts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateBrokerAccount: (id: number, payload: BrokerAccountPayload) =>
+    request<BrokerAccount>(`/api/broker-accounts/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteBrokerAccount: (id: number) =>
+    request<void>(`/api/broker-accounts/${id}`, {
+      method: 'DELETE',
+    }),
+  setDefaultBrokerAccount: (id: number) =>
+    request<BrokerAccount[]>(`/api/broker-accounts/${id}/default`, {
       method: 'POST',
     }),
 
