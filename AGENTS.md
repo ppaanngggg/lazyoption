@@ -20,10 +20,10 @@
 - **Tailwind CSS v4 Syntax**: Use `utility-(--token)` shorthand (e.g. `bg-(--e-canvas)`, `text-(--e-ink)`, `border-(--e-hairline)`, `rounded-(--r-sm)`, `border-(--e-profit)/35`) instead of v3 `utility-[var(--token)]` arbitrary brackets, and avoid deprecated v3 utility names.
 
 ## 4. Verification & Build Rule
-After **every** backend or frontend code change, verify and rebuild the single binary:
+After **every** frontend change, run Biome lint + format (`cd web && npm run lint:fix`) before building. After **every** backend or frontend code change, verify and rebuild the single binary:
 
 ```bash
-cd web && npm run build && cd ..
+cd web && npm run lint && npm run build && cd ..
 go test ./...
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyoption
 ```
