@@ -28,5 +28,7 @@ go test ./...
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyoption
 ```
 
+- **Store Contract Test Coverage**: Every `store.Store` implementation must pass the full `Store` interface contract suite (`runStoreContractSuite` in `internal/store/store_contract_test.go`), ensuring 100% of `Store` methods have direct unit test coverage; any new `Store` method must be added to `runStoreContractSuite`.
+
 ## 5. TODO Maintenance
 - After **every** feature or implementation change, check `TODO.md` and update its checkboxes (`- [x]` / `- [ ]`) or items whenever an existing task is completed, partially completed, or a new follow-up is deferred.
