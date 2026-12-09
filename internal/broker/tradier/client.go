@@ -19,12 +19,18 @@ const (
 	ProductionBaseURL = "https://api.tradier.com/v1"
 )
 
-// Client implements broker.Broker for Tradier.
+// Client implements broker.MarketDataProvider, broker.TradingBroker, and broker.Broker for Tradier.
 type Client struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
 }
+
+var (
+	_ broker.MarketDataProvider = (*Client)(nil)
+	_ broker.TradingBroker      = (*Client)(nil)
+	_ broker.Broker             = (*Client)(nil)
+)
 
 // NewClient creates a new Tradier API client.
 func NewClient(env, token string) *Client {

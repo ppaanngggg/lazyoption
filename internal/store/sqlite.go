@@ -7,17 +7,30 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
 
-// Store wraps SQLite persistence for LazyOption.
-type Store struct {
-	db *sql.DB
+// SQLiteStore wraps SQLite persistence for LazyOption.
+type SQLiteStore struct {
+	db                 *sql.DB
+	dataDir            string
+	nowFunc            func() time.Time
+	experimentID       *int64
+	overrideStrategies []StrategyRecord
+	memSettings        map[string]string
 }
 
-// Open opens (or creates) the SQLite database in dataDir and runs migrations.
-func Open(dataDir string) (*Store, error) {
+var _ Store = (*SQLiteStore)(nil)
+
+// Open opens (or creates) the SQLite database in dataDir and returns a Store.
+func Open(dataDir string) (Store, error) {
+	return OpenSQLite(dataDir)
+}
+
+// OpenSQLite opens (or creates) the SQLite database in dataDir and runs migrations.
+func OpenSQLite(dataDir string) (*SQLiteStore, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
@@ -27,13 +40,14 @@ func Open(dataDir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 
 	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("configure sqlite pragmas: %w", err)
 	}
 
-	s := &Store{db: db}
+	s := &SQLiteStore{db: db, dataDir: dataDir, nowFunc: time.Now}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate sqlite: %w", err)
@@ -41,12 +55,58 @@ func Open(dataDir string) (*Store, error) {
 	return s, nil
 }
 
-// Close closes the underlying database connection.
-func (s *Store) Close() error {
+// DataDir returns the directory containing this SQLite database.
+func (s *SQLiteStore) DataDir() string {
+	return s.dataDir
+}
+
+// ForExperiment returns a logically-isolated Store view sharing the same SQLite DB
+// for the given experimentID, optional virtual clock, and optional frozen strategy snapshot.
+func (s *SQLiteStore) ForExperiment(experimentID int64, clock func() time.Time, strategiesSnapshot []StrategyRecord) *SQLiteStore {
+	if clock == nil {
+		clock = s.nowFunc
+		if clock == nil {
+			clock = time.Now
+		}
+	}
+	var snap []StrategyRecord
+	if strategiesSnapshot != nil {
+		snap = make([]StrategyRecord, len(strategiesSnapshot))
+		copy(snap, strategiesSnapshot)
+	}
+	return &SQLiteStore{
+		db:                 s.db,
+		dataDir:            s.dataDir,
+		nowFunc:            clock,
+		experimentID:       &experimentID,
+		overrideStrategies: snap,
+		memSettings:        make(map[string]string),
+	}
+}
+
+func (s *SQLiteStore) expIDArg() any {
+	if s.experimentID == nil {
+		return nil
+	}
+	return *s.experimentID
+}
+
+func (s *SQLiteStore) expWhere(col string) (string, []any) {
+	if s.experimentID == nil {
+		return col + " IS NULL", nil
+	}
+	return col + " = ?", []any{*s.experimentID}
+}
+
+// Close closes the underlying database connection (no-op for scoped experiment views).
+func (s *SQLiteStore) Close() error {
+	if s.experimentID != nil {
+		return nil
+	}
 	return s.db.Close()
 }
 
-func (s *Store) migrate() error {
+func (s *SQLiteStore) migrate() error {
 	schema := `
 CREATE TABLE IF NOT EXISTS settings (
 	key TEXT PRIMARY KEY,
@@ -54,10 +114,10 @@ CREATE TABLE IF NOT EXISTS settings (
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS rules (
+CREATE TABLE IF NOT EXISTS strategies (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
-	strategy TEXT NOT NULL,
+	structure TEXT NOT NULL,
 	symbols TEXT NOT NULL,
 	min_dte INTEGER NOT NULL DEFAULT 21,
 	max_dte INTEGER NOT NULL DEFAULT 45,
@@ -86,8 +146,9 @@ CREATE TABLE IF NOT EXISTS rules (
 
 CREATE TABLE IF NOT EXISTS scan_runs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	experiment_id INTEGER,
 	trigger_type TEXT NOT NULL,
-	rule_id INTEGER,
+	strategy_id INTEGER,
 	mode TEXT NOT NULL,
 	status TEXT NOT NULL,
 	signal_count INTEGER NOT NULL DEFAULT 0,
@@ -97,14 +158,17 @@ CREATE TABLE IF NOT EXISTS scan_runs (
 	finished_at DATETIME
 );
 
+CREATE INDEX IF NOT EXISTS idx_scan_runs_exp_id ON scan_runs(experiment_id, id);
+
 CREATE TABLE IF NOT EXISTS signals (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	rule_id INTEGER,
+	experiment_id INTEGER,
+	strategy_id INTEGER,
 	run_id INTEGER,
 	symbol TEXT NOT NULL,
 	contract_symbol TEXT NOT NULL,
 	underlying_price REAL NOT NULL DEFAULT 0,
-	strategy TEXT NOT NULL,
+	structure TEXT NOT NULL,
 	strike REAL NOT NULL,
 	expiration TEXT NOT NULL,
 	dte INTEGER NOT NULL,
@@ -116,6 +180,7 @@ CREATE TABLE IF NOT EXISTS signals (
 	max_loss REAL NOT NULL DEFAULT 0,
 	collateral REAL NOT NULL DEFAULT 0,
 	breakevens_json TEXT NOT NULL DEFAULT '[]',
+	legs_json TEXT NOT NULL DEFAULT '[]',
 	net_delta REAL NOT NULL DEFAULT 0,
 	net_theta REAL NOT NULL DEFAULT 0,
 	sufficient_bp INTEGER NOT NULL DEFAULT 1,
@@ -124,31 +189,12 @@ CREATE TABLE IF NOT EXISTS signals (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS signal_legs (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	signal_id INTEGER NOT NULL,
-	leg_index INTEGER NOT NULL,
-	action TEXT NOT NULL,
-	option_type TEXT NOT NULL,
-	contract_symbol TEXT NOT NULL,
-	strike REAL NOT NULL,
-	expiration TEXT NOT NULL,
-	quantity INTEGER NOT NULL DEFAULT 1,
-	bid REAL NOT NULL DEFAULT 0,
-	ask REAL NOT NULL DEFAULT 0,
-	mid REAL NOT NULL DEFAULT 0,
-	delta REAL NOT NULL DEFAULT 0,
-	theta REAL NOT NULL DEFAULT 0,
-	iv REAL NOT NULL DEFAULT 0,
-	open_interest INTEGER NOT NULL DEFAULT 0,
-	volume INTEGER NOT NULL DEFAULT 0,
-	spread_pct REAL NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_signal_legs_signal_id ON signal_legs(signal_id);
+CREATE INDEX IF NOT EXISTS idx_signals_run_id ON signals(run_id);
+CREATE INDEX IF NOT EXISTS idx_signals_exp_id ON signals(experiment_id, run_id);
 
 CREATE TABLE IF NOT EXISTS trade_orders (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	experiment_id INTEGER,
 	strategy_id INTEGER,
 	strategy_name TEXT NOT NULL DEFAULT '',
 	signal_id INTEGER,
@@ -176,113 +222,105 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 );
 
 CREATE INDEX IF NOT EXISTS idx_trade_orders_strategy_id ON trade_orders(strategy_id);
-CREATE INDEX IF NOT EXISTS idx_trade_orders_broker_order_id ON trade_orders(broker_order_id);`
+CREATE INDEX IF NOT EXISTS idx_trade_orders_broker_order_id ON trade_orders(broker_order_id);
+CREATE INDEX IF NOT EXISTS idx_trade_orders_exp_id ON trade_orders(experiment_id, id);
 
-	if _, err := s.db.Exec(schema); err != nil {
-		return err
-	}
+CREATE TABLE IF NOT EXISTS experiments (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'running',
+	error_msg TEXT NOT NULL DEFAULT '',
+	from_date TEXT NOT NULL,
+	to_date TEXT NOT NULL,
+	cron_spec TEXT NOT NULL DEFAULT '0 10 * * 1-5',
+	initial_cash REAL NOT NULL DEFAULT 100000,
+	commission REAL NOT NULL DEFAULT 0.65,
+	slippage REAL NOT NULL DEFAULT 0.01,
+	fill_model TEXT NOT NULL DEFAULT 'mid',
+	risk_free_rate REAL NOT NULL DEFAULT 0.045,
+	step_mode TEXT NOT NULL DEFAULT 'auto',
+	strategy_ids_json TEXT NOT NULL DEFAULT '[]',
+	strategies_snapshot_json TEXT NOT NULL DEFAULT '[]',
+	elapsed_ms INTEGER NOT NULL DEFAULT 0,
+	scan_runs INTEGER NOT NULL DEFAULT 0,
+	total_signals INTEGER NOT NULL DEFAULT 0,
+	orders_placed INTEGER NOT NULL DEFAULT 0,
+	orders_filled INTEGER NOT NULL DEFAULT 0,
+	orders_expired INTEGER NOT NULL DEFAULT 0,
+	assignments INTEGER NOT NULL DEFAULT 0,
+	expirations INTEGER NOT NULL DEFAULT 0,
+	initial_equity REAL NOT NULL DEFAULT 0,
+	final_equity REAL NOT NULL DEFAULT 0,
+	total_return_pct REAL NOT NULL DEFAULT 0,
+	annualized_return_pct REAL NOT NULL DEFAULT 0,
+	max_drawdown_pct REAL NOT NULL DEFAULT 0,
+	realized_pl REAL NOT NULL DEFAULT 0,
+	unrealized_pl REAL NOT NULL DEFAULT 0,
+	total_commissions REAL NOT NULL DEFAULT 0,
+	final_positions_json TEXT NOT NULL DEFAULT '[]',
+	performance_json TEXT NOT NULL DEFAULT '[]',
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	finished_at DATETIME
+);
 
-	ruleCols := []struct {
-		col string
-		def string
-	}{
-		{"pricing_mode", "TEXT NOT NULL DEFAULT 'mid'"},
-		{"min_open_interest", "INTEGER NOT NULL DEFAULT 100"},
-		{"max_spread_pct", "REAL NOT NULL DEFAULT 0.15"},
-		{"wing_mode", "TEXT NOT NULL DEFAULT 'width'"},
-		{"wing_width", "REAL NOT NULL DEFAULT 5.0"},
-		{"long_min_delta", "REAL NOT NULL DEFAULT 0.05"},
-		{"long_max_delta", "REAL NOT NULL DEFAULT 0.12"},
-		{"auto_cc_positions", "INTEGER NOT NULL DEFAULT 1"},
-		{"filter_by_bp", "INTEGER NOT NULL DEFAULT 0"},
-		{"auto_execute", "INTEGER NOT NULL DEFAULT 0"},
-		{"order_quantity", "INTEGER NOT NULL DEFAULT 1"},
-		{"max_open_positions", "INTEGER NOT NULL DEFAULT 1"},
-		{"max_orders_per_run", "INTEGER NOT NULL DEFAULT 1"},
-		{"order_type", "TEXT NOT NULL DEFAULT 'limit'"},
-		{"order_duration", "TEXT NOT NULL DEFAULT 'day'"},
-		// SQLite ALTER TABLE ADD COLUMN disallows non-constant defaults like CURRENT_TIMESTAMP.
-		{"updated_at", "DATETIME"},
-	}
-	for _, c := range ruleCols {
-		if err := s.ensureColumn("rules", c.col, c.def); err != nil {
-			return err
-		}
-	}
-	if _, err := s.db.Exec(`UPDATE rules SET updated_at = COALESCE(updated_at, created_at, CURRENT_TIMESTAMP) WHERE updated_at IS NULL`); err != nil {
-		return err
-	}
+CREATE TABLE IF NOT EXISTS experiment_ledger (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	experiment_id INTEGER NOT NULL,
+	ts TEXT NOT NULL,
+	event_type TEXT NOT NULL,
+	symbol TEXT NOT NULL,
+	contract_symbol TEXT NOT NULL DEFAULT '',
+	underlying_price REAL NOT NULL DEFAULT 0,
+	quantity REAL NOT NULL DEFAULT 0,
+	cash_delta REAL NOT NULL DEFAULT 0,
+	realized_pl_delta REAL NOT NULL DEFAULT 0,
+	cash_after REAL NOT NULL DEFAULT 0,
+	note TEXT NOT NULL DEFAULT ''
+);
 
-	if err := s.ensureColumn("scan_runs", "order_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
+CREATE INDEX IF NOT EXISTS idx_exp_ledger_exp_id ON experiment_ledger(experiment_id, id);
 
-	signalCols := []struct {
-		col string
-		def string
-	}{
-		{"run_id", "INTEGER"},
-		{"underlying_price", "REAL NOT NULL DEFAULT 0"},
-		{"net_credit", "REAL NOT NULL DEFAULT 0"},
-		{"max_profit", "REAL NOT NULL DEFAULT 0"},
-		{"max_loss", "REAL NOT NULL DEFAULT 0"},
-		{"collateral", "REAL NOT NULL DEFAULT 0"},
-		{"breakevens_json", "TEXT NOT NULL DEFAULT '[]'"},
-		{"net_delta", "REAL NOT NULL DEFAULT 0"},
-		{"net_theta", "REAL NOT NULL DEFAULT 0"},
-		{"sufficient_bp", "INTEGER NOT NULL DEFAULT 1"},
-		{"pricing_mode", "TEXT NOT NULL DEFAULT 'mid'"},
-		{"cost_basis", "REAL NOT NULL DEFAULT 0"},
-	}
-	for _, c := range signalCols {
-		if err := s.ensureColumn("signals", c.col, c.def); err != nil {
-			return err
-		}
-	}
+CREATE TABLE IF NOT EXISTS experiment_equity_points (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	experiment_id INTEGER NOT NULL,
+	ts TEXT NOT NULL,
+	total_equity REAL NOT NULL,
+	total_cash REAL NOT NULL,
+	option_bp REAL NOT NULL,
+	unrealized_pl REAL NOT NULL,
+	realized_pl REAL NOT NULL
+);
 
-	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_signals_run_id ON signals(run_id)`); err != nil {
-		return err
-	}
+CREATE INDEX IF NOT EXISTS idx_exp_equity_exp_id ON experiment_equity_points(experiment_id, id);`
 
-	return nil
+	_, err := s.db.Exec(schema)
+	return err
 }
 
-func (s *Store) ensureColumn(table, col, def string) error {
-	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
-	if err != nil {
-		return fmt.Errorf("pragma table_info(%s): %w", table, err)
+// SetClock overrides the clock used for persisted UTC timestamps (intended for replay/tests).
+func (s *SQLiteStore) SetClock(fn func() time.Time) {
+	if fn == nil {
+		s.nowFunc = time.Now
+		return
 	}
-	defer rows.Close()
+	s.nowFunc = fn
+}
 
-	for rows.Next() {
-		var (
-			cid       int
-			name      string
-			colType   string
-			notNull   int
-			dfltValue sql.NullString
-			pk        int
-		)
-		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
-			return fmt.Errorf("scan table_info(%s): %w", table, err)
-		}
-		if strings.EqualFold(name, col) {
-			return nil
-		}
+func (s *SQLiteStore) nowUTC() string {
+	ts := time.Now()
+	if s.nowFunc != nil {
+		ts = s.nowFunc()
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, col, def)
-	if _, err := s.db.Exec(stmt); err != nil {
-		return fmt.Errorf("add column %s.%s: %w", table, col, err)
-	}
-	return nil
+	return ts.UTC().Format("2006-01-02 15:04:05")
 }
 
 // GetSetting retrieves a single setting value, returning "" if not found.
-func (s *Store) GetSetting(key string) (string, error) {
+func (s *SQLiteStore) GetSetting(key string) (string, error) {
+	if s.memSettings != nil {
+		if v, ok := s.memSettings[key]; ok {
+			return v, nil
+		}
+	}
 	var val string
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
 	if err == sql.ErrNoRows {
@@ -294,8 +332,12 @@ func (s *Store) GetSetting(key string) (string, error) {
 	return val, nil
 }
 
-// SetSetting upserts a setting key/value pair.
-func (s *Store) SetSetting(key, value string) error {
+// SetSetting upserts a setting key/value pair (in-memory only for scoped experiment views).
+func (s *SQLiteStore) SetSetting(key, value string) error {
+	if s.experimentID != nil && s.memSettings != nil {
+		s.memSettings[key] = value
+		return nil
+	}
 	_, err := s.db.Exec(
 		`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
@@ -305,7 +347,7 @@ func (s *Store) SetSetting(key, value string) error {
 }
 
 // GetAllSettings returns all persisted settings as a map.
-func (s *Store) GetAllSettings() (map[string]string, error) {
+func (s *SQLiteStore) GetAllSettings() (map[string]string, error) {
 	rows, err := s.db.Query(`SELECT key, value FROM settings`)
 	if err != nil {
 		return nil, err
@@ -320,7 +362,13 @@ func (s *Store) GetAllSettings() (map[string]string, error) {
 		}
 		out[k] = v
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for k, v := range s.memSettings {
+		out[k] = v
+	}
+	return out, nil
 }
 
 // --- Strategies CRUD ---
@@ -364,7 +412,7 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-type ruleScanner interface {
+type rowScanner interface {
 	Scan(dest ...any) error
 }
 
@@ -396,7 +444,7 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 	}
 }
 
-func scanStrategy(sc ruleScanner) (StrategyRecord, error) {
+func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 	var (
 		r           StrategyRecord
 		symbols     string
@@ -407,7 +455,7 @@ func scanStrategy(sc ruleScanner) (StrategyRecord, error) {
 		updatedAt   sql.NullString
 	)
 	err := sc.Scan(
-		&r.ID, &r.Name, &r.Strategy, &symbols,
+		&r.ID, &r.Name, &r.Structure, &symbols,
 		&r.MinDTE, &r.MaxDTE, &r.MinDelta, &r.MaxDelta, &r.MinAnnualReturn,
 		&r.PricingMode, &r.MinOpenInterest, &r.MaxSpreadPct,
 		&r.WingMode, &r.WingWidth, &r.LongMinDelta, &r.LongMaxDelta,
@@ -433,15 +481,20 @@ func scanStrategy(sc ruleScanner) (StrategyRecord, error) {
 	return r, nil
 }
 
-const strategySelectCols = `id, name, strategy, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
+const strategySelectCols = `id, name, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
 	pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
 	auto_cc_positions, filter_by_bp, enabled,
 	auto_execute, order_quantity, max_open_positions, max_orders_per_run, order_type, order_duration,
 	created_at, updated_at`
 
 // ListStrategies returns all configured strategies ordered by ID ascending.
-func (s *Store) ListStrategies() ([]StrategyRecord, error) {
-	rows, err := s.db.Query(`SELECT ` + strategySelectCols + ` FROM rules ORDER BY id ASC`)
+func (s *SQLiteStore) ListStrategies() ([]StrategyRecord, error) {
+	if s.overrideStrategies != nil {
+		out := make([]StrategyRecord, len(s.overrideStrategies))
+		copy(out, s.overrideStrategies)
+		return out, nil
+	}
+	rows, err := s.db.Query(`SELECT ` + strategySelectCols + ` FROM strategies ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -459,8 +512,17 @@ func (s *Store) ListStrategies() ([]StrategyRecord, error) {
 }
 
 // GetStrategy returns a strategy by ID, or nil if not found.
-func (s *Store) GetStrategy(id int64) (*StrategyRecord, error) {
-	row := s.db.QueryRow(`SELECT `+strategySelectCols+` FROM rules WHERE id = ?`, id)
+func (s *SQLiteStore) GetStrategy(id int64) (*StrategyRecord, error) {
+	if s.overrideStrategies != nil {
+		for _, st := range s.overrideStrategies {
+			if st.ID == id {
+				cp := st
+				return &cp, nil
+			}
+		}
+		return nil, nil
+	}
+	row := s.db.QueryRow(`SELECT `+strategySelectCols+` FROM strategies WHERE id = ?`, id)
 	r, err := scanStrategy(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -472,17 +534,17 @@ func (s *Store) GetStrategy(id int64) (*StrategyRecord, error) {
 }
 
 // CreateStrategy inserts a new strategy and returns the persisted record.
-func (s *Store) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
+func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	normalizeStrategyDefaults(&r)
 	res, err := s.db.Exec(
-		`INSERT INTO rules (
-			name, strategy, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
+		`INSERT INTO strategies (
+			name, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
 			pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
 			auto_cc_positions, filter_by_bp, enabled,
 			auto_execute, order_quantity, max_open_positions, max_orders_per_run, order_type, order_duration,
 			updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		r.Name, r.Strategy, normalizeSymbols(r.Symbols),
+		r.Name, r.Structure, normalizeSymbols(r.Symbols),
 		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
 		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
 		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
@@ -508,11 +570,11 @@ func (s *Store) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 }
 
 // UpdateStrategy updates an existing strategy and returns the persisted record.
-func (s *Store) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
+func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	normalizeStrategyDefaults(&r)
 	res, err := s.db.Exec(
-		`UPDATE rules SET
-			name = ?, strategy = ?, symbols = ?,
+		`UPDATE strategies SET
+			name = ?, structure = ?, symbols = ?,
 			min_dte = ?, max_dte = ?, min_delta = ?, max_delta = ?, min_annual_return = ?,
 			pricing_mode = ?, min_open_interest = ?, max_spread_pct = ?,
 			wing_mode = ?, wing_width = ?, long_min_delta = ?, long_max_delta = ?,
@@ -521,7 +583,7 @@ func (s *Store) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 			order_type = ?, order_duration = ?,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
-		r.Name, r.Strategy, normalizeSymbols(r.Symbols),
+		r.Name, r.Structure, normalizeSymbols(r.Symbols),
 		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
 		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
 		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
@@ -538,29 +600,29 @@ func (s *Store) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 		return StrategyRecord{}, err
 	}
 	if n == 0 {
-		return StrategyRecord{}, sql.ErrNoRows
+		return StrategyRecord{}, ErrNotFound
 	}
 	updated, err := s.GetStrategy(r.ID)
 	if err != nil {
 		return StrategyRecord{}, err
 	}
 	if updated == nil {
-		return StrategyRecord{}, sql.ErrNoRows
+		return StrategyRecord{}, ErrNotFound
 	}
 	return *updated, nil
 }
 
 // DeleteStrategy deletes a strategy by ID.
-func (s *Store) DeleteStrategy(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM rules WHERE id = ?`, id)
+func (s *SQLiteStore) DeleteStrategy(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM strategies WHERE id = ?`, id)
 	return err
 }
 
 // --- ScanRuns CRUD ---
 
-const scanRunSelectCols = `id, trigger_type, rule_id, mode, status, signal_count, order_count, error_msg, started_at, finished_at`
+const scanRunSelectCols = `id, trigger_type, strategy_id, mode, status, signal_count, order_count, error_msg, started_at, finished_at`
 
-func scanScanRun(sc ruleScanner) (ScanRunRecord, error) {
+func scanScanRun(sc rowScanner) (ScanRunRecord, error) {
 	var (
 		sr         ScanRunRecord
 		strategyID sql.NullInt64
@@ -585,14 +647,14 @@ func scanScanRun(sc ruleScanner) (ScanRunRecord, error) {
 }
 
 // CreateScanRun inserts a new running scan run record.
-func (s *Store) CreateScanRun(triggerType string, strategyID *int64, mode string) (ScanRunRecord, error) {
+func (s *SQLiteStore) CreateScanRun(triggerType string, strategyID *int64, mode string) (ScanRunRecord, error) {
 	var stratArg any
 	if strategyID != nil {
 		stratArg = *strategyID
 	}
 	res, err := s.db.Exec(
-		`INSERT INTO scan_runs (trigger_type, rule_id, mode, status) VALUES (?, ?, ?, 'running')`,
-		triggerType, stratArg, mode,
+		`INSERT INTO scan_runs (experiment_id, trigger_type, strategy_id, mode, status, started_at) VALUES (?, ?, ?, ?, 'running', ?)`,
+		s.expIDArg(), triggerType, stratArg, mode, s.nowUTC(),
 	)
 	if err != nil {
 		return ScanRunRecord{}, err
@@ -612,20 +674,22 @@ func (s *Store) CreateScanRun(triggerType string, strategyID *int64, mode string
 }
 
 // FinishScanRun marks a scan run as completed or failed.
-func (s *Store) FinishScanRun(id int64, status string, signalCount int, orderCount int, errMsg string) error {
+func (s *SQLiteStore) FinishScanRun(id int64, status string, signalCount int, orderCount int, errMsg string) error {
 	_, err := s.db.Exec(
-		`UPDATE scan_runs SET status = ?, signal_count = ?, order_count = ?, error_msg = ?, finished_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		status, signalCount, orderCount, errMsg, id,
+		`UPDATE scan_runs SET status = ?, signal_count = ?, order_count = ?, error_msg = ?, finished_at = ? WHERE id = ?`,
+		status, signalCount, orderCount, errMsg, s.nowUTC(), id,
 	)
 	return err
 }
 
 // ListScanRuns returns recent scan runs ordered newest first.
-func (s *Store) ListScanRuns(limit int) ([]ScanRunRecord, error) {
+func (s *SQLiteStore) ListScanRuns(limit int) ([]ScanRunRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT `+scanRunSelectCols+` FROM scan_runs ORDER BY id DESC LIMIT ?`, limit)
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := append(expArgs, limit)
+	rows, err := s.db.Query(`SELECT `+scanRunSelectCols+` FROM scan_runs WHERE `+whereExp+` ORDER BY id DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -643,8 +707,9 @@ func (s *Store) ListScanRuns(limit int) ([]ScanRunRecord, error) {
 }
 
 // GetLatestCompletedScanRun returns the newest scan run with status = 'completed', or nil if none exists.
-func (s *Store) GetLatestCompletedScanRun() (*ScanRunRecord, error) {
-	row := s.db.QueryRow(`SELECT ` + scanRunSelectCols + ` FROM scan_runs WHERE status = 'completed' ORDER BY id DESC LIMIT 1`)
+func (s *SQLiteStore) GetLatestCompletedScanRun() (*ScanRunRecord, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	row := s.db.QueryRow(`SELECT `+scanRunSelectCols+` FROM scan_runs WHERE `+whereExp+` AND status = 'completed' ORDER BY id DESC LIMIT 1`, expArgs...)
 	sr, err := scanScanRun(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -656,7 +721,7 @@ func (s *Store) GetLatestCompletedScanRun() (*ScanRunRecord, error) {
 }
 
 // GetScanRun returns a scan run by ID, or nil if not found.
-func (s *Store) GetScanRun(id int64) (*ScanRunRecord, error) {
+func (s *SQLiteStore) GetScanRun(id int64) (*ScanRunRecord, error) {
 	row := s.db.QueryRow(`SELECT `+scanRunSelectCols+` FROM scan_runs WHERE id = ?`, id)
 	sr, err := scanScanRun(row)
 	if err == sql.ErrNoRows {
@@ -670,8 +735,8 @@ func (s *Store) GetScanRun(id int64) (*ScanRunRecord, error) {
 
 // --- Signals & Legs ---
 
-// SaveScanSignals transactionally inserts signals and their legs for a scan run.
-func (s *Store) SaveScanSignals(runID int64, signals []SignalRecord) error {
+// SaveScanSignals transactionally inserts signals (including legs_json) for a scan run.
+func (s *SQLiteStore) SaveScanSignals(runID int64, signals []SignalRecord) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -682,27 +747,17 @@ func (s *Store) SaveScanSignals(runID int64, signals []SignalRecord) error {
 
 	sigStmt, err := tx.Prepare(`
 		INSERT INTO signals (
-			rule_id, run_id, symbol, contract_symbol, underlying_price, strategy,
+			experiment_id, strategy_id, run_id, symbol, contract_symbol, underlying_price, structure,
 			strike, expiration, dte, delta, premium, annual_return,
-			net_credit, max_profit, max_loss, collateral, breakevens_json,
-			net_delta, net_theta, sufficient_bp, pricing_mode, cost_basis
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			net_credit, max_profit, max_loss, collateral, breakevens_json, legs_json,
+			net_delta, net_theta, sufficient_bp, pricing_mode, cost_basis, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer sigStmt.Close()
 
-	legStmt, err := tx.Prepare(`
-		INSERT INTO signal_legs (
-			signal_id, leg_index, action, option_type, contract_symbol,
-			strike, expiration, quantity, bid, ask, mid,
-			delta, theta, iv, open_interest, volume, spread_pct
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer legStmt.Close()
-
+	nowTS := s.nowUTC()
 	for _, sig := range signals {
 		contractSym := sig.ContractSymbol
 		strike := sig.Strike
@@ -743,64 +798,57 @@ func (s *Store) SaveScanSignals(runID int64, signals []SignalRecord) error {
 			return fmt.Errorf("marshal breakevens: %w", err)
 		}
 
+		legs := make([]SignalLegRecord, len(sig.Legs))
+		for i, leg := range sig.Legs {
+			if leg.LegIndex == 0 && i > 0 {
+				leg.LegIndex = i
+			}
+			if leg.Quantity <= 0 {
+				leg.Quantity = 1
+			}
+			legs[i] = leg
+		}
+		legsBytes, err := json.Marshal(legs)
+		if err != nil {
+			return fmt.Errorf("marshal signal legs: %w", err)
+		}
+
 		var stratArg any
 		if sig.StrategyID != nil {
 			stratArg = *sig.StrategyID
 		}
 
-		res, err := sigStmt.Exec(
-			stratArg, runID, strings.ToUpper(strings.TrimSpace(sig.Symbol)), contractSym, sig.UnderlyingPrice, sig.Strategy,
+		if _, err := sigStmt.Exec(
+			s.expIDArg(), stratArg, runID, strings.ToUpper(strings.TrimSpace(sig.Symbol)), contractSym, sig.UnderlyingPrice, sig.Structure,
 			strike, sig.Expiration, sig.DTE, delta, premium, sig.AnnualReturn,
-			sig.NetCredit, sig.MaxProfit, sig.MaxLoss, sig.Collateral, string(beBytes),
-			sig.NetDelta, sig.NetTheta, boolToInt(sig.SufficientBP), pricingMode, sig.CostBasis,
-		)
-		if err != nil {
+			sig.NetCredit, sig.MaxProfit, sig.MaxLoss, sig.Collateral, string(beBytes), string(legsBytes),
+			sig.NetDelta, sig.NetTheta, boolToInt(sig.SufficientBP), pricingMode, sig.CostBasis, nowTS,
+		); err != nil {
 			return fmt.Errorf("insert signal: %w", err)
-		}
-		sigID, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-
-		for i, leg := range sig.Legs {
-			legIdx := leg.LegIndex
-			if legIdx == 0 && i > 0 {
-				legIdx = i
-			}
-			qty := leg.Quantity
-			if qty <= 0 {
-				qty = 1
-			}
-			if _, err := legStmt.Exec(
-				sigID, legIdx, leg.Action, leg.OptionType, leg.ContractSymbol,
-				leg.Strike, leg.Expiration, qty, leg.Bid, leg.Ask, leg.Mid,
-				leg.Delta, leg.Theta, leg.IV, leg.OpenInterest, leg.Volume, leg.SpreadPct,
-			); err != nil {
-				return fmt.Errorf("insert signal leg: %w", err)
-			}
 		}
 	}
 
 	return tx.Commit()
 }
 
-const signalSelectCols = `id, rule_id, run_id, symbol, contract_symbol, underlying_price, strategy,
+const signalSelectCols = `id, strategy_id, run_id, symbol, contract_symbol, underlying_price, structure,
 	strike, expiration, dte, delta, premium, annual_return,
-	net_credit, max_profit, max_loss, collateral, breakevens_json,
+	net_credit, max_profit, max_loss, collateral, breakevens_json, legs_json,
 	net_delta, net_theta, sufficient_bp, pricing_mode, cost_basis, created_at`
 
-func scanSignal(sc ruleScanner) (SignalRecord, error) {
+func scanSignal(sc rowScanner) (SignalRecord, error) {
 	var (
 		sig          SignalRecord
 		strategyID   sql.NullInt64
 		runID        sql.NullInt64
 		beJSON       string
+		legsJSON     string
 		sufficientBP int
 	)
 	err := sc.Scan(
-		&sig.ID, &strategyID, &runID, &sig.Symbol, &sig.ContractSymbol, &sig.UnderlyingPrice, &sig.Strategy,
+		&sig.ID, &strategyID, &runID, &sig.Symbol, &sig.ContractSymbol, &sig.UnderlyingPrice, &sig.Structure,
 		&sig.Strike, &sig.Expiration, &sig.DTE, &sig.Delta, &sig.Premium, &sig.AnnualReturn,
-		&sig.NetCredit, &sig.MaxProfit, &sig.MaxLoss, &sig.Collateral, &beJSON,
+		&sig.NetCredit, &sig.MaxProfit, &sig.MaxLoss, &sig.Collateral, &beJSON, &legsJSON,
 		&sig.NetDelta, &sig.NetTheta, &sufficientBP, &sig.PricingMode, &sig.CostBasis, &sig.CreatedAt,
 	)
 	if err != nil {
@@ -824,21 +872,28 @@ func scanSignal(sc ruleScanner) (SignalRecord, error) {
 		sig.Breakevens = []float64{}
 	}
 	sig.Legs = []SignalLegRecord{}
+	if strings.TrimSpace(legsJSON) != "" {
+		if err := json.Unmarshal([]byte(legsJSON), &sig.Legs); err != nil {
+			sig.Legs = []SignalLegRecord{}
+		}
+	}
+	if sig.Legs == nil {
+		sig.Legs = []SignalLegRecord{}
+	}
 	return sig, nil
 }
 
-// ListSignals queries signals matching the filter, ordered by annual_return DESC, hydrating legs and latest AI review.
-func (s *Store) ListSignals(f SignalFilter) ([]SignalRecord, error) {
-	var (
-		clauses []string
-		args    []any
-	)
+// ListSignals queries signals matching the filter, ordered by annual_return DESC.
+func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	clauses := []string{whereExp}
+	args := append([]any{}, expArgs...)
 	if f.RunID != nil {
 		clauses = append(clauses, "run_id = ?")
 		args = append(args, *f.RunID)
 	}
-	if st := strings.TrimSpace(f.Strategy); st != "" && !strings.EqualFold(st, "all") {
-		clauses = append(clauses, "strategy = ?")
+	if st := strings.TrimSpace(f.Structure); st != "" && !strings.EqualFold(st, "all") {
+		clauses = append(clauses, "structure = ?")
 		args = append(args, st)
 	}
 	if sym := strings.ToUpper(strings.TrimSpace(f.Symbol)); sym != "" {
@@ -869,17 +924,11 @@ func (s *Store) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 		}
 		out = append(out, sig)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := s.hydrateSignals(out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return out, rows.Err()
 }
 
-// GetSignalByID returns a single signal by ID with legs and latest AI review hydrated, or nil if not found.
-func (s *Store) GetSignalByID(id int64) (*SignalRecord, error) {
+// GetSignalByID returns a single signal by ID, or nil if not found.
+func (s *SQLiteStore) GetSignalByID(id int64) (*SignalRecord, error) {
 	row := s.db.QueryRow(`SELECT `+signalSelectCols+` FROM signals WHERE id = ?`, id)
 	sig, err := scanSignal(row)
 	if err == sql.ErrNoRows {
@@ -888,51 +937,7 @@ func (s *Store) GetSignalByID(id int64) (*SignalRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	slice := []SignalRecord{sig}
-	if err := s.hydrateSignals(slice); err != nil {
-		return nil, err
-	}
-	return &slice[0], nil
-}
-
-func (s *Store) hydrateSignals(signals []SignalRecord) error {
-	if len(signals) == 0 {
-		return nil
-	}
-	placeholders := make([]string, len(signals))
-	args := make([]any, len(signals))
-	indexByID := make(map[int64]int, len(signals))
-	for i, sig := range signals {
-		placeholders[i] = "?"
-		args[i] = sig.ID
-		indexByID[sig.ID] = i
-	}
-	inClause := strings.Join(placeholders, ",")
-
-	// Hydrate legs
-	legQuery := `SELECT id, signal_id, leg_index, action, option_type, contract_symbol,
-		strike, expiration, quantity, bid, ask, mid, delta, theta, iv, open_interest, volume, spread_pct
-		FROM signal_legs WHERE signal_id IN (` + inClause + `) ORDER BY signal_id ASC, leg_index ASC, id ASC`
-	legRows, err := s.db.Query(legQuery, args...)
-	if err != nil {
-		return err
-	}
-	defer legRows.Close()
-
-	for legRows.Next() {
-		var leg SignalLegRecord
-		if err := legRows.Scan(
-			&leg.ID, &leg.SignalID, &leg.LegIndex, &leg.Action, &leg.OptionType, &leg.ContractSymbol,
-			&leg.Strike, &leg.Expiration, &leg.Quantity, &leg.Bid, &leg.Ask, &leg.Mid,
-			&leg.Delta, &leg.Theta, &leg.IV, &leg.OpenInterest, &leg.Volume, &leg.SpreadPct,
-		); err != nil {
-			return err
-		}
-		if idx, ok := indexByID[leg.SignalID]; ok {
-			signals[idx].Legs = append(signals[idx].Legs, leg)
-		}
-	}
-	return legRows.Err()
+	return &sig, nil
 }
 
 // --- Trade Orders & Strategy Performance ---
@@ -942,7 +947,7 @@ const tradeOrderSelectCols = `id, strategy_id, strategy_name, signal_id, run_id,
 	limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
 	error_msg, created_at, updated_at`
 
-func scanTradeOrder(sc ruleScanner) (TradeOrderRecord, error) {
+func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 	var (
 		rec        TradeOrderRecord
 		strategyID sql.NullInt64
@@ -984,7 +989,7 @@ func scanTradeOrder(sc ruleScanner) (TradeOrderRecord, error) {
 }
 
 // CreateTradeOrder inserts a new trade order record and returns it.
-func (s *Store) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error) {
+func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error) {
 	legs := o.Legs
 	if legs == nil {
 		legs = []SignalLegRecord{}
@@ -1017,17 +1022,18 @@ func (s *Store) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error) {
 		runArg = *o.RunID
 	}
 
+	nowTS := s.nowUTC()
 	res, err := s.db.Exec(
 		`INSERT INTO trade_orders (
-			strategy_id, strategy_name, signal_id, run_id, broker_order_id, mode,
+			experiment_id, strategy_id, strategy_name, signal_id, run_id, broker_order_id, mode,
 			symbol, structure, expiration, legs_json, contract_key, quantity, order_type, duration,
 			limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
-			error_msg, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		stratArg, o.StrategyName, sigArg, runArg, o.BrokerOrderID, o.Mode,
+			error_msg, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.expIDArg(), stratArg, o.StrategyName, sigArg, runArg, o.BrokerOrderID, o.Mode,
 		strings.ToUpper(strings.TrimSpace(o.Symbol)), o.Structure, o.Expiration, string(legsBytes), o.ContractKey,
 		o.Quantity, o.OrderType, o.Duration, o.LimitPrice, o.AvgFillPrice, o.Collateral, o.MaxProfit, o.MaxLoss,
-		o.Status, o.TriggerSource, o.ErrorMsg,
+		o.Status, o.TriggerSource, o.ErrorMsg, nowTS, nowTS,
 	)
 	if err != nil {
 		return TradeOrderRecord{}, err
@@ -1047,7 +1053,7 @@ func (s *Store) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error) {
 }
 
 // GetTradeOrder returns a trade order by ID, or nil if not found.
-func (s *Store) GetTradeOrder(id int64) (*TradeOrderRecord, error) {
+func (s *SQLiteStore) GetTradeOrder(id int64) (*TradeOrderRecord, error) {
 	row := s.db.QueryRow(`SELECT `+tradeOrderSelectCols+` FROM trade_orders WHERE id = ?`, id)
 	rec, err := scanTradeOrder(row)
 	if err == sql.ErrNoRows {
@@ -1060,11 +1066,10 @@ func (s *Store) GetTradeOrder(id int64) (*TradeOrderRecord, error) {
 }
 
 // ListTradeOrders returns trade orders matching the filter, newest first.
-func (s *Store) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error) {
-	var (
-		clauses []string
-		args    []any
-	)
+func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	clauses := []string{whereExp}
+	args := append([]any{}, expArgs...)
 	if f.StrategyID != nil {
 		clauses = append(clauses, "strategy_id = ?")
 		args = append(args, *f.StrategyID)
@@ -1103,43 +1108,49 @@ func (s *Store) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error) 
 }
 
 // UpdateTradeOrderStatus updates the status, avg_fill_price, and error_msg for a trade order.
-func (s *Store) UpdateTradeOrderStatus(id int64, status string, avgFillPrice float64, errMsg string) error {
+func (s *SQLiteStore) UpdateTradeOrderStatus(id int64, status string, avgFillPrice float64, errMsg string) error {
 	_, err := s.db.Exec(
-		`UPDATE trade_orders SET status = ?, avg_fill_price = ?, error_msg = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		status, avgFillPrice, errMsg, id,
+		`UPDATE trade_orders SET status = ?, avg_fill_price = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
+		status, avgFillPrice, errMsg, s.nowUTC(), id,
 	)
 	return err
 }
 
 // CountActiveOrdersForStrategy counts non-canceled/non-rejected orders for a strategy whose expiration >= today (or empty).
-func (s *Store) CountActiveOrdersForStrategy(strategyID int64, today string) (int, error) {
+func (s *SQLiteStore) CountActiveOrdersForStrategy(strategyID int64, today string) (int, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := append(expArgs, strategyID, today)
 	var count int
 	err := s.db.QueryRow(
 		`SELECT COUNT(*) FROM trade_orders
-		 WHERE strategy_id = ?
+		 WHERE `+whereExp+`
+		   AND strategy_id = ?
 		   AND LOWER(status) IN ('open', 'pending', 'partially_filled', 'filled')
 		   AND (expiration = '' OR expiration >= ?)`,
-		strategyID, today,
+		args...,
 	).Scan(&count)
 	return count, err
 }
 
 // HasActiveOrderForContracts checks whether an active order already exists for a strategy and contract signature.
-func (s *Store) HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error) {
+func (s *SQLiteStore) HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := append(expArgs, strategyID, contractKey, today)
 	var count int
 	err := s.db.QueryRow(
 		`SELECT COUNT(*) FROM trade_orders
-		 WHERE strategy_id = ?
+		 WHERE `+whereExp+`
+		   AND strategy_id = ?
 		   AND contract_key = ?
 		   AND LOWER(status) IN ('open', 'pending', 'partially_filled', 'filled')
 		   AND (expiration = '' OR expiration >= ?)`,
-		strategyID, contractKey, today,
+		args...,
 	).Scan(&count)
 	return count > 0, err
 }
 
 // GetStrategyPerformance aggregates order metrics per strategy.
-func (s *Store) GetStrategyPerformance() ([]StrategyPerformance, error) {
+func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 	strategies, err := s.ListStrategies()
 	if err != nil {
 		return nil, err
@@ -1155,7 +1166,7 @@ func (s *Store) GetStrategyPerformance() ([]StrategyPerformance, error) {
 		perf := &StrategyPerformance{
 			StrategyID:   st.ID,
 			StrategyName: st.Name,
-			Structure:    st.Strategy,
+			Structure:    st.Structure,
 			Enabled:      st.Enabled,
 			AutoExecute:  st.AutoExecute,
 		}
@@ -1206,4 +1217,331 @@ func (s *Store) GetStrategyPerformance() ([]StrategyPerformance, error) {
 		out = append(out, *p)
 	}
 	return out, nil
+}
+
+// --- Experiments CRUD ---
+
+const experimentSelectCols = `id, name, status, error_msg, from_date, to_date, cron_spec,
+	initial_cash, commission, slippage, fill_model, risk_free_rate, step_mode,
+	strategy_ids_json, strategies_snapshot_json, elapsed_ms, scan_runs, total_signals,
+	orders_placed, orders_filled, orders_expired, assignments, expirations,
+	initial_equity, final_equity, total_return_pct, annualized_return_pct, max_drawdown_pct,
+	realized_pl, unrealized_pl, total_commissions,
+	final_positions_json, performance_json, created_at, finished_at`
+
+func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
+	var (
+		rec             ExperimentRecord
+		stratIDsJSON    string
+		stratsSnapJSON  string
+		finishedAt      sql.NullString
+	)
+	err := sc.Scan(
+		&rec.ID, &rec.Name, &rec.Status, &rec.ErrorMsg, &rec.FromDate, &rec.ToDate, &rec.CronSpec,
+		&rec.InitialCash, &rec.Commission, &rec.Slippage, &rec.FillModel, &rec.RiskFreeRate, &rec.StepMode,
+		&stratIDsJSON, &stratsSnapJSON, &rec.ElapsedMs, &rec.ScanRuns, &rec.TotalSignals,
+		&rec.OrdersPlaced, &rec.OrdersFilled, &rec.OrdersExpired, &rec.Assignments, &rec.Expirations,
+		&rec.InitialEquity, &rec.FinalEquity, &rec.TotalReturnPct, &rec.AnnualizedReturnPct, &rec.MaxDrawdownPct,
+		&rec.RealizedPL, &rec.UnrealizedPL, &rec.TotalCommissions,
+		&rec.FinalPositionsJSON, &rec.PerformanceJSON,
+		&rec.CreatedAt, &finishedAt,
+	)
+	if err != nil {
+		return ExperimentRecord{}, err
+	}
+	if finishedAt.Valid {
+		v := finishedAt.String
+		rec.FinishedAt = &v
+	}
+	rec.StrategyIDs = []int64{}
+	if strings.TrimSpace(stratIDsJSON) != "" {
+		_ = json.Unmarshal([]byte(stratIDsJSON), &rec.StrategyIDs)
+	}
+	if rec.StrategyIDs == nil {
+		rec.StrategyIDs = []int64{}
+	}
+	rec.StrategiesSnapshot = []StrategyRecord{}
+	if strings.TrimSpace(stratsSnapJSON) != "" {
+		_ = json.Unmarshal([]byte(stratsSnapJSON), &rec.StrategiesSnapshot)
+	}
+	if rec.StrategiesSnapshot == nil {
+		rec.StrategiesSnapshot = []StrategyRecord{}
+	}
+	return rec, nil
+}
+
+// CreateExperiment inserts a new experiment record and returns it with its assigned ID.
+func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, error) {
+	if e.Status == "" {
+		e.Status = "running"
+	}
+	if e.FillModel == "" {
+		e.FillModel = "mid"
+	}
+	if e.StepMode == "" {
+		e.StepMode = "auto"
+	}
+	if e.StrategyIDs == nil {
+		e.StrategyIDs = []int64{}
+	}
+	if e.StrategiesSnapshot == nil {
+		e.StrategiesSnapshot = []StrategyRecord{}
+	}
+	if e.FinalPositionsJSON == "" {
+		e.FinalPositionsJSON = "[]"
+	}
+	if e.PerformanceJSON == "" {
+		e.PerformanceJSON = "[]"
+	}
+
+	idsBytes, err := json.Marshal(e.StrategyIDs)
+	if err != nil {
+		return ExperimentRecord{}, fmt.Errorf("marshal strategy_ids: %w", err)
+	}
+	snapBytes, err := json.Marshal(e.StrategiesSnapshot)
+	if err != nil {
+		return ExperimentRecord{}, fmt.Errorf("marshal strategies_snapshot: %w", err)
+	}
+
+	res, err := s.db.Exec(
+		`INSERT INTO experiments (
+			name, status, error_msg, from_date, to_date, cron_spec,
+			initial_cash, commission, slippage, fill_model, risk_free_rate, step_mode,
+			strategy_ids_json, strategies_snapshot_json,
+			final_positions_json, performance_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.Name, e.Status, e.ErrorMsg, e.FromDate, e.ToDate, e.CronSpec,
+		e.InitialCash, e.Commission, e.Slippage, e.FillModel, e.RiskFreeRate, e.StepMode,
+		string(idsBytes), string(snapBytes),
+		e.FinalPositionsJSON, e.PerformanceJSON, s.nowUTC(),
+	)
+	if err != nil {
+		return ExperimentRecord{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return ExperimentRecord{}, err
+	}
+	created, err := s.GetExperiment(id)
+	if err != nil {
+		return ExperimentRecord{}, err
+	}
+	if created == nil {
+		return ExperimentRecord{}, fmt.Errorf("created experiment %d not found", id)
+	}
+	return *created, nil
+}
+
+// UpdateExperiment updates an experiment's status, metrics, data path, and result blobs.
+func (s *SQLiteStore) UpdateExperiment(e ExperimentRecord) error {
+	var finishedArg any
+	if e.FinishedAt != nil {
+		finishedArg = *e.FinishedAt
+	} else if e.Status == "completed" || e.Status == "failed" {
+		finishedArg = s.nowUTC()
+	}
+
+	if e.FinalPositionsJSON == "" {
+		e.FinalPositionsJSON = "[]"
+	}
+	if e.PerformanceJSON == "" {
+		e.PerformanceJSON = "[]"
+	}
+
+	_, err := s.db.Exec(
+		`UPDATE experiments SET
+			status = ?, error_msg = ?,
+			elapsed_ms = ?, scan_runs = ?, total_signals = ?,
+			orders_placed = ?, orders_filled = ?, orders_expired = ?, assignments = ?, expirations = ?,
+			initial_equity = ?, final_equity = ?, total_return_pct = ?, annualized_return_pct = ?, max_drawdown_pct = ?,
+			realized_pl = ?, unrealized_pl = ?, total_commissions = ?,
+			final_positions_json = ?, performance_json = ?,
+			finished_at = ?
+		WHERE id = ?`,
+		e.Status, e.ErrorMsg,
+		e.ElapsedMs, e.ScanRuns, e.TotalSignals,
+		e.OrdersPlaced, e.OrdersFilled, e.OrdersExpired, e.Assignments, e.Expirations,
+		e.InitialEquity, e.FinalEquity, e.TotalReturnPct, e.AnnualizedReturnPct, e.MaxDrawdownPct,
+		e.RealizedPL, e.UnrealizedPL, e.TotalCommissions,
+		e.FinalPositionsJSON, e.PerformanceJSON,
+		finishedArg, e.ID,
+	)
+	return err
+}
+
+// GetExperiment returns an experiment by ID, or nil if not found.
+func (s *SQLiteStore) GetExperiment(id int64) (*ExperimentRecord, error) {
+	row := s.db.QueryRow(`SELECT `+experimentSelectCols+` FROM experiments WHERE id = ?`, id)
+	rec, err := scanExperiment(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// ListExperiments returns persisted experiments ordered newest first.
+func (s *SQLiteStore) ListExperiments(limit int) ([]ExperimentRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(`SELECT `+experimentSelectCols+` FROM experiments ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []ExperimentRecord{}
+	for rows.Next() {
+		rec, err := scanExperiment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// DeleteExperiment deletes an experiment and all of its associated scan runs, signals, orders, ledger events, and equity points.
+func (s *SQLiteStore) DeleteExperiment(id int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, stmt := range []string{
+		`DELETE FROM signals WHERE experiment_id = ?`,
+		`DELETE FROM scan_runs WHERE experiment_id = ?`,
+		`DELETE FROM trade_orders WHERE experiment_id = ?`,
+		`DELETE FROM experiment_ledger WHERE experiment_id = ?`,
+		`DELETE FROM experiment_equity_points WHERE experiment_id = ?`,
+		`DELETE FROM experiments WHERE id = ?`,
+	} {
+		if _, err := tx.Exec(stmt, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SaveExperimentLedger replaces and persists chronological ledger events for an experiment.
+func (s *SQLiteStore) SaveExperimentLedger(experimentID int64, events []LedgerEventRecord) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM experiment_ledger WHERE experiment_id = ?`, experimentID); err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`
+		INSERT INTO experiment_ledger (
+			experiment_id, ts, event_type, symbol, contract_symbol,
+			underlying_price, quantity, cash_delta, realized_pl_delta, cash_after, note
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, ev := range events {
+		if _, err := stmt.Exec(
+			experimentID, ev.Timestamp, ev.EventType, ev.Symbol, ev.ContractSymbol,
+			ev.UnderlyingPrice, ev.Quantity, ev.CashDelta, ev.RealizedPLDelta, ev.CashAfter, ev.Note,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListExperimentLedger returns chronological ledger events for an experiment.
+func (s *SQLiteStore) ListExperimentLedger(experimentID int64) ([]LedgerEventRecord, error) {
+	rows, err := s.db.Query(
+		`SELECT id, experiment_id, ts, event_type, symbol, contract_symbol,
+		        underlying_price, quantity, cash_delta, realized_pl_delta, cash_after, note
+		 FROM experiment_ledger
+		 WHERE experiment_id = ?
+		 ORDER BY id ASC`,
+		experimentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []LedgerEventRecord{}
+	for rows.Next() {
+		var r LedgerEventRecord
+		if err := rows.Scan(
+			&r.ID, &r.ExperimentID, &r.Timestamp, &r.EventType, &r.Symbol, &r.ContractSymbol,
+			&r.UnderlyingPrice, &r.Quantity, &r.CashDelta, &r.RealizedPLDelta, &r.CashAfter, &r.Note,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// SaveExperimentEquityPoints replaces and persists daily equity curve snapshots for an experiment.
+func (s *SQLiteStore) SaveExperimentEquityPoints(experimentID int64, points []EquityPointRecord) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM experiment_equity_points WHERE experiment_id = ?`, experimentID); err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`
+		INSERT INTO experiment_equity_points (
+			experiment_id, ts, total_equity, total_cash, option_bp, unrealized_pl, realized_pl
+		) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, pt := range points {
+		if _, err := stmt.Exec(
+			experimentID, pt.Timestamp, pt.TotalEquity, pt.TotalCash, pt.OptionBP, pt.UnrealizedPL, pt.RealizedPL,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListExperimentEquityPoints returns chronological equity snapshots for an experiment.
+func (s *SQLiteStore) ListExperimentEquityPoints(experimentID int64) ([]EquityPointRecord, error) {
+	rows, err := s.db.Query(
+		`SELECT id, experiment_id, ts, total_equity, total_cash, option_bp, unrealized_pl, realized_pl
+		 FROM experiment_equity_points
+		 WHERE experiment_id = ?
+		 ORDER BY id ASC`,
+		experimentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []EquityPointRecord{}
+	for rows.Next() {
+		var r EquityPointRecord
+		if err := rows.Scan(
+			&r.ID, &r.ExperimentID, &r.Timestamp, &r.TotalEquity, &r.TotalCash,
+			&r.OptionBP, &r.UnrealizedPL, &r.RealizedPL,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

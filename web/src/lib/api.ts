@@ -53,7 +53,7 @@ export type OrderDuration = 'day' | 'gtc'
 export interface Strategy {
   id: number
   name: string
-  strategy: StrategyType
+  structure: StrategyType
   symbols: string[]
   min_dte: number
   max_dte: number
@@ -120,7 +120,7 @@ export interface Signal {
   strategy_id: number | null
   symbol: string
   underlying_price: number
-  strategy: StrategyType
+  structure: StrategyType
   expiration: string
   dte: number
   pricing_mode: PricingMode
@@ -145,7 +145,7 @@ export interface SignalsResponse {
 export interface SignalPayoffResponse {
   signal_id: number
   symbol: string
-  strategy: string
+  structure: string
   underlying_price: number
   max_profit: number
   max_loss: number
@@ -155,7 +155,7 @@ export interface SignalPayoffResponse {
 
 export interface GetSignalsParams {
   run_id?: string | number
-  strategy?: StrategyType | ''
+  structure?: StrategyType | ''
   symbol?: string
   only_affordable?: boolean
 }
@@ -163,26 +163,6 @@ export interface GetSignalsParams {
 export interface PayoffPoint {
   price: number
   pnl: number
-}
-
-export interface SectorExposure {
-  sector: string
-  allocation: number
-}
-
-export interface DashboardSummary {
-  mode: 'unconfigured' | 'sandbox' | 'production'
-  configured: boolean
-  equity: number | null
-  cash_available: number | null
-  open_positions: number | null
-  net_delta: number | null
-  daily_theta: number | null
-  payoff_title: string
-  payoff_breakeven: number | null
-  payoff_series: PayoffPoint[]
-  sector_exposure: SectorExposure[]
-  error?: string
 }
 
 export interface TradeOrder {
@@ -235,6 +215,126 @@ export interface ExecuteSignalPayload {
   duration?: OrderDuration
 }
 
+export interface MarketDataStatus {
+  exists: boolean
+  root_dir: string
+  symbols: string[]
+  min_date: string
+  max_date: string
+  underlying_files: number
+  option_quote_files: number
+  oi_files: number
+}
+
+export interface DownloadMarketDataPayload {
+  api_key?: string
+  symbols: string[]
+  from_date: string
+  to_date: string
+  force?: boolean
+}
+
+export interface DownloadMarketDataResponse {
+  summary: {
+    DownloadedFiles: number
+    SkippedFiles: number
+    RowsWritten: number
+  }
+  status: MarketDataStatus
+}
+
+export interface EquityPoint {
+  timestamp: string
+  total_equity: number
+  total_cash: number
+  option_bp: number
+  unrealized_pl: number
+  realized_pl: number
+}
+
+export interface PositionRecord {
+  symbol: string
+  quantity: number
+  cost_basis: number
+  date_acquired: string
+}
+
+export interface Experiment {
+  id: number
+  name: string
+  status: 'running' | 'completed' | 'failed'
+  error_msg: string
+  from_date: string
+  to_date: string
+  cron_spec: string
+  initial_cash: number
+  commission: number
+  slippage: number
+  fill_model: 'mid' | 'natural'
+  risk_free_rate: number
+  step_mode: 'auto' | 'every_bar'
+  strategy_ids: number[]
+  strategies_snapshot: Strategy[]
+  elapsed_ms: number
+  scan_runs: number
+  total_signals: number
+  orders_placed: number
+  orders_filled: number
+  orders_expired: number
+  assignments: number
+  expirations: number
+  initial_equity: number
+  final_equity: number
+  total_return_pct: number
+  annualized_return_pct: number
+  max_drawdown_pct: number
+  realized_pl: number
+  unrealized_pl: number
+  total_commissions: number
+  equity_curve: EquityPoint[]
+  final_positions: PositionRecord[]
+  performance: StrategyPerformance[]
+  data_path: string
+  created_at: string
+  finished_at: string | null
+}
+
+export interface CreateExperimentPayload {
+  name?: string
+  from_date: string
+  to_date: string
+  cron_spec?: string
+  initial_cash?: number
+  commission?: number
+  slippage?: number
+  fill_model?: 'mid' | 'natural'
+  risk_free_rate?: number
+  step_mode?: 'auto' | 'every_bar'
+  strategy_ids?: number[]
+  api_key?: string
+  auto_download?: boolean
+}
+
+export interface ExperimentSignalsResponse {
+  runs: ScanRun[]
+  signals: Signal[]
+}
+
+export interface LedgerEvent {
+  id: number
+  experiment_id: number
+  timestamp: string
+  event_type: string
+  symbol: string
+  contract_symbol: string
+  underlying_price: number
+  quantity: number
+  cash_delta: number
+  realized_pl_delta: number
+  cash_after: number
+  note: string
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: {
@@ -263,7 +363,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getHealth: () => request<HealthResponse>('/api/health'),
-  getDashboardSummary: () => request<DashboardSummary>('/api/dashboard/summary'),
   getSettings: () => request<SettingsResponse>('/api/settings'),
   updateSettings: (payload: UpdateSettingsPayload) =>
     request<SettingsResponse>('/api/settings', {
@@ -303,7 +402,7 @@ export const api = {
   getSignals: (params: GetSignalsParams = {}) => {
     const query = new URLSearchParams()
     query.set('run_id', String(params.run_id ?? 'latest'))
-    query.set('strategy', params.strategy ?? '')
+    query.set('structure', params.structure ?? '')
     query.set('symbol', params.symbol ?? '')
     query.set('only_affordable', String(Boolean(params.only_affordable)))
     return request<SignalsResponse>(`/api/signals?${query.toString()}`)
@@ -328,7 +427,34 @@ export const api = {
       method: 'POST',
     }),
   cancelOrder: (id: number) =>
-    request<TradeOrder>(`/api/orders/${id}`, {
+    request<TradeOrder>(`/api/orders/${id}/cancel`, {
+      method: 'POST',
+    }),
+
+  // Offline Market Data & Experiments
+  getMarketDataStatus: () => request<MarketDataStatus>('/api/market-data/status'),
+  downloadMarketData: (payload: DownloadMarketDataPayload) =>
+    request<DownloadMarketDataResponse>('/api/market-data/download', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  clearMarketData: () =>
+    request<void>('/api/market-data', {
+      method: 'DELETE',
+    }),
+  getExperiments: () => request<Experiment[]>('/api/experiments'),
+  createExperiment: (payload: CreateExperimentPayload) =>
+    request<Experiment>('/api/experiments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getExperiment: (id: number) => request<Experiment>(`/api/experiments/${id}`),
+  getExperimentOrders: (id: number) => request<TradeOrder[]>(`/api/experiments/${id}/orders`),
+  getExperimentSignals: (id: number) =>
+    request<ExperimentSignalsResponse>(`/api/experiments/${id}/signals`),
+  getExperimentLedger: (id: number) => request<LedgerEvent[]>(`/api/experiments/${id}/ledger`),
+  deleteExperiment: (id: number) =>
+    request<void>(`/api/experiments/${id}`, {
       method: 'DELETE',
     }),
 }

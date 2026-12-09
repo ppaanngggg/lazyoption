@@ -1,0 +1,1229 @@
+package sim
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"lazyoption/internal/broker"
+)
+
+// Config configures the simulated trading broker.
+type Config struct {
+	InitialCash           float64
+	InitialPositions      []broker.Position
+	CommissionPerContract float64
+	SlippagePerShare      float64
+	FillModel             string // "mid" (default) or "natural"
+}
+
+// EquityPoint records account valuation at a point in virtual time.
+type EquityPoint struct {
+	Timestamp    time.Time `json:"timestamp"`
+	TotalEquity  float64   `json:"total_equity"`
+	TotalCash    float64   `json:"total_cash"`
+	OptionBP     float64   `json:"option_bp"`
+	UnrealizedPL float64   `json:"unrealized_pl"`
+	RealizedPL   float64   `json:"realized_pl"`
+}
+
+// Summary aggregates final simulated account statistics.
+type Summary struct {
+	InitialEquity    float64 `json:"initial_equity"`
+	FinalEquity      float64 `json:"final_equity"`
+	RealizedPL       float64 `json:"realized_pl"`
+	UnrealizedPL     float64 `json:"unrealized_pl"`
+	TotalCommissions float64 `json:"total_commissions"`
+	OrdersPlaced     int     `json:"orders_placed"`
+	OrdersFilled     int     `json:"orders_filled"`
+	OrdersExpired    int     `json:"orders_expired"`
+	OrdersCanceled   int     `json:"orders_canceled"`
+	Assignments      int     `json:"assignments"`
+	Expirations      int     `json:"expirations"`
+}
+
+// LedgerEvent records a cashflow, fill, expiration, or assignment event in chronological order.
+type LedgerEvent struct {
+	Timestamp       time.Time `json:"timestamp"`
+	EventType       string    `json:"event_type"` // "fill", "expire_otm", "assign_put", "assign_call", "spread_settle", "expire_long"
+	Symbol          string    `json:"symbol"`
+	ContractSymbol  string    `json:"contract_symbol"`
+	UnderlyingPrice float64   `json:"underlying_price"`
+	Quantity        float64   `json:"quantity"`
+	CashDelta       float64   `json:"cash_delta"`
+	RealizedPLDelta float64   `json:"realized_pl_delta"`
+	CashAfter       float64   `json:"cash_after"`
+	Note            string    `json:"note"`
+}
+
+type equityPos struct {
+	symbol    string
+	quantity  float64
+	costBasis float64 // total cost basis in dollars (positive for long)
+	dateAcq   string
+}
+
+type optionPos struct {
+	symbol     string
+	underlying string
+	expiration string
+	optionType string // "put" or "call"
+	strike     float64
+	quantity   int     // negative = short, positive = long
+	costBasis  float64 // signed cash paid (negative when credit received)
+	dateAcq    string
+}
+
+type simOrder struct {
+	record broker.BrokerOrder
+	req    broker.OrderRequest
+}
+
+// Broker is a generic local simulated TradingBroker with order matching,
+// collateral calculation, and option expiration/assignment settlement.
+type Broker struct {
+	mu               sync.Mutex
+	clock            *Clock
+	md               broker.MarketDataProvider
+	cfg              Config
+	initialEquity    float64
+	cash             float64
+	realizedPL       float64
+	totalCommissions float64
+	assignments      int
+	expirations      int
+	nextOrderSeq     int64
+	equities         map[string]*equityPos
+	options          map[string]*optionPos
+	orders           []*simOrder
+	equityCurve      []EquityPoint
+	ledger           []LedgerEvent
+}
+
+var _ broker.TradingBroker = (*Broker)(nil)
+
+// New constructs a simulated TradingBroker backed by clock and market data provider md.
+func New(clock *Clock, md broker.MarketDataProvider, cfg Config) *Broker {
+	if clock == nil {
+		clock = NewClock(time.Now())
+	}
+	if cfg.InitialCash <= 0 {
+		cfg.InitialCash = 100000
+	}
+	if cfg.FillModel == "" {
+		cfg.FillModel = "mid"
+	}
+
+	b := &Broker{
+		clock:    clock,
+		md:       md,
+		cfg:      cfg,
+		cash:     cfg.InitialCash,
+		equities: make(map[string]*equityPos),
+		options:  make(map[string]*optionPos),
+	}
+
+	initialPosVal := 0.0
+	for _, p := range cfg.InitialPositions {
+		sym := strings.ToUpper(strings.TrimSpace(p.Symbol))
+		if sym == "" || p.Quantity == 0 {
+			continue
+		}
+		if occ, err := ParseOCC(sym); err == nil {
+			b.options[sym] = &optionPos{
+				symbol:     sym,
+				underlying: occ.Underlying,
+				expiration: occ.Expiration,
+				optionType: occ.OptionType,
+				strike:     occ.Strike,
+				quantity:   int(math.Round(p.Quantity)),
+				costBasis:  p.CostBasis,
+				dateAcq:    p.DateAcquired,
+			}
+			initialPosVal += p.CostBasis
+		} else {
+			b.equities[sym] = &equityPos{
+				symbol:    sym,
+				quantity:  p.Quantity,
+				costBasis: p.CostBasis,
+				dateAcq:   p.DateAcquired,
+			}
+			initialPosVal += p.CostBasis
+		}
+	}
+	b.initialEquity = cfg.InitialCash + initialPosVal
+	return b
+}
+
+// Name returns the broker identifier.
+func (b *Broker) Name() string {
+	return "sim"
+}
+
+// GetBalances returns current simulated equity, cash, option buying power, and P&L.
+func (b *Broker) GetBalances(ctx context.Context, _ string) (broker.Balance, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.computeBalanceLocked(ctx), nil
+}
+
+// GetPositions returns current non-zero equity and option positions.
+func (b *Broker) GetPositions(_ context.Context, _ string) ([]broker.Position, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	out := make([]broker.Position, 0, len(b.equities)+len(b.options))
+	for _, eq := range b.equities {
+		if math.Abs(eq.quantity) < 1e-9 {
+			continue
+		}
+		out = append(out, broker.Position{
+			Symbol:       eq.symbol,
+			Quantity:     eq.quantity,
+			CostBasis:    eq.costBasis,
+			DateAcquired: eq.dateAcq,
+		})
+	}
+	for _, op := range b.options {
+		if op.quantity == 0 {
+			continue
+		}
+		out = append(out, broker.Position{
+			Symbol:       op.symbol,
+			Quantity:     float64(op.quantity),
+			CostBasis:    op.costBasis,
+			DateAcquired: op.dateAcq,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Symbol < out[j].Symbol
+	})
+	return out, nil
+}
+
+// PlaceOrder validates and queues a simulated order as "open".
+func (b *Broker) PlaceOrder(_ context.Context, _ string, req broker.OrderRequest) (broker.OrderResponse, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if len(req.Legs) == 0 {
+		return broker.OrderResponse{}, fmt.Errorf("order has no legs")
+	}
+
+	b.nextOrderSeq++
+	id := fmt.Sprintf("sim-%d", b.nextOrderSeq)
+	nowStr := b.clock.Now().Format(time.RFC3339)
+
+	orderQty := orderPackageQty(req.Legs)
+	optSym := ""
+	side := ""
+	if len(req.Legs) == 1 {
+		optSym = req.Legs[0].OptionSymbol
+		side = req.Legs[0].Action
+	}
+
+	rec := broker.BrokerOrder{
+		ID:           id,
+		Class:        req.Class,
+		Symbol:       strings.ToUpper(strings.TrimSpace(req.Symbol)),
+		OptionSymbol: optSym,
+		Side:         side,
+		Quantity:     float64(orderQty),
+		Type:         req.OrderType,
+		Duration:     req.Duration,
+		Price:        req.Price,
+		Status:       "open",
+		Tag:          req.Tag,
+		CreateDate:   nowStr,
+	}
+
+	b.orders = append(b.orders, &simOrder{
+		record: rec,
+		req:    req,
+	})
+	return broker.OrderResponse{ID: id, Status: "open"}, nil
+}
+
+// GetOrders returns all simulated orders.
+func (b *Broker) GetOrders(_ context.Context, _ string) ([]broker.BrokerOrder, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	out := make([]broker.BrokerOrder, len(b.orders))
+	for i, o := range b.orders {
+		out[i] = o.record
+	}
+	return out, nil
+}
+
+// CancelOrder marks an open simulated order as canceled.
+func (b *Broker) CancelOrder(_ context.Context, _ string, orderID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for _, o := range b.orders {
+		if o.record.ID == orderID {
+			if o.record.Status != "open" {
+				return fmt.Errorf("order %s is %s and cannot be canceled", orderID, o.record.Status)
+			}
+			o.record.Status = "canceled"
+			o.record.TransactionDate = b.clock.Now().Format(time.RFC3339)
+			return nil
+		}
+	}
+	return fmt.Errorf("order %s not found", orderID)
+}
+
+// HasOpenOrders reports whether there are any unmatched open orders.
+func (b *Broker) HasOpenOrders() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, o := range b.orders {
+		if o.record.Status == "open" {
+			return true
+		}
+	}
+	return false
+}
+
+// Step advances simulated broker state to virtual timestamp t:
+// 1. Settles any option positions whose expiration 16:00 ET <= t.
+// 2. Matches open orders against market data at t.
+// 3. Expires day orders after 16:00 ET on their creation date.
+func (b *Broker) Step(ctx context.Context, t time.Time) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	changed := false
+
+	settled, err := b.settleExpirationsLocked(ctx, t)
+	if err != nil {
+		return false, err
+	}
+	if settled {
+		changed = true
+	}
+
+	matched, err := b.matchOpenOrdersLocked(ctx, t)
+	if err != nil {
+		return changed, err
+	}
+	if matched {
+		changed = true
+	}
+
+	if b.expireDayOrdersLocked(t) {
+		changed = true
+	}
+
+	return changed, nil
+}
+
+// RecordEquityPoint snapshots account valuation at t and appends it to the equity curve.
+func (b *Broker) RecordEquityPoint(ctx context.Context, t time.Time) EquityPoint {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	bal := b.computeBalanceLocked(ctx)
+	pt := EquityPoint{
+		Timestamp:    t,
+		TotalEquity:  bal.TotalEquity,
+		TotalCash:    bal.TotalCash,
+		OptionBP:     bal.OptionBP,
+		UnrealizedPL: bal.UnrealizedPL,
+		RealizedPL:   b.realizedPL,
+	}
+	b.equityCurve = append(b.equityCurve, pt)
+	return pt
+}
+
+// EquityCurve returns a copy of recorded equity points.
+func (b *Broker) EquityCurve() []EquityPoint {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]EquityPoint, len(b.equityCurve))
+	copy(out, b.equityCurve)
+	return out
+}
+
+// Ledger returns a copy of all recorded fill and settlement cashflow events.
+func (b *Broker) Ledger() []LedgerEvent {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]LedgerEvent, len(b.ledger))
+	copy(out, b.ledger)
+	return out
+}
+
+// Summary returns final performance counters and valuation.
+func (b *Broker) Summary(ctx context.Context) Summary {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	bal := b.computeBalanceLocked(ctx)
+	s := Summary{
+		InitialEquity:    b.initialEquity,
+		FinalEquity:      bal.TotalEquity,
+		RealizedPL:       b.realizedPL,
+		UnrealizedPL:     bal.UnrealizedPL,
+		TotalCommissions: b.totalCommissions,
+		OrdersPlaced:     len(b.orders),
+		Assignments:      b.assignments,
+		Expirations:      b.expirations,
+	}
+	for _, o := range b.orders {
+		switch o.record.Status {
+		case "filled":
+			s.OrdersFilled++
+		case "expired":
+			s.OrdersExpired++
+		case "canceled":
+			s.OrdersCanceled++
+		}
+	}
+	return s
+}
+
+func (b *Broker) computeBalanceLocked(ctx context.Context) broker.Balance {
+	eqMktVal := 0.0
+	eqUnrealized := 0.0
+	if len(b.equities) > 0 {
+		syms := make([]string, 0, len(b.equities))
+		for sym, eq := range b.equities {
+			if math.Abs(eq.quantity) > 1e-9 {
+				syms = append(syms, sym)
+			}
+		}
+		var quotes map[string]float64
+		if len(syms) > 0 && b.md != nil {
+			quotes, _ = b.md.GetQuotes(ctx, syms)
+		}
+		for _, sym := range syms {
+			eq := b.equities[sym]
+			price := 0.0
+			if quotes != nil {
+				price = quotes[sym]
+			}
+			var val float64
+			if price > 0 {
+				val = eq.quantity * price
+			} else {
+				val = eq.costBasis
+			}
+			eqMktVal += val
+			eqUnrealized += val - eq.costBasis
+		}
+	}
+
+	optMktVal := 0.0
+	optUnrealized := 0.0
+	if len(b.options) > 0 {
+		chainCache := make(map[string]map[string]broker.OptionContract)
+		for _, op := range b.options {
+			if op.quantity == 0 {
+				continue
+			}
+			mark := b.lookupOptionMarkLocked(ctx, chainCache, op)
+			var val float64
+			if mark >= 0 {
+				val = float64(op.quantity) * mark * 100.0
+			} else {
+				val = op.costBasis
+			}
+			optMktVal += val
+			optUnrealized += val - op.costBasis
+		}
+	}
+
+	reserved := b.reservedCollateralLocked(ctx)
+	optionBP := b.cash - reserved
+	if optionBP < 0 {
+		optionBP = 0
+	}
+
+	mktVal := eqMktVal + optMktVal
+	return broker.Balance{
+		TotalEquity:  b.cash + mktVal,
+		TotalCash:    b.cash,
+		OptionBP:     optionBP,
+		MarketValue:  mktVal,
+		UnrealizedPL: eqUnrealized + optUnrealized,
+	}
+}
+
+func (b *Broker) lookupOptionMarkLocked(ctx context.Context, cache map[string]map[string]broker.OptionContract, op *optionPos) float64 {
+	if b.md == nil {
+		return -1
+	}
+	key := op.underlying + "|" + op.expiration
+	bySym, ok := cache[key]
+	if !ok {
+		chain, err := b.md.GetOptionChain(ctx, op.underlying, op.expiration)
+		bySym = make(map[string]broker.OptionContract, len(chain))
+		if err == nil {
+			for _, c := range chain {
+				bySym[strings.TrimSpace(c.Symbol)] = c
+			}
+		}
+		cache[key] = bySym
+	}
+	c, ok := bySym[strings.TrimSpace(op.symbol)]
+	if !ok {
+		return -1
+	}
+	return contractMidPrice(c)
+}
+
+func (b *Broker) reservedCollateralLocked(ctx context.Context) float64 {
+	type groupKey struct {
+		underlying string
+		expiration string
+	}
+	groups := make(map[groupKey][]*optionPos)
+	for _, op := range b.options {
+		if op.quantity == 0 {
+			continue
+		}
+		k := groupKey{underlying: op.underlying, expiration: op.expiration}
+		groups[k] = append(groups[k], op)
+	}
+
+	// Track equity shares available to cover short calls.
+	uncoveredShares := make(map[string]float64, len(b.equities))
+	for sym, eq := range b.equities {
+		if eq.quantity > 0 {
+			uncoveredShares[sym] = eq.quantity
+		}
+	}
+
+	totalReserved := 0.0
+	for k, legs := range groups {
+		var puts, calls []*optionPos
+		for _, l := range legs {
+			if l.optionType == "put" {
+				puts = append(puts, l)
+			} else {
+				calls = append(calls, l)
+			}
+		}
+
+		putCollateral := sideCollateral(puts, "put", 0, 0)
+		var spot float64
+		if len(calls) > 0 && b.md != nil {
+			if quotes, err := b.md.GetQuotes(ctx, []string{k.underlying}); err == nil {
+				spot = quotes[k.underlying]
+			}
+		}
+		coveredContracts := int(math.Floor(uncoveredShares[k.underlying] / 100.0))
+		callCollateral, usedCovered := sideCollateralWithCovered(calls, "call", spot, coveredContracts)
+		uncoveredShares[k.underlying] -= float64(usedCovered * 100)
+
+		// If both put spread and call spread exist (Iron Condor), collateral is max of the two sides
+		// when neither side has naked short legs.
+		if hasSpread(puts) && hasSpread(calls) && !hasNakedShort(puts) && !hasNakedShort(calls) {
+			totalReserved += math.Max(putCollateral, callCollateral)
+		} else {
+			totalReserved += putCollateral + callCollateral
+		}
+	}
+
+	// Also reserve collateral for open credit/short orders not yet filled.
+	for _, o := range b.orders {
+		if o.record.Status != "open" {
+			continue
+		}
+		totalReserved += estimateOrderCollateral(o.req)
+	}
+
+	return totalReserved
+}
+
+func sideCollateral(legs []*optionPos, optType string, spot float64, coveredContracts int) float64 {
+	col, _ := sideCollateralWithCovered(legs, optType, spot, coveredContracts)
+	return col
+}
+
+func sideCollateralWithCovered(legs []*optionPos, optType string, spot float64, coveredContracts int) (float64, int) {
+	var shorts, longs []*optionPos
+	shortRem := make(map[*optionPos]int)
+	longRem := make(map[*optionPos]int)
+
+	for _, l := range legs {
+		if l.quantity < 0 {
+			shorts = append(shorts, l)
+			shortRem[l] = -l.quantity
+		} else if l.quantity > 0 {
+			longs = append(longs, l)
+			longRem[l] = l.quantity
+		}
+	}
+
+	collateral := 0.0
+	for _, sh := range shorts {
+		for _, lg := range longs {
+			if shortRem[sh] == 0 || longRem[lg] == 0 {
+				continue
+			}
+			// Valid risk-defined vertical spread pairing
+			if optType == "put" && sh.strike > lg.strike {
+				paired := minInt(shortRem[sh], longRem[lg])
+				collateral += (sh.strike - lg.strike) * 100.0 * float64(paired)
+				shortRem[sh] -= paired
+				longRem[lg] -= paired
+			} else if optType == "call" && lg.strike > sh.strike {
+				paired := minInt(shortRem[sh], longRem[lg])
+				collateral += (lg.strike - sh.strike) * 100.0 * float64(paired)
+				shortRem[sh] -= paired
+				longRem[lg] -= paired
+			}
+		}
+	}
+
+	usedCovered := 0
+	for _, sh := range shorts {
+		rem := shortRem[sh]
+		if rem <= 0 {
+			continue
+		}
+		if optType == "put" {
+			collateral += sh.strike * 100.0 * float64(rem)
+		} else {
+			cov := minInt(rem, coveredContracts-usedCovered)
+			usedCovered += cov
+			uncov := rem - cov
+			if uncov > 0 {
+				ref := sh.strike
+				if spot > ref {
+					ref = spot
+				}
+				collateral += ref * 100.0 * float64(uncov)
+			}
+		}
+	}
+
+	return collateral, usedCovered
+}
+
+func hasSpread(legs []*optionPos) bool {
+	hasShort, hasLong := false, false
+	for _, l := range legs {
+		if l.quantity < 0 {
+			hasShort = true
+		} else if l.quantity > 0 {
+			hasLong = true
+		}
+	}
+	return hasShort && hasLong
+}
+
+func hasNakedShort(legs []*optionPos) bool {
+	shortTotal, longTotal := 0, 0
+	for _, l := range legs {
+		if l.quantity < 0 {
+			shortTotal += -l.quantity
+		} else if l.quantity > 0 {
+			longTotal += l.quantity
+		}
+	}
+	return shortTotal > longTotal
+}
+
+func estimateOrderCollateral(req broker.OrderRequest) float64 {
+	var puts, calls []*optionPos
+	for _, l := range req.Legs {
+		occ, err := ParseOCC(l.OptionSymbol)
+		if err != nil {
+			continue
+		}
+		qty := l.Quantity
+		if strings.EqualFold(l.Action, "sell") {
+			qty = -qty
+		}
+		p := &optionPos{
+			symbol:     l.OptionSymbol,
+			underlying: occ.Underlying,
+			expiration: occ.Expiration,
+			optionType: occ.OptionType,
+			strike:     occ.Strike,
+			quantity:   qty,
+		}
+		if occ.OptionType == "put" {
+			puts = append(puts, p)
+		} else {
+			calls = append(calls, p)
+		}
+	}
+	putCol := sideCollateral(puts, "put", 0, 0)
+	callCol := sideCollateral(calls, "call", 0, 0)
+	if hasSpread(puts) && hasSpread(calls) && !hasNakedShort(puts) && !hasNakedShort(calls) {
+		return math.Max(putCol, callCol)
+	}
+	return putCol + callCol
+}
+
+func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool, error) {
+	loc := nyLocation()
+
+	type groupKey struct {
+		underlying string
+		expiration string
+		optionType string
+	}
+	dueGroups := make(map[groupKey][]*optionPos)
+	var dueSyms []string
+	seenSym := make(map[string]bool)
+
+	for _, op := range b.options {
+		if op.quantity == 0 {
+			continue
+		}
+		expClose, err := expirationCloseTime(op.expiration, loc)
+		if err != nil || t.Before(expClose) {
+			continue
+		}
+		k := groupKey{
+			underlying: op.underlying,
+			expiration: op.expiration,
+			optionType: op.optionType,
+		}
+		dueGroups[k] = append(dueGroups[k], op)
+		if !seenSym[op.underlying] {
+			seenSym[op.underlying] = true
+			dueSyms = append(dueSyms, op.underlying)
+		}
+	}
+
+	if len(dueGroups) == 0 {
+		return false, nil
+	}
+
+	var quotes map[string]float64
+	if b.md != nil && len(dueSyms) > 0 {
+		var err error
+		quotes, err = b.md.GetQuotes(ctx, dueSyms)
+		if err != nil {
+			return false, fmt.Errorf("settlement get quotes: %w", err)
+		}
+	}
+
+	// Deterministic processing order.
+	keys := make([]groupKey, 0, len(dueGroups))
+	for k := range dueGroups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].expiration != keys[j].expiration {
+			return keys[i].expiration < keys[j].expiration
+		}
+		if keys[i].underlying != keys[j].underlying {
+			return keys[i].underlying < keys[j].underlying
+		}
+		return keys[i].optionType < keys[j].optionType
+	})
+
+	for _, k := range keys {
+		legs := dueGroups[k]
+		spot := 0.0
+		if quotes != nil {
+			spot = quotes[k.underlying]
+		}
+
+		var shorts, longs []*optionPos
+		shortRem := make(map[*optionPos]int)
+		longRem := make(map[*optionPos]int)
+		for _, l := range legs {
+			if l.quantity < 0 {
+				shorts = append(shorts, l)
+				shortRem[l] = -l.quantity
+			} else if l.quantity > 0 {
+				longs = append(longs, l)
+				longRem[l] = l.quantity
+			}
+		}
+
+		// Cash-settle paired vertical spreads first so defined-risk spreads don't trigger share assignment.
+		for _, sh := range shorts {
+			for _, lg := range longs {
+				if shortRem[sh] == 0 || longRem[lg] == 0 {
+					continue
+				}
+				isSpread := (k.optionType == "put" && sh.strike > lg.strike) ||
+					(k.optionType == "call" && lg.strike > sh.strike)
+				if !isSpread {
+					continue
+				}
+				paired := minInt(shortRem[sh], longRem[lg])
+				shIntr := optionIntrinsic(k.optionType, sh.strike, spot)
+				lgIntr := optionIntrinsic(k.optionType, lg.strike, spot)
+				netCash := (lgIntr - shIntr) * 100.0 * float64(paired)
+				b.cash += netCash
+
+				shBasisSlice := sh.costBasis * (float64(paired) / float64(-sh.quantity))
+				lgBasisSlice := lg.costBasis * (float64(paired) / float64(lg.quantity))
+				plDelta := netCash - (shBasisSlice + lgBasisSlice)
+				b.realizedPL += plDelta
+				b.ledger = append(b.ledger, LedgerEvent{
+					Timestamp:       t,
+					EventType:       "spread_settle",
+					Symbol:          k.underlying,
+					ContractSymbol:  fmt.Sprintf("%s / %s", sh.symbol, lg.symbol),
+					UnderlyingPrice: spot,
+					Quantity:        float64(paired),
+					CashDelta:       netCash,
+					RealizedPLDelta: plDelta,
+					CashAfter:       b.cash,
+					Note:            fmt.Sprintf("Spread settled at %s (spot %.2f)", k.expiration, spot),
+				})
+
+				shortRem[sh] -= paired
+				longRem[lg] -= paired
+				b.expirations += 2
+			}
+		}
+
+		// Settle remaining unpaired shorts (CSP / CC / naked).
+		for _, sh := range shorts {
+			rem := shortRem[sh]
+			if rem <= 0 {
+				continue
+			}
+			basisSlice := sh.costBasis * (float64(rem) / float64(-sh.quantity))
+			b.expirations++
+
+			if k.optionType == "put" && spot > 0 && spot < sh.strike {
+				// Short Put assigned -> buy 100 * rem shares at strike.
+				shares := float64(100 * rem)
+				assignCost := sh.strike * shares
+				b.cash -= assignCost
+				b.addEquityAssignmentLocked(sh.underlying, shares, assignCost+basisSlice, t.Format("2006-01-02"))
+				b.assignments++
+				b.ledger = append(b.ledger, LedgerEvent{
+					Timestamp:       t,
+					EventType:       "assign_put",
+					Symbol:          sh.underlying,
+					ContractSymbol:  sh.symbol,
+					UnderlyingPrice: spot,
+					Quantity:        shares,
+					CashDelta:       -assignCost,
+					RealizedPLDelta: 0,
+					CashAfter:       b.cash,
+					Note:            fmt.Sprintf("Assigned %.0f shares @ $%.2f (spot $%.2f)", shares, sh.strike, spot),
+				})
+			} else if k.optionType == "call" && spot > 0 && spot > sh.strike {
+				// Short Call assigned -> sell shares at strike if held, else cash-settle intrinsic.
+				shares := float64(100 * rem)
+				eq := b.equities[sh.underlying]
+				if eq != nil && eq.quantity >= shares-1e-9 {
+					proceeds := sh.strike * shares
+					b.cash += proceeds
+					eqBasisSlice := eq.costBasis * (shares / eq.quantity)
+					plDelta := (proceeds - basisSlice) - eqBasisSlice
+					b.realizedPL += plDelta
+					eq.quantity -= shares
+					eq.costBasis -= eqBasisSlice
+					if math.Abs(eq.quantity) < 1e-9 {
+						delete(b.equities, sh.underlying)
+					}
+					b.assignments++
+					b.ledger = append(b.ledger, LedgerEvent{
+						Timestamp:       t,
+						EventType:       "assign_call",
+						Symbol:          sh.underlying,
+						ContractSymbol:  sh.symbol,
+						UnderlyingPrice: spot,
+						Quantity:        -shares,
+						CashDelta:       proceeds,
+						RealizedPLDelta: plDelta,
+						CashAfter:       b.cash,
+						Note:            fmt.Sprintf("Called away %.0f shares @ $%.2f (spot $%.2f)", shares, sh.strike, spot),
+					})
+				} else {
+					intr := optionIntrinsic("call", sh.strike, spot)
+					cashOut := intr * 100.0 * float64(rem)
+					b.cash -= cashOut
+					plDelta := (-cashOut) - basisSlice
+					b.realizedPL += plDelta
+					b.assignments++
+					b.ledger = append(b.ledger, LedgerEvent{
+						Timestamp:       t,
+						EventType:       "assign_call",
+						Symbol:          sh.underlying,
+						ContractSymbol:  sh.symbol,
+						UnderlyingPrice: spot,
+						Quantity:        -float64(rem),
+						CashDelta:       -cashOut,
+						RealizedPLDelta: plDelta,
+						CashAfter:       b.cash,
+						Note:            fmt.Sprintf("Uncovered call cash-settled @ $%.2f (spot $%.2f)", sh.strike, spot),
+					})
+				}
+			} else {
+				// Expired worthless OTM -> keep full credit as realized P&L.
+				plDelta := -basisSlice
+				b.realizedPL += plDelta
+				b.ledger = append(b.ledger, LedgerEvent{
+					Timestamp:       t,
+					EventType:       "expire_otm",
+					Symbol:          sh.underlying,
+					ContractSymbol:  sh.symbol,
+					UnderlyingPrice: spot,
+					Quantity:        float64(rem),
+					CashDelta:       0,
+					RealizedPLDelta: plDelta,
+					CashAfter:       b.cash,
+					Note:            fmt.Sprintf("Expired OTM worthless (strike $%.2f, spot $%.2f)", sh.strike, spot),
+				})
+			}
+		}
+
+		// Settle remaining unpaired longs.
+		for _, lg := range longs {
+			rem := longRem[lg]
+			if rem <= 0 {
+				continue
+			}
+			basisSlice := lg.costBasis * (float64(rem) / float64(lg.quantity))
+			intr := optionIntrinsic(k.optionType, lg.strike, spot)
+			cashIn := intr * 100.0 * float64(rem)
+			b.cash += cashIn
+			plDelta := cashIn - basisSlice
+			b.realizedPL += plDelta
+			b.expirations++
+			b.ledger = append(b.ledger, LedgerEvent{
+				Timestamp:       t,
+				EventType:       "expire_long",
+				Symbol:          lg.underlying,
+				ContractSymbol:  lg.symbol,
+				UnderlyingPrice: spot,
+				Quantity:        float64(rem),
+				CashDelta:       cashIn,
+				RealizedPLDelta: plDelta,
+				CashAfter:       b.cash,
+				Note:            fmt.Sprintf("Long option settled (strike $%.2f, spot $%.2f)", lg.strike, spot),
+			})
+		}
+
+		for _, l := range legs {
+			delete(b.options, l.symbol)
+		}
+	}
+
+	return true, nil
+}
+
+func (b *Broker) addEquityAssignmentLocked(symbol string, shares, adjCostBasis float64, dateAcq string) {
+	eq, ok := b.equities[symbol]
+	if !ok {
+		b.equities[symbol] = &equityPos{
+			symbol:    symbol,
+			quantity:  shares,
+			costBasis: adjCostBasis,
+			dateAcq:   dateAcq,
+		}
+		return
+	}
+	eq.quantity += shares
+	eq.costBasis += adjCostBasis
+	if eq.dateAcq == "" {
+		eq.dateAcq = dateAcq
+	}
+}
+
+func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, error) {
+	if b.md == nil {
+		return false, nil
+	}
+
+	chainCache := make(map[string]map[string]broker.OptionContract)
+	changed := false
+
+	for _, o := range b.orders {
+		if o.record.Status != "open" {
+			continue
+		}
+
+		orderQty := orderPackageQty(o.req.Legs)
+		if orderQty <= 0 {
+			continue
+		}
+
+		unitCredit := 0.0
+		totalContracts := 0
+		allFound := true
+
+		type legResolved struct {
+			leg        broker.OrderLeg
+			occ        OCCContract
+			unitLegQty int
+			fillPrice  float64
+		}
+		resolved := make([]legResolved, 0, len(o.req.Legs))
+
+		for _, l := range o.req.Legs {
+			occ, err := ParseOCC(l.OptionSymbol)
+			if err != nil {
+				allFound = false
+				break
+			}
+			key := occ.Underlying + "|" + occ.Expiration
+			bySym, ok := chainCache[key]
+			if !ok {
+				chain, err := b.md.GetOptionChain(ctx, occ.Underlying, occ.Expiration)
+				bySym = make(map[string]broker.OptionContract, len(chain))
+				if err == nil {
+					for _, c := range chain {
+						bySym[strings.TrimSpace(c.Symbol)] = c
+					}
+				}
+				chainCache[key] = bySym
+			}
+			c, ok := bySym[strings.TrimSpace(l.OptionSymbol)]
+			if !ok {
+				allFound = false
+				break
+			}
+			px := legFillPrice(c, l.Action, b.cfg.FillModel)
+			if px <= 0 {
+				allFound = false
+				break
+			}
+
+			unitLegQty := l.Quantity / orderQty
+			if unitLegQty < 1 {
+				unitLegQty = 1
+			}
+			sign := 1.0
+			if strings.EqualFold(l.Action, "buy") {
+				sign = -1.0
+			}
+			unitCredit += sign * px * float64(unitLegQty)
+			totalContracts += l.Quantity
+
+			resolved = append(resolved, legResolved{
+				leg:        l,
+				occ:        occ,
+				unitLegQty: unitLegQty,
+				fillPrice:  px,
+			})
+		}
+
+		if !allFound {
+			continue
+		}
+
+		execCredit := unitCredit - b.cfg.SlippagePerShare*float64(len(o.req.Legs))
+		isMarket := strings.EqualFold(o.req.OrderType, "market")
+		if !isMarket && execCredit+1e-9 < o.req.Price {
+			continue
+		}
+
+		commission := b.cfg.CommissionPerContract * float64(totalContracts)
+		grossCash := execCredit * 100.0 * float64(orderQty)
+		b.cash += grossCash - commission
+		b.totalCommissions += commission
+		b.realizedPL -= commission
+
+		// Allocate position cost basis across legs proportionally.
+		// For single-leg short, costBasis = -grossCash (cash received).
+		// For multi-leg, use each leg's fill price adjusted so sum(costBasis) == -grossCash.
+		var rawSum float64
+		for _, r := range resolved {
+			sign := 1.0
+			if strings.EqualFold(r.leg.Action, "sell") {
+				sign = -1.0
+			}
+			rawSum += sign * r.fillPrice * 100.0 * float64(r.leg.Quantity)
+		}
+		adjPerContract := 0.0
+		if totalContracts > 0 {
+			adjPerContract = (-grossCash - rawSum) / float64(totalContracts)
+		}
+
+		dateStr := t.Format("2006-01-02")
+		for _, r := range resolved {
+			deltaQty := r.leg.Quantity
+			sign := 1.0
+			if strings.EqualFold(r.leg.Action, "sell") {
+				deltaQty = -r.leg.Quantity
+				sign = -1.0
+			}
+			legBasis := sign*r.fillPrice*100.0*float64(r.leg.Quantity) + adjPerContract*float64(r.leg.Quantity)
+			b.applyOptionFillLocked(r.leg.OptionSymbol, r.occ, deltaQty, legBasis, dateStr)
+		}
+
+		o.record.Status = "filled"
+		o.record.AvgFillPrice = math.Round(execCredit*10000) / 10000
+		o.record.ExecQuantity = float64(orderQty)
+		o.record.TransactionDate = t.Format(time.RFC3339)
+
+		contractDesc := o.record.OptionSymbol
+		if contractDesc == "" && len(o.req.Legs) > 0 {
+			syms := make([]string, len(o.req.Legs))
+			for i, l := range o.req.Legs {
+				syms[i] = l.OptionSymbol
+			}
+			contractDesc = strings.Join(syms, " / ")
+		}
+		b.ledger = append(b.ledger, LedgerEvent{
+			Timestamp:       t,
+			EventType:       "fill",
+			Symbol:          o.record.Symbol,
+			ContractSymbol:  contractDesc,
+			Quantity:        float64(orderQty),
+			CashDelta:       grossCash - commission,
+			RealizedPLDelta: -commission,
+			CashAfter:       b.cash,
+			Note:            fmt.Sprintf("Order %s filled @ $%.2f (comm $%.2f)", o.record.ID, o.record.AvgFillPrice, commission),
+		})
+		changed = true
+	}
+
+	return changed, nil
+}
+
+func (b *Broker) applyOptionFillLocked(symbol string, occ OCCContract, deltaQty int, deltaBasis float64, dateAcq string) {
+	pos, ok := b.options[symbol]
+	if !ok {
+		b.options[symbol] = &optionPos{
+			symbol:     symbol,
+			underlying: occ.Underlying,
+			expiration: occ.Expiration,
+			optionType: occ.OptionType,
+			strike:     occ.Strike,
+			quantity:   deltaQty,
+			costBasis:  deltaBasis,
+			dateAcq:    dateAcq,
+		}
+		return
+	}
+	pos.quantity += deltaQty
+	pos.costBasis += deltaBasis
+	if pos.quantity == 0 {
+		b.realizedPL += -pos.costBasis
+		delete(b.options, symbol)
+	}
+}
+
+func (b *Broker) expireDayOrdersLocked(t time.Time) bool {
+	loc := nyLocation()
+	changed := false
+	for _, o := range b.orders {
+		if o.record.Status != "open" {
+			continue
+		}
+		if !strings.EqualFold(o.record.Duration, "day") {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339, o.record.CreateDate)
+		if err != nil {
+			continue
+		}
+		createdNY := created.In(loc)
+		dayClose := time.Date(createdNY.Year(), createdNY.Month(), createdNY.Day(), 16, 0, 0, 0, loc)
+		if !t.Before(dayClose) {
+			o.record.Status = "expired"
+			o.record.TransactionDate = t.Format(time.RFC3339)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func legFillPrice(c broker.OptionContract, action, fillModel string) float64 {
+	if strings.EqualFold(fillModel, "natural") {
+		if strings.EqualFold(action, "sell") {
+			if c.Bid > 0 {
+				return c.Bid
+			}
+			return c.Last
+		}
+		if c.Ask > 0 {
+			return c.Ask
+		}
+		return c.Last
+	}
+	return contractMidPrice(c)
+}
+
+func contractMidPrice(c broker.OptionContract) float64 {
+	if c.Bid > 0 && c.Ask > 0 {
+		return (c.Bid + c.Ask) / 2.0
+	}
+	if c.Last > 0 {
+		return c.Last
+	}
+	if c.Bid > 0 {
+		return c.Bid
+	}
+	return c.Ask
+}
+
+func optionIntrinsic(optionType string, strike, spot float64) float64 {
+	if spot <= 0 {
+		return 0
+	}
+	if optionType == "put" {
+		if strike > spot {
+			return strike - spot
+		}
+		return 0
+	}
+	if spot > strike {
+		return spot - strike
+	}
+	return 0
+}
+
+func orderPackageQty(legs []broker.OrderLeg) int {
+	if len(legs) == 0 {
+		return 0
+	}
+	g := legs[0].Quantity
+	for _, l := range legs[1:] {
+		g = gcdInt(g, l.Quantity)
+	}
+	if g < 1 {
+		return 1
+	}
+	return g
+}
+
+func gcdInt(a, b int) int {
+	if a < 0 {
+		a = -a
+	}
+	if b < 0 {
+		b = -b
+	}
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func expirationCloseTime(exp string, loc *time.Location) (time.Time, error) {
+	d, err := time.Parse("2006-01-02", exp)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc), nil
+}
+
+func nyLocation() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.FixedZone("EST", -5*3600)
+	}
+	return loc
+}

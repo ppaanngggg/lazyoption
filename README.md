@@ -3,7 +3,7 @@
   <h1>LazyOption</h1>
   <p>
     <strong>The calm, self-hosted options income scanner.</strong><br />
-    Stop digging through noisy option chains every morning. Define your income rules once, scan the market on schedule, and review ranked setups with exact yields and payoff curves — running privately on your own machine.
+    Stop digging through noisy option chains every morning. Define your income strategies once, scan the market on schedule, and review ranked setups with exact yields and payoff curves — running privately on your own machine.
   </p>
   <p>
     <img src="https://img.shields.io/badge/Self--Hosted-100%25%20Local-191715?style=flat-square" alt="Self-Hosted" />
@@ -17,9 +17,9 @@
 ## Why LazyOption?
 
 - **Automate the Daily Option Hunt** — Screen your watchlist across expirations and strikes in seconds instead of manually clicking through option chains and spreadsheets.
-- **Rules-Based, Zero Guesswork** — Filter strictly by days to expiration (DTE), Delta, minimum annualized yield, open interest, bid-ask spread, and your actual option buying power.
+- **Strategy-Based, Zero Guesswork** — Filter strictly by days to expiration (DTE), Delta, minimum annualized yield, open interest, bid-ask spread, and your actual option buying power.
 - **Independent, Transparent Math** — Implied Volatility and Greeks (`Delta`, `Gamma`, `Theta`, `Vega`) are calculated locally with Black-Scholes using live U.S. Treasury yield curves interpolated to each contract's exact DTE.
-- **100% Local & Private (BYOK)** — No cloud account, no subscription, no telemetry. Your broker API keys, rules, and scan history stay on your own device — and LazyOption **never** places orders on your behalf.
+- **100% Local & Private (BYOK)** — No cloud account, no subscription, no telemetry. Your broker API keys, strategies, and scan history stay on your own device — and LazyOption **never** places orders on your behalf.
 
 ---
 
@@ -72,7 +72,7 @@ For headless server or NAS deployments, run: `./bin/lazyoption --headless --host
 ### Your First Scan (3 Steps)
 
 1. **Connect Tradier** — Open **Settings**, choose `Sandbox` (free paper account) or `Production`, and save your **Account ID** and **Access Token**.
-2. **Create a Rule** — Go to **Signals** and add a rule (ticker, strategy, DTE range, Delta range, minimum annualized return, and liquidity filters).
+2. **Create a Strategy** — Go to **Strategies** and add a strategy (ticker, structure, DTE range, Delta range, minimum annualized return, and liquidity filters).
 3. **Scan & Review** — Click **Run Scan** (or enable the weekday schedule in Settings) and select any candidate to inspect its legs, Greeks, and payoff curve.
 
 ---
@@ -81,7 +81,7 @@ For headless server or NAS deployments, run: `./bin/lazyoption --headless --host
 
 - **AI Decision Critic & Position Audit** — Optional BYOK LLM review for trade risk flags and portfolio concentration.
 - **More Brokers & Real-Time OPRA Feeds** — Pluggable market data (Polygon/Massive, MarketData.app, Databento) and additional brokers (IBKR, tastytrade).
-- **Faster Multi-Rule Scans** — Built-in quote/chain caching and rate limiting across shared symbols.
+- **Faster Multi-Strategy Scans** — Built-in quote/chain caching and rate limiting across shared symbols.
 
 ---
 

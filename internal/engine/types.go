@@ -33,8 +33,8 @@ const (
 	WingDelta WingMode = "delta"
 )
 
-// RuleConfig configures screening and strategy parameters for evaluation.
-type RuleConfig struct {
+// StrategyConfig configures screening and strategy parameters for evaluation.
+type StrategyConfig struct {
 	ID              string       `json:"id,omitempty"`
 	Name            string       `json:"name,omitempty"`
 	Symbol          string       `json:"symbol"`
@@ -107,5 +107,5 @@ type SignalCandidate struct {
 // StrategyEvaluator evaluates a single expiration's option chain for a strategy.
 type StrategyEvaluator interface {
 	Strategy() StrategyType
-	Evaluate(rule RuleConfig, ctx MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate
+	Evaluate(cfg StrategyConfig, ctx MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate
 }

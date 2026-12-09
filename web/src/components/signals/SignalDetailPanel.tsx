@@ -41,7 +41,7 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
     },
   })
 
-  const strategyMeta = STRATEGY_META[signal.strategy]
+  const strategyMeta = STRATEGY_META[signal.structure]
 
   const payoffOption = useMemo<EChartsOption>(() => {
     const payoff = payoffQuery.data

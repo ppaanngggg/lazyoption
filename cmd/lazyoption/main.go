@@ -17,6 +17,7 @@ import (
 
 	"lazyoption/internal/scheduler"
 	"lazyoption/internal/server"
+	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
@@ -33,11 +34,16 @@ func main() {
 	}
 	defer st.Close()
 
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		log.Fatalf("init settings: %v", err)
+	}
+
 	sched := scheduler.New()
 	sched.Start()
 	defer sched.Stop()
 
-	srv, err := server.New(st, sched)
+	srv, err := server.New(st, cfgMgr, sched)
 	if err != nil {
 		log.Fatalf("init server: %v", err)
 	}

@@ -4,7 +4,7 @@ package store
 type StrategyRecord struct {
 	ID               int64    `json:"id"`
 	Name             string   `json:"name"`
-	Strategy         string   `json:"strategy"`
+	Structure        string   `json:"structure"`
 	Symbols          []string `json:"symbols"`
 	MinDTE           int      `json:"min_dte"`
 	MaxDTE           int      `json:"max_dte"`
@@ -47,8 +47,6 @@ type ScanRunRecord struct {
 
 // SignalLegRecord represents one option leg of a multi-leg signal.
 type SignalLegRecord struct {
-	ID             int64   `json:"id,omitempty"`
-	SignalID       int64   `json:"signal_id,omitempty"`
 	LegIndex       int     `json:"leg_index"`
 	Action         string  `json:"action"`
 	OptionType     string  `json:"option_type"`
@@ -75,7 +73,7 @@ type SignalRecord struct {
 	Symbol          string            `json:"symbol"`
 	ContractSymbol  string            `json:"contract_symbol"`
 	UnderlyingPrice float64           `json:"underlying_price"`
-	Strategy        string            `json:"strategy"`
+	Structure       string            `json:"structure"`
 	Strike          float64           `json:"strike"`
 	Expiration      string            `json:"expiration"`
 	DTE             int               `json:"dte"`
@@ -99,7 +97,7 @@ type SignalRecord struct {
 // SignalFilter filters persisted signals when querying.
 type SignalFilter struct {
 	RunID          *int64
-	Strategy       string
+	Structure      string
 	Symbol         string
 	OnlyAffordable bool
 }
@@ -155,4 +153,71 @@ type StrategyPerformance struct {
 	CreditCollected    float64 `json:"credit_collected"`
 	CollateralDeployed float64 `json:"collateral_deployed"`
 	EstimatedROC       float64 `json:"estimated_roc"`
+}
+
+// ExperimentRecord persists the configuration, strategy snapshot, metrics, and results of an offline replay experiment.
+type ExperimentRecord struct {
+	ID                  int64            `json:"id"`
+	Name                string           `json:"name"`
+	Status              string           `json:"status"` // "running", "completed", "failed"
+	ErrorMsg            string           `json:"error_msg"`
+	FromDate            string           `json:"from_date"`
+	ToDate              string           `json:"to_date"`
+	CronSpec            string           `json:"cron_spec"`
+	InitialCash         float64          `json:"initial_cash"`
+	Commission          float64          `json:"commission"`
+	Slippage            float64          `json:"slippage"`
+	FillModel           string           `json:"fill_model"`
+	RiskFreeRate        float64          `json:"risk_free_rate"`
+	StepMode            string           `json:"step_mode"`
+	StrategyIDs         []int64          `json:"strategy_ids"`
+	StrategiesSnapshot  []StrategyRecord `json:"strategies_snapshot"`
+	ElapsedMs           int64            `json:"elapsed_ms"`
+	ScanRuns            int              `json:"scan_runs"`
+	TotalSignals        int              `json:"total_signals"`
+	OrdersPlaced        int              `json:"orders_placed"`
+	OrdersFilled        int              `json:"orders_filled"`
+	OrdersExpired       int              `json:"orders_expired"`
+	Assignments         int              `json:"assignments"`
+	Expirations         int              `json:"expirations"`
+	InitialEquity       float64          `json:"initial_equity"`
+	FinalEquity         float64          `json:"final_equity"`
+	TotalReturnPct      float64          `json:"total_return_pct"`
+	AnnualizedReturnPct float64          `json:"annualized_return_pct"`
+	MaxDrawdownPct      float64          `json:"max_drawdown_pct"`
+	RealizedPL          float64          `json:"realized_pl"`
+	UnrealizedPL        float64          `json:"unrealized_pl"`
+	TotalCommissions    float64          `json:"total_commissions"`
+	FinalPositionsJSON  string           `json:"-"`
+	PerformanceJSON     string           `json:"-"`
+	CreatedAt           string           `json:"created_at"`
+	FinishedAt          *string          `json:"finished_at"`
+}
+
+// LedgerEventRecord persists a chronological fill, expiration, or assignment cashflow event for an experiment.
+type LedgerEventRecord struct {
+	ID              int64   `json:"id"`
+	ExperimentID    int64   `json:"experiment_id"`
+	Timestamp       string  `json:"timestamp"`
+	EventType       string  `json:"event_type"`
+	Symbol          string  `json:"symbol"`
+	ContractSymbol  string  `json:"contract_symbol"`
+	UnderlyingPrice float64 `json:"underlying_price"`
+	Quantity        float64 `json:"quantity"`
+	CashDelta       float64 `json:"cash_delta"`
+	RealizedPLDelta float64 `json:"realized_pl_delta"`
+	CashAfter       float64 `json:"cash_after"`
+	Note            string  `json:"note"`
+}
+
+// EquityPointRecord persists a daily equity curve snapshot for an experiment.
+type EquityPointRecord struct {
+	ID           int64   `json:"id"`
+	ExperimentID int64   `json:"experiment_id"`
+	Timestamp    string  `json:"timestamp"`
+	TotalEquity  float64 `json:"total_equity"`
+	TotalCash    float64 `json:"total_cash"`
+	OptionBP     float64 `json:"option_bp"`
+	UnrealizedPL float64 `json:"unrealized_pl"`
+	RealizedPL   float64 `json:"realized_pl"`
 }

@@ -22,7 +22,7 @@ interface StrategyDrawerProps {
 
 interface StrategyFormState {
   name: string
-  strategy: StrategyType
+  structure: StrategyType
   symbolsText: string
   min_dte: string
   max_dte: string
@@ -51,7 +51,7 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
   if (!strategy) {
     return {
       name: '',
-      strategy: 'csp',
+      structure: 'csp',
       symbolsText: 'SPY, QQQ, AAPL, MSFT',
       min_dte: '21',
       max_dte: '45',
@@ -79,7 +79,7 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
 
   return {
     name: strategy.name,
-    strategy: strategy.strategy,
+    structure: strategy.structure,
     symbolsText: strategy.symbols.join(', '),
     min_dte: String(strategy.min_dte),
     max_dte: String(strategy.max_dte),
@@ -125,8 +125,8 @@ export function StrategyDrawer({
 
   if (!open) return null
 
-  const showWings = isSpreadStrategy(form.strategy)
-  const showAutoCC = form.strategy === 'cc'
+  const showWings = isSpreadStrategy(form.structure)
+  const showAutoCC = form.structure === 'cc'
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -172,7 +172,7 @@ export function StrategyDrawer({
 
     const payload: StrategyPayload = {
       name: form.name.trim(),
-      strategy: form.strategy,
+      structure: form.structure,
       symbols,
       min_dte: minDte,
       max_dte: maxDte,
@@ -242,9 +242,9 @@ export function StrategyDrawer({
             <label className="block text-xs">
               <span className="text-[var(--e-secondary)] font-medium">Structure</span>
               <select
-                value={form.strategy}
+                value={form.structure}
                 onChange={(e) =>
-                  setForm((f) => ({ ...f, strategy: e.target.value as StrategyType }))
+                  setForm((f) => ({ ...f, structure: e.target.value as StrategyType }))
                 }
                 className={inputClass}
               >

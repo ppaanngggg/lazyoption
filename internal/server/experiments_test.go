@@ -1,0 +1,227 @@
+package server_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"lazyoption/internal/broker/databento"
+	"lazyoption/internal/store"
+)
+
+func TestMarketDataAndExperimentsAPI(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	h := srv.Handler()
+
+	dataDir := t.TempDir()
+	srv.SetDataDir(dataDir)
+
+	// 1. Initially empty market lake.
+	rec := doJSON(t, h, http.MethodGet, "/api/market-data/status", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/market-data/status: %d %s", rec.Code, rec.Body.String())
+	}
+	var mStatus databento.LakeStats
+	if err := json.Unmarshal(rec.Body.Bytes(), &mStatus); err != nil {
+		t.Fatal(err)
+	}
+	if mStatus.Exists {
+		t.Fatalf("expected empty market lake initially, got %+v", mStatus)
+	}
+
+	// 2. Seed ParquetLake for 2026-05-04 and 2026-05-15.
+	lake, err := databento.OpenLake(filepath.Join(dataDir, "market"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc, _ := time.LoadLocation("America/New_York")
+	if loc == nil {
+		loc = time.FixedZone("EST", -5*3600)
+	}
+	t1 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	t2 := time.Date(2026, 5, 15, 16, 0, 0, 0, loc)
+
+	if err := lake.WriteUnderlyingBars("SPY", "2026-05-04", []databento.UnderlyingBarRow{
+		{Symbol: "SPY", TsNs: t1.UnixNano(), Open: 510, High: 510, Low: 510, Close: 510, Volume: 1000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lake.WriteOptionQuotes("SPY", "2026-05-04", []databento.OptionQuoteRow{
+		{
+			Underlying: "SPY",
+			Expiration: "2026-05-15",
+			TsNs:       t1.UnixNano(),
+			RawSymbol:  "SPY   260515P00500000",
+			OptionType: "put",
+			Strike:     500,
+			Bid:        2.40,
+			Ask:        2.60,
+			Last:       2.50,
+			Volume:     50,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lake.WriteOptionOI("SPY", "2026-05-04", []databento.OptionOIRow{
+		{Underlying: "SPY", RawSymbol: "SPY   260515P00500000", TradeDate: "2026-05-04", OpenInterest: 500},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lake.WriteUnderlyingBars("SPY", "2026-05-15", []databento.UnderlyingBarRow{
+		{Symbol: "SPY", TsNs: t2.UnixNano(), Open: 505, High: 505, Low: 505, Close: 505, Volume: 1000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/market-data/status", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/market-data/status: %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &mStatus); err != nil {
+		t.Fatal(err)
+	}
+	if !mStatus.Exists || mStatus.MinDate != "2026-05-04" || mStatus.MaxDate != "2026-05-15" {
+		t.Fatalf("unexpected market lake stats: %+v", mStatus)
+	}
+
+	// 3. Create an enabled auto-execute strategy.
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:             "SPY CSP Test",
+		Structure:        "csp",
+		Symbols:          []string{"SPY"},
+		MinDTE:           1,
+		MaxDTE:           21,
+		MinDelta:         0.10,
+		MaxDelta:         0.45,
+		MinAnnualReturn:  0.05,
+		PricingMode:      "mid",
+		MinOpenInterest:  50,
+		MaxSpreadPct:     0.25,
+		Enabled:          true,
+		AutoExecute:      true,
+		OrderQuantity:    1,
+		MaxOpenPositions: 1,
+		MaxOrdersPerRun:  1,
+		OrderType:        "market",
+		OrderDuration:    "day",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Launch experiment via POST /api/experiments.
+	rec = doJSON(t, h, http.MethodPost, "/api/experiments", map[string]any{
+		"name":          "May Replay",
+		"from_date":     "2026-05-04",
+		"to_date":       "2026-05-15",
+		"initial_cash":  100000,
+		"commission":    0.65,
+		"slippage":      0.01,
+		"fill_model":    "mid",
+		"risk_free_rate": 0.045,
+		"strategy_ids":  []int64{strat.ID},
+	})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/experiments: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var created struct {
+		ID     int64  `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Poll until completed.
+	var detail struct {
+		ID                 int64                   `json:"id"`
+		Status             string                  `json:"status"`
+		ErrorMsg           string                  `json:"error_msg"`
+		OrdersFilled       int                     `json:"orders_filled"`
+		TotalSignals       int                     `json:"total_signals"`
+		FinalEquity        float64                 `json:"final_equity"`
+		StrategiesSnapshot []store.StrategyRecord  `json:"strategies_snapshot"`
+		EquityCurve        []json.RawMessage       `json:"equity_curve"`
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		gRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d", created.ID), nil)
+		if gRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/experiments/%d: %d", created.ID, gRec.Code)
+		}
+		if err := json.Unmarshal(gRec.Body.Bytes(), &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail.Status == "completed" || detail.Status == "failed" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if detail.Status != "completed" {
+		t.Fatalf("expected experiment completed, got status=%q err=%q", detail.Status, detail.ErrorMsg)
+	}
+	if detail.OrdersFilled != 1 || detail.TotalSignals != 1 || len(detail.StrategiesSnapshot) != 1 || len(detail.EquityCurve) != 2 {
+		t.Fatalf("unexpected experiment detail: %+v", detail)
+	}
+
+	// 6. Verify experiment orders, signals, ledger, and single-DB isolation.
+	if _, err := os.Stat(filepath.Join(dataDir, "experiments")); !os.IsNotExist(err) {
+		t.Fatalf("expected no separate experiments directory, got err=%v", err)
+	}
+
+	liveOrdersRec := doJSON(t, h, http.MethodGet, "/api/orders", nil)
+	if liveOrdersRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/orders: %d", liveOrdersRec.Code)
+	}
+	var liveOrders []store.TradeOrderRecord
+	if err := json.Unmarshal(liveOrdersRec.Body.Bytes(), &liveOrders); err != nil || len(liveOrders) != 0 {
+		t.Fatalf("expected 0 live orders (strict experiment_id isolation), got %d err=%v", len(liveOrders), err)
+	}
+
+	oRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/orders", created.ID), nil)
+	if oRec.Code != http.StatusOK {
+		t.Fatalf("GET orders: %d", oRec.Code)
+	}
+	var orders []store.TradeOrderRecord
+	if err := json.Unmarshal(oRec.Body.Bytes(), &orders); err != nil || len(orders) != 1 {
+		t.Fatalf("expected 1 order, got %d err=%v", len(orders), err)
+	}
+
+	lRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/ledger", created.ID), nil)
+	if lRec.Code != http.StatusOK {
+		t.Fatalf("GET ledger: %d", lRec.Code)
+	}
+	var ledger []store.LedgerEventRecord
+	if err := json.Unmarshal(lRec.Body.Bytes(), &ledger); err != nil || len(ledger) != 2 {
+		t.Fatalf("expected 2 ledger events (fill + expire_otm), got %d err=%v", len(ledger), err)
+	}
+	if ledger[0].EventType != "fill" || ledger[1].EventType != "expire_otm" {
+		t.Fatalf("unexpected ledger event types: %+v", ledger)
+	}
+
+	sRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/signals", created.ID), nil)
+	if sRec.Code != http.StatusOK {
+		t.Fatalf("GET signals: %d", sRec.Code)
+	}
+	var sigResp struct {
+		Signals []store.SignalRecord `json:"signals"`
+	}
+	if err := json.Unmarshal(sRec.Body.Bytes(), &sigResp); err != nil || len(sigResp.Signals) != 1 {
+		t.Fatalf("expected 1 signal, got %d err=%v", len(sigResp.Signals), err)
+	}
+
+	// 7. Delete experiment & verify 404 afterwards.
+	dRec := doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/experiments/%d", created.ID), nil)
+	if dRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/experiments/%d: %d", created.ID, dRec.Code)
+	}
+	gAfter := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d", created.ID), nil)
+	if gAfter.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after delete, got %d", gAfter.Code)
+	}
+}

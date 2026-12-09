@@ -83,7 +83,7 @@ func TestBSGreeks_SignsAndParity(t *testing.T) {
 	}
 }
 
-func TestEvaluateRule_RawZeroGreeks(t *testing.T) {
+func TestEvaluateStrategy_RawZeroGreeks(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	exp := "2027-01-07" // 30 DTE
 	spot := 190.0
@@ -122,7 +122,7 @@ func TestEvaluateRule_RawZeroGreeks(t *testing.T) {
 	}
 
 	for _, strat := range []StrategyType{StrategyCSP, StrategyBullPutSpread, StrategyIronCondor} {
-		rule := RuleConfig{
+		cfg := StrategyConfig{
 			Symbol:          "AAPL",
 			Strategy:        strat,
 			MinDTE:          15,
@@ -136,9 +136,9 @@ func TestEvaluateRule_RawZeroGreeks(t *testing.T) {
 			MinOpenInterest: 100,
 			MaxSpreadPct:    0.20,
 		}
-		cands, err := EvaluateRule(rule, ctx, chains)
+		cands, err := EvaluateStrategy(cfg, ctx, chains)
 		if err != nil {
-			t.Fatalf("EvaluateRule(%s) error: %v", strat, err)
+			t.Fatalf("EvaluateStrategy(%s) error: %v", strat, err)
 		}
 		if len(cands) == 0 {
 			t.Fatalf("expected candidates for %s from raw zero-Greek chain, got 0", strat)
@@ -175,7 +175,7 @@ func TestTimeToExpirationYears_0DTE(t *testing.T) {
 	}
 }
 
-func TestEvaluateRule_0DTE_Intraday(t *testing.T) {
+func TestEvaluateStrategy_0DTE_Intraday(t *testing.T) {
 	loc := nyLocation()
 	expToday := "2026-12-08"
 	expLater := "2027-01-07"
@@ -217,7 +217,7 @@ func TestEvaluateRule_0DTE_Intraday(t *testing.T) {
 		},
 	}
 
-	rule := RuleConfig{
+	cfg := StrategyConfig{
 		Symbol:          "SPY",
 		Strategy:        StrategyIronCondor,
 		MinDTE:          0,
@@ -232,9 +232,9 @@ func TestEvaluateRule_0DTE_Intraday(t *testing.T) {
 		MaxSpreadPct:    0.30,
 	}
 
-	cands, err := EvaluateRule(rule, MarketContext{UnderlyingPrice: spot, Now: morning}, chains)
+	cands, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: spot, Now: morning}, chains)
 	if err != nil {
-		t.Fatalf("EvaluateRule 0DTE error: %v", err)
+		t.Fatalf("EvaluateStrategy 0DTE error: %v", err)
 	}
 	if len(cands) == 0 {
 		t.Fatal("expected at least 1 0DTE iron condor candidate at 10:00 ET, got 0")
@@ -255,9 +255,9 @@ func TestEvaluateRule_0DTE_Intraday(t *testing.T) {
 
 	// After 16:00 ET close, 0DTE must return 0 candidates.
 	afterClose := time.Date(2026, 12, 8, 16, 5, 0, 0, loc)
-	closedCands, err := EvaluateRule(rule, MarketContext{UnderlyingPrice: spot, Now: afterClose}, chains)
+	closedCands, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: spot, Now: afterClose}, chains)
 	if err != nil {
-		t.Fatalf("EvaluateRule after close error: %v", err)
+		t.Fatalf("EvaluateStrategy after close error: %v", err)
 	}
 	if len(closedCands) != 0 {
 		t.Fatalf("expected 0 candidates after 16:00 ET close, got %d", len(closedCands))

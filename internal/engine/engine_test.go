@@ -98,7 +98,7 @@ func sampleChain(exp string) []broker.OptionContract {
 	}
 }
 
-func TestEvaluateRule_Strategies(t *testing.T) {
+func TestEvaluateStrategy_Strategies(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	exp := "2027-01-07" // 30 DTE
 	chains := map[string][]broker.OptionContract{
@@ -107,7 +107,7 @@ func TestEvaluateRule_Strategies(t *testing.T) {
 
 	tests := []struct {
 		name         string
-		rule         RuleConfig
+		cfg          StrategyConfig
 		ctx          MarketContext
 		wantCount    int
 		wantCredit   float64
@@ -119,7 +119,7 @@ func TestEvaluateRule_Strategies(t *testing.T) {
 	}{
 		{
 			name: "CSP mid pricing",
-			rule: RuleConfig{
+			cfg: StrategyConfig{
 				Symbol:          "AAPL",
 				Strategy:        StrategyCSP,
 				MinDTE:          20,
@@ -141,7 +141,7 @@ func TestEvaluateRule_Strategies(t *testing.T) {
 		},
 		{
 			name: "CC natural pricing with cost basis fallback",
-			rule: RuleConfig{
+			cfg: StrategyConfig{
 				Symbol:          "AAPL",
 				Strategy:        StrategyCC,
 				MinDTE:          20,
@@ -163,7 +163,7 @@ func TestEvaluateRule_Strategies(t *testing.T) {
 		},
 		{
 			name: "Bull Put Spread width mode",
-			rule: RuleConfig{
+			cfg: StrategyConfig{
 				Symbol:          "AAPL",
 				Strategy:        StrategyBullPutSpread,
 				MinDTE:          20,
@@ -187,7 +187,7 @@ func TestEvaluateRule_Strategies(t *testing.T) {
 		},
 		{
 			name: "Bear Call Spread natural pricing and delta wing",
-			rule: RuleConfig{
+			cfg: StrategyConfig{
 				Symbol:          "AAPL",
 				Strategy:        StrategyBearCallSpread,
 				MinDTE:          20,
@@ -212,7 +212,7 @@ func TestEvaluateRule_Strategies(t *testing.T) {
 		},
 		{
 			name: "Iron Condor width mode",
-			rule: RuleConfig{
+			cfg: StrategyConfig{
 				Symbol:          "AAPL",
 				Strategy:        StrategyIronCondor,
 				MinDTE:          20,
@@ -238,9 +238,9 @@ func TestEvaluateRule_Strategies(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := EvaluateRule(tc.rule, tc.ctx, chains)
+			got, err := EvaluateStrategy(tc.cfg, tc.ctx, chains)
 			if err != nil {
-				t.Fatalf("EvaluateRule error: %v", err)
+				t.Fatalf("EvaluateStrategy error: %v", err)
 			}
 			if len(got) != tc.wantCount {
 				t.Fatalf("len(got) = %d, want %d", len(got), tc.wantCount)
@@ -276,7 +276,7 @@ func TestEvaluateRule_Strategies(t *testing.T) {
 	}
 }
 
-func TestEvaluateRule_FilteringAndSorting(t *testing.T) {
+func TestEvaluateStrategy_FilteringAndSorting(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	exp21 := "2026-12-29"
 	exp30 := "2027-01-07"
@@ -286,7 +286,7 @@ func TestEvaluateRule_FilteringAndSorting(t *testing.T) {
 	}
 
 	// FilterByBP skips candidates exceeding OptionBP.
-	rule := RuleConfig{
+	cfg := StrategyConfig{
 		Symbol:          "AAPL",
 		Strategy:        StrategyCSP,
 		MinDTE:          15,
@@ -298,9 +298,9 @@ func TestEvaluateRule_FilteringAndSorting(t *testing.T) {
 		MaxSpreadPct:    0.20,
 		FilterByBP:      true,
 	}
-	got, err := EvaluateRule(rule, MarketContext{UnderlyingPrice: 190, OptionBP: 17600, HasAccountBP: true, Now: now}, chains)
+	got, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: 190, OptionBP: 17600, HasAccountBP: true, Now: now}, chains)
 	if err != nil {
-		t.Fatalf("EvaluateRule error: %v", err)
+		t.Fatalf("EvaluateStrategy error: %v", err)
 	}
 	// Only 175P (collateral 17500) fits under 17600 BP; 180P (18000) is skipped.
 	if len(got) != 2 {
@@ -347,7 +347,7 @@ func TestBuildPayoffSeries_InflectionCorners(t *testing.T) {
 	}
 }
 
-func TestEvaluateRule_LiquidityAndInvalidQuotes(t *testing.T) {
+func TestEvaluateStrategy_LiquidityAndInvalidQuotes(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	exp := "2027-01-07"
 	chains := map[string][]broker.OptionContract{
@@ -367,7 +367,7 @@ func TestEvaluateRule_LiquidityAndInvalidQuotes(t *testing.T) {
 		},
 	}
 
-	rule := RuleConfig{
+	cfg := StrategyConfig{
 		Symbol:          "AAPL",
 		Strategy:        StrategyCSP,
 		MinDTE:          15,
@@ -378,16 +378,16 @@ func TestEvaluateRule_LiquidityAndInvalidQuotes(t *testing.T) {
 		MinOpenInterest: 100,
 		MaxSpreadPct:    0.20,
 	}
-	got, err := EvaluateRule(rule, MarketContext{UnderlyingPrice: 190, Now: now}, chains)
+	got, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: 190, Now: now}, chains)
 	if err != nil {
-		t.Fatalf("EvaluateRule error: %v", err)
+		t.Fatalf("EvaluateStrategy error: %v", err)
 	}
 	if len(got) != 1 || got[0].Legs[0].ContractSymbol != "P_VALID" {
 		t.Fatalf("expected only P_VALID to pass liquidity filters, got %+v", got)
 	}
 }
 
-func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
+func TestEvaluateStrategy_WingMatchingAndEdgeCases(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	exp := "2027-01-07"
 	ctx := MarketContext{UnderlyingPrice: 190, Now: now}
@@ -399,7 +399,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 				{Symbol: "P180", Underlying: "AAPL", OptionType: "put", Strike: 180, ExpirationDate: exp, Bid: 2.40, Ask: 2.60, OpenInterest: 300, Greeks: broker.Greeks{Delta: -0.25}},
 			},
 		}
-		rule := RuleConfig{
+		cfg := StrategyConfig{
 			Symbol:          "AAPL",
 			Strategy:        StrategyBullPutSpread,
 			MinDTE:          15,
@@ -412,7 +412,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 			MinOpenInterest: 100,
 			MaxSpreadPct:    0.20,
 		}
-		got, err := EvaluateRule(rule, ctx, chains)
+		got, err := EvaluateStrategy(cfg, ctx, chains)
 		if err != nil || len(got) != 0 {
 			t.Fatalf("expected 0 candidates when no wing within tolerance, got %d (err=%v)", len(got), err)
 		}
@@ -426,7 +426,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 				{Symbol: "P180", Underlying: "AAPL", OptionType: "put", Strike: 180, ExpirationDate: exp, Bid: 2.40, Ask: 2.60, OpenInterest: 300, Greeks: broker.Greeks{Delta: -0.25}},
 			},
 		}
-		rule := RuleConfig{
+		cfg := StrategyConfig{
 			Symbol:          "AAPL",
 			Strategy:        StrategyBullPutSpread,
 			MinDTE:          15,
@@ -439,7 +439,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 			MinOpenInterest: 100,
 			MaxSpreadPct:    0.20,
 		}
-		got, err := EvaluateRule(rule, ctx, chains)
+		got, err := EvaluateStrategy(cfg, ctx, chains)
 		if err != nil || len(got) != 1 {
 			t.Fatalf("expected 1 candidate, got %d (err=%v)", len(got), err)
 		}
@@ -453,7 +453,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 			exp: sampleChain(exp),
 		}
 		for _, strat := range []StrategyType{StrategyBullPutSpread, StrategyIronCondor} {
-			rule := RuleConfig{
+			cfg := StrategyConfig{
 				Symbol:          "AAPL",
 				Strategy:        strat,
 				MinDTE:          15,
@@ -467,7 +467,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 				MinOpenInterest: 100,
 				MaxSpreadPct:    0.20,
 			}
-			got, err := EvaluateRule(rule, ctx, chains)
+			got, err := EvaluateStrategy(cfg, ctx, chains)
 			if err != nil || len(got) == 0 {
 				t.Fatalf("expected WingDelta candidates for %s, got %d (err=%v)", strat, len(got), err)
 			}
@@ -485,7 +485,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 				{Symbol: "C210", Underlying: "AAPL", OptionType: "call", Strike: 210, ExpirationDate: exp, Bid: 0.45, Ask: 0.55, OpenInterest: 300, Greeks: broker.Greeks{Delta: 0.08}},
 			},
 		}
-		rule := RuleConfig{
+		cfg := StrategyConfig{
 			Symbol:          "AAPL",
 			Strategy:        StrategyIronCondor,
 			MinDTE:          15,
@@ -499,7 +499,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 			MinOpenInterest: 100,
 			MaxSpreadPct:    0.25,
 		}
-		got, err := EvaluateRule(rule, ctx, chains)
+		got, err := EvaluateStrategy(cfg, ctx, chains)
 		if err != nil || len(got) != 1 {
 			t.Fatalf("expected 1 asymmetric IC candidate, got %d (err=%v)", len(got), err)
 		}
@@ -523,7 +523,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 				{Symbol: "C195", Underlying: "AAPL", OptionType: "call", Strike: 195, ExpirationDate: exp, Bid: 1.15, Ask: 1.25, OpenInterest: 300, Greeks: broker.Greeks{Delta: 0.10}},
 			},
 		}
-		rule := RuleConfig{
+		cfg := StrategyConfig{
 			Symbol:          "AAPL",
 			Strategy:        StrategyIronCondor,
 			MinDTE:          15,
@@ -536,7 +536,7 @@ func TestEvaluateRule_WingMatchingAndEdgeCases(t *testing.T) {
 			MinOpenInterest: 100,
 			MaxSpreadPct:    0.20,
 		}
-		got, err := EvaluateRule(rule, ctx, chains)
+		got, err := EvaluateStrategy(cfg, ctx, chains)
 		if err != nil || len(got) != 0 {
 			t.Fatalf("expected 0 candidates for crossed/negative credit IC, got %d (err=%v)", len(got), err)
 		}
@@ -580,7 +580,7 @@ func TestTimeAndDTE_TimezoneAndMixedRange(t *testing.T) {
 		exp5:    sampleChain(exp5),
 		exp30:   sampleChain(exp30),
 	}
-	rule := RuleConfig{
+	cfg := StrategyConfig{
 		Symbol:          "AAPL",
 		Strategy:        StrategyCSP,
 		MinDTE:          0,
@@ -591,9 +591,9 @@ func TestTimeAndDTE_TimezoneAndMixedRange(t *testing.T) {
 		MinOpenInterest: 100,
 		MaxSpreadPct:    0.20,
 	}
-	got, err := EvaluateRule(rule, MarketContext{UnderlyingPrice: 190, Now: nowShanghai}, chains)
+	got, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: 190, Now: nowShanghai}, chains)
 	if err != nil {
-		t.Fatalf("EvaluateRule mixed range error: %v", err)
+		t.Fatalf("EvaluateStrategy mixed range error: %v", err)
 	}
 	if len(got) != 2 {
 		t.Fatalf("expected 2 candidates (0DTE and 5DTE), got %d", len(got))

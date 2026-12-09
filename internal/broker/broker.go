@@ -1,6 +1,12 @@
 package broker
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrNotConfigured is returned when no real brokerage credentials are configured.
+var ErrNotConfigured = errors.New("broker is not configured; please configure Tradier credentials in Settings")
 
 // Balance represents account equity and buying power.
 type Balance struct {
@@ -87,15 +93,42 @@ type BrokerOrder struct {
 	TransactionDate string  `json:"transaction_date"`
 }
 
-// Broker defines the pluggable brokerage interface (Tradier, IBKR, tastytrade, etc.).
-type Broker interface {
+// MarketDataProvider defines the market data interface (quotes, expirations, raw option chains).
+type MarketDataProvider interface {
 	Name() string
-	GetBalances(ctx context.Context, accountID string) (Balance, error)
-	GetPositions(ctx context.Context, accountID string) ([]Position, error)
 	GetQuotes(ctx context.Context, symbols []string) (map[string]float64, error)
 	GetExpirations(ctx context.Context, symbol string) ([]string, error)
 	GetOptionChain(ctx context.Context, symbol, expiration string) ([]OptionContract, error)
+}
+
+// TradingBroker defines the brokerage account & order execution interface.
+type TradingBroker interface {
+	Name() string
+	GetBalances(ctx context.Context, accountID string) (Balance, error)
+	GetPositions(ctx context.Context, accountID string) ([]Position, error)
 	PlaceOrder(ctx context.Context, accountID string, req OrderRequest) (OrderResponse, error)
 	GetOrders(ctx context.Context, accountID string) ([]BrokerOrder, error)
 	CancelOrder(ctx context.Context, accountID string, orderID string) error
 }
+
+// Broker defines a composite brokerage providing both market data and trading execution.
+type Broker interface {
+	MarketDataProvider
+	TradingBroker
+}
+
+// Credentials holds brokerage connection credentials.
+type Credentials struct {
+	Env       string
+	AccountID string
+	Token     string
+}
+
+// MarketDataFactory resolves a MarketDataProvider from brokerage credentials.
+type MarketDataFactory func(creds Credentials) (MarketDataProvider, error)
+
+// TradingBrokerFactory resolves a TradingBroker and mode label from brokerage credentials.
+type TradingBrokerFactory func(creds Credentials) (TradingBroker, string, error)
+
+// BrokerFactory resolves a composite Broker and mode label from brokerage credentials.
+type BrokerFactory func(creds Credentials) (Broker, string, error)

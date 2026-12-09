@@ -16,10 +16,11 @@ import (
 	"lazyoption/internal/engine"
 	"lazyoption/internal/scheduler"
 	"lazyoption/internal/server"
+	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
-func setupTestServer(t *testing.T) (*server.Server, *store.Store, *scheduler.Scheduler) {
+func setupTestServer(t *testing.T) (*server.Server, store.Store, *scheduler.Scheduler) {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -27,11 +28,16 @@ func setupTestServer(t *testing.T) (*server.Server, *store.Store, *scheduler.Sch
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("new settings manager: %v", err)
+	}
+
 	sched := scheduler.New()
 	sched.Start()
 	t.Cleanup(func() { sched.Stop() })
 
-	srv, err := server.New(st, sched)
+	srv, err := server.New(st, cfgMgr, sched)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -91,7 +97,7 @@ func TestStrategiesCRUD(t *testing.T) {
 	// Create strategy
 	createPayload := map[string]any{
 		"name":               "AAPL CSP",
-		"strategy":           "csp",
+		"structure":          "csp",
 		"symbols":            []string{"aapl", "nvda"},
 		"min_dte":            14,
 		"max_dte":            45,
@@ -258,7 +264,7 @@ func (b *stubBroker) GetOptionChain(_ context.Context, symbol, expiration string
 	}, nil
 }
 
-func TestUnconfiguredBrokerAndDashboard(t *testing.T) {
+func TestUnconfiguredBroker(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 	h := srv.Handler()
 
@@ -278,35 +284,6 @@ func TestUnconfiguredBrokerAndDashboard(t *testing.T) {
 		t.Fatalf("expected unconfigured health, got %+v", health)
 	}
 
-	// Dashboard must return null metrics and empty arrays
-	rec = doJSON(t, h, http.MethodGet, "/api/dashboard/summary", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/dashboard/summary status=%d", rec.Code)
-	}
-	var dash struct {
-		Mode           string   `json:"mode"`
-		Configured     bool     `json:"configured"`
-		Equity         *float64 `json:"equity"`
-		CashAvailable  *float64 `json:"cash_available"`
-		OpenPositions  *int     `json:"open_positions"`
-		NetDelta       *float64 `json:"net_delta"`
-		DailyTheta     *float64 `json:"daily_theta"`
-		PayoffSeries   []any    `json:"payoff_series"`
-		SectorExposure []any    `json:"sector_exposure"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &dash); err != nil {
-		t.Fatalf("unmarshal dashboard: %v", err)
-	}
-	if dash.Mode != "unconfigured" || dash.Configured {
-		t.Fatalf("expected unconfigured dashboard, got %+v", dash)
-	}
-	if dash.Equity != nil || dash.CashAvailable != nil || dash.OpenPositions != nil || dash.NetDelta != nil || dash.DailyTheta != nil {
-		t.Fatalf("expected nil metrics when unconfigured, got %+v", dash)
-	}
-	if len(dash.PayoffSeries) != 0 || len(dash.SectorExposure) != 0 {
-		t.Fatalf("expected empty payoff_series and sector_exposure, got %+v", dash)
-	}
-
 	// Scan without broker configured must return 400
 	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
 	if rec.Code != http.StatusBadRequest {
@@ -317,15 +294,15 @@ func TestUnconfiguredBrokerAndDashboard(t *testing.T) {
 func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	srv.SetBrokerFactory(func(_ map[string]string) (broker.Broker, string, error) {
+	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
 		return &stubBroker{exp: exp}, "sandbox", nil
 	})
 	h := srv.Handler()
 
-	rulesToCreate := []map[string]any{
+	strategiesToCreate := []map[string]any{
 		{
 			"name":              "Demo CSP",
-			"strategy":          "csp",
+			"structure":         "csp",
 			"symbols":           []string{"AAPL"},
 			"min_dte":           14,
 			"max_dte":           45,
@@ -339,7 +316,7 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 		},
 		{
 			"name":              "Demo CC Auto",
-			"strategy":          "cc",
+			"structure":         "cc",
 			"symbols":           []string{},
 			"min_dte":           14,
 			"max_dte":           45,
@@ -354,7 +331,7 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 		},
 		{
 			"name":              "Demo Bull Put",
-			"strategy":          "bull_put_spread",
+			"structure":         "bull_put_spread",
 			"symbols":           []string{"NVDA"},
 			"min_dte":           14,
 			"max_dte":           45,
@@ -370,7 +347,7 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 		},
 		{
 			"name":              "Demo Bear Call",
-			"strategy":          "bear_call_spread",
+			"structure":         "bear_call_spread",
 			"symbols":           []string{"SPY"},
 			"min_dte":           14,
 			"max_dte":           45,
@@ -386,7 +363,7 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 		},
 		{
 			"name":              "Demo Iron Condor",
-			"strategy":          "iron_condor",
+			"structure":         "iron_condor",
 			"symbols":           []string{"TSLA"},
 			"min_dte":           14,
 			"max_dte":           45,
@@ -402,10 +379,10 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 		},
 	}
 
-	for _, r := range rulesToCreate {
-		rec := doJSON(t, h, http.MethodPost, "/api/rules", r)
+	for _, r := range strategiesToCreate {
+		rec := doJSON(t, h, http.MethodPost, "/api/strategies", r)
 		if rec.Code != http.StatusCreated {
-			t.Fatalf("create rule %s failed: status=%d body=%s", r["name"], rec.Code, rec.Body.String())
+			t.Fatalf("create strategy %s failed: status=%d body=%s", r["name"], rec.Code, rec.Body.String())
 		}
 	}
 
@@ -452,7 +429,7 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 	seenStrategies := map[string]bool{}
 	prevReturn := 1e9
 	for _, sig := range sigResp.Signals {
-		seenStrategies[sig.Strategy] = true
+		seenStrategies[sig.Structure] = true
 		if sig.AnnualReturn > prevReturn+1e-9 {
 			t.Fatalf("signals not sorted by annual_return DESC: prev=%f curr=%f", prevReturn, sig.AnnualReturn)
 		}
@@ -474,10 +451,10 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 		t.Fatalf("GET /api/signals/%d/payoff status=%d body=%s", targetSig.ID, rec.Code, rec.Body.String())
 	}
 	var payoffResp struct {
-		SignalID int64     `json:"signal_id"`
-		Symbol   string    `json:"symbol"`
-		Strategy string    `json:"strategy"`
-		Series   []struct {
+		SignalID  int64  `json:"signal_id"`
+		Symbol    string `json:"symbol"`
+		Structure string `json:"structure"`
+		Series    []struct {
 			Price float64 `json:"price"`
 			PnL   float64 `json:"pnl"`
 		} `json:"series"`
@@ -615,7 +592,7 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	sb := &stubBroker{exp: exp}
 	mode := "sandbox"
-	srv.SetBrokerFactory(func(_ map[string]string) (broker.Broker, string, error) {
+	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
 		return sb, mode, nil
 	})
 	h := srv.Handler()
@@ -623,7 +600,7 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 	// Strategy A: auto_execute = true
 	stratA := map[string]any{
 		"name":               "Auto Bull Put",
-		"strategy":           "bull_put_spread",
+		"structure":          "bull_put_spread",
 		"symbols":            []string{"NVDA"},
 		"min_dte":            14,
 		"max_dte":            45,
@@ -651,7 +628,7 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 	// Strategy B: auto_execute = false
 	stratB := map[string]any{
 		"name":              "Manual CSP",
-		"strategy":          "csp",
+		"structure":         "csp",
 		"symbols":           []string{"AAPL"},
 		"min_dte":           14,
 		"max_dte":           45,
@@ -766,13 +743,97 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 		t.Fatalf("unexpected manual order: %+v", manualOrd)
 	}
 
-	rec = doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/orders/%d", manualOrd.ID), nil)
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/orders/%d/cancel", manualOrd.ID), nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("DELETE /api/orders/%d status=%d body=%s", manualOrd.ID, rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/orders/%d/cancel status=%d body=%s", manualOrd.ID, rec.Code, rec.Body.String())
 	}
 	var canceled store.TradeOrderRecord
 	_ = json.Unmarshal(rec.Body.Bytes(), &canceled)
 	if canceled.Status != "canceled" || len(sb.canceledIDs) != 1 {
 		t.Fatalf("expected canceled order, got %+v canceledIDs=%v", canceled, sb.canceledIDs)
+	}
+}
+
+type mdOnlyStub struct {
+	delegate *stubBroker
+}
+
+func (m *mdOnlyStub) Name() string { return "md-only" }
+func (m *mdOnlyStub) GetQuotes(ctx context.Context, symbols []string) (map[string]float64, error) {
+	return m.delegate.GetQuotes(ctx, symbols)
+}
+func (m *mdOnlyStub) GetExpirations(ctx context.Context, symbol string) ([]string, error) {
+	return m.delegate.GetExpirations(ctx, symbol)
+}
+func (m *mdOnlyStub) GetOptionChain(ctx context.Context, symbol, expiration string) ([]broker.OptionContract, error) {
+	return m.delegate.GetOptionChain(ctx, symbol, expiration)
+}
+
+type tradingOnlyStub struct {
+	delegate *stubBroker
+}
+
+func (t *tradingOnlyStub) Name() string { return "trading-only" }
+func (t *tradingOnlyStub) GetBalances(ctx context.Context, accountID string) (broker.Balance, error) {
+	return t.delegate.GetBalances(ctx, accountID)
+}
+func (t *tradingOnlyStub) GetPositions(ctx context.Context, accountID string) ([]broker.Position, error) {
+	return t.delegate.GetPositions(ctx, accountID)
+}
+func (t *tradingOnlyStub) PlaceOrder(ctx context.Context, accountID string, req broker.OrderRequest) (broker.OrderResponse, error) {
+	return t.delegate.PlaceOrder(ctx, accountID, req)
+}
+func (t *tradingOnlyStub) GetOrders(ctx context.Context, accountID string) ([]broker.BrokerOrder, error) {
+	return t.delegate.GetOrders(ctx, accountID)
+}
+func (t *tradingOnlyStub) CancelOrder(ctx context.Context, accountID string, orderID string) error {
+	return t.delegate.CancelOrder(ctx, accountID, orderID)
+}
+
+func TestSplitMarketDataAndTradingBroker(t *testing.T) {
+	srv, _, _ := setupTestServer(t)
+	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
+	backing := &stubBroker{exp: exp}
+
+	srv.SetMarketDataFactory(func(_ broker.Credentials) (broker.MarketDataProvider, error) {
+		return &mdOnlyStub{delegate: backing}, nil
+	})
+	srv.SetTradingBrokerFactory(func(_ broker.Credentials) (broker.TradingBroker, string, error) {
+		return &tradingOnlyStub{delegate: backing}, "sandbox", nil
+	})
+	h := srv.Handler()
+
+	rec := doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
+		"name":               "Split Provider CSP",
+		"structure":          "csp",
+		"symbols":            []string{"AAPL"},
+		"min_dte":            14,
+		"max_dte":            45,
+		"min_delta":          0.15,
+		"max_delta":          0.35,
+		"min_annual_return":  0.01,
+		"pricing_mode":       "mid",
+		"min_open_interest":  10,
+		"max_spread_pct":     0.50,
+		"enabled":            true,
+		"auto_execute":       true,
+		"order_quantity":     1,
+		"max_open_positions": 1,
+		"max_orders_per_run": 1,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create strategy status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/scans/run status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var run store.ScanRunRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
+		t.Fatalf("unmarshal run: %v", err)
+	}
+	if run.SignalCount == 0 || run.OrderCount != 1 || len(backing.placedOrders) != 1 {
+		t.Fatalf("expected scan+auto-execute with split providers, got run=%+v placed=%d", run, len(backing.placedOrders))
 	}
 }

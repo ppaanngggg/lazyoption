@@ -1,13 +1,10 @@
-package server
+package scanner
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -16,38 +13,92 @@ import (
 	"lazyoption/internal/broker/tradier"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/rates"
+	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
-// ErrBrokerNotConfigured is returned when no real brokerage credentials are configured.
-var ErrBrokerNotConfigured = errors.New("broker is not configured; please configure Tradier credentials in Settings")
-
-// BrokerFactory resolves a Broker implementation and mode label from persisted settings.
-type BrokerFactory func(settings map[string]string) (broker.Broker, string, error)
-
-// Scanner orchestrates option-chain fetching, rule evaluation, and signal persistence.
-type Scanner struct {
-	store           *store.Store
-	brokerFactory   BrokerFactory
-	treasuryBaseURL string
+// ScanOutcome holds the persisted scan run and the context needed by downstream execution.
+type ScanOutcome struct {
+	Run          store.ScanRunRecord
+	Strategies   []store.StrategyRecord
+	Positions    []broker.Position
+	OptionBP     float64
+	HasAccountBP bool
+	Mode         string
+	AccountID    string
+	ScanErrors   []string
 }
 
-// NewScanner constructs a Scanner backed by the given store.
-func NewScanner(st *store.Store) *Scanner {
+// Scanner orchestrates option-chain fetching, strategy evaluation, and signal persistence.
+type Scanner struct {
+	store             store.Store
+	settings          *settings.Manager
+	marketDataFactory broker.MarketDataFactory
+	tradingFactory    broker.TradingBrokerFactory
+	treasuryBaseURL   string
+	nowFunc           func() time.Time
+}
+
+// New constructs a Scanner backed by the given store and settings manager.
+func New(st store.Store, cfg *settings.Manager) *Scanner {
 	return &Scanner{
-		store:           st,
-		brokerFactory:   selectBroker,
-		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
+		store:             st,
+		settings:          cfg,
+		marketDataFactory: selectMarketData,
+		tradingFactory:    selectTradingBroker,
+		treasuryBaseURL:   rates.DefaultTreasuryXMLURL,
+		nowFunc:           time.Now,
 	}
 }
 
-// SetBrokerFactory overrides how the scanner resolves its broker client (intended for tests).
-func (sc *Scanner) SetBrokerFactory(fn BrokerFactory) {
+// SetClock overrides the clock used for scan timestamps and DTE evaluation (intended for replay/tests).
+func (sc *Scanner) SetClock(fn func() time.Time) {
 	if fn == nil {
-		sc.brokerFactory = selectBroker
+		sc.nowFunc = time.Now
 		return
 	}
-	sc.brokerFactory = fn
+	sc.nowFunc = fn
+}
+
+func (sc *Scanner) now() time.Time {
+	if sc.nowFunc != nil {
+		return sc.nowFunc()
+	}
+	return time.Now()
+}
+
+// SetMarketDataFactory overrides how the scanner resolves its market data provider.
+func (sc *Scanner) SetMarketDataFactory(fn broker.MarketDataFactory) {
+	if fn == nil {
+		sc.marketDataFactory = selectMarketData
+		return
+	}
+	sc.marketDataFactory = fn
+}
+
+// SetTradingBrokerFactory overrides how the scanner resolves its trading broker.
+func (sc *Scanner) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
+	if fn == nil {
+		sc.tradingFactory = selectTradingBroker
+		return
+	}
+	sc.tradingFactory = fn
+}
+
+// SetBrokerFactory overrides both market data and trading broker factories from a composite BrokerFactory.
+func (sc *Scanner) SetBrokerFactory(fn broker.BrokerFactory) {
+	if fn == nil {
+		sc.marketDataFactory = selectMarketData
+		sc.tradingFactory = selectTradingBroker
+		return
+	}
+	sc.marketDataFactory = func(creds broker.Credentials) (broker.MarketDataProvider, error) {
+		b, _, err := fn(creds)
+		return b, err
+	}
+	sc.tradingFactory = func(creds broker.Credentials) (broker.TradingBroker, string, error) {
+		return fn(creds)
+	}
 }
 
 // SetTreasuryBaseURL overrides the Treasury XML feed base URL (intended for tests).
@@ -60,58 +111,59 @@ func (sc *Scanner) SetTreasuryBaseURL(url string) {
 }
 
 // Scan executes option screening for a single strategy (when strategyID != nil) or all enabled strategies.
-func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int64) (store.ScanRunRecord, error) {
+func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int64) (*ScanOutcome, error) {
 	if triggerType == "" {
 		triggerType = "manual"
 	}
 
-	settings, err := sc.store.GetAllSettings()
+	cfg := sc.settings.Get()
+	creds := cfg.BrokerCredentials()
+
+	mdFactory := sc.marketDataFactory
+	if mdFactory == nil {
+		mdFactory = selectMarketData
+	}
+	trFactory := sc.tradingFactory
+	if trFactory == nil {
+		trFactory = selectTradingBroker
+	}
+
+	tradingClient, mode, err := trFactory(creds)
 	if err != nil {
-		return store.ScanRunRecord{}, fmt.Errorf("load settings: %w", err)
+		return nil, err
 	}
-
-	factory := sc.brokerFactory
-	if factory == nil {
-		factory = selectBroker
-	}
-	client, mode, err := factory(settings)
+	mdClient, err := mdFactory(creds)
 	if err != nil {
-		return store.ScanRunRecord{}, err
+		return nil, err
 	}
 
-	var (
-		bal          broker.Balance
-		positions    []broker.Position
-		hasAccountBP bool
-		optionBP     float64
-	)
-
-	bal, bErr := client.GetBalances(ctx, settings[keyTradierAccountID])
-	pos, pErr := client.GetPositions(ctx, settings[keyTradierAccountID])
+	accountID := creds.AccountID
+	bal, bErr := tradingClient.GetBalances(ctx, accountID)
+	pos, pErr := tradingClient.GetPositions(ctx, accountID)
 	if bErr != nil || pErr != nil {
-		return store.ScanRunRecord{}, fmt.Errorf("fetch broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
+		return nil, fmt.Errorf("fetch broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
 	}
-	optionBP = bal.OptionBP
+	optionBP := bal.OptionBP
 	if optionBP == 0 {
 		optionBP = bal.TotalCash
 	}
-	hasAccountBP = optionBP > 0
-	positions = pos
+	hasAccountBP := optionBP > 0
+	positions := pos
 
 	var strategies []store.StrategyRecord
 	if strategyID != nil {
 		st, err := sc.store.GetStrategy(*strategyID)
 		if err != nil {
-			return store.ScanRunRecord{}, fmt.Errorf("get strategy %d: %w", *strategyID, err)
+			return nil, fmt.Errorf("get strategy %d: %w", *strategyID, err)
 		}
 		if st == nil {
-			return store.ScanRunRecord{}, fmt.Errorf("strategy %d not found", *strategyID)
+			return nil, fmt.Errorf("strategy %d: %w", *strategyID, store.ErrNotFound)
 		}
 		strategies = []store.StrategyRecord{*st}
 	} else {
 		allStrategies, err := sc.store.ListStrategies()
 		if err != nil {
-			return store.ScanRunRecord{}, fmt.Errorf("list strategies: %w", err)
+			return nil, fmt.Errorf("list strategies: %w", err)
 		}
 		for _, st := range allStrategies {
 			if st.Enabled {
@@ -122,16 +174,16 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 
 	run, err := sc.store.CreateScanRun(triggerType, strategyID, mode)
 	if err != nil {
-		return store.ScanRunRecord{}, fmt.Errorf("create scan run: %w", err)
+		return nil, fmt.Errorf("create scan run: %w", err)
 	}
 
-	now := time.Now()
-	rateForDTE := sc.resolveRateForDTEFunc(ctx, settings, now)
+	now := sc.now()
+	rateForDTE := sc.resolveRateForDTEFunc(ctx, cfg, now)
 	var allSignals []store.SignalRecord
 	var scanErrors []string
 
 	for _, strat := range strategies {
-		stratSignals, err := sc.evaluateStrategy(ctx, client, strat, positions, optionBP, hasAccountBP, now, run.ID, rateForDTE)
+		stratSignals, err := sc.evaluateStrategy(ctx, mdClient, strat, positions, optionBP, hasAccountBP, now, run.ID, rateForDTE)
 		if err != nil {
 			scanErrors = append(scanErrors, fmt.Sprintf("strategy %d (%s): %v", strat.ID, strat.Name, err))
 			continue
@@ -151,35 +203,40 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 
 	if err := sc.store.SaveScanSignals(run.ID, allSignals); err != nil {
 		_ = sc.store.FinishScanRun(run.ID, "failed", 0, 0, err.Error())
-		return store.ScanRunRecord{}, fmt.Errorf("save scan signals: %w", err)
+		return nil, fmt.Errorf("save scan signals: %w", err)
 	}
-
-	orderCount, execWarnings := executeAutoStrategies(
-		ctx, sc.store, client, settings[keyTradierAccountID], mode,
-		run.ID, strategies, positions, optionBP, hasAccountBP,
-	)
-	scanErrors = append(scanErrors, execWarnings...)
 
 	status := "completed"
 	errMsg := strings.Join(scanErrors, "; ")
-	if err := sc.store.FinishScanRun(run.ID, status, len(allSignals), orderCount, errMsg); err != nil {
-		return store.ScanRunRecord{}, fmt.Errorf("finish scan run: %w", err)
+	if err := sc.store.FinishScanRun(run.ID, status, len(allSignals), 0, errMsg); err != nil {
+		return nil, fmt.Errorf("finish scan run: %w", err)
 	}
 
 	updated, err := sc.store.GetScanRun(run.ID)
 	if err != nil || updated == nil {
 		run.Status = status
 		run.SignalCount = len(allSignals)
-		run.OrderCount = orderCount
+		run.OrderCount = 0
 		run.ErrorMsg = errMsg
-		return run, nil
+	} else {
+		run = *updated
 	}
-	return *updated, nil
+
+	return &ScanOutcome{
+		Run:          run,
+		Strategies:   strategies,
+		Positions:    positions,
+		OptionBP:     optionBP,
+		HasAccountBP: hasAccountBP,
+		Mode:         mode,
+		AccountID:    accountID,
+		ScanErrors:   scanErrors,
+	}, nil
 }
 
 func (sc *Scanner) evaluateStrategy(
 	ctx context.Context,
-	client broker.Broker,
+	client broker.MarketDataProvider,
 	strat store.StrategyRecord,
 	positions []broker.Position,
 	optionBP float64,
@@ -238,11 +295,11 @@ func (sc *Scanner) evaluateStrategy(
 			continue
 		}
 
-		cfg := engine.RuleConfig{
+		cfg := engine.StrategyConfig{
 			ID:              fmt.Sprintf("%d", strat.ID),
 			Name:            strat.Name,
 			Symbol:          sym,
-			Strategy:        engine.StrategyType(strat.Strategy),
+			Strategy:        engine.StrategyType(strat.Structure),
 			MinDTE:          strat.MinDTE,
 			MaxDTE:          strat.MaxDTE,
 			MinDelta:        strat.MinDelta,
@@ -267,7 +324,7 @@ func (sc *Scanner) evaluateStrategy(
 			Now:             now,
 		}
 
-		candidates, err := engine.EvaluateRule(cfg, mktCtx, chains)
+		candidates, err := engine.EvaluateStrategy(cfg, mktCtx, chains)
 		if err != nil {
 			return nil, err
 		}
@@ -280,21 +337,19 @@ func (sc *Scanner) evaluateStrategy(
 	return out, nil
 }
 
-func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, settings map[string]string, now time.Time) func(dte int) float64 {
-	manualRate := engine.DefaultRiskFreeRate
-	if raw := strings.TrimSpace(settings[keyRiskFreeRateManual]); raw != "" {
-		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed >= 0 && parsed <= 0.5 {
-			manualRate = parsed
-		}
+func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Config, now time.Time) func(dte int) float64 {
+	manualRate := cfg.RiskFreeRateManual
+	if manualRate <= 0 && cfg.RiskFreeRateMode == "manual" {
+		manualRate = 0
 	}
 
-	if strings.EqualFold(strings.TrimSpace(settings[keyRiskFreeRateMode]), "manual") {
+	if strings.EqualFold(cfg.RiskFreeRateMode, "manual") {
 		return func(int) float64 { return manualRate }
 	}
 
 	var curve rates.YieldCurve
-	if rawCurve := strings.TrimSpace(settings[keyTreasuryCurveJSON]); rawCurve != "" {
-		_ = json.Unmarshal([]byte(rawCurve), &curve)
+	if cfg.TreasuryCurve != nil {
+		curve = *cfg.TreasuryCurve
 	}
 
 	needsSync := len(curve.Points) == 0
@@ -314,9 +369,7 @@ func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, settings map[strin
 			log.Printf("scanner: treasury yield curve sync failed (using cached/manual fallback): %v", err)
 		} else if len(fresh.Points) > 0 {
 			curve = fresh
-			if raw, mErr := json.Marshal(fresh); mErr == nil {
-				_ = sc.store.SetSetting(keyTreasuryCurveJSON, string(raw))
-			}
+			_ = sc.settings.SetTreasuryCurve(fresh)
 		}
 	}
 
@@ -331,17 +384,26 @@ func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, settings map[strin
 	}
 }
 
-func selectBroker(settings map[string]string) (broker.Broker, string, error) {
-	token := strings.TrimSpace(settings[keyTradierToken])
-	accountID := strings.TrimSpace(settings[keyTradierAccountID])
+func selectBroker(creds broker.Credentials) (broker.Broker, string, error) {
+	token := strings.TrimSpace(creds.Token)
+	accountID := strings.TrimSpace(creds.AccountID)
 	if token == "" || accountID == "" {
-		return nil, "", ErrBrokerNotConfigured
+		return nil, "", broker.ErrNotConfigured
 	}
-	env := strings.ToLower(strings.TrimSpace(settings[keyTradierEnv]))
+	env := strings.ToLower(strings.TrimSpace(creds.Env))
 	if env != "production" {
 		env = "sandbox"
 	}
 	return tradier.NewClient(env, token), env, nil
+}
+
+func selectMarketData(creds broker.Credentials) (broker.MarketDataProvider, error) {
+	b, _, err := selectBroker(creds)
+	return b, err
+}
+
+func selectTradingBroker(creds broker.Credentials) (broker.TradingBroker, string, error) {
+	return selectBroker(creds)
 }
 
 func resolveStrategyTargets(strat store.StrategyRecord, positions []broker.Position) ([]string, map[string]float64) {
@@ -365,7 +427,7 @@ func resolveStrategyTargets(strat store.StrategyRecord, positions []broker.Posit
 		addSymbol(s)
 	}
 
-	if strings.EqualFold(strat.Strategy, string(engine.StrategyCC)) && strat.AutoCCPositions {
+	if strings.EqualFold(strat.Structure, string(engine.StrategyCC)) && strat.AutoCCPositions {
 		for _, pos := range positions {
 			if pos.Quantity < 100 || !isEquitySymbol(pos.Symbol) {
 				continue
@@ -376,7 +438,6 @@ func resolveStrategyTargets(strat store.StrategyRecord, positions []broker.Posit
 			}
 		}
 	} else {
-		// Still populate cost basis from positions if available for CC rules with AutoCCPositions == false.
 		for _, pos := range positions {
 			if pos.Quantity >= 100 && isEquitySymbol(pos.Symbol) && pos.CostBasis > 0 {
 				sym := strings.ToUpper(strings.TrimSpace(pos.Symbol))
@@ -462,7 +523,7 @@ func candidateToSignalRecord(
 		Symbol:          cand.Symbol,
 		ContractSymbol:  contractSym,
 		UnderlyingPrice: ctx.UnderlyingPrice,
-		Strategy:        string(cand.Strategy),
+		Structure:       string(cand.Strategy),
 		Strike:          strike,
 		Expiration:      cand.Expiration,
 		DTE:             cand.DTE,

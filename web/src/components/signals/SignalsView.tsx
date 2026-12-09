@@ -56,7 +56,7 @@ export function SignalsView() {
 
   // Filters & UI state
   const [selectedRunId, setSelectedRunId] = useState<string>('latest')
-  const [strategyFilter, setStrategyFilter] = useState<StrategyType | ''>('')
+  const [structureFilter, setStructureFilter] = useState<StrategyType | ''>('')
   const [onlyAffordable, setOnlyAffordable] = useState<boolean>(false)
   const [strategiesExpanded, setStrategiesExpanded] = useState<boolean>(true)
   const [selectedSignalId, setSelectedSignalId] = useState<number | null>(null)
@@ -79,11 +79,11 @@ export function SignalsView() {
   })
 
   const signalsQuery = useQuery({
-    queryKey: ['signals', selectedRunId, strategyFilter, onlyAffordable],
+    queryKey: ['signals', selectedRunId, structureFilter, onlyAffordable],
     queryFn: () =>
       api.getSignals({
         run_id: selectedRunId,
-        strategy: strategyFilter,
+        structure: structureFilter,
         only_affordable: onlyAffordable,
       }),
   })
@@ -106,7 +106,7 @@ export function SignalsView() {
     mutationFn: (strat: Strategy) =>
       api.updateStrategy(strat.id, {
         name: strat.name,
-        strategy: strat.strategy,
+        structure: strat.structure,
         symbols: strat.symbols,
         min_dte: strat.min_dte,
         max_dte: strat.max_dte,
@@ -306,7 +306,7 @@ export function SignalsView() {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-2">
                 {strategies.map((strat) => {
-                  const meta = STRATEGY_META[strat.strategy]
+                  const meta = STRATEGY_META[strat.structure]
                   const isScanningThis = scanMutation.isPending && scanningStrategyId === strat.id
                   return (
                     <div
@@ -437,29 +437,29 @@ export function SignalsView() {
             <div className="flex items-center gap-5 overflow-x-auto whitespace-nowrap">
               <button
                 type="button"
-                onClick={() => setStrategyFilter('')}
+                onClick={() => setStructureFilter('')}
                 className={`pb-2.5 text-xs font-medium border-b-2 transition-colors ${
-                  strategyFilter === ''
+                  structureFilter === ''
                     ? 'border-[var(--e-ink)] text-[var(--e-ink)]'
                     : 'border-transparent text-[var(--e-muted)] hover:text-[var(--e-secondary)]'
                 }`}
               >
                 All
               </button>
-              {STRATEGY_OPTIONS.map((strategy) => {
-                const active = strategyFilter === strategy
+              {STRATEGY_OPTIONS.map((structure) => {
+                const active = structureFilter === structure
                 return (
                   <button
-                    key={strategy}
+                    key={structure}
                     type="button"
-                    onClick={() => setStrategyFilter(strategy)}
+                    onClick={() => setStructureFilter(structure)}
                     className={`pb-2.5 text-xs font-medium border-b-2 transition-colors ${
                       active
                         ? 'border-[var(--e-ink)] text-[var(--e-ink)]'
                         : 'border-transparent text-[var(--e-muted)] hover:text-[var(--e-secondary)]'
                     }`}
                   >
-                    {STRATEGY_META[strategy].shortLabel}
+                    {STRATEGY_META[structure].shortLabel}
                   </button>
                 )
               })}
@@ -534,7 +534,7 @@ export function SignalsView() {
                 <tbody>
                   {sortedSignals.map((sig) => {
                     const active = sig.id === selectedSignalId
-                    const meta = STRATEGY_META[sig.strategy]
+                    const meta = STRATEGY_META[sig.structure]
                     return (
                       <tr
                         key={sig.id}

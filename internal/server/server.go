@@ -15,54 +15,54 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"lazyoption/internal/broker/tradier"
-	"lazyoption/internal/engine"
+	"lazyoption/internal/broker"
+	"lazyoption/internal/executor"
 	"lazyoption/internal/rates"
+	"lazyoption/internal/scanner"
 	"lazyoption/internal/scheduler"
+	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 	"lazyoption/web"
 )
 
 const Version = "0.1.0"
 
-const (
-	keyTradierEnv          = "tradier_env"
-	keyTradierAccountID    = "tradier_account_id"
-	keyTradierToken        = "tradier_token"
-	keyScanScheduleEnabled = "scan_schedule_enabled"
-	keyScanScheduleCron    = "scan_schedule_cron"
-	keyRiskFreeRateMode    = "risk_free_rate_mode"
-	keyRiskFreeRateManual  = "risk_free_rate_manual"
-	keyTreasuryCurveJSON   = "treasury_curve_json"
-)
-
-const (
-	defaultScanScheduleCron = "0 10 * * 1-5"
-	globalScanJobKey        = "global_scan"
-)
+const globalScanJobKey = "global_scan"
 
 // Server serves the REST API and embedded React SPA.
 type Server struct {
-	store           *store.Store
-	sched           *scheduler.Scheduler
-	scanner         *Scanner
-	router          chi.Router
-	treasuryBaseURL string
+	store            store.Store
+	settings         *settings.Manager
+	sched            *scheduler.Scheduler
+	scanner          *scanner.Scanner
+	executor         *executor.Executor
+	router           chi.Router
+	treasuryBaseURL  string
+	databentoBaseURL string
+	dataDir          string
 }
 
 // New constructs a configured HTTP server.
-func New(st *store.Store, sched *scheduler.Scheduler) (*Server, error) {
+func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) (*Server, error) {
 	distFS, err := web.DistFS()
 	if err != nil {
 		return nil, err
 	}
 
+	dataDir := "./data"
+	if sq, ok := st.(*store.SQLiteStore); ok && strings.TrimSpace(sq.DataDir()) != "" {
+		dataDir = sq.DataDir()
+	}
+
 	s := &Server{
 		store:           st,
+		settings:        cfg,
 		sched:           sched,
-		scanner:         NewScanner(st),
+		scanner:         scanner.New(st, cfg),
+		executor:        executor.New(st, cfg),
 		router:          chi.NewRouter(),
 		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
+		dataDir:         dataDir,
 	}
 
 	s.router.Use(middleware.RealIP)
@@ -74,19 +74,12 @@ func New(st *store.Store, sched *scheduler.Scheduler) (*Server, error) {
 		r.Get("/settings", s.handleGetSettings)
 		r.Put("/settings", s.handlePutSettings)
 		r.Post("/settings/rates/sync", s.handleSyncTreasuryRates)
-		r.Get("/dashboard/summary", s.handleDashboardSummary)
 
 		r.Get("/strategies", s.handleListStrategies)
 		r.Post("/strategies", s.handleCreateStrategy)
 		r.Put("/strategies/{id}", s.handleUpdateStrategy)
 		r.Delete("/strategies/{id}", s.handleDeleteStrategy)
 		r.Get("/strategies/performance", s.handleStrategyPerformance)
-
-		// Backward-compatible aliases
-		r.Get("/rules", s.handleListStrategies)
-		r.Post("/rules", s.handleCreateStrategy)
-		r.Put("/rules/{id}", s.handleUpdateStrategy)
-		r.Delete("/rules/{id}", s.handleDeleteStrategy)
 
 		r.Post("/scans/run", s.handleRunScan)
 		r.Get("/scans/runs", s.handleListScanRuns)
@@ -97,7 +90,19 @@ func New(st *store.Store, sched *scheduler.Scheduler) (*Server, error) {
 
 		r.Get("/orders", s.handleListOrders)
 		r.Post("/orders/sync", s.handleSyncOrders)
-		r.Delete("/orders/{id}", s.handleCancelOrder)
+		r.Post("/orders/{id}/cancel", s.handleCancelOrder)
+
+		r.Get("/market-data/status", s.handleGetMarketDataStatus)
+		r.Post("/market-data/download", s.handleDownloadMarketData)
+		r.Delete("/market-data", s.handleClearMarketData)
+
+		r.Get("/experiments", s.handleListExperiments)
+		r.Post("/experiments", s.handleCreateExperiment)
+		r.Get("/experiments/{id}", s.handleGetExperiment)
+		r.Get("/experiments/{id}/orders", s.handleListExperimentOrders)
+		r.Get("/experiments/{id}/signals", s.handleListExperimentSignals)
+		r.Get("/experiments/{id}/ledger", s.handleListExperimentLedger)
+		r.Delete("/experiments/{id}", s.handleDeleteExperiment)
 	})
 
 	s.router.Handle("/*", spaHandler(distFS))
@@ -114,10 +119,30 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
-// SetBrokerFactory overrides the scanner's broker factory (intended for tests).
-func (s *Server) SetBrokerFactory(fn BrokerFactory) {
+// SetBrokerFactory overrides both market data and trading broker factories (intended for tests).
+func (s *Server) SetBrokerFactory(fn broker.BrokerFactory) {
 	if s.scanner != nil {
 		s.scanner.SetBrokerFactory(fn)
+	}
+	if s.executor != nil {
+		s.executor.SetBrokerFactory(fn)
+	}
+}
+
+// SetMarketDataFactory overrides the scanner's market data provider factory.
+func (s *Server) SetMarketDataFactory(fn broker.MarketDataFactory) {
+	if s.scanner != nil {
+		s.scanner.SetMarketDataFactory(fn)
+	}
+}
+
+// SetTradingBrokerFactory overrides the trading broker factory for both scanner and executor.
+func (s *Server) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
+	if s.scanner != nil {
+		s.scanner.SetTradingBrokerFactory(fn)
+	}
+	if s.executor != nil {
+		s.executor.SetTradingBrokerFactory(fn)
 	}
 }
 
@@ -129,192 +154,53 @@ func (s *Server) SetTreasuryBaseURL(url string) {
 	}
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.store.GetAllSettings()
+// SetDataDir overrides the root data directory used for market data and experiment isolation.
+func (s *Server) SetDataDir(dir string) {
+	if strings.TrimSpace(dir) != "" {
+		s.dataDir = dir
+	}
+}
+
+// SetDatabentoBaseURL overrides the Databento HTTP API base URL (intended for tests).
+func (s *Server) SetDatabentoBaseURL(url string) {
+	s.databentoBaseURL = url
+}
+
+func (s *Server) runScanAndExecute(ctx context.Context, triggerType string, strategyID *int64) (store.ScanRunRecord, error) {
+	outcome, err := s.scanner.Scan(ctx, triggerType, strategyID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to read settings")
-		return
+		return store.ScanRunRecord{}, err
 	}
 
-	tradierConfigured := settings[keyTradierToken] != "" && settings[keyTradierAccountID] != ""
-
-	mode := "unconfigured"
-	if tradierConfigured {
-		if settings[keyTradierEnv] == "production" {
-			mode = "live"
-		} else {
-			mode = "sandbox"
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":             "ok",
-		"version":            Version,
-		"tradier_configured": tradierConfigured,
-		"mode":               mode,
+	orderCount, execWarnings := s.executor.ExecuteAuto(ctx, executor.AutoExecuteInput{
+		RunID:        outcome.Run.ID,
+		Mode:         outcome.Mode,
+		AccountID:    outcome.AccountID,
+		Strategies:   outcome.Strategies,
+		Positions:    outcome.Positions,
+		OptionBP:     outcome.OptionBP,
+		HasAccountBP: outcome.HasAccountBP,
 	})
-}
 
-type settingsDTO struct {
-	TradierEnv          string            `json:"tradier_env"`
-	TradierAccountID    string            `json:"tradier_account_id"`
-	TradierTokenSet     bool              `json:"tradier_token_set"`
-	ScanScheduleEnabled bool              `json:"scan_schedule_enabled"`
-	ScanScheduleCron    string            `json:"scan_schedule_cron"`
-	RiskFreeRateMode    string            `json:"risk_free_rate_mode"`
-	RiskFreeRateManual  float64           `json:"risk_free_rate_manual"`
-	TreasuryCurve       *rates.YieldCurve `json:"treasury_curve"`
-}
-
-func (s *Server) settingsSnapshot() (settingsDTO, error) {
-	all, err := s.store.GetAllSettings()
-	if err != nil {
-		return settingsDTO{}, err
-	}
-	env := all[keyTradierEnv]
-	if env == "" {
-		env = "sandbox"
-	}
-	cronSpec := strings.TrimSpace(all[keyScanScheduleCron])
-	if cronSpec == "" {
-		cronSpec = defaultScanScheduleCron
-	}
-	rateMode := strings.ToLower(strings.TrimSpace(all[keyRiskFreeRateMode]))
-	if rateMode != "manual" {
-		rateMode = "auto"
-	}
-	manualRate := engine.DefaultRiskFreeRate
-	if raw := strings.TrimSpace(all[keyRiskFreeRateManual]); raw != "" {
-		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed >= 0 && parsed <= 0.5 {
-			manualRate = parsed
+	if orderCount > 0 || len(execWarnings) > 0 {
+		allErrors := append(append([]string{}, outcome.ScanErrors...), execWarnings...)
+		errMsg := strings.Join(allErrors, "; ")
+		if err := s.store.FinishScanRun(outcome.Run.ID, outcome.Run.Status, outcome.Run.SignalCount, orderCount, errMsg); err != nil {
+			return store.ScanRunRecord{}, err
 		}
-	}
-	var curvePtr *rates.YieldCurve
-	if rawCurve := strings.TrimSpace(all[keyTreasuryCurveJSON]); rawCurve != "" {
-		var c rates.YieldCurve
-		if err := json.Unmarshal([]byte(rawCurve), &c); err == nil && len(c.Points) > 0 {
-			curvePtr = &c
+		if updated, gErr := s.store.GetScanRun(outcome.Run.ID); gErr == nil && updated != nil {
+			return *updated, nil
 		}
-	}
-	return settingsDTO{
-		TradierEnv:          env,
-		TradierAccountID:    all[keyTradierAccountID],
-		TradierTokenSet:     all[keyTradierToken] != "",
-		ScanScheduleEnabled: strings.EqualFold(all[keyScanScheduleEnabled], "true"),
-		ScanScheduleCron:    cronSpec,
-		RiskFreeRateMode:    rateMode,
-		RiskFreeRateManual:  manualRate,
-		TreasuryCurve:       curvePtr,
-	}, nil
-}
-
-func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	dto, err := s.settingsSnapshot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load settings")
-		return
-	}
-	writeJSON(w, http.StatusOK, dto)
-}
-
-func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		TradierEnv          string   `json:"tradier_env"`
-		TradierAccountID    string   `json:"tradier_account_id"`
-		TradierToken        string   `json:"tradier_token"`
-		ScanScheduleEnabled bool     `json:"scan_schedule_enabled"`
-		ScanScheduleCron    string   `json:"scan_schedule_cron"`
-		RiskFreeRateMode    string   `json:"risk_free_rate_mode"`
-		RiskFreeRateManual  *float64 `json:"risk_free_rate_manual"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
-		return
+		outcome.Run.OrderCount = orderCount
+		outcome.Run.ErrorMsg = errMsg
 	}
 
-	cronSpec := strings.TrimSpace(body.ScanScheduleCron)
-	if cronSpec == "" {
-		cronSpec = defaultScanScheduleCron
-	}
-
-	if err := s.syncSchedule(body.ScanScheduleEnabled, cronSpec); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid cron expression: "+err.Error())
-		return
-	}
-
-	env := "sandbox"
-	if strings.EqualFold(body.TradierEnv, "production") {
-		env = "production"
-	}
-
-	schedEnabledStr := "false"
-	if body.ScanScheduleEnabled {
-		schedEnabledStr = "true"
-	}
-
-	updates := map[string]string{
-		keyTradierEnv:          env,
-		keyTradierAccountID:    strings.TrimSpace(body.TradierAccountID),
-		keyScanScheduleEnabled: schedEnabledStr,
-		keyScanScheduleCron:    cronSpec,
-	}
-	if mode := strings.ToLower(strings.TrimSpace(body.RiskFreeRateMode)); mode != "" {
-		if mode != "auto" && mode != "manual" {
-			writeError(w, http.StatusBadRequest, "risk_free_rate_mode must be 'auto' or 'manual'")
-			return
-		}
-		updates[keyRiskFreeRateMode] = mode
-	}
-	if body.RiskFreeRateManual != nil {
-		if *body.RiskFreeRateManual < 0 || *body.RiskFreeRateManual > 0.5 {
-			writeError(w, http.StatusBadRequest, "risk_free_rate_manual must be between 0 and 0.5")
-			return
-		}
-		updates[keyRiskFreeRateManual] = strconv.FormatFloat(*body.RiskFreeRateManual, 'f', 6, 64)
-	}
-	if tok := strings.TrimSpace(body.TradierToken); tok != "" {
-		updates[keyTradierToken] = tok
-	}
-
-	for k, v := range updates {
-		if err := s.store.SetSetting(k, v); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to save settings")
-			return
-		}
-	}
-
-	dto, err := s.settingsSnapshot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to reload settings")
-		return
-	}
-	writeJSON(w, http.StatusOK, dto)
-}
-
-func (s *Server) handleSyncTreasuryRates(w http.ResponseWriter, r *http.Request) {
-	curve, err := rates.FetchLatestTreasuryCurve(r.Context(), nil, s.treasuryBaseURL, time.Now())
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "failed to sync US Treasury yield curve: "+err.Error())
-		return
-	}
-	raw, err := json.Marshal(curve)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to serialize treasury curve")
-		return
-	}
-	if err := s.store.SetSetting(keyTreasuryCurveJSON, string(raw)); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to cache treasury curve")
-		return
-	}
-	writeJSON(w, http.StatusOK, curve)
+	return outcome.Run, nil
 }
 
 func (s *Server) syncScheduleFromSettings() error {
-	dto, err := s.settingsSnapshot()
-	if err != nil {
-		return err
-	}
-	return s.syncSchedule(dto.ScanScheduleEnabled, dto.ScanScheduleCron)
+	cfg := s.settings.Get()
+	return s.syncSchedule(cfg.ScanScheduleEnabled, cfg.ScanScheduleCron)
 }
 
 func (s *Server) syncSchedule(enabled bool, cronSpec string) error {
@@ -328,85 +214,9 @@ func (s *Server) syncSchedule(enabled bool, cronSpec string) error {
 	return s.sched.ReplaceFunc(globalScanJobKey, cronSpec, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if _, err := s.scanner.Scan(ctx, "scheduled", nil); err != nil {
+		if _, err := s.runScanAndExecute(ctx, "scheduled", nil); err != nil {
 			log.Printf("scheduled scan failed: %v", err)
 		}
-	})
-}
-
-type payoffPoint struct {
-	Price float64 `json:"price"`
-	PnL   float64 `json:"pnl"`
-}
-
-type sectorExposure struct {
-	Sector     string  `json:"sector"`
-	Allocation float64 `json:"allocation"`
-}
-
-func (s *Server) handleDashboardSummary(w http.ResponseWriter, r *http.Request) {
-	all, err := s.store.GetAllSettings()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load settings")
-		return
-	}
-
-	mode := "unconfigured"
-	configured := false
-	var (
-		equity        *float64
-		cashAvailable *float64
-		openPositions *int
-		netDelta      *float64
-		dailyTheta    *float64
-		fetchErr      string
-	)
-
-	token := strings.TrimSpace(all[keyTradierToken])
-	accountID := strings.TrimSpace(all[keyTradierAccountID])
-	if token != "" && accountID != "" {
-		configured = true
-		env := all[keyTradierEnv]
-		if env == "" {
-			env = "sandbox"
-		}
-		mode = env
-		client := tradier.NewClient(env, token)
-		bal, bErr := client.GetBalances(r.Context(), accountID)
-		pos, pErr := client.GetPositions(r.Context(), accountID)
-		if bErr == nil && pErr == nil {
-			eq := bal.TotalEquity
-			bp := bal.OptionBP
-			if bp == 0 {
-				bp = bal.TotalCash
-			}
-			posCount := len(pos)
-			equity = &eq
-			cashAvailable = &bp
-			openPositions = &posCount
-		} else {
-			log.Printf("tradier fetch failed: balanceErr=%v positionsErr=%v", bErr, pErr)
-			if bErr != nil {
-				fetchErr = bErr.Error()
-			} else if pErr != nil {
-				fetchErr = pErr.Error()
-			}
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"mode":             mode,
-		"configured":       configured,
-		"equity":           equity,
-		"cash_available":   cashAvailable,
-		"open_positions":   openPositions,
-		"net_delta":        netDelta,
-		"daily_theta":      dailyTheta,
-		"payoff_title":     "",
-		"payoff_breakeven": nil,
-		"payoff_series":    []payoffPoint{},
-		"sector_exposure":  []sectorExposure{},
-		"error":            fetchErr,
 	})
 }
 
@@ -439,6 +249,15 @@ func serveIndex(w http.ResponseWriter, distFS fs.FS) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.Copy(w, f)
+}
+
+func parseIDParam(r *http.Request, name string) (int64, error) {
+	raw := chi.URLParam(r, name)
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, err
+	}
+	return id, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

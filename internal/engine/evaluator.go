@@ -27,19 +27,19 @@ func GetEvaluator(strategy StrategyType) (StrategyEvaluator, error) {
 	return ev, nil
 }
 
-// EvaluateRule screens all expirations in chains according to rule and ctx,
+// EvaluateStrategy screens all expirations in chains according to cfg and ctx,
 // returning all passing candidates sorted by AnnualizedReturn descending.
-func EvaluateRule(rule RuleConfig, ctx MarketContext, chains map[string][]broker.OptionContract) ([]SignalCandidate, error) {
-	ev, err := GetEvaluator(rule.Strategy)
+func EvaluateStrategy(cfg StrategyConfig, ctx MarketContext, chains map[string][]broker.OptionContract) ([]SignalCandidate, error) {
+	ev, err := GetEvaluator(cfg.Strategy)
 	if err != nil {
 		return nil, err
 	}
 
-	if rule.PricingMode == "" {
-		rule.PricingMode = PricingMid
+	if cfg.PricingMode == "" {
+		cfg.PricingMode = PricingMid
 	}
-	if rule.WingMode == "" {
-		rule.WingMode = WingWidth
+	if cfg.WingMode == "" {
+		cfg.WingMode = WingWidth
 	}
 	if ctx.Now.IsZero() {
 		ctx.Now = time.Now()
@@ -61,21 +61,21 @@ func EvaluateRule(rule RuleConfig, ctx MarketContext, chains map[string][]broker
 		if err != nil || dte < 0 {
 			continue
 		}
-		if dte < rule.MinDTE {
+		if dte < cfg.MinDTE {
 			continue
 		}
-		if (rule.MaxDTE > 0 || (rule.MinDTE == 0 && rule.MaxDTE == 0)) && dte > rule.MaxDTE {
+		if (cfg.MaxDTE > 0 || (cfg.MinDTE == 0 && cfg.MaxDTE == 0)) && dte > cfg.MaxDTE {
 			continue
 		}
 
 		chain := EnrichChainGreeksWithTime(chains[exp], ctx.UnderlyingPrice, tYears, ctx.RiskFreeRate, false)
-		candidates := ev.Evaluate(rule, ctx, dte, exp, chain)
+		candidates := ev.Evaluate(cfg, ctx, dte, exp, chain)
 		for _, cand := range candidates {
-			if cand.AnnualizedReturn < rule.MinAnnualReturn {
+			if cand.AnnualizedReturn < cfg.MinAnnualReturn {
 				continue
 			}
 			cand.SufficientBP = !ctx.HasAccountBP || cand.Collateral <= ctx.OptionBP
-			if rule.FilterByBP && !cand.SufficientBP {
+			if cfg.FilterByBP && !cand.SufficientBP {
 				continue
 			}
 			cand.Payoff = BuildPayoffSeries(cand.Strategy, cand.Legs, ctx.UnderlyingPrice, ctx.CostBasis, cand.NetCredit)
@@ -99,18 +99,18 @@ func EvaluateRule(rule RuleConfig, ctx MarketContext, chains map[string][]broker
 	return results, nil
 }
 
-func passesLiquidity(c broker.OptionContract, rule RuleConfig) bool {
+func passesLiquidity(c broker.OptionContract, cfg StrategyConfig) bool {
 	if c.Bid <= 0 || c.Ask <= 0 || c.Ask < c.Bid {
 		return false
 	}
-	if c.OpenInterest < rule.MinOpenInterest {
+	if c.OpenInterest < cfg.MinOpenInterest {
 		return false
 	}
 	mid := (c.Bid + c.Ask) / 2.0
 	if mid <= 0 {
 		return false
 	}
-	if rule.MaxSpreadPct > 0 && (c.Ask-c.Bid)/mid > rule.MaxSpreadPct {
+	if cfg.MaxSpreadPct > 0 && (c.Ask-c.Bid)/mid > cfg.MaxSpreadPct {
 		return false
 	}
 	return true
@@ -149,9 +149,9 @@ func toLeg(c broker.OptionContract, action, expiration string) Leg {
 	}
 }
 
-func candidateSymbol(rule RuleConfig, chain []broker.OptionContract) string {
-	if rule.Symbol != "" {
-		return strings.ToUpper(rule.Symbol)
+func candidateSymbol(cfg StrategyConfig, chain []broker.OptionContract) string {
+	if cfg.Symbol != "" {
+		return strings.ToUpper(cfg.Symbol)
 	}
 	if len(chain) > 0 && chain[0].Underlying != "" {
 		return strings.ToUpper(chain[0].Underlying)
@@ -165,17 +165,17 @@ type cspEvaluator struct{}
 
 func (cspEvaluator) Strategy() StrategyType { return StrategyCSP }
 
-func (cspEvaluator) Evaluate(rule RuleConfig, _ MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
-	sym := candidateSymbol(rule, chain)
+func (cspEvaluator) Evaluate(cfg StrategyConfig, _ MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
+	sym := candidateSymbol(cfg, chain)
 	var out []SignalCandidate
 	for _, c := range chain {
 		if !strings.EqualFold(c.OptionType, "put") {
 			continue
 		}
-		if !passesLiquidity(c, rule) || !inDeltaRange(c.Greeks.Delta, rule.MinDelta, rule.MaxDelta) {
+		if !passesLiquidity(c, cfg) || !inDeltaRange(c.Greeks.Delta, cfg.MinDelta, cfg.MaxDelta) {
 			continue
 		}
-		netCredit := legPrice(c, "sell", rule.PricingMode)
+		netCredit := legPrice(c, "sell", cfg.PricingMode)
 		if netCredit <= 0 {
 			continue
 		}
@@ -207,7 +207,7 @@ type ccEvaluator struct{}
 
 func (ccEvaluator) Strategy() StrategyType { return StrategyCC }
 
-func (ccEvaluator) Evaluate(rule RuleConfig, ctx MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
+func (ccEvaluator) Evaluate(cfg StrategyConfig, ctx MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
 	cb := ctx.CostBasis
 	if cb <= 0 {
 		cb = ctx.UnderlyingPrice
@@ -216,16 +216,16 @@ func (ccEvaluator) Evaluate(rule RuleConfig, ctx MarketContext, dte int, expirat
 		return nil
 	}
 
-	sym := candidateSymbol(rule, chain)
+	sym := candidateSymbol(cfg, chain)
 	var out []SignalCandidate
 	for _, c := range chain {
 		if !strings.EqualFold(c.OptionType, "call") {
 			continue
 		}
-		if !passesLiquidity(c, rule) || !inDeltaRange(c.Greeks.Delta, rule.MinDelta, rule.MaxDelta) {
+		if !passesLiquidity(c, cfg) || !inDeltaRange(c.Greeks.Delta, cfg.MinDelta, cfg.MaxDelta) {
 			continue
 		}
-		netCredit := legPrice(c, "sell", rule.PricingMode)
+		netCredit := legPrice(c, "sell", cfg.PricingMode)
 		if netCredit <= 0 {
 			continue
 		}
@@ -257,23 +257,23 @@ type bullPutSpreadEvaluator struct{}
 
 func (bullPutSpreadEvaluator) Strategy() StrategyType { return StrategyBullPutSpread }
 
-func (bullPutSpreadEvaluator) Evaluate(rule RuleConfig, _ MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
+func (bullPutSpreadEvaluator) Evaluate(cfg StrategyConfig, _ MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
 	var liquidPuts []broker.OptionContract
 	for _, c := range chain {
-		if strings.EqualFold(c.OptionType, "put") && passesLiquidity(c, rule) {
+		if strings.EqualFold(c.OptionType, "put") && passesLiquidity(c, cfg) {
 			liquidPuts = append(liquidPuts, c)
 		}
 	}
 
-	sym := candidateSymbol(rule, chain)
+	sym := candidateSymbol(cfg, chain)
 	var out []SignalCandidate
 	for _, shortPut := range liquidPuts {
-		if !inDeltaRange(shortPut.Greeks.Delta, rule.MinDelta, rule.MaxDelta) {
+		if !inDeltaRange(shortPut.Greeks.Delta, cfg.MinDelta, cfg.MaxDelta) {
 			continue
 		}
-		longPuts := selectPutWings(shortPut, liquidPuts, rule)
+		longPuts := selectPutWings(shortPut, liquidPuts, cfg)
 		for _, longPut := range longPuts {
-			netCredit := legPrice(shortPut, "sell", rule.PricingMode) - legPrice(longPut, "buy", rule.PricingMode)
+			netCredit := legPrice(shortPut, "sell", cfg.PricingMode) - legPrice(longPut, "buy", cfg.PricingMode)
 			if netCredit <= 0 {
 				continue
 			}
@@ -304,22 +304,22 @@ func (bullPutSpreadEvaluator) Evaluate(rule RuleConfig, _ MarketContext, dte int
 	return out
 }
 
-func selectPutWings(shortPut broker.OptionContract, puts []broker.OptionContract, rule RuleConfig) []broker.OptionContract {
-	if rule.WingMode == WingDelta {
+func selectPutWings(shortPut broker.OptionContract, puts []broker.OptionContract, cfg StrategyConfig) []broker.OptionContract {
+	if cfg.WingMode == WingDelta {
 		var matches []broker.OptionContract
 		for _, p := range puts {
-			if p.Strike < shortPut.Strike && inDeltaRange(p.Greeks.Delta, rule.LongMinDelta, rule.LongMaxDelta) {
+			if p.Strike < shortPut.Strike && inDeltaRange(p.Greeks.Delta, cfg.LongMinDelta, cfg.LongMaxDelta) {
 				matches = append(matches, p)
 			}
 		}
 		return matches
 	}
 
-	if rule.WingWidth <= 0 {
+	if cfg.WingWidth <= 0 {
 		return nil
 	}
-	target := shortPut.Strike - rule.WingWidth
-	tol := math.Max(1.0, rule.WingWidth*0.35)
+	target := shortPut.Strike - cfg.WingWidth
+	tol := math.Max(1.0, cfg.WingWidth*0.35)
 	var best *broker.OptionContract
 	bestDiff := math.Inf(1)
 	for i := range puts {
@@ -345,23 +345,23 @@ type bearCallSpreadEvaluator struct{}
 
 func (bearCallSpreadEvaluator) Strategy() StrategyType { return StrategyBearCallSpread }
 
-func (bearCallSpreadEvaluator) Evaluate(rule RuleConfig, _ MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
+func (bearCallSpreadEvaluator) Evaluate(cfg StrategyConfig, _ MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
 	var liquidCalls []broker.OptionContract
 	for _, c := range chain {
-		if strings.EqualFold(c.OptionType, "call") && passesLiquidity(c, rule) {
+		if strings.EqualFold(c.OptionType, "call") && passesLiquidity(c, cfg) {
 			liquidCalls = append(liquidCalls, c)
 		}
 	}
 
-	sym := candidateSymbol(rule, chain)
+	sym := candidateSymbol(cfg, chain)
 	var out []SignalCandidate
 	for _, shortCall := range liquidCalls {
-		if !inDeltaRange(shortCall.Greeks.Delta, rule.MinDelta, rule.MaxDelta) {
+		if !inDeltaRange(shortCall.Greeks.Delta, cfg.MinDelta, cfg.MaxDelta) {
 			continue
 		}
-		longCalls := selectCallWings(shortCall, liquidCalls, rule)
+		longCalls := selectCallWings(shortCall, liquidCalls, cfg)
 		for _, longCall := range longCalls {
-			netCredit := legPrice(shortCall, "sell", rule.PricingMode) - legPrice(longCall, "buy", rule.PricingMode)
+			netCredit := legPrice(shortCall, "sell", cfg.PricingMode) - legPrice(longCall, "buy", cfg.PricingMode)
 			if netCredit <= 0 {
 				continue
 			}
@@ -392,22 +392,22 @@ func (bearCallSpreadEvaluator) Evaluate(rule RuleConfig, _ MarketContext, dte in
 	return out
 }
 
-func selectCallWings(shortCall broker.OptionContract, calls []broker.OptionContract, rule RuleConfig) []broker.OptionContract {
-	if rule.WingMode == WingDelta {
+func selectCallWings(shortCall broker.OptionContract, calls []broker.OptionContract, cfg StrategyConfig) []broker.OptionContract {
+	if cfg.WingMode == WingDelta {
 		var matches []broker.OptionContract
 		for _, c := range calls {
-			if c.Strike > shortCall.Strike && inDeltaRange(c.Greeks.Delta, rule.LongMinDelta, rule.LongMaxDelta) {
+			if c.Strike > shortCall.Strike && inDeltaRange(c.Greeks.Delta, cfg.LongMinDelta, cfg.LongMaxDelta) {
 				matches = append(matches, c)
 			}
 		}
 		return matches
 	}
 
-	if rule.WingWidth <= 0 {
+	if cfg.WingWidth <= 0 {
 		return nil
 	}
-	target := shortCall.Strike + rule.WingWidth
-	tol := math.Max(1.0, rule.WingWidth*0.35)
+	target := shortCall.Strike + cfg.WingWidth
+	tol := math.Max(1.0, cfg.WingWidth*0.35)
 	var best *broker.OptionContract
 	bestDiff := math.Inf(1)
 	for i := range calls {
@@ -433,14 +433,14 @@ type ironCondorEvaluator struct{}
 
 func (ironCondorEvaluator) Strategy() StrategyType { return StrategyIronCondor }
 
-func (ironCondorEvaluator) Evaluate(rule RuleConfig, ctx MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
-	putSpreads := (bullPutSpreadEvaluator{}).Evaluate(rule, ctx, dte, expiration, chain)
-	callSpreads := (bearCallSpreadEvaluator{}).Evaluate(rule, ctx, dte, expiration, chain)
+func (ironCondorEvaluator) Evaluate(cfg StrategyConfig, ctx MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate {
+	putSpreads := (bullPutSpreadEvaluator{}).Evaluate(cfg, ctx, dte, expiration, chain)
+	callSpreads := (bearCallSpreadEvaluator{}).Evaluate(cfg, ctx, dte, expiration, chain)
 	if len(putSpreads) == 0 || len(callSpreads) == 0 {
 		return nil
 	}
 
-	sym := candidateSymbol(rule, chain)
+	sym := candidateSymbol(cfg, chain)
 	var out []SignalCandidate
 	for _, ps := range putSpreads {
 		longPut := ps.Legs[0]

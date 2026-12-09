@@ -1,4 +1,4 @@
-package server
+package scanner
 
 import (
 	"math"
@@ -43,12 +43,11 @@ func TestResolveStrategyTargets(t *testing.T) {
 
 	t.Run("CC with AutoCCPositions merges >=100 equity positions and deduplicates", func(t *testing.T) {
 		strat := store.StrategyRecord{
-			Strategy:        "cc",
+			Structure:       "cc",
 			Symbols:         []string{"aapl", "QQQ"},
 			AutoCCPositions: true,
 		}
 		syms, cb := resolveStrategyTargets(strat, positions)
-		// Expected: AAPL, QQQ, NVDA (MSFT skipped <100, options skipped, AAPL deduplicated)
 		if len(syms) != 3 {
 			t.Fatalf("expected 3 symbols, got %v", syms)
 		}
@@ -63,9 +62,9 @@ func TestResolveStrategyTargets(t *testing.T) {
 		}
 	})
 
-	t.Run("CC with AutoCCPositions false keeps only rule symbols but populates costBasis", func(t *testing.T) {
+	t.Run("CC with AutoCCPositions false keeps only strategy symbols but populates costBasis", func(t *testing.T) {
 		strat := store.StrategyRecord{
-			Strategy:        "cc",
+			Structure:       "cc",
 			Symbols:         []string{"AAPL"},
 			AutoCCPositions: false,
 		}
@@ -78,9 +77,9 @@ func TestResolveStrategyTargets(t *testing.T) {
 		}
 	})
 
-	t.Run("Non-CC strategy uses only rule symbols", func(t *testing.T) {
+	t.Run("Non-CC strategy uses only strategy symbols", func(t *testing.T) {
 		strat := store.StrategyRecord{
-			Strategy:        "iron_condor",
+			Structure:       "iron_condor",
 			Symbols:         []string{"SPY", "QQQ"},
 			AutoCCPositions: true,
 		}
@@ -104,7 +103,6 @@ func TestCandidateToSignalRecord_NetGreeksSign(t *testing.T) {
 			NetCredit: 2.50,
 		}
 		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.PricingMid)
-		// Short put: -1 * (-0.25) = +0.25 delta; -1 * (-0.04) = +0.04 theta
 		if math.Abs(rec.NetDelta-0.25) > 1e-6 || math.Abs(rec.NetTheta-0.04) > 1e-6 {
 			t.Fatalf("CSP net greeks = (delta=%v, theta=%v), want (0.25, 0.04)", rec.NetDelta, rec.NetTheta)
 		}
@@ -121,8 +119,6 @@ func TestCandidateToSignalRecord_NetGreeksSign(t *testing.T) {
 			NetCredit: 1.45,
 		}
 		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.PricingMid)
-		// NetDelta = (+1 * -0.12) + (-1 * -0.25) = +0.13
-		// NetTheta = (+1 * -0.02) + (-1 * -0.05) = +0.03
 		if math.Abs(rec.NetDelta-0.13) > 1e-6 || math.Abs(rec.NetTheta-0.03) > 1e-6 {
 			t.Fatalf("BPS net greeks = (delta=%v, theta=%v), want (0.13, 0.03)", rec.NetDelta, rec.NetTheta)
 		}
@@ -141,8 +137,6 @@ func TestCandidateToSignalRecord_NetGreeksSign(t *testing.T) {
 			NetCredit: 2.35,
 		}
 		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.PricingMid)
-		// NetDelta = (-0.10) + (+0.22) + (-0.24) + (+0.11) = -0.01
-		// NetTheta = (-0.02) + (+0.05) + (+0.05) + (-0.02) = +0.06
 		if math.Abs(rec.NetDelta-(-0.01)) > 1e-6 || math.Abs(rec.NetTheta-0.06) > 1e-6 {
 			t.Fatalf("IC net greeks = (delta=%v, theta=%v), want (-0.01, 0.06)", rec.NetDelta, rec.NetTheta)
 		}

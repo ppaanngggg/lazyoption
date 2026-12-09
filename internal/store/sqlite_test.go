@@ -9,91 +9,48 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func TestMigrateIdempotencyAndLegacyUpgrade(t *testing.T) {
+func TestSchemaInitIdempotency(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "lazyoption.db")
 
-	// Create a legacy v1 database without the new columns or tables.
-	rawDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("open legacy db: %v", err)
-	}
-	legacySchema := `
-CREATE TABLE settings (
-	key TEXT PRIMARY KEY,
-	value TEXT NOT NULL,
-	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE rules (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	name TEXT NOT NULL,
-	strategy TEXT NOT NULL,
-	symbols TEXT NOT NULL,
-	min_dte INTEGER NOT NULL DEFAULT 21,
-	max_dte INTEGER NOT NULL DEFAULT 45,
-	min_delta REAL NOT NULL DEFAULT 0.15,
-	max_delta REAL NOT NULL DEFAULT 0.30,
-	min_annual_return REAL NOT NULL DEFAULT 0.12,
-	enabled INTEGER NOT NULL DEFAULT 1,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-CREATE TABLE signals (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	rule_id INTEGER,
-	symbol TEXT NOT NULL,
-	contract_symbol TEXT NOT NULL,
-	strategy TEXT NOT NULL,
-	strike REAL NOT NULL,
-	expiration TEXT NOT NULL,
-	dte INTEGER NOT NULL,
-	delta REAL NOT NULL,
-	premium REAL NOT NULL,
-	annual_return REAL NOT NULL,
-	created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-INSERT INTO rules (name, strategy, symbols) VALUES ('Legacy CSP', 'csp', 'AAPL,MSFT');
-INSERT INTO signals (rule_id, symbol, contract_symbol, strategy, strike, expiration, dte, delta, premium, annual_return)
-VALUES (1, 'AAPL', 'AAPL250516P00180000', 'csp', 180.0, '2025-05-16', 30, -0.22, 2.50, 0.168);`
-	if _, err := rawDB.Exec(legacySchema); err != nil {
-		_ = rawDB.Close()
-		t.Fatalf("seed legacy db: %v", err)
-	}
-	_ = rawDB.Close()
-
-	// Open with Store (runs migration on legacy DB).
 	st, err := Open(dir)
 	if err != nil {
-		t.Fatalf("open store on legacy db: %v", err)
-	}
-
-	strategies, err := st.ListStrategies()
-	if err != nil {
-		t.Fatalf("list strategies after upgrade: %v", err)
-	}
-	if len(strategies) != 1 || strategies[0].Name != "Legacy CSP" || strategies[0].PricingMode != "mid" || strategies[0].WingMode != "width" ||
-		strategies[0].AutoExecute || strategies[0].OrderQuantity != 1 || strategies[0].OrderType != "limit" || strategies[0].OrderDuration != "day" {
-		t.Fatalf("unexpected upgraded strategy: %+v", strategies)
-	}
-
-	sigs, err := st.ListSignals(SignalFilter{})
-	if err != nil {
-		t.Fatalf("list legacy signals after upgrade: %v", err)
-	}
-	if len(sigs) != 1 || sigs[0].ContractSymbol != "AAPL250516P00180000" || !sigs[0].SufficientBP {
-		t.Fatalf("unexpected upgraded signal: %+v", sigs)
+		t.Fatalf("open fresh store: %v", err)
 	}
 	_ = st.Close()
 
-	// Re-open again to verify migration idempotency.
+	// Re-open again to verify schema initialization idempotency.
 	st2, err := Open(dir)
 	if err != nil {
 		t.Fatalf("re-open store (idempotency): %v", err)
 	}
-	defer st2.Close()
+	_ = st2.Close()
 
-	strategies2, err := st2.ListStrategies()
-	if err != nil || len(strategies2) != 1 {
-		t.Fatalf("expected 1 strategy on second open, got %v, err=%v", strategies2, err)
+	checkDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open db for table check: %v", err)
+	}
+	defer checkDB.Close()
+
+	expectedTables := []string{"settings", "strategies", "scan_runs", "signals", "trade_orders"}
+	for _, tbl := range expectedTables {
+		var c int
+		if err := checkDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, tbl).Scan(&c); err != nil {
+			t.Fatalf("check table %s: %v", tbl, err)
+		}
+		if c != 1 {
+			t.Fatalf("expected table %s to exist, count=%d", tbl, c)
+		}
+	}
+
+	for _, removed := range []string{"rules", "signal_legs"} {
+		var c int
+		if err := checkDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, removed).Scan(&c); err != nil {
+			t.Fatalf("check removed table %s: %v", removed, err)
+		}
+		if c != 0 {
+			t.Fatalf("expected table %s not to exist, count=%d", removed, c)
+		}
 	}
 }
 
@@ -106,7 +63,7 @@ func TestStrategiesCRUD(t *testing.T) {
 
 	created, err := st.CreateStrategy(StrategyRecord{
 		Name:             "Tech Bull Put",
-		Strategy:         "bull_put_spread",
+		Structure:        "bull_put_spread",
 		Symbols:          []string{" aapl ", "msft", "AAPL"},
 		MinDTE:           21,
 		MaxDTE:           45,
@@ -184,10 +141,10 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 	defer st.Close()
 
 	strat, err := st.CreateStrategy(StrategyRecord{
-		Name:     "Condor Strategy",
-		Strategy: "iron_condor",
-		Symbols:  []string{"SPY", "AAPL"},
-		Enabled:  true,
+		Name:      "Condor Strategy",
+		Structure: "iron_condor",
+		Symbols:   []string{"SPY", "AAPL"},
+		Enabled:   true,
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
@@ -211,7 +168,7 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 			StrategyID:      &strat.ID,
 			Symbol:          "AAPL",
 			UnderlyingPrice: 190.0,
-			Strategy:        "bull_put_spread",
+			Structure:       "bull_put_spread",
 			Expiration:      "2026-01-16",
 			DTE:             30,
 			PricingMode:     "mid",
@@ -267,7 +224,7 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 			StrategyID:      &strat.ID,
 			Symbol:          "SPY",
 			UnderlyingPrice: 580.0,
-			Strategy:        "iron_condor",
+			Structure:       "iron_condor",
 			Expiration:      "2026-01-16",
 			DTE:             30,
 			PricingMode:     "mid",
@@ -330,8 +287,8 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 		t.Fatalf("expected only AAPL affordable, got %+v err=%v", affordable, err)
 	}
 
-	// Filter Strategy + Symbol
-	byStrat, err := st.ListSignals(SignalFilter{RunID: &run1.ID, Strategy: "iron_condor", Symbol: "spy"})
+	// Filter Structure + Symbol
+	byStrat, err := st.ListSignals(SignalFilter{RunID: &run1.ID, Structure: "iron_condor", Symbol: "spy"})
 	if err != nil || len(byStrat) != 1 || byStrat[0].Symbol != "SPY" {
 		t.Fatalf("expected 1 SPY iron_condor, got %+v err=%v", byStrat, err)
 	}
@@ -352,7 +309,7 @@ func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
 
 	strat, err := st.CreateStrategy(StrategyRecord{
 		Name:             "Auto CSP",
-		Strategy:         "csp",
+		Structure:        "csp",
 		Symbols:          []string{"AAPL"},
 		Enabled:          true,
 		AutoExecute:      true,
