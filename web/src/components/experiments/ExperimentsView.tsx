@@ -63,10 +63,10 @@ export function ExperimentsView() {
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-[var(--e-ink)]">
+          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
             Experiments &amp; Replay
           </h2>
-          <p className="text-xs text-[var(--e-secondary)] mt-1">
+          <p className="text-xs text-(--e-secondary) mt-1">
             Accelerated offline strategy replay over Databento 1-minute OPRA data with full config
             &amp; trade history snapshots.
           </p>
@@ -76,9 +76,9 @@ export function ExperimentsView() {
           <button
             type="button"
             onClick={() => setMarketModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-surface)] hover:border-[var(--e-hairline-strong)] text-xs text-[var(--e-ink)] transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-xs text-(--e-ink) transition-colors"
           >
-            <Database className="w-3.5 h-3.5 text-[var(--e-secondary)]" />
+            <Database className="w-3.5 h-3.5 text-(--e-secondary)" />
             <span>Market Data</span>
           </button>
 
@@ -88,7 +88,7 @@ export function ExperimentsView() {
               setCloneSource(null)
               setNewExpOpen(true)
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 transition-opacity"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 transition-opacity"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Experiment</span>
@@ -97,30 +97,30 @@ export function ExperimentsView() {
       </div>
 
       {/* Market Lake Status Strip */}
-      <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-3 min-w-0">
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              mStatus?.exists ? 'bg-[var(--e-profit)]' : 'bg-[var(--e-caution)]'
+              mStatus?.exists ? 'bg-(--e-profit)' : 'bg-(--e-caution)'
             }`}
           />
           {mStatus?.exists ? (
-            <span className="text-[var(--e-secondary)] truncate">
+            <span className="text-(--e-secondary) truncate">
               Offline Lake:{' '}
-              <span className="font-mono-num text-[var(--e-ink)]">
+              <span className="font-mono-num text-(--e-ink)">
                 {mStatus.symbols.join(', ')}
               </span>{' '}
               ·{' '}
-              <span className="font-mono-num text-[var(--e-ink)]">
+              <span className="font-mono-num text-(--e-ink)">
                 {mStatus.min_date} → {mStatus.max_date}
               </span>{' '}
               ·{' '}
-              <span className="font-mono-num text-[var(--e-muted)]">
+              <span className="font-mono-num text-(--e-muted)">
                 {mStatus.option_quote_files} option / {mStatus.underlying_files} equity files
               </span>
             </span>
           ) : (
-            <span className="text-[var(--e-muted)]">
+            <span className="text-(--e-muted)">
               No offline Databento Parquet data cached yet. Click <strong>Market Data</strong> to
               download or enable auto-download in a new experiment.
             </span>

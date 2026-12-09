@@ -7,27 +7,27 @@ export const STRATEGY_META: Record<
   csp: {
     label: 'Cash-Secured Put',
     shortLabel: 'CSP',
-    badgeClass: 'bg-[var(--e-subtle)] text-[var(--e-secondary)] border-[var(--e-hairline)]',
+    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
   },
   cc: {
     label: 'Covered Call',
     shortLabel: 'CC',
-    badgeClass: 'bg-[var(--e-subtle)] text-[var(--e-secondary)] border-[var(--e-hairline)]',
+    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
   },
   bull_put_spread: {
     label: 'Bull Put Spread',
     shortLabel: 'Bull Put',
-    badgeClass: 'bg-[var(--e-subtle)] text-[var(--e-secondary)] border-[var(--e-hairline)]',
+    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
   },
   bear_call_spread: {
     label: 'Bear Call Spread',
     shortLabel: 'Bear Call',
-    badgeClass: 'bg-[var(--e-subtle)] text-[var(--e-secondary)] border-[var(--e-hairline)]',
+    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
   },
   iron_condor: {
     label: 'Iron Condor',
     shortLabel: 'Iron Condor',
-    badgeClass: 'bg-[var(--e-subtle)] text-[var(--e-secondary)] border-[var(--e-hairline)]',
+    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
   },
 }
 
@@ -74,13 +74,13 @@ export function formatLegsSummary(legs: SignalLeg[]): string {
 export function statusBadgeClass(status: string): string {
   const s = status.toLowerCase()
   if (s === 'completed' || s === 'filled') {
-    return 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
+    return 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
   }
   if (s === 'running' || s === 'open' || s === 'pending' || s === 'partially_filled') {
-    return 'border-[var(--e-caution)]/35 bg-[var(--e-caution-fill)] text-[var(--e-caution)]'
+    return 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
   }
   if (s === 'failed' || s === 'rejected' || s === 'error') {
-    return 'border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] text-[var(--e-loss)]'
+    return 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
   }
-  return 'border-[var(--e-hairline)] bg-[var(--e-subtle)] text-[var(--e-muted)]'
+  return 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
 }

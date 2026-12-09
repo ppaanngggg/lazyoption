@@ -124,14 +124,14 @@ function AppShell() {
   const renderSidebarContent = (isMobile: boolean) => (
     <div className="flex flex-col h-full">
       {/* Sidebar Brand Header */}
-      <div className="h-12 px-4 border-b border-[var(--e-hairline)] flex items-center justify-between gap-2 shrink-0">
+      <div className="h-12 px-4 border-b border-(--e-hairline) flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 select-none min-w-0">
           <img
             src="/favicon.png"
             alt="LazyOption"
-            className="w-5 h-5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] shrink-0"
+            className="w-5 h-5 rounded-(--r-sm) border border-(--e-hairline) shrink-0"
           />
-          <span className="font-serif-editorial text-lg tracking-tight text-[var(--e-ink)] leading-none truncate">
+          <span className="font-serif-editorial text-lg tracking-tight text-(--e-ink) leading-none truncate">
             LazyOption
           </span>
         </div>
@@ -140,7 +140,7 @@ function AppShell() {
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(false)}
-            className="p-1 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+            className="p-1 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
             title="Close navigation"
           >
             <X className="w-4 h-4" />
@@ -149,7 +149,7 @@ function AppShell() {
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
-            className="p-1 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+            className="p-1 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
             title="Collapse sidebar"
           >
             <PanelLeftClose className="w-4 h-4" />
@@ -166,7 +166,7 @@ function AppShell() {
               <button
                 type="button"
                 onClick={() => toggleGroup(group.id)}
-                className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-[var(--r-sm)] text-[11px] font-medium uppercase tracking-wider text-[var(--e-muted)] hover:text-[var(--e-ink)] transition-colors"
+                className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-(--r-sm) text-[11px] font-medium uppercase tracking-wider text-(--e-muted) hover:text-(--e-ink) transition-colors"
               >
                 {expanded ? (
                   <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -177,7 +177,7 @@ function AppShell() {
               </button>
 
               {expanded && (
-                <div className="ml-3 pl-2.5 border-l border-[var(--e-hairline)] space-y-0.5">
+                <div className="ml-3 pl-2.5 border-l border-(--e-hairline) space-y-0.5">
                   {group.children.map((item) => {
                     const active = activeTab === item.id
                     const Icon = item.icon
@@ -189,15 +189,15 @@ function AppShell() {
                           setActiveTab(item.id)
                           if (isMobile) setMobileDrawerOpen(false)
                         }}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[var(--r-sm)] text-xs text-left transition-colors ${
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-(--r-sm) text-xs text-left transition-colors ${
                           active
-                            ? 'bg-[var(--e-row-active)] text-[var(--e-ink)] font-medium shadow-[inset_2px_0_0_var(--e-ink)]'
-                            : 'text-[var(--e-secondary)] hover:text-[var(--e-ink)] hover:bg-[var(--e-row-active)]'
+                            ? 'bg-(--e-row-active) text-(--e-ink) font-medium shadow-[inset_2px_0_0_var(--e-ink)]'
+                            : 'text-(--e-secondary) hover:text-(--e-ink) hover:bg-(--e-row-active)'
                         }`}
                       >
                         <Icon
                           className={`w-3.5 h-3.5 shrink-0 ${
-                            active ? 'text-[var(--e-ink)]' : 'text-[var(--e-muted)]'
+                            active ? 'text-(--e-ink)' : 'text-(--e-muted)'
                           }`}
                         />
                         <span className="truncate">{item.label}</span>
@@ -212,35 +212,35 @@ function AppShell() {
       </nav>
 
       {/* Sidebar System Action + Footer */}
-      <div className="px-3 py-2 border-t border-[var(--e-hairline)] shrink-0">
+      <div className="px-3 py-2 border-t border-(--e-hairline) shrink-0">
         <button
           type="button"
           onClick={() => {
             setSettingsOpen(true)
             if (isMobile) setMobileDrawerOpen(false)
           }}
-          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--r-sm)] text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] hover:bg-[var(--e-row-active)] transition-colors"
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-(--r-sm) text-xs text-(--e-secondary) hover:text-(--e-ink) hover:bg-(--e-row-active) transition-colors"
         >
-          <Settings className="w-3.5 h-3.5 text-[var(--e-muted)] shrink-0" />
+          <Settings className="w-3.5 h-3.5 text-(--e-muted) shrink-0" />
           <span>System Settings</span>
         </button>
       </div>
 
-      <div className="px-4 py-3 border-t border-[var(--e-hairline)] flex items-center justify-between gap-2 text-[11px] text-[var(--e-muted)] shrink-0">
+      <div className="px-4 py-3 border-t border-(--e-hairline) flex items-center justify-between gap-2 text-[11px] text-(--e-muted) shrink-0">
         <button
           type="button"
           onClick={() => {
             setSettingsOpen(true)
             if (isMobile) setMobileDrawerOpen(false)
           }}
-          className="inline-flex items-center gap-1.5 truncate hover:text-[var(--e-ink)] transition-colors text-left"
+          className="inline-flex items-center gap-1.5 truncate hover:text-(--e-ink) transition-colors text-left"
           title="Configure broker accounts"
         >
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${
               healthQuery.data?.tradier_configured
-                ? 'bg-[var(--e-profit)]'
-                : 'bg-[var(--e-caution)]'
+                ? 'bg-(--e-profit)'
+                : 'bg-(--e-caution)'
             }`}
           />
           <span className="truncate">{brokerStatusText}</span>
@@ -253,12 +253,12 @@ function AppShell() {
   )
 
   return (
-    <div className="min-h-screen bg-[var(--e-canvas)] text-[var(--e-ink)] flex">
+    <div className="min-h-screen bg-(--e-canvas) text-(--e-ink) flex">
       {/* Desktop Collapsible Left Sidebar */}
       <aside
-        className={`hidden lg:flex sticky top-0 h-screen shrink-0 bg-[var(--e-surface)] flex-col transition-all duration-200 ${
+        className={`hidden lg:flex sticky top-0 h-screen shrink-0 bg-(--e-surface) flex-col transition-all duration-200 ${
           sidebarOpen
-            ? 'w-60 border-r border-[var(--e-hairline)]'
+            ? 'w-60 border-r border-(--e-hairline)'
             : 'w-0 overflow-hidden border-r-0'
         }`}
       >
@@ -272,7 +272,7 @@ function AppShell() {
             className="fixed inset-0 bg-black/55"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <aside className="relative z-10 w-64 max-w-[80vw] h-full bg-[var(--e-surface)] border-r border-[var(--e-hairline)] flex flex-col">
+          <aside className="relative z-10 w-64 max-w-[80vw] h-full bg-(--e-surface) border-r border-(--e-hairline) flex flex-col">
             {renderSidebarContent(true)}
           </aside>
         </div>
@@ -281,13 +281,13 @@ function AppShell() {
       {/* Right Content Column */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Compact Sticky Top Bar */}
-        <header className="sticky top-0 z-30 h-12 bg-[var(--e-surface)] border-b border-[var(--e-hairline)] px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-12 bg-(--e-surface) border-b border-(--e-hairline) px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             {/* Mobile drawer toggle */}
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
-              className="lg:hidden p-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] text-[var(--e-secondary)] hover:text-[var(--e-ink)] hover:border-[var(--e-hairline-strong)] transition-colors"
+              className="lg:hidden p-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
               title="Open navigation"
             >
               <PanelLeftOpen className="w-4 h-4" />
@@ -298,18 +298,18 @@ function AppShell() {
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
-                className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] hover:border-[var(--e-hairline-strong)] transition-colors"
+                className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
                 title="Expand sidebar"
               >
                 <PanelLeftOpen className="w-3.5 h-3.5" />
-                <span className="font-serif-editorial text-sm text-[var(--e-ink)]">LazyOption</span>
+                <span className="font-serif-editorial text-sm text-(--e-ink)">LazyOption</span>
               </button>
             )}
 
-            <div className="flex items-center gap-1.5 text-xs text-[var(--e-muted)] truncate">
+            <div className="flex items-center gap-1.5 text-xs text-(--e-muted) truncate">
               <span>{activeBreadcrumb.group}</span>
               <span>/</span>
-              <span className="text-[var(--e-ink)] font-medium truncate">
+              <span className="text-(--e-ink) font-medium truncate">
                 {activeBreadcrumb.item}
               </span>
             </div>
@@ -319,14 +319,14 @@ function AppShell() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="hidden sm:inline-flex items-center gap-2 text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] transition-colors"
+              className="hidden sm:inline-flex items-center gap-2 text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
               title="Configure broker accounts"
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full ${
                   healthQuery.data?.tradier_configured
-                    ? 'bg-[var(--e-profit)]'
-                    : 'bg-[var(--e-caution)]'
+                    ? 'bg-(--e-profit)'
+                    : 'bg-(--e-caution)'
                 }`}
               />
               <span>{brokerStatusText}</span>
@@ -335,19 +335,19 @@ function AppShell() {
             <button
               type="button"
               onClick={toggleTheme}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] text-xs font-medium text-[var(--e-ink)] hover:border-[var(--e-hairline-strong)] transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
               title={
                 theme === 'dark' ? 'Switch to Warm Paper (Light)' : 'Switch to Obsidian Ink (Dark)'
               }
             >
               {theme === 'dark' ? (
                 <>
-                  <Sun className="w-3.5 h-3.5 text-[var(--e-secondary)]" />
+                  <Sun className="w-3.5 h-3.5 text-(--e-secondary)" />
                   <span>Light</span>
                 </>
               ) : (
                 <>
-                  <Moon className="w-3.5 h-3.5 text-[var(--e-secondary)]" />
+                  <Moon className="w-3.5 h-3.5 text-(--e-secondary)" />
                   <span>Dark</span>
                 </>
               )}

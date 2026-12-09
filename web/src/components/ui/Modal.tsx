@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
 export const INPUT_CLASS =
-  'mt-1.5 w-full rounded-[var(--r-sm)] bg-[var(--e-canvas)] border border-[var(--e-hairline)] px-3 py-2 text-xs text-[var(--e-ink)] placeholder:text-[var(--e-muted)] focus:outline-none focus:border-[var(--e-hairline-strong)]'
+  'mt-1.5 w-full rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-3 py-2 text-xs text-(--e-ink) placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-hairline-strong)'
 
 interface ModalProps {
   title: string
@@ -33,20 +33,20 @@ export function Modal({
       onClick={onClose}
     >
       <div
-        className={`w-full ${maxWidthClass} max-h-[90vh] flex flex-col rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden`}
+        className={`w-full ${maxWidthClass} max-h-[90vh] flex flex-col rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-4 border-b border-[var(--e-hairline)] flex items-start justify-between gap-4 shrink-0">
+        <div className="px-6 py-4 border-b border-(--e-hairline) flex items-start justify-between gap-4 shrink-0">
           <div>
-            <h2 className="font-serif-editorial text-xl font-normal tracking-tight text-[var(--e-ink)]">
+            <h2 className="font-serif-editorial text-xl font-normal tracking-tight text-(--e-ink)">
               {title}
             </h2>
-            {subtitle && <p className="text-xs text-[var(--e-secondary)] mt-1">{subtitle}</p>}
+            {subtitle && <p className="text-xs text-(--e-secondary) mt-1">{subtitle}</p>}
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors shrink-0"
+            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors shrink-0"
             title="Close"
           >
             <X className="w-4 h-4" />

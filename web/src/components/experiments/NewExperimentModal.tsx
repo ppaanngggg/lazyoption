@@ -106,7 +106,7 @@ export function NewExperimentModal({
     >
       <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
           <label className="block text-xs">
-            <span className="text-[var(--e-secondary)] font-medium">Experiment Name</span>
+            <span className="text-(--e-secondary) font-medium">Experiment Name</span>
             <input
               type="text"
               value={name}
@@ -118,7 +118,7 @@ export function NewExperimentModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">From Date (NY)</span>
+              <span className="text-(--e-secondary) font-medium">From Date (NY)</span>
               <input
                 type="date"
                 value={fromDate}
@@ -128,7 +128,7 @@ export function NewExperimentModal({
               />
             </label>
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">To Date (NY)</span>
+              <span className="text-(--e-secondary) font-medium">To Date (NY)</span>
               <input
                 type="date"
                 value={toDate}
@@ -142,22 +142,22 @@ export function NewExperimentModal({
           {/* Strategy Selection */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">
+              <span className="text-(--e-secondary) font-medium">
                 Strategies to Replay (leave unchecked to run all enabled strategies)
               </span>
               {selectedIds.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setSelectedIds([])}
-                  className="text-[11px] text-[var(--e-muted)] hover:text-[var(--e-ink)]"
+                  className="text-[11px] text-(--e-muted) hover:text-(--e-ink)"
                 >
                   Reset to all enabled
                 </button>
               )}
             </div>
-            <div className="max-h-36 overflow-y-auto rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] divide-y divide-[var(--e-hairline)]">
+            <div className="max-h-36 overflow-y-auto rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline)">
               {strategies.length === 0 ? (
-                <div className="px-3 py-2.5 text-xs text-[var(--e-muted)]">
+                <div className="px-3 py-2.5 text-xs text-(--e-muted)">
                   No strategies configured yet.
                 </div>
               ) : (
@@ -166,21 +166,21 @@ export function NewExperimentModal({
                   return (
                     <label
                       key={st.id}
-                      className="flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer hover:bg-[var(--e-row-active)]"
+                      className="flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer hover:bg-(--e-row-active)"
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleStrategy(st.id)}
-                          className="accent-[var(--e-ink)]"
+                          className="accent-(--e-ink)"
                         />
-                        <span className="text-[var(--e-ink)] truncate">{st.name}</span>
-                        <span className="font-mono-num text-[11px] text-[var(--e-muted)] uppercase">
+                        <span className="text-(--e-ink) truncate">{st.name}</span>
+                        <span className="font-mono-num text-[11px] text-(--e-muted) uppercase">
                           {st.structure}
                         </span>
                       </span>
-                      <span className="font-mono-num text-[11px] text-[var(--e-secondary)] shrink-0">
+                      <span className="font-mono-num text-[11px] text-(--e-secondary) shrink-0">
                         {st.symbols.join(', ') || 'Auto CC'}
                       </span>
                     </label>
@@ -193,7 +193,7 @@ export function NewExperimentModal({
           {/* Simulation Parameters */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Initial Cash ($)</span>
+              <span className="text-(--e-secondary) font-medium">Initial Cash ($)</span>
               <input
                 type="number"
                 step="100"
@@ -204,7 +204,7 @@ export function NewExperimentModal({
               />
             </label>
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Fill Model</span>
+              <span className="text-(--e-secondary) font-medium">Fill Model</span>
               <select
                 value={fillModel}
                 onChange={(e) => setFillModel(e.target.value as 'mid' | 'natural')}
@@ -215,7 +215,7 @@ export function NewExperimentModal({
               </select>
             </label>
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Risk-Free Rate (%)</span>
+              <span className="text-(--e-secondary) font-medium">Risk-Free Rate (%)</span>
               <input
                 type="number"
                 step="0.05"
@@ -227,7 +227,7 @@ export function NewExperimentModal({
               />
             </label>
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Commission ($/contract)</span>
+              <span className="text-(--e-secondary) font-medium">Commission ($/contract)</span>
               <input
                 type="number"
                 step="0.05"
@@ -238,7 +238,7 @@ export function NewExperimentModal({
               />
             </label>
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Slippage ($/sh/leg)</span>
+              <span className="text-(--e-secondary) font-medium">Slippage ($/sh/leg)</span>
               <input
                 type="number"
                 step="0.01"
@@ -249,7 +249,7 @@ export function NewExperimentModal({
               />
             </label>
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Clock Step Mode</span>
+              <span className="text-(--e-secondary) font-medium">Clock Step Mode</span>
               <select
                 value={stepMode}
                 onChange={(e) => setStepMode(e.target.value as 'auto' | 'every_bar')}
@@ -262,7 +262,7 @@ export function NewExperimentModal({
           </div>
 
           <label className="block text-xs">
-            <span className="text-[var(--e-secondary)] font-medium">Scan Cron (US Eastern)</span>
+            <span className="text-(--e-secondary) font-medium">Scan Cron (US Eastern)</span>
             <input
               type="text"
               value={cronSpec}
@@ -272,20 +272,20 @@ export function NewExperimentModal({
           </label>
 
           {/* Optional auto-download */}
-          <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] p-3 space-y-2.5">
-            <label className="flex items-center gap-2 text-xs text-[var(--e-ink)] cursor-pointer">
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3 space-y-2.5">
+            <label className="flex items-center gap-2 text-xs text-(--e-ink) cursor-pointer">
               <input
                 type="checkbox"
                 checked={autoDownload}
                 onChange={(e) => setAutoDownload(e.target.checked)}
-                className="accent-[var(--e-ink)]"
+                className="accent-(--e-ink)"
               />
               <span>Auto-download missing Databento dates before running</span>
             </label>
             {autoDownload && (
               <div className="space-y-1">
                 {settingsQuery.data?.databento_api_key_set && (
-                  <p className="text-[11px] text-[var(--e-profit)]">
+                  <p className="text-[11px] text-(--e-profit)">
                     Databento API Key saved in Settings (leave blank to use it).
                   </p>
                 )}
@@ -305,23 +305,23 @@ export function NewExperimentModal({
           </div>
 
           {createMutation.isError && (
-            <div className="rounded-[var(--r-sm)] border border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] px-3 py-2 text-xs text-[var(--e-loss)]">
+            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
               {(createMutation.error as Error).message}
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--e-hairline)]">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-[var(--r-sm)] border border-[var(--e-hairline)] text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] transition-colors"
+              className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={createMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
               {createMutation.isPending ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

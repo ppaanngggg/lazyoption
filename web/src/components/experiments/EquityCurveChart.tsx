@@ -110,14 +110,14 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
 
   if (points.length === 0) {
     return (
-      <div className="h-56 flex items-center justify-center border border-[var(--e-hairline)] rounded-[var(--r-md)] bg-[var(--e-canvas)] text-xs text-[var(--e-muted)]">
+      <div className="h-56 flex items-center justify-center border border-(--e-hairline) rounded-(--r-md) bg-(--e-canvas) text-xs text-(--e-muted)">
         No equity curve snapshots recorded for this experiment.
       </div>
     )
   }
 
   return (
-    <div className="border border-[var(--e-hairline)] rounded-[var(--r-md)] bg-[var(--e-canvas)] p-3">
+    <div className="border border-(--e-hairline) rounded-(--r-md) bg-(--e-canvas) p-3">
       <EChart option={option} height={224} />
     </div>
   )

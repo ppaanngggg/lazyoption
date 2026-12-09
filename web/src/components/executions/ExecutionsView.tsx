@@ -82,10 +82,10 @@ export function ExecutionsView() {
       {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-[var(--e-ink)]">
+          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
             Strategy Executions
           </h2>
-          <p className="text-xs text-[var(--e-secondary)] mt-1">
+          <p className="text-xs text-(--e-secondary) mt-1">
             Automated &amp; manual Tradier Sandbox order history and per-strategy performance.
           </p>
         </div>
@@ -97,7 +97,7 @@ export function ExecutionsView() {
             syncMutation.mutate()
           }}
           disabled={syncMutation.isPending}
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
           Sync Tradier Orders
@@ -106,17 +106,17 @@ export function ExecutionsView() {
 
       {banner && (
         <div
-          className={`rounded-[var(--r-sm)] border px-4 py-2.5 text-xs flex items-center justify-between ${
+          className={`rounded-(--r-sm) border px-4 py-2.5 text-xs flex items-center justify-between ${
             banner.type === 'ok'
-              ? 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
-              : 'border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] text-[var(--e-loss)]'
+              ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+              : 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
           }`}
         >
           <span>{banner.text}</span>
           <button
             type="button"
             onClick={() => setBanner(null)}
-            className="text-[var(--e-secondary)] hover:text-[var(--e-ink)] ml-4"
+            className="text-(--e-secondary) hover:text-(--e-ink) ml-4"
           >
             Dismiss
           </button>
@@ -124,50 +124,50 @@ export function ExecutionsView() {
       )}
 
       {/* 4-Column Architectural KPI Ledger */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 border border-[var(--e-hairline)] rounded-[var(--r-md)] bg-[var(--e-surface)]">
-        <div className="p-4 border-[var(--e-hairline)]">
-          <p className="text-xs font-medium text-[var(--e-muted)]">Auto Strategies</p>
-          <p className="font-mono-num text-xl font-semibold mt-1 text-[var(--e-ink)]">
+      <div className="grid grid-cols-2 lg:grid-cols-4 border border-(--e-hairline) rounded-(--r-md) bg-(--e-surface)">
+        <div className="p-4 border-(--e-hairline)">
+          <p className="text-xs font-medium text-(--e-muted)">Auto Strategies</p>
+          <p className="font-mono-num text-xl font-semibold mt-1 text-(--e-ink)">
             {summary.autoCount}
           </p>
-          <p className="text-xs text-[var(--e-secondary)] mt-0.5">
+          <p className="text-xs text-(--e-secondary) mt-0.5">
             {perfList.length} total configured
           </p>
         </div>
 
-        <div className="p-4 border-l border-[var(--e-hairline)]">
-          <p className="text-xs font-medium text-[var(--e-muted)]">Filled / Total Orders</p>
-          <p className="font-mono-num text-xl font-semibold mt-1 text-[var(--e-ink)]">
+        <div className="p-4 border-l border-(--e-hairline)">
+          <p className="text-xs font-medium text-(--e-muted)">Filled / Total Orders</p>
+          <p className="font-mono-num text-xl font-semibold mt-1 text-(--e-ink)">
             {summary.filledCount} / {summary.totalCount}
           </p>
-          <p className="text-xs text-[var(--e-secondary)] mt-0.5">Sandbox executions</p>
+          <p className="text-xs text-(--e-secondary) mt-0.5">Sandbox executions</p>
         </div>
 
-        <div className="p-4 border-t lg:border-t-0 lg:border-l border-[var(--e-hairline)]">
-          <p className="text-xs font-medium text-[var(--e-muted)]">Credit Collected</p>
-          <p className="font-mono-num text-xl font-semibold mt-1 text-[var(--e-profit)]">
+        <div className="p-4 border-t lg:border-t-0 lg:border-l border-(--e-hairline)">
+          <p className="text-xs font-medium text-(--e-muted)">Credit Collected</p>
+          <p className="font-mono-num text-xl font-semibold mt-1 text-(--e-profit)">
             {formatCurrency(summary.totalCredit)}
           </p>
-          <p className="text-xs text-[var(--e-secondary)] mt-0.5">From filled orders</p>
+          <p className="text-xs text-(--e-secondary) mt-0.5">From filled orders</p>
         </div>
 
-        <div className="p-4 border-t lg:border-t-0 border-l border-[var(--e-hairline)]">
-          <p className="text-xs font-medium text-[var(--e-muted)]">Collateral Deployed</p>
-          <p className="font-mono-num text-xl font-semibold mt-1 text-[var(--e-ink)]">
+        <div className="p-4 border-t lg:border-t-0 border-l border-(--e-hairline)">
+          <p className="text-xs font-medium text-(--e-muted)">Collateral Deployed</p>
+          <p className="font-mono-num text-xl font-semibold mt-1 text-(--e-ink)">
             {formatCurrency(summary.totalCollateral, 0)}
           </p>
-          <p className="text-xs text-[var(--e-secondary)] mt-0.5">Active &amp; filled margin</p>
+          <p className="text-xs text-(--e-secondary) mt-0.5">Active &amp; filled margin</p>
         </div>
       </div>
 
       {/* Strategy Performance Table */}
-      <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--e-hairline)] flex items-center justify-between">
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
+        <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between">
           <div>
-            <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
+            <h3 className="font-serif-editorial text-base text-(--e-ink)">
               Strategy Performance
             </h3>
-            <p className="text-xs text-[var(--e-muted)] mt-0.5">
+            <p className="text-xs text-(--e-muted) mt-0.5">
               Click a strategy row to filter the order history below.
             </p>
           </div>
@@ -175,7 +175,7 @@ export function ExecutionsView() {
             <button
               type="button"
               onClick={() => setSelectedStrategyId(null)}
-              className="text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] underline"
+              className="text-xs text-(--e-secondary) hover:text-(--e-ink) underline"
             >
               Show All Strategies
             </button>
@@ -183,19 +183,19 @@ export function ExecutionsView() {
         </div>
 
         {perfQuery.isLoading ? (
-          <div className="p-8 text-center text-xs text-[var(--e-muted)] flex items-center justify-center gap-2">
+          <div className="p-8 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" />
             Loading performance...
           </div>
         ) : perfList.length === 0 ? (
-          <div className="p-8 text-center text-xs text-[var(--e-muted)]">
+          <div className="p-8 text-center text-xs text-(--e-muted)">
             No strategies configured yet.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
-                <tr className="border-b border-[var(--e-hairline)] text-[var(--e-muted)]">
+                <tr className="border-b border-(--e-hairline) text-(--e-muted)">
                   <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
                   <th className="px-3 py-2.5 font-medium">Structure</th>
                   <th className="px-3 py-2.5 font-medium">Auto</th>
@@ -217,41 +217,41 @@ export function ExecutionsView() {
                       onClick={() =>
                         setSelectedStrategyId(active ? null : p.strategy_id)
                       }
-                      className={`cursor-pointer border-b last:border-b-0 border-[var(--e-hairline)] transition-colors ${
+                      className={`cursor-pointer border-b last:border-b-0 border-(--e-hairline) transition-colors ${
                         active
-                          ? 'bg-[var(--e-row-active)] shadow-[inset_2px_0_0_var(--e-ink)]'
-                          : 'hover:bg-[var(--e-row-active)]'
+                          ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
+                          : 'hover:bg-(--e-row-active)'
                       }`}
                     >
-                      <td className="pl-4 pr-3 py-2.5 font-medium text-[var(--e-ink)]">
+                      <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink)">
                         {p.strategy_name}
                       </td>
-                      <td className="px-3 py-2.5 text-[var(--e-secondary)]">
+                      <td className="px-3 py-2.5 text-(--e-secondary)">
                         {meta ? meta.shortLabel : p.structure}
                       </td>
                       <td className="px-3 py-2.5 font-mono-num">
                         {p.auto_execute ? (
-                          <span className="text-[var(--e-profit)]">ON</span>
+                          <span className="text-(--e-profit)">ON</span>
                         ) : (
-                          <span className="text-[var(--e-muted)]">OFF</span>
+                          <span className="text-(--e-muted)">OFF</span>
                         )}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono-num text-[var(--e-ink)]">
+                      <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
                         {p.total_orders}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono-num text-[var(--e-profit)]">
+                      <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
                         {p.filled_orders}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono-num text-[var(--e-caution)]">
+                      <td className="px-3 py-2.5 text-right font-mono-num text-(--e-caution)">
                         {p.open_orders}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono-num text-[var(--e-profit)]">
+                      <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
                         {formatCurrency(p.credit_collected)}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono-num text-[var(--e-secondary)]">
+                      <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary)">
                         {formatCurrency(p.collateral_deployed, 0)}
                       </td>
-                      <td className="pl-3 pr-4 py-2.5 text-right font-mono-num text-[var(--e-ink)]">
+                      <td className="pl-3 pr-4 py-2.5 text-right font-mono-num text-(--e-ink)">
                         {formatPct(p.estimated_roc)}
                       </td>
                     </tr>
@@ -264,23 +264,23 @@ export function ExecutionsView() {
       </div>
 
       {/* Order History Table */}
-      <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--e-hairline)] flex items-center justify-between">
-          <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
+        <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between">
+          <h3 className="font-serif-editorial text-base text-(--e-ink)">
             Order History
           </h3>
-          <span className="text-xs font-mono-num text-[var(--e-muted)]">
+          <span className="text-xs font-mono-num text-(--e-muted)">
             {orders.length} order{orders.length === 1 ? '' : 's'}
           </span>
         </div>
 
         {ordersQuery.isLoading ? (
-          <div className="p-8 text-center text-xs text-[var(--e-muted)] flex items-center justify-center gap-2">
+          <div className="p-8 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
             <Loader2 className="w-4 h-4 animate-spin" />
             Loading orders...
           </div>
         ) : orders.length === 0 ? (
-          <div className="p-8 text-center text-xs text-[var(--e-muted)]">
+          <div className="p-8 text-center text-xs text-(--e-muted)">
             No orders recorded yet. Enable Auto-Execution on a strategy or click Execute on Sandbox
             in a signal detail panel.
           </div>
@@ -288,7 +288,7 @@ export function ExecutionsView() {
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
-                <tr className="border-b border-[var(--e-hairline)] text-[var(--e-muted)]">
+                <tr className="border-b border-(--e-hairline) text-(--e-muted)">
                   <th className="pl-4 pr-3 py-2.5 font-medium">Broker ID</th>
                   <th className="px-3 py-2.5 font-medium">Account</th>
                   <th className="px-3 py-2.5 font-medium">Strategy</th>
@@ -305,45 +305,45 @@ export function ExecutionsView() {
                 {orders.map((ord: TradeOrder) => (
                   <tr
                     key={ord.id}
-                    className="border-b last:border-b-0 border-[var(--e-hairline)] hover:bg-[var(--e-row-active)] transition-colors"
+                    className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
                   >
-                    <td className="pl-4 pr-3 py-2.5 font-mono-num text-[var(--e-ink)] whitespace-nowrap">
+                    <td className="pl-4 pr-3 py-2.5 font-mono-num text-(--e-ink) whitespace-nowrap">
                       {ord.broker_order_id || '—'}
                     </td>
-                    <td className="px-3 py-2.5 text-[var(--e-secondary)] whitespace-nowrap">
+                    <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
                       {ord.broker_account_name || '—'}
                     </td>
-                    <td className="px-3 py-2.5 text-[var(--e-secondary)] whitespace-nowrap">
+                    <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
                       {ord.strategy_name || 'Manual'}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
-                      <span className="font-semibold text-[var(--e-ink)]">{ord.symbol}</span>{' '}
-                      <span className="font-mono-num text-[var(--e-muted)]">
+                      <span className="font-semibold text-(--e-ink)">{ord.symbol}</span>{' '}
+                      <span className="font-mono-num text-(--e-muted)">
                         {formatLegsSummary(ord.legs)}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 font-mono-num text-[var(--e-secondary)] whitespace-nowrap">
+                    <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
                       {ord.expiration || '—'}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono-num text-[var(--e-ink)]">
+                    <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
                       {ord.quantity}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                      <span className="text-[var(--e-secondary)]">
+                      <span className="text-(--e-secondary)">
                         ${ord.limit_price.toFixed(2)}
                       </span>
                       {ord.avg_fill_price > 0 && (
-                        <span className="text-[var(--e-profit)] ml-1.5">
+                        <span className="text-(--e-profit) ml-1.5">
                           / ${ord.avg_fill_price.toFixed(2)}
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 capitalize text-[var(--e-muted)]">
+                    <td className="px-3 py-2.5 capitalize text-(--e-muted)">
                       {ord.trigger_source}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <span
-                        className={`inline-flex px-2 py-0.5 rounded-[var(--r-sm)] text-[11px] font-mono-num uppercase border ${statusBadgeClass(
+                        className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-[11px] font-mono-num uppercase border ${statusBadgeClass(
                           ord.status,
                         )}`}
                         title={ord.error_msg || undefined}
@@ -357,13 +357,13 @@ export function ExecutionsView() {
                           type="button"
                           onClick={() => cancelMutation.mutate(ord.id)}
                           disabled={cancelMutation.isPending}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] text-[var(--e-secondary)] hover:text-[var(--e-loss)] hover:border-[var(--e-loss)]/40 transition-colors"
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/40 transition-colors"
                         >
                           <XCircle className="w-3 h-3" />
                           Cancel
                         </button>
                       ) : (
-                        <span className="text-[var(--e-muted)]">—</span>
+                        <span className="text-(--e-muted)">—</span>
                       )}
                     </td>
                   </tr>

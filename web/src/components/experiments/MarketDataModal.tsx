@@ -66,9 +66,9 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
     >
       <div className="p-6 overflow-y-auto space-y-5">
           {/* Current Status */}
-          <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] p-3.5 space-y-2 text-xs">
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-[var(--e-ink)]">Local Cache Status</span>
+              <span className="font-medium text-(--e-ink)">Local Cache Status</span>
               {status?.exists && (
                 <button
                   type="button"
@@ -77,7 +77,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
                     clearMutation.mutate()
                   }}
                   disabled={clearMutation.isPending}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--r-sm)] border border-[var(--e-hairline)] text-[11px] text-[var(--e-loss)] hover:bg-[var(--e-loss-fill)] transition-colors"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) text-[11px] text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
                 >
                   <Trash2 className="w-3 h-3" />
                   Clear Cache
@@ -85,7 +85,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
               )}
             </div>
             {status?.exists ? (
-              <div className="grid grid-cols-2 gap-2 font-mono-num text-[11px] text-[var(--e-secondary)]">
+              <div className="grid grid-cols-2 gap-2 font-mono-num text-[11px] text-(--e-secondary)">
                 <div>Symbols: {status.symbols.join(', ') || '—'}</div>
                 <div>
                   Window: {status.min_date} → {status.max_date}
@@ -96,7 +96,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
                 </div>
               </div>
             ) : (
-              <p className="text-[var(--e-muted)]">
+              <p className="text-(--e-muted)">
                 No offline Parquet files cached yet at <code className="font-mono-num">{status?.root_dir || './data/market'}</code>.
               </p>
             )}
@@ -111,7 +111,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
             className="space-y-4"
           >
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">
+              <span className="text-(--e-secondary) font-medium">
                 Symbols (comma-separated)
               </span>
               <input
@@ -126,7 +126,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
 
             <div className="grid grid-cols-2 gap-4">
               <label className="block text-xs">
-                <span className="text-[var(--e-secondary)] font-medium">From Date</span>
+                <span className="text-(--e-secondary) font-medium">From Date</span>
                 <input
                   type="date"
                   value={fromDate}
@@ -136,7 +136,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
                 />
               </label>
               <label className="block text-xs">
-                <span className="text-[var(--e-secondary)] font-medium">To Date</span>
+                <span className="text-(--e-secondary) font-medium">To Date</span>
                 <input
                   type="date"
                   value={toDate}
@@ -148,10 +148,10 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
             </div>
 
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">
+              <span className="text-(--e-secondary) font-medium">
                 Databento API Key{' '}
                 {settingsQuery.data?.databento_api_key_set && (
-                  <span className="text-[var(--e-profit)] ml-1">(Saved in Settings)</span>
+                  <span className="text-(--e-profit) ml-1">(Saved in Settings)</span>
                 )}
               </span>
               <input
@@ -167,39 +167,39 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
               />
             </label>
 
-            <label className="flex items-center gap-2 text-xs text-[var(--e-secondary)] cursor-pointer">
+            <label className="flex items-center gap-2 text-xs text-(--e-secondary) cursor-pointer">
               <input
                 type="checkbox"
                 checked={force}
                 onChange={(e) => setForce(e.target.checked)}
-                className="accent-[var(--e-ink)]"
+                className="accent-(--e-ink)"
               />
               <span>Force re-download existing cached dates</span>
             </label>
 
             {notice && (
-              <div className="rounded-[var(--r-sm)] border border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] px-3 py-2 text-xs text-[var(--e-profit)]">
+              <div className="rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) px-3 py-2 text-xs text-(--e-profit)">
                 {notice}
               </div>
             )}
             {downloadMutation.isError && (
-              <div className="rounded-[var(--r-sm)] border border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] px-3 py-2 text-xs text-[var(--e-loss)]">
+              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
                 {(downloadMutation.error as Error).message}
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--e-hairline)]">
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-2 rounded-[var(--r-sm)] border border-[var(--e-hairline)] text-xs text-[var(--e-secondary)] hover:text-[var(--e-ink)] transition-colors"
+                className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
               >
                 Close
               </button>
               <button
                 type="submit"
                 disabled={downloadMutation.isPending}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
               >
                 {downloadMutation.isPending ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

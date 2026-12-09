@@ -225,21 +225,21 @@ export function StrategyDrawer({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/55">
-      <div className="w-full max-w-xl bg-[var(--e-surface)] border-l border-[var(--e-hairline)] h-full flex flex-col">
+      <div className="w-full max-w-xl bg-(--e-surface) border-l border-(--e-hairline) h-full flex flex-col">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-[var(--e-hairline)] flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-(--e-hairline) flex items-center justify-between">
           <div>
-            <h3 className="font-serif-editorial text-xl font-normal text-[var(--e-ink)]">
+            <h3 className="font-serif-editorial text-xl font-normal text-(--e-ink)">
               {strategy ? 'Edit Strategy' : 'New Strategy'}
             </h3>
-            <p className="text-xs text-[var(--e-muted)] mt-0.5">
+            <p className="text-xs text-(--e-muted) mt-0.5">
               Define deterministic option chain filters and optional Tradier Sandbox auto-execution.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -249,7 +249,7 @@ export function StrategyDrawer({
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-xs sm:col-span-2">
-              <span className="text-[var(--e-secondary)] font-medium">Strategy Name</span>
+              <span className="text-(--e-secondary) font-medium">Strategy Name</span>
               <input
                 type="text"
                 value={form.name}
@@ -260,7 +260,7 @@ export function StrategyDrawer({
             </label>
 
             <label className="block text-xs sm:col-span-2">
-              <span className="text-[var(--e-secondary)] font-medium">Broker Account</span>
+              <span className="text-(--e-secondary) font-medium">Broker Account</span>
               <select
                 value={form.broker_account_id}
                 onChange={(e) =>
@@ -282,7 +282,7 @@ export function StrategyDrawer({
             </label>
 
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Structure</span>
+              <span className="text-(--e-secondary) font-medium">Structure</span>
               <select
                 value={form.structure}
                 onChange={(e) =>
@@ -299,7 +299,7 @@ export function StrategyDrawer({
             </label>
 
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Pricing Mode</span>
+              <span className="text-(--e-secondary) font-medium">Pricing Mode</span>
               <select
                 value={form.pricing_mode}
                 onChange={(e) =>
@@ -314,7 +314,7 @@ export function StrategyDrawer({
           </div>
 
           <label className="block text-xs">
-            <span className="text-[var(--e-secondary)] font-medium">
+            <span className="text-(--e-secondary) font-medium">
               Symbols (comma-separated)
             </span>
             <input
@@ -327,20 +327,20 @@ export function StrategyDrawer({
           </label>
 
           {showAutoCC && (
-            <label className="flex items-start gap-3 p-3 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] cursor-pointer">
+            <label className="flex items-start gap-3 p-3 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) cursor-pointer">
               <input
                 type="checkbox"
                 checked={form.auto_cc_positions}
                 onChange={(e) =>
                   setForm((f) => ({ ...f, auto_cc_positions: e.target.checked }))
                 }
-                className="mt-0.5 accent-[var(--e-ink)]"
+                className="mt-0.5 accent-(--e-ink)"
               />
               <div>
-                <span className="text-xs font-medium text-[var(--e-ink)]">
+                <span className="text-xs font-medium text-(--e-ink)">
                   Auto-detect Covered Call positions
                 </span>
-                <p className="text-xs text-[var(--e-muted)] mt-0.5">
+                <p className="text-xs text-(--e-muted) mt-0.5">
                   Automatically scan stocks where you hold 100+ shares in your Tradier account.
                 </p>
               </div>
@@ -350,13 +350,13 @@ export function StrategyDrawer({
           {/* DTE & Delta */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--e-secondary)]">
+              <span className="text-xs font-medium text-(--e-secondary)">
                 Expiration &amp; Delta Bounds
               </span>
               <button
                 type="button"
                 onClick={() => setForm((f) => ({ ...f, min_dte: '0', max_dte: '0' }))}
-                className="px-2 py-0.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] hover:border-[var(--e-hairline-strong)] text-[11px] font-mono-num text-[var(--e-secondary)] hover:text-[var(--e-ink)] transition-colors"
+                className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-[11px] font-mono-num text-(--e-secondary) hover:text-(--e-ink) transition-colors"
                 title="Set Min DTE = 0 and Max DTE = 0 for intraday 0DTE scanning"
               >
                 Preset: 0DTE
@@ -365,7 +365,7 @@ export function StrategyDrawer({
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <label className="block text-xs">
-                <span className="text-[var(--e-secondary)] font-medium">Min DTE</span>
+                <span className="text-(--e-secondary) font-medium">Min DTE</span>
                 <input
                   type="number"
                   min={0}
@@ -376,7 +376,7 @@ export function StrategyDrawer({
               </label>
 
               <label className="block text-xs">
-                <span className="text-[var(--e-secondary)] font-medium">Max DTE</span>
+                <span className="text-(--e-secondary) font-medium">Max DTE</span>
                 <input
                   type="number"
                   min={0}
@@ -387,7 +387,7 @@ export function StrategyDrawer({
               </label>
 
               <label className="block text-xs">
-                <span className="text-[var(--e-secondary)] font-medium">Min Delta</span>
+                <span className="text-(--e-secondary) font-medium">Min Delta</span>
                 <input
                   type="number"
                   step="0.01"
@@ -400,7 +400,7 @@ export function StrategyDrawer({
               </label>
 
               <label className="block text-xs">
-                <span className="text-[var(--e-secondary)] font-medium">Max Delta</span>
+                <span className="text-(--e-secondary) font-medium">Max Delta</span>
                 <input
                   type="number"
                   step="0.01"
@@ -414,7 +414,7 @@ export function StrategyDrawer({
             </div>
 
             {form.max_dte === '0' && (
-              <p className="text-xs text-[var(--e-caution)]">
+              <p className="text-xs text-(--e-caution)">
                 0DTE mode uses intraday time remaining until 16:00 ET close for Black-Scholes Greeks
                 and 1-day effective DTE for annualized yield.
               </p>
@@ -424,7 +424,7 @@ export function StrategyDrawer({
           {/* Return & Liquidity */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Min Annual Return (%)</span>
+              <span className="text-(--e-secondary) font-medium">Min Annual Return (%)</span>
               <input
                 type="number"
                 step="0.5"
@@ -435,13 +435,13 @@ export function StrategyDrawer({
                 }
                 className={`${inputClass} font-mono-num`}
               />
-              <span className="text-xs text-[var(--e-muted)] mt-1 block">
+              <span className="text-xs text-(--e-muted) mt-1 block">
                 e.g. 12 = 12% annualized
               </span>
             </label>
 
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Min Open Interest</span>
+              <span className="text-(--e-secondary) font-medium">Min Open Interest</span>
               <input
                 type="number"
                 min={0}
@@ -454,7 +454,7 @@ export function StrategyDrawer({
             </label>
 
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">Max Spread (%)</span>
+              <span className="text-(--e-secondary) font-medium">Max Spread (%)</span>
               <input
                 type="number"
                 step="0.5"
@@ -463,7 +463,7 @@ export function StrategyDrawer({
                 onChange={(e) => setForm((f) => ({ ...f, max_spread_pct: e.target.value }))}
                 className={`${inputClass} font-mono-num`}
               />
-              <span className="text-xs text-[var(--e-muted)] mt-1 block">
+              <span className="text-xs text-(--e-muted) mt-1 block">
                 e.g. 15 = 15% of mid
               </span>
             </label>
@@ -471,19 +471,19 @@ export function StrategyDrawer({
 
           {/* Wing Configuration for Spreads & Iron Condor */}
           {showWings && (
-            <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] p-4 space-y-3">
+            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="font-serif-editorial text-sm text-[var(--e-ink)]">
+                <span className="font-serif-editorial text-sm text-(--e-ink)">
                   Long Wing Configuration
                 </span>
-                <div className="inline-flex rounded-[var(--r-sm)] bg-[var(--e-surface)] border border-[var(--e-hairline)] p-0.5 text-xs">
+                <div className="inline-flex rounded-(--r-sm) bg-(--e-surface) border border-(--e-hairline) p-0.5 text-xs">
                   <button
                     type="button"
                     onClick={() => setForm((f) => ({ ...f, wing_mode: 'width' }))}
-                    className={`px-2.5 py-1 rounded-[var(--r-sm)] font-medium transition-colors ${
+                    className={`px-2.5 py-1 rounded-(--r-sm) font-medium transition-colors ${
                       form.wing_mode === 'width'
-                        ? 'bg-[var(--e-btn-bg)] text-[var(--e-btn-text)]'
-                        : 'text-[var(--e-muted)] hover:text-[var(--e-ink)]'
+                        ? 'bg-(--e-btn-bg) text-(--e-btn-text)'
+                        : 'text-(--e-muted) hover:text-(--e-ink)'
                     }`}
                   >
                     Width ($)
@@ -491,10 +491,10 @@ export function StrategyDrawer({
                   <button
                     type="button"
                     onClick={() => setForm((f) => ({ ...f, wing_mode: 'delta' }))}
-                    className={`px-2.5 py-1 rounded-[var(--r-sm)] font-medium transition-colors ${
+                    className={`px-2.5 py-1 rounded-(--r-sm) font-medium transition-colors ${
                       form.wing_mode === 'delta'
-                        ? 'bg-[var(--e-btn-bg)] text-[var(--e-btn-text)]'
-                        : 'text-[var(--e-muted)] hover:text-[var(--e-ink)]'
+                        ? 'bg-(--e-btn-bg) text-(--e-btn-text)'
+                        : 'text-(--e-muted) hover:text-(--e-ink)'
                     }`}
                   >
                     Delta Range
@@ -504,7 +504,7 @@ export function StrategyDrawer({
 
               {form.wing_mode === 'width' ? (
                 <label className="block text-xs">
-                  <span className="text-[var(--e-secondary)] font-medium">Wing Width ($)</span>
+                  <span className="text-(--e-secondary) font-medium">Wing Width ($)</span>
                   <input
                     type="number"
                     step="0.5"
@@ -517,7 +517,7 @@ export function StrategyDrawer({
               ) : (
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block text-xs">
-                    <span className="text-[var(--e-secondary)] font-medium">Long Min Delta</span>
+                    <span className="text-(--e-secondary) font-medium">Long Min Delta</span>
                     <input
                       type="number"
                       step="0.01"
@@ -531,7 +531,7 @@ export function StrategyDrawer({
                     />
                   </label>
                   <label className="block text-xs">
-                    <span className="text-[var(--e-secondary)] font-medium">Long Max Delta</span>
+                    <span className="text-(--e-secondary) font-medium">Long Max Delta</span>
                     <input
                       type="number"
                       step="0.01"
@@ -550,19 +550,19 @@ export function StrategyDrawer({
           )}
 
           {/* Auto-Execution (Tradier Sandbox) */}
-          <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] p-4 space-y-3">
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-4 space-y-3">
             <label className="flex items-start gap-2.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={form.auto_execute}
                 onChange={(e) => setForm((f) => ({ ...f, auto_execute: e.target.checked }))}
-                className="mt-0.5 accent-[var(--e-ink)]"
+                className="mt-0.5 accent-(--e-ink)"
               />
               <div>
-                <span className="text-xs font-medium text-[var(--e-ink)]">
+                <span className="text-xs font-medium text-(--e-ink)">
                   Enable Auto-Execution on Sandbox
                 </span>
-                <p className="text-xs text-[var(--e-muted)] mt-0.5">
+                <p className="text-xs text-(--e-muted) mt-0.5">
                   Automatically submit top-ranked signals as orders on Tradier Sandbox after each
                   scan. Blocked in production mode.
                 </p>
@@ -570,9 +570,9 @@ export function StrategyDrawer({
             </label>
 
             {form.auto_execute && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-[var(--e-hairline)]">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-(--e-hairline)">
                 <label className="block text-xs">
-                  <span className="text-[var(--e-secondary)] font-medium">Contracts / Order</span>
+                  <span className="text-(--e-secondary) font-medium">Contracts / Order</span>
                   <input
                     type="number"
                     min={1}
@@ -583,7 +583,7 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-xs">
-                  <span className="text-[var(--e-secondary)] font-medium">Max Open Positions</span>
+                  <span className="text-(--e-secondary) font-medium">Max Open Positions</span>
                   <input
                     type="number"
                     min={1}
@@ -596,7 +596,7 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-xs">
-                  <span className="text-[var(--e-secondary)] font-medium">Max Orders / Scan</span>
+                  <span className="text-(--e-secondary) font-medium">Max Orders / Scan</span>
                   <input
                     type="number"
                     min={1}
@@ -609,7 +609,7 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-xs">
-                  <span className="text-[var(--e-secondary)] font-medium">Order Type</span>
+                  <span className="text-(--e-secondary) font-medium">Order Type</span>
                   <select
                     value={form.order_type}
                     onChange={(e) =>
@@ -623,7 +623,7 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-xs">
-                  <span className="text-[var(--e-secondary)] font-medium">Duration</span>
+                  <span className="text-(--e-secondary) font-medium">Duration</span>
                   <select
                     value={form.order_duration}
                     onChange={(e) =>
@@ -641,46 +641,46 @@ export function StrategyDrawer({
 
           {/* Flags */}
           <div className="space-y-2.5 pt-1">
-            <label className="flex items-center gap-2.5 text-xs text-[var(--e-secondary)] cursor-pointer">
+            <label className="flex items-center gap-2.5 text-xs text-(--e-secondary) cursor-pointer">
               <input
                 type="checkbox"
                 checked={form.filter_by_bp}
                 onChange={(e) => setForm((f) => ({ ...f, filter_by_bp: e.target.checked }))}
-                className="accent-[var(--e-ink)]"
+                className="accent-(--e-ink)"
               />
               <span>Filter by Buying Power (exclude unaffordable trades)</span>
             </label>
 
-            <label className="flex items-center gap-2.5 text-xs text-[var(--e-secondary)] cursor-pointer">
+            <label className="flex items-center gap-2.5 text-xs text-(--e-secondary) cursor-pointer">
               <input
                 type="checkbox"
                 checked={form.enabled}
                 onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
-                className="accent-[var(--e-ink)]"
+                className="accent-(--e-ink)"
               />
               <span>Strategy Enabled (include in Scan All &amp; scheduled scans)</span>
             </label>
           </div>
 
           {(validationError || errorMessage) && (
-            <div className="rounded-[var(--r-sm)] border border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] px-3.5 py-2.5 text-xs text-[var(--e-loss)]">
+            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-xs text-(--e-loss)">
               {validationError || errorMessage}
             </div>
           )}
 
           {/* Footer */}
-          <div className="pt-4 border-t border-[var(--e-hairline)] flex items-center justify-end gap-2.5">
+          <div className="pt-4 border-t border-(--e-hairline) flex items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] hover:border-[var(--e-hairline-strong)] text-xs font-medium text-[var(--e-ink)] transition-colors"
+              className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSaving}
-              className="px-4 py-2 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
               {isSaving ? 'Saving...' : strategy ? 'Save Changes' : 'Create Strategy'}
             </button>

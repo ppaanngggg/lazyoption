@@ -211,10 +211,10 @@ export function SignalsView() {
       {/* Page Header & Top Action Bar */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-[var(--e-ink)]">
+          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
             Signals
           </h2>
-          <p className="text-xs text-[var(--e-secondary)] mt-1">
+          <p className="text-xs text-(--e-secondary) mt-1">
             Deterministic multi-leg options scanner with local Black-Scholes IV, Greeks, and payoff
             analysis.
           </p>
@@ -224,9 +224,9 @@ export function SignalsView() {
           <button
             type="button"
             onClick={openCreateDrawer}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-surface)] hover:border-[var(--e-hairline-strong)] text-xs font-medium text-[var(--e-ink)] transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
           >
-            <Plus className="w-3.5 h-3.5 text-[var(--e-secondary)]" />
+            <Plus className="w-3.5 h-3.5 text-(--e-secondary)" />
             New Strategy
           </button>
 
@@ -234,7 +234,7 @@ export function SignalsView() {
             type="button"
             onClick={() => scanMutation.mutate(null)}
             disabled={scanMutation.isPending}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
             {scanMutation.isPending && scanningStrategyId === null ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -249,17 +249,17 @@ export function SignalsView() {
       {/* Scan Status Banner */}
       {scanBanner && (
         <div
-          className={`rounded-[var(--r-sm)] border px-4 py-2.5 text-xs flex items-center justify-between ${
+          className={`rounded-(--r-sm) border px-4 py-2.5 text-xs flex items-center justify-between ${
             scanBanner.type === 'ok'
-              ? 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
-              : 'border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] text-[var(--e-loss)]'
+              ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+              : 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
           }`}
         >
           <span>{scanBanner.text}</span>
           <button
             type="button"
             onClick={() => setScanBanner(null)}
-            className="text-[var(--e-secondary)] hover:text-[var(--e-ink)] ml-4"
+            className="text-(--e-secondary) hover:text-(--e-ink) ml-4"
           >
             Dismiss
           </button>
@@ -267,39 +267,39 @@ export function SignalsView() {
       )}
 
       {/* Collapsible Strategies Section */}
-      <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden">
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
         <button
           type="button"
           onClick={() => setStrategiesExpanded((v) => !v)}
-          className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[var(--e-row-active)] transition-colors"
+          className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-(--e-row-active) transition-colors"
         >
           <div className="flex items-center gap-2">
             {strategiesExpanded ? (
-              <ChevronDown className="w-4 h-4 text-[var(--e-muted)]" />
+              <ChevronDown className="w-4 h-4 text-(--e-muted)" />
             ) : (
-              <ChevronRight className="w-4 h-4 text-[var(--e-muted)]" />
+              <ChevronRight className="w-4 h-4 text-(--e-muted)" />
             )}
-            <span className="font-serif-editorial text-sm text-[var(--e-ink)]">Strategies</span>
-            <span className="text-xs font-mono-num text-[var(--e-muted)]">
+            <span className="font-serif-editorial text-sm text-(--e-ink)">Strategies</span>
+            <span className="text-xs font-mono-num text-(--e-muted)">
               ({strategies.filter((r) => r.enabled).length} enabled / {strategies.length} total)
             </span>
           </div>
-          <span className="text-xs text-[var(--e-muted)]">
+          <span className="text-xs text-(--e-muted)">
             {strategiesExpanded ? 'Collapse' : 'Expand'}
           </span>
         </button>
 
         {strategiesExpanded && (
-          <div className="p-4 pt-2 border-t border-[var(--e-hairline)]">
+          <div className="p-4 pt-2 border-t border-(--e-hairline)">
             {strategiesQuery.isLoading ? (
-              <p className="text-xs text-[var(--e-muted)] py-3">Loading strategies...</p>
+              <p className="text-xs text-(--e-muted) py-3">Loading strategies...</p>
             ) : strategies.length === 0 ? (
               <div className="py-6 text-center space-y-2.5">
-                <p className="text-xs text-[var(--e-secondary)]">No strategies configured yet.</p>
+                <p className="text-xs text-(--e-secondary)">No strategies configured yet.</p>
                 <button
                   type="button"
                   onClick={openCreateDrawer}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 transition-opacity"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 transition-opacity"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Create First Strategy
@@ -313,30 +313,30 @@ export function SignalsView() {
                   return (
                     <div
                       key={strat.id}
-                      className={`rounded-[var(--r-sm)] border p-4 space-y-3 transition-opacity ${
+                      className={`rounded-(--r-sm) border p-4 space-y-3 transition-opacity ${
                         strat.enabled
-                          ? 'border-[var(--e-hairline)] bg-[var(--e-canvas)]'
-                          : 'border-[var(--e-hairline)] bg-[var(--e-canvas)] opacity-55'
+                          ? 'border-(--e-hairline) bg-(--e-canvas)'
+                          : 'border-(--e-hairline) bg-(--e-canvas) opacity-55'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h4 className="text-xs font-semibold text-[var(--e-ink)] truncate">
+                            <h4 className="text-xs font-semibold text-(--e-ink) truncate">
                               {strat.name}
                             </h4>
                             <span
-                              className={`inline-flex px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium border ${meta.badgeClass}`}
+                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${meta.badgeClass}`}
                             >
                               {meta.shortLabel}
                             </span>
                             {strat.auto_execute && (
-                              <span className="inline-flex px-2 py-0.5 rounded-[var(--r-sm)] text-[11px] font-mono-num font-medium border border-[var(--e-caution)]/35 bg-[var(--e-caution-fill)] text-[var(--e-caution)]">
+                              <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-[11px] font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
                                 Auto · {strat.order_quantity}x · Max {strat.max_open_positions}
                               </span>
                             )}
                           </div>
-                          <p className="text-xs font-mono-num text-[var(--e-muted)] mt-1 truncate">
+                          <p className="text-xs font-mono-num text-(--e-muted) mt-1 truncate">
                             {strat.symbols.length > 0
                               ? strat.symbols.join(', ')
                               : strat.auto_cc_positions
@@ -348,10 +348,10 @@ export function SignalsView() {
                         <button
                           type="button"
                           onClick={() => toggleStrategyMutation.mutate(strat)}
-                          className={`shrink-0 px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium border transition-colors ${
+                          className={`shrink-0 px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
                             strat.enabled
-                              ? 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
-                              : 'border-[var(--e-hairline)] bg-[var(--e-subtle)] text-[var(--e-muted)]'
+                              ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
                           }`}
                           title="Toggle strategy enabled"
                         >
@@ -359,34 +359,34 @@ export function SignalsView() {
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-[var(--e-muted)]">
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-(--e-muted)">
                         <div>
                           DTE:{' '}
-                          <span className="text-[var(--e-ink)] font-mono-num">
+                          <span className="text-(--e-ink) font-mono-num">
                             {strat.min_dte}–{strat.max_dte}d
                           </span>
                         </div>
                         <div>
                           Delta:{' '}
-                          <span className="text-[var(--e-ink)] font-mono-num">
+                          <span className="text-(--e-ink) font-mono-num">
                             {strat.min_delta.toFixed(2)}–{strat.max_delta.toFixed(2)}
                           </span>
                         </div>
                         <div>
                           Min Yield:{' '}
-                          <span className="text-[var(--e-profit)] font-mono-num">
+                          <span className="text-(--e-profit) font-mono-num">
                             {formatPct(strat.min_annual_return)}
                           </span>
                         </div>
                         <div>
                           Pricing:{' '}
-                          <span className="text-[var(--e-ink)] capitalize">
+                          <span className="text-(--e-ink) capitalize">
                             {strat.pricing_mode}
                           </span>
                         </div>
                         <div className="col-span-2 truncate">
                           Account:{' '}
-                          <span className="text-[var(--e-ink)]">
+                          <span className="text-(--e-ink)">
                             {strat.broker_account_id != null
                               ? accountNameById.get(strat.broker_account_id) ??
                                 `Account #${strat.broker_account_id}`
@@ -395,12 +395,12 @@ export function SignalsView() {
                         </div>
                       </div>
 
-                      <div className="pt-2 border-t border-[var(--e-hairline)] flex items-center justify-end gap-1.5">
+                      <div className="pt-2 border-t border-(--e-hairline) flex items-center justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => scanMutation.mutate(strat.id)}
                           disabled={scanMutation.isPending}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-surface)] hover:border-[var(--e-hairline-strong)] text-[var(--e-ink)] text-xs font-medium disabled:opacity-50 transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-(--e-ink) text-xs font-medium disabled:opacity-50 transition-colors"
                           title="Scan this strategy"
                         >
                           {isScanningThis ? (
@@ -413,7 +413,7 @@ export function SignalsView() {
                         <button
                           type="button"
                           onClick={() => openEditDrawer(strat)}
-                          className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
                           title="Edit strategy"
                         >
                           <Pencil className="w-3.5 h-3.5" />
@@ -425,7 +425,7 @@ export function SignalsView() {
                               deleteStrategyMutation.mutate(strat.id)
                             }
                           }}
-                          className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-loss)] hover:bg-[var(--e-loss-fill)] transition-colors"
+                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
                           title="Delete strategy"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -441,18 +441,18 @@ export function SignalsView() {
       </div>
 
       {/* Main Split Workspace: Signals Table + Right Detail Panel */}
-      <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden grid grid-cols-1 xl:grid-cols-12 items-start">
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden grid grid-cols-1 xl:grid-cols-12 items-start">
         <div className={`${selectedSignal ? 'xl:col-span-7' : 'xl:col-span-12'} min-w-0`}>
           {/* Filter Tabs & Run Selector */}
-          <div className="px-4 pt-3 pb-0 border-b border-[var(--e-hairline)] flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 pt-3 pb-0 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-5 overflow-x-auto whitespace-nowrap">
               <button
                 type="button"
                 onClick={() => setStructureFilter('')}
                 className={`pb-2.5 text-xs font-medium border-b-2 transition-colors ${
                   structureFilter === ''
-                    ? 'border-[var(--e-ink)] text-[var(--e-ink)]'
-                    : 'border-transparent text-[var(--e-muted)] hover:text-[var(--e-secondary)]'
+                    ? 'border-(--e-ink) text-(--e-ink)'
+                    : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
                 }`}
               >
                 All
@@ -466,8 +466,8 @@ export function SignalsView() {
                     onClick={() => setStructureFilter(structure)}
                     className={`pb-2.5 text-xs font-medium border-b-2 transition-colors ${
                       active
-                        ? 'border-[var(--e-ink)] text-[var(--e-ink)]'
-                        : 'border-transparent text-[var(--e-muted)] hover:text-[var(--e-secondary)]'
+                        ? 'border-(--e-ink) text-(--e-ink)'
+                        : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
                     }`}
                   >
                     {STRATEGY_META[structure].shortLabel}
@@ -477,12 +477,12 @@ export function SignalsView() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pb-2.5">
-              <label className="inline-flex items-center gap-2 text-xs text-[var(--e-secondary)] cursor-pointer select-none">
+              <label className="inline-flex items-center gap-2 text-xs text-(--e-secondary) cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={onlyAffordable}
                   onChange={(e) => setOnlyAffordable(e.target.checked)}
-                  className="accent-[var(--e-ink)]"
+                  className="accent-(--e-ink)"
                 />
                 Affordable Only
               </label>
@@ -493,7 +493,7 @@ export function SignalsView() {
                   setSelectedRunId(e.target.value)
                   setSelectedSignalId(null)
                 }}
-                className="rounded-[var(--r-sm)] bg-[var(--e-canvas)] border border-[var(--e-hairline)] px-2.5 py-1 text-xs text-[var(--e-ink)] focus:outline-none focus:border-[var(--e-hairline-strong)]"
+                className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1 text-xs text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
               >
                 <option value="latest">
                   Latest Scan
@@ -509,21 +509,21 @@ export function SignalsView() {
           </div>
 
           {signalsQuery.isLoading ? (
-            <div className="p-10 text-center text-xs text-[var(--e-muted)] flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-[var(--e-secondary)]" />
+            <div className="p-10 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
               Loading signals...
             </div>
           ) : signalsQuery.isError ? (
-            <div className="p-8 text-center text-xs text-[var(--e-loss)]">
+            <div className="p-8 text-center text-xs text-(--e-loss)">
               {(signalsQuery.error as Error).message}
             </div>
           ) : sortedSignals.length === 0 ? (
             <div className="p-10 text-center space-y-1.5">
-              <p className="font-serif-editorial text-base text-[var(--e-ink)]">
+              <p className="font-serif-editorial text-base text-(--e-ink)">
                 No signals match your filters
               </p>
-              <p className="text-xs text-[var(--e-muted)] max-w-md mx-auto">
-                Click <span className="text-[var(--e-secondary)]">Scan All</span> to run your
+              <p className="text-xs text-(--e-muted) max-w-md mx-auto">
+                Click <span className="text-(--e-secondary)">Scan All</span> to run your
                 enabled strategies or adjust your structure / affordability filters.
               </p>
             </div>
@@ -531,7 +531,7 @@ export function SignalsView() {
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-[var(--e-hairline)] text-[var(--e-muted)]">
+                  <tr className="border-b border-(--e-hairline) text-(--e-muted)">
                     <th className="pl-4 pr-3 py-2.5 font-medium">Ticker</th>
                     <th className="px-3 py-2.5 font-medium">Strategy</th>
                     <th className="px-3 py-2.5 font-medium">Exp / DTE</th>
@@ -550,46 +550,46 @@ export function SignalsView() {
                       <tr
                         key={sig.id}
                         onClick={() => setSelectedSignalId(sig.id)}
-                        className={`cursor-pointer border-b border-[var(--e-hairline)] transition-colors ${
+                        className={`cursor-pointer border-b border-(--e-hairline) transition-colors ${
                           active
-                            ? 'bg-[var(--e-row-active)] shadow-[inset_2px_0_0_var(--e-ink)]'
-                            : 'hover:bg-[var(--e-row-active)]'
+                            ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
+                            : 'hover:bg-(--e-row-active)'
                         }`}
                       >
                         <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
-                          <div className="font-semibold text-[var(--e-ink)]">{sig.symbol}</div>
-                          <div className="text-xs text-[var(--e-muted)] font-mono-num">
+                          <div className="font-semibold text-(--e-ink)">{sig.symbol}</div>
+                          <div className="text-xs text-(--e-muted) font-mono-num">
                             ${sig.underlying_price.toFixed(2)}
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 whitespace-nowrap text-[var(--e-secondary)]">
+                        <td className="px-3 py-2.5 whitespace-nowrap text-(--e-secondary)">
                           {meta.shortLabel}
                         </td>
                         <td className="px-3 py-2.5 whitespace-nowrap">
-                          <div className="text-[var(--e-ink)] font-mono-num">{sig.expiration}</div>
+                          <div className="text-(--e-ink) font-mono-num">{sig.expiration}</div>
                           <div className="text-xs font-mono-num">
                             {sig.dte === 0 ? (
-                              <span className="text-[var(--e-caution)] font-semibold">0DTE</span>
+                              <span className="text-(--e-caution) font-semibold">0DTE</span>
                             ) : (
-                              <span className="text-[var(--e-muted)]">{sig.dte}d</span>
+                              <span className="text-(--e-muted)">{sig.dte}d</span>
                             )}
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 font-mono-num text-[var(--e-secondary)] whitespace-nowrap">
+                        <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
                           {formatLegsSummary(sig.legs)}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono-num font-medium text-[var(--e-profit)] whitespace-nowrap">
+                        <td className="px-3 py-2.5 text-right font-mono-num font-medium text-(--e-profit) whitespace-nowrap">
                           {formatCurrency(sig.net_credit)}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono-num text-[var(--e-secondary)] whitespace-nowrap">
+                        <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
                           {formatCurrency(sig.max_loss || sig.collateral, 0)}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                          <div className="font-semibold text-[var(--e-ink)]">
+                          <div className="font-semibold text-(--e-ink)">
                             {formatPct(sig.annual_return)}
                           </div>
                           {sig.dte === 0 && sig.collateral > 0 && (
-                            <div className="text-[11px] text-[var(--e-muted)]">
+                            <div className="text-[11px] text-(--e-muted)">
                               ROC {formatPct((sig.net_credit * 100) / sig.collateral)}
                             </div>
                           )}
@@ -597,7 +597,7 @@ export function SignalsView() {
                         <td className="pl-3 pr-4 py-2.5 whitespace-nowrap font-mono-num">
                           <span
                             className={
-                              sig.sufficient_bp ? 'text-[var(--e-profit)]' : 'text-[var(--e-loss)]'
+                              sig.sufficient_bp ? 'text-(--e-profit)' : 'text-(--e-loss)'
                             }
                           >
                             {sig.sufficient_bp ? 'OK' : 'Low'}
@@ -614,7 +614,7 @@ export function SignalsView() {
 
         {/* Right Detail Panel */}
         {selectedSignal && (
-          <div className="xl:col-span-5 border-t xl:border-t-0 xl:border-l border-[var(--e-hairline)] min-w-0">
+          <div className="xl:col-span-5 border-t xl:border-t-0 xl:border-l border-(--e-hairline) min-w-0">
             <SignalDetailPanel
               signal={selectedSignal}
               onClose={() => setSelectedSignalId(null)}

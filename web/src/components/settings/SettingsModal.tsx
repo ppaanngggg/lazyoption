@@ -195,10 +195,10 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
+                <h3 className="font-serif-editorial text-base text-(--e-ink)">
                   Broker Accounts
                 </h3>
-                <p className="text-xs text-[var(--e-muted)] mt-0.5">
+                <p className="text-xs text-(--e-muted) mt-0.5">
                   Configure one or more brokerage profiles and select which account each strategy
                   uses.
                 </p>
@@ -207,7 +207,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                 <button
                   type="button"
                   onClick={openAddAccount}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] hover:border-[var(--e-hairline-strong)] text-xs font-medium text-[var(--e-ink)] transition-colors shrink-0"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add Account
@@ -217,21 +217,21 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
 
             {/* Accounts List */}
             {accountsQuery.isLoading ? (
-              <p className="text-xs text-[var(--e-muted)]">Loading broker accounts...</p>
+              <p className="text-xs text-(--e-muted)">Loading broker accounts...</p>
             ) : accounts.length === 0 && formMode === 'closed' ? (
-              <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] px-4 py-4 text-xs text-[var(--e-muted)] flex items-center justify-between gap-3">
+              <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) px-4 py-4 text-xs text-(--e-muted) flex items-center justify-between gap-3">
                 <span>No broker accounts configured yet. Add a Tradier account to scan &amp; trade.</span>
                 <button
                   type="button"
                   onClick={openAddAccount}
-                  className="px-3 py-1.5 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 shrink-0"
+                  className="px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 shrink-0"
                 >
                   Configure
                 </button>
               </div>
             ) : (
               accounts.length > 0 && (
-                <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] divide-y divide-[var(--e-hairline)]">
+                <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline)">
                   {accounts.map((acc) => (
                     <div
                       key={acc.id}
@@ -239,25 +239,25 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-medium text-[var(--e-ink)] truncate">
+                          <span className="font-medium text-(--e-ink) truncate">
                             {acc.name}
                           </span>
                           <span
-                            className={`inline-flex px-1.5 py-0.5 rounded-[var(--r-sm)] border font-mono-num text-[10px] uppercase ${
+                            className={`inline-flex px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase ${
                               acc.env === 'production'
-                                ? 'border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] text-[var(--e-loss)]'
-                                : 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
+                                ? 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
+                                : 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
                             }`}
                           >
                             {acc.provider} · {acc.env === 'production' ? 'Live' : 'Sandbox'}
                           </span>
                           {acc.is_default && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--r-sm)] border border-[var(--e-hairline-strong)] bg-[var(--e-surface)] text-[10px] font-medium text-[var(--e-ink)]">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) text-[10px] font-medium text-(--e-ink)">
                               Default
                             </span>
                           )}
                         </div>
-                        <div className="font-mono-num text-[11px] text-[var(--e-muted)] mt-0.5">
+                        <div className="font-mono-num text-[11px] text-(--e-muted) mt-0.5">
                           ID: {acc.account_id}
                         </div>
                       </div>
@@ -268,7 +268,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                             type="button"
                             onClick={() => setDefaultMutation.mutate(acc.id)}
                             disabled={setDefaultMutation.isPending}
-                            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
                             title="Set as default account"
                           >
                             <Star className="w-3.5 h-3.5" />
@@ -277,7 +277,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                         <button
                           type="button"
                           onClick={() => openEditAccount(acc)}
-                          className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
                           title="Edit account"
                         >
                           <Pencil className="w-3.5 h-3.5" />
@@ -294,7 +294,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                             }
                           }}
                           disabled={deleteAccountMutation.isPending}
-                          className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-loss)] hover:bg-[var(--e-loss-fill)] transition-colors"
+                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
                           title="Delete account"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -308,9 +308,9 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
 
             {/* Inline Add / Edit Broker Account Form */}
             {formMode !== 'closed' && (
-              <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline-strong)] bg-[var(--e-canvas)] p-4 space-y-3">
+              <div className="rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-canvas) p-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[var(--e-ink)]">
+                  <span className="text-xs font-medium text-(--e-ink)">
                     {formMode === 'edit' ? `Edit "${editingAccount?.name}"` : 'New Broker Account'}
                   </span>
                   <button
@@ -320,7 +320,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                       setEditingAccount(null)
                       setAccError(null)
                     }}
-                    className="text-xs text-[var(--e-muted)] hover:text-[var(--e-ink)]"
+                    className="text-xs text-(--e-muted) hover:text-(--e-ink)"
                   >
                     Cancel
                   </button>
@@ -328,7 +328,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <label className="block text-xs">
-                    <span className="text-[var(--e-secondary)] font-medium">Display Name</span>
+                    <span className="text-(--e-secondary) font-medium">Display Name</span>
                     <input
                       type="text"
                       value={accForm.name}
@@ -343,7 +343,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   </label>
 
                   <label className="block text-xs">
-                    <span className="text-[var(--e-secondary)] font-medium">Provider</span>
+                    <span className="text-(--e-secondary) font-medium">Provider</span>
                     <select
                       value={accForm.provider}
                       onChange={(e) => setAccForm((f) => ({ ...f, provider: e.target.value }))}
@@ -355,7 +355,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   </label>
 
                   <label className="block text-xs">
-                    <span className="text-[var(--e-secondary)] font-medium">Environment</span>
+                    <span className="text-(--e-secondary) font-medium">Environment</span>
                     <select
                       value={accForm.env}
                       onChange={(e) =>
@@ -372,7 +372,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   </label>
 
                   <label className="block text-xs">
-                    <span className="text-[var(--e-secondary)] font-medium">
+                    <span className="text-(--e-secondary) font-medium">
                       {accForm.provider === 'alpaca' ? 'API Key ID' : 'Account ID'}
                     </span>
                     <input
@@ -390,10 +390,10 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                 </div>
 
                 <label className="block text-xs">
-                  <span className="text-[var(--e-secondary)] font-medium">
+                  <span className="text-(--e-secondary) font-medium">
                     {accForm.provider === 'alpaca' ? 'API Secret Key' : 'Access Token'}{' '}
                     {formMode === 'edit' && editingAccount?.token_set && (
-                      <span className="text-[var(--e-profit)] ml-1">(Saved)</span>
+                      <span className="text-(--e-profit) ml-1">(Saved)</span>
                     )}
                   </span>
                   <input
@@ -411,24 +411,24 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   />
                 </label>
 
-                <label className="flex items-center gap-2 text-xs text-[var(--e-secondary)] cursor-pointer">
+                <label className="flex items-center gap-2 text-xs text-(--e-secondary) cursor-pointer">
                   <input
                     type="checkbox"
                     checked={accForm.isDefault}
                     onChange={(e) => setAccForm((f) => ({ ...f, isDefault: e.target.checked }))}
-                    className="accent-[var(--e-ink)]"
+                    className="accent-(--e-ink)"
                   />
                   <span>Set as default account</span>
                 </label>
 
-                {accError && <p className="text-xs text-[var(--e-loss)]">{accError}</p>}
+                {accError && <p className="text-xs text-(--e-loss)">{accError}</p>}
 
                 <div className="flex justify-end gap-2 pt-1">
                   <button
                     type="button"
                     onClick={handleSaveAccount}
                     disabled={saveAccountMutation.isPending}
-                    className="px-3.5 py-1.5 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+                    className="px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
                   >
                     {saveAccountMutation.isPending
                       ? 'Saving...'
@@ -441,25 +441,25 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
             )}
           </div>
 
-          <hr className="border-[var(--e-hairline)]" />
+          <hr className="border-(--e-hairline)" />
 
           {/* Market Data (Databento) Section */}
           <div className="space-y-3">
             <div>
-              <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
+              <h3 className="font-serif-editorial text-base text-(--e-ink)">
                 Market Data (Databento)
               </h3>
-              <p className="text-xs text-[var(--e-muted)] mt-0.5">
+              <p className="text-xs text-(--e-muted) mt-0.5">
                 Used for downloading 1-minute OPRA option quotes &amp; running offline replay
                 experiments.
               </p>
             </div>
 
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">
+              <span className="text-(--e-secondary) font-medium">
                 Databento API Key{' '}
                 {settingsQuery.data?.databento_api_key_set && (
-                  <span className="text-[var(--e-profit)] ml-1">(Saved)</span>
+                  <span className="text-(--e-profit) ml-1">(Saved)</span>
                 )}
               </span>
               <input
@@ -476,16 +476,16 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
             </label>
           </div>
 
-          <hr className="border-[var(--e-hairline)]" />
+          <hr className="border-(--e-hairline)" />
 
           {/* Risk-Free Rate Section */}
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
+                <h3 className="font-serif-editorial text-base text-(--e-ink)">
                   Risk-Free Rate (Black-Scholes)
                 </h3>
-                <p className="text-xs text-[var(--e-muted)] mt-0.5">
+                <p className="text-xs text-(--e-muted) mt-0.5">
                   Used by the local Black-Scholes IV &amp; Greeks calculator.
                 </p>
               </div>
@@ -494,7 +494,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   type="button"
                   onClick={() => syncRatesMutation.mutate()}
                   disabled={syncRatesMutation.isPending}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] hover:border-[var(--e-hairline-strong)] text-xs font-medium text-[var(--e-ink)] disabled:opacity-50 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) disabled:opacity-50 transition-colors"
                 >
                   <RefreshCw
                     className={`w-3 h-3 ${syncRatesMutation.isPending ? 'animate-spin' : ''}`}
@@ -506,7 +506,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <label className="block text-xs">
-                <span className="text-[var(--e-secondary)] font-medium">Rate Source</span>
+                <span className="text-(--e-secondary) font-medium">Rate Source</span>
                 <select
                   value={riskFreeRateMode}
                   onChange={(e) => setRiskFreeRateMode(e.target.value as 'auto' | 'manual')}
@@ -518,7 +518,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
               </label>
 
               <label className="block text-xs">
-                <span className="text-[var(--e-secondary)] font-medium">
+                <span className="text-(--e-secondary) font-medium">
                   {riskFreeRateMode === 'auto' ? 'Fallback Rate (%)' : 'Manual Rate (%)'}
                 </span>
                 <input
@@ -534,21 +534,21 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
             </div>
 
             {riskFreeRateMode === 'auto' && (
-              <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] px-3 py-2.5 text-xs space-y-1.5">
+              <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) px-3 py-2.5 text-xs space-y-1.5">
                 {settingsQuery.data?.treasury_curve ? (
                   <>
-                    <div className="flex items-center justify-between text-[var(--e-secondary)]">
+                    <div className="flex items-center justify-between text-(--e-secondary)">
                       <span>Cached US Treasury Par Yield Curve</span>
-                      <span className="font-mono-num text-[var(--e-muted)]">
+                      <span className="font-mono-num text-(--e-muted)">
                         As of {settingsQuery.data.treasury_curve.as_of}
                       </span>
                     </div>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono-num text-[var(--e-ink)]">
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono-num text-(--e-ink)">
                       {settingsQuery.data.treasury_curve.points
                         .filter((p) => [30, 90, 180, 365].includes(p.days))
                         .map((p) => (
                           <span key={p.days}>
-                            <span className="text-[var(--e-muted)]">
+                            <span className="text-(--e-muted)">
                               {p.days === 365 ? '1Y' : `${Math.round(p.days / 30)}M`}:
                             </span>{' '}
                             {(p.rate * 100).toFixed(2)}%
@@ -557,13 +557,13 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                     </div>
                   </>
                 ) : (
-                  <p className="text-[var(--e-muted)]">
+                  <p className="text-(--e-muted)">
                     No cached Treasury curve yet. It will auto-sync on the next scan or click Sync
                     Now.
                   </p>
                 )}
                 {syncRatesMutation.isError && (
-                  <p className="text-[var(--e-loss)]">
+                  <p className="text-(--e-loss)">
                     {(syncRatesMutation.error as Error).message}
                   </p>
                 )}
@@ -571,11 +571,11 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
             )}
           </div>
 
-          <hr className="border-[var(--e-hairline)]" />
+          <hr className="border-(--e-hairline)" />
 
           {/* Scheduled Scan Section */}
           <div className="space-y-4">
-            <h3 className="font-serif-editorial text-base text-[var(--e-ink)]">
+            <h3 className="font-serif-editorial text-base text-(--e-ink)">
               Scheduled Scan (US Eastern)
             </h3>
 
@@ -584,20 +584,20 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                 type="checkbox"
                 checked={scanScheduleEnabled}
                 onChange={(e) => setScanScheduleEnabled(e.target.checked)}
-                className="mt-0.5 accent-[var(--e-ink)]"
+                className="mt-0.5 accent-(--e-ink)"
               />
               <div>
-                <span className="text-xs font-medium text-[var(--e-ink)]">
+                <span className="text-xs font-medium text-(--e-ink)">
                   Enable Automated Signal Scans
                 </span>
-                <p className="text-xs text-[var(--e-muted)] mt-0.5">
+                <p className="text-xs text-(--e-muted) mt-0.5">
                   Automatically run all enabled strategies on schedule in America/New_York timezone.
                 </p>
               </div>
             </label>
 
             <label className="block text-xs">
-              <span className="text-[var(--e-secondary)] font-medium">
+              <span className="text-(--e-secondary) font-medium">
                 Cron Expression (US Eastern)
               </span>
               <input
@@ -607,24 +607,24 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                 placeholder="0 10 * * 1-5"
                 className={`${inputClass} font-mono-num`}
               />
-              <span className="text-xs text-[var(--e-muted)] mt-1 block">
+              <span className="text-xs text-(--e-muted) mt-1 block">
                 Default:{' '}
-                <code className="font-mono-num text-[var(--e-secondary)]">0 10 * * 1-5</code>{' '}
+                <code className="font-mono-num text-(--e-secondary)">0 10 * * 1-5</code>{' '}
                 (10:00 AM ET, Monday–Friday)
               </span>
             </label>
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-[var(--e-hairline)]">
+          <div className="flex items-center justify-between pt-2 border-t border-(--e-hairline)">
             <div className="text-xs">
               {savedNotice && (
-                <span className="inline-flex items-center gap-1.5 text-[var(--e-profit)]">
+                <span className="inline-flex items-center gap-1.5 text-(--e-profit)">
                   <CheckCircle2 className="w-4 h-4" />
                   Settings saved
                 </span>
               )}
               {settingsMutation.isError && (
-                <span className="text-[var(--e-loss)]">
+                <span className="text-(--e-loss)">
                   {(settingsMutation.error as Error).message}
                 </span>
               )}
@@ -633,7 +633,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
             <button
               type="submit"
               disabled={settingsMutation.isPending}
-              className="px-4 py-2 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
               {settingsMutation.isPending ? 'Saving...' : 'Save Settings'}
             </button>

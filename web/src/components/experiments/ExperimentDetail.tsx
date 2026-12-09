@@ -43,7 +43,7 @@ export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps)
   if (!experiment) {
     return (
       <div className="lg:col-span-8 space-y-5">
-        <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] p-10 text-center text-xs text-[var(--e-muted)]">
+        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-10 text-center text-xs text-(--e-muted)">
           Select an experiment from the left or click <strong>+ New Experiment</strong> to run a
           replay.
         </div>
@@ -54,14 +54,14 @@ export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps)
   return (
     <div className="lg:col-span-8 space-y-5">
       {/* Experiment Header Card */}
-      <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] p-5 flex flex-wrap items-start justify-between gap-4">
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-5 flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5">
-            <h3 className="font-serif-editorial text-xl font-normal text-[var(--e-ink)]">
+            <h3 className="font-serif-editorial text-xl font-normal text-(--e-ink)">
               {experiment.name}
             </h3>
             <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--r-sm)] border font-mono-num text-[10px] uppercase ${statusBadgeClass(
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase ${statusBadgeClass(
                 experiment.status,
               )}`}
             >
@@ -71,12 +71,12 @@ export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps)
               {experiment.status}
             </span>
           </div>
-          <div className="font-mono-num text-[11px] text-[var(--e-muted)] mt-1">
+          <div className="font-mono-num text-[11px] text-(--e-muted) mt-1">
             {experiment.from_date} → {experiment.to_date} · {experiment.fill_model} fill ·{' '}
             {experiment.elapsed_ms} ms · Created {experiment.created_at}
           </div>
           {experiment.status === 'failed' && experiment.error_msg && (
-            <div className="mt-2.5 rounded-[var(--r-sm)] border border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] px-3 py-2 text-xs text-[var(--e-loss)]">
+            <div className="mt-2.5 rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
               {experiment.error_msg}
             </div>
           )}
@@ -85,9 +85,9 @@ export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps)
         <button
           type="button"
           onClick={() => onClone(experiment)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] hover:border-[var(--e-hairline-strong)] text-xs text-[var(--e-ink)] transition-colors"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs text-(--e-ink) transition-colors"
         >
-          <Copy className="w-3.5 h-3.5 text-[var(--e-secondary)]" />
+          <Copy className="w-3.5 h-3.5 text-(--e-secondary)" />
           <span>Clone &amp; Re-run</span>
         </button>
       </div>
@@ -140,8 +140,8 @@ export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps)
       )}
 
       {/* Sub-tabs for complete records */}
-      <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] overflow-hidden">
-        <div className="px-4 border-b border-[var(--e-hairline)] flex items-center gap-4">
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
+        <div className="px-4 border-b border-(--e-hairline) flex items-center gap-4">
           {(
             [
               ['orders', 'Orders'],
@@ -158,8 +158,8 @@ export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps)
                 onClick={() => setDetailTab(tabId)}
                 className={`py-2.5 text-xs border-b-2 transition-colors ${
                   active
-                    ? 'border-[var(--e-ink)] text-[var(--e-ink)] font-medium'
-                    : 'border-transparent text-[var(--e-muted)] hover:text-[var(--e-ink)]'
+                    ? 'border-(--e-ink) text-(--e-ink) font-medium'
+                    : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
                 }`}
               >
                 {label}
@@ -207,16 +207,16 @@ function KpiCard({
 }) {
   const valueClass =
     tone === 'profit'
-      ? 'text-[var(--e-profit)]'
+      ? 'text-(--e-profit)'
       : tone === 'loss'
-        ? 'text-[var(--e-loss)]'
-        : 'text-[var(--e-ink)]'
+        ? 'text-(--e-loss)'
+        : 'text-(--e-ink)'
 
   return (
-    <div className="rounded-[var(--r-md)] border border-[var(--e-hairline)] bg-[var(--e-surface)] px-3.5 py-3">
-      <div className="text-[11px] text-[var(--e-muted)]">{label}</div>
+    <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) px-3.5 py-3">
+      <div className="text-[11px] text-(--e-muted)">{label}</div>
       <div className={`font-mono-num text-base font-medium mt-1 ${valueClass}`}>{value}</div>
-      <div className="font-mono-num text-[11px] text-[var(--e-secondary)] mt-0.5">{sub}</div>
+      <div className="font-mono-num text-[11px] text-(--e-secondary) mt-0.5">{sub}</div>
     </div>
   )
 }

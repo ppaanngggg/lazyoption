@@ -141,29 +141,29 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
   return (
     <div className="flex flex-col">
       {/* Header */}
-      <div className="px-5 py-4 border-b border-[var(--e-hairline)] flex items-start justify-between gap-3">
+      <div className="px-5 py-4 border-b border-(--e-hairline) flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-2.5">
-            <h3 className="font-serif-editorial text-xl font-normal text-[var(--e-ink)]">
+            <h3 className="font-serif-editorial text-xl font-normal text-(--e-ink)">
               {signal.symbol}
             </h3>
-            <span className="text-xs text-[var(--e-secondary)] font-mono-num">
+            <span className="text-xs text-(--e-secondary) font-mono-num">
               ${signal.underlying_price.toFixed(2)}
             </span>
             <span
-              className={`inline-flex items-center px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium border ${strategyMeta.badgeClass}`}
+              className={`inline-flex items-center px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${strategyMeta.badgeClass}`}
             >
               {strategyMeta.shortLabel}
             </span>
             {!signal.sufficient_bp && (
-              <span className="text-xs font-mono-num font-medium text-[var(--e-loss)]">
+              <span className="text-xs font-mono-num font-medium text-(--e-loss)">
                 Insufficient BP
               </span>
             )}
           </div>
-          <p className="text-xs text-[var(--e-muted)] font-mono-num mt-1">
+          <p className="text-xs text-(--e-muted) font-mono-num mt-1">
             Exp {signal.expiration} ({signal.dte} DTE) · Pricing:{' '}
-            <span className="capitalize text-[var(--e-secondary)]">{signal.pricing_mode}</span>
+            <span className="capitalize text-(--e-secondary)">{signal.pricing_mode}</span>
           </p>
         </div>
 
@@ -175,7 +175,7 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
               executeMutation.mutate()
             }}
             disabled={executeMutation.isPending}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--r-sm)] bg-[var(--e-btn-bg)] text-[var(--e-btn-text)] text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             title="Submit 1x limit order to Tradier Sandbox"
           >
             {executeMutation.isPending ? (
@@ -189,7 +189,7 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-[var(--r-sm)] text-[var(--e-muted)] hover:text-[var(--e-ink)] hover:bg-[var(--e-subtle)] transition-colors"
+            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
             title="Close detail panel"
           >
             <X className="w-4 h-4" />
@@ -200,38 +200,38 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
       <div className="p-5 space-y-5">
         {execNotice && (
           <div
-            className={`rounded-[var(--r-sm)] border px-3 py-2 text-xs ${
+            className={`rounded-(--r-sm) border px-3 py-2 text-xs ${
               execNotice.type === 'ok'
-                ? 'border-[var(--e-profit)]/35 bg-[var(--e-profit-fill)] text-[var(--e-profit)]'
-                : 'border-[var(--e-loss)]/35 bg-[var(--e-loss-fill)] text-[var(--e-loss)]'
+                ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+                : 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
             }`}
           >
             {execNotice.text}
           </div>
         )}
         {/* Compact 2x2 Key-Value Ledger */}
-        <div className="grid grid-cols-2 border border-[var(--e-hairline)] rounded-[var(--r-sm)]">
-          <div className="p-3 border-b border-r border-[var(--e-hairline)]">
-            <p className="text-xs text-[var(--e-muted)]">Net Credit</p>
-            <p className="font-mono-num text-sm font-semibold text-[var(--e-profit)] mt-0.5">
+        <div className="grid grid-cols-2 border border-(--e-hairline) rounded-(--r-sm)">
+          <div className="p-3 border-b border-r border-(--e-hairline)">
+            <p className="text-xs text-(--e-muted)">Net Credit</p>
+            <p className="font-mono-num text-sm font-semibold text-(--e-profit) mt-0.5">
               {formatCurrency(signal.net_credit)}
             </p>
           </div>
-          <div className="p-3 border-b border-[var(--e-hairline)]">
-            <p className="text-xs text-[var(--e-muted)]">Annualized Yield</p>
-            <p className="font-mono-num text-sm font-semibold text-[var(--e-ink)] mt-0.5">
+          <div className="p-3 border-b border-(--e-hairline)">
+            <p className="text-xs text-(--e-muted)">Annualized Yield</p>
+            <p className="font-mono-num text-sm font-semibold text-(--e-ink) mt-0.5">
               {formatPct(signal.annual_return)}
             </p>
           </div>
-          <div className="p-3 border-r border-[var(--e-hairline)]">
-            <p className="text-xs text-[var(--e-muted)]">Max Loss / Collat.</p>
-            <p className="font-mono-num text-sm font-semibold text-[var(--e-ink)] mt-0.5">
+          <div className="p-3 border-r border-(--e-hairline)">
+            <p className="text-xs text-(--e-muted)">Max Loss / Collat.</p>
+            <p className="font-mono-num text-sm font-semibold text-(--e-ink) mt-0.5">
               {formatCurrency(signal.max_loss || signal.collateral, 0)}
             </p>
           </div>
           <div className="p-3">
-            <p className="text-xs text-[var(--e-muted)]">Net Delta / Theta</p>
-            <p className="font-mono-num text-sm font-semibold text-[var(--e-ink)] mt-0.5">
+            <p className="text-xs text-(--e-muted)">Net Delta / Theta</p>
+            <p className="font-mono-num text-sm font-semibold text-(--e-ink) mt-0.5">
               {signal.net_delta.toFixed(2)}Δ · +{signal.net_theta.toFixed(2)}θ
             </p>
           </div>
@@ -240,8 +240,8 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
         {/* Expiration Payoff Curve */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-[var(--e-secondary)]">Expiration Payoff</span>
-            <span className="font-mono-num text-[var(--e-muted)]">
+            <span className="font-medium text-(--e-secondary)">Expiration Payoff</span>
+            <span className="font-mono-num text-(--e-muted)">
               BE{breakevensList.length > 1 ? 's' : ''}{' '}
               {breakevensList.length > 0
                 ? breakevensList.map((b) => `$${b.toFixed(2)}`).join(' / ')
@@ -249,14 +249,14 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
             </span>
           </div>
 
-          <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] bg-[var(--e-canvas)] p-2">
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-2">
             {payoffQuery.isLoading ? (
-              <div className="h-[230px] flex items-center justify-center text-xs text-[var(--e-muted)] gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-[var(--e-secondary)]" />
+              <div className="h-[230px] flex items-center justify-center text-xs text-(--e-muted) gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
                 Loading payoff curve...
               </div>
             ) : payoffQuery.isError ? (
-              <div className="h-[180px] flex items-center justify-center text-xs text-[var(--e-loss)]">
+              <div className="h-[180px] flex items-center justify-center text-xs text-(--e-loss)">
                 {(payoffQuery.error as Error).message}
               </div>
             ) : (
@@ -267,13 +267,13 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
 
         {/* Multi-Leg Breakdown Table */}
         <div className="space-y-2">
-          <h4 className="text-xs font-medium text-[var(--e-secondary)]">
+          <h4 className="text-xs font-medium text-(--e-secondary)">
             Option Legs ({signal.legs.length})
           </h4>
-          <div className="rounded-[var(--r-sm)] border border-[var(--e-hairline)] overflow-x-auto">
+          <div className="rounded-(--r-sm) border border-(--e-hairline) overflow-x-auto">
             <table className="w-full text-xs text-left border-collapse">
               <thead>
-                <tr className="border-b border-[var(--e-hairline)] text-[var(--e-muted)]">
+                <tr className="border-b border-(--e-hairline) text-(--e-muted)">
                   <th className="px-3 py-2 font-medium">Side</th>
                   <th className="px-3 py-2 font-medium">Type</th>
                   <th className="px-3 py-2 font-medium text-right">Strike</th>
@@ -287,36 +287,36 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
                 {signal.legs.map((leg) => (
                   <tr
                     key={leg.leg_index}
-                    className="border-b last:border-b-0 border-[var(--e-hairline)]"
+                    className="border-b last:border-b-0 border-(--e-hairline)"
                   >
                     <td className="px-3 py-2 font-mono-num uppercase">
                       <span
                         className={
                           leg.action === 'sell'
-                            ? 'text-[var(--e-profit)] font-semibold'
-                            : 'text-[var(--e-secondary)] font-semibold'
+                            ? 'text-(--e-profit) font-semibold'
+                            : 'text-(--e-secondary) font-semibold'
                         }
                       >
                         {leg.action}
                       </span>
                     </td>
-                    <td className="px-3 py-2 uppercase text-[var(--e-secondary)] font-mono-num">
+                    <td className="px-3 py-2 uppercase text-(--e-secondary) font-mono-num">
                       {leg.option_type}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-num text-[var(--e-ink)]">
+                    <td className="px-3 py-2 text-right font-mono-num text-(--e-ink)">
                       ${leg.strike.toFixed(2)}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-num text-[var(--e-muted)] whitespace-nowrap">
+                    <td className="px-3 py-2 text-right font-mono-num text-(--e-muted) whitespace-nowrap">
                       {leg.bid.toFixed(2)} / {leg.ask.toFixed(2)} /{' '}
-                      <span className="text-[var(--e-ink)]">{leg.mid.toFixed(2)}</span>
+                      <span className="text-(--e-ink)">{leg.mid.toFixed(2)}</span>
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-num text-[var(--e-secondary)]">
+                    <td className="px-3 py-2 text-right font-mono-num text-(--e-secondary)">
                       {leg.delta.toFixed(2)}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-num text-[var(--e-secondary)]">
+                    <td className="px-3 py-2 text-right font-mono-num text-(--e-secondary)">
                       {leg.open_interest.toLocaleString()}
                     </td>
-                    <td className="px-3 py-2 text-right font-mono-num text-[var(--e-secondary)]">
+                    <td className="px-3 py-2 text-right font-mono-num text-(--e-secondary)">
                       {formatPct(leg.spread_pct, 1)}
                     </td>
                   </tr>
