@@ -12,6 +12,7 @@ export interface RealtimeEvent {
 
 const TOAST_TTL_MS = 4000
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000]
+const HEARTBEAT_TIMEOUT_MS = 45000
 
 export function useRealtimeSync() {
   const queryClient = useQueryClient()
@@ -34,6 +35,7 @@ export function useRealtimeSync() {
     let disposed = false
     let es: EventSource | null = null
     let reconnectTimer: number | null = null
+    let heartbeatTimer: number | null = null
     let retryAttempt = 0
     let hasConnectedOnce = false
     let needsSyncOnOpen = false
@@ -45,7 +47,35 @@ export function useRealtimeSync() {
       }
     }
 
+    const clearHeartbeatTimer = () => {
+      if (heartbeatTimer !== null) {
+        window.clearTimeout(heartbeatTimer)
+        heartbeatTimer = null
+      }
+    }
+
+    const resetHeartbeat = () => {
+      clearHeartbeatTimer()
+      if (disposed) {
+        return
+      }
+      heartbeatTimer = window.setTimeout(() => {
+        heartbeatTimer = null
+        if (disposed) {
+          return
+        }
+        needsSyncOnOpen = true
+        closeCurrent()
+        scheduleReconnect()
+      }, HEARTBEAT_TIMEOUT_MS)
+    }
+
+    const handlePing = () => {
+      resetHeartbeat()
+    }
+
     const handleChange = (msg: MessageEvent<string>) => {
+      resetHeartbeat()
       let evt: RealtimeEvent
       try {
         evt = JSON.parse(msg.data) as RealtimeEvent
@@ -110,8 +140,10 @@ export function useRealtimeSync() {
     }
 
     const closeCurrent = () => {
+      clearHeartbeatTimer()
       if (es) {
         es.removeEventListener('change', handleChange as EventListener)
+        es.removeEventListener('ping', handlePing as EventListener)
         es.onopen = null
         es.onerror = null
         es.close()
@@ -146,6 +178,7 @@ export function useRealtimeSync() {
           return
         }
         retryAttempt = 0
+        resetHeartbeat()
         if (hasConnectedOnce || needsSyncOnOpen) {
           void queryClient.invalidateQueries()
         }
@@ -158,31 +191,44 @@ export function useRealtimeSync() {
           return
         }
         needsSyncOnOpen = true
-        if (next.readyState === EventSource.CLOSED) {
-          closeCurrent()
-          scheduleReconnect()
-        }
+        // Always tear down and drive reconnect with our own backoff; behind Vite's dev proxy
+        // an upstream restart can stall native EventSource in CONNECTING without firing CLOSED.
+        closeCurrent()
+        scheduleReconnect()
       }
 
       next.addEventListener('change', handleChange as EventListener)
+      next.addEventListener('ping', handlePing as EventListener)
     }
 
     const handleOnline = () => {
       if (disposed) {
         return
       }
-      if (!es || es.readyState === EventSource.CLOSED) {
+      if (!es || es.readyState !== EventSource.OPEN) {
+        retryAttempt = 0
+        connect()
+      }
+    }
+
+    const handleVisibility = () => {
+      if (disposed || document.visibilityState !== 'visible') {
+        return
+      }
+      if (!es || es.readyState !== EventSource.OPEN) {
         retryAttempt = 0
         connect()
       }
     }
 
     window.addEventListener('online', handleOnline)
+    document.addEventListener('visibilitychange', handleVisibility)
     connect()
 
     return () => {
       disposed = true
       window.removeEventListener('online', handleOnline)
+      document.removeEventListener('visibilitychange', handleVisibility)
       clearReconnectTimer()
       closeCurrent()
       if (timerRef.current !== null) {
