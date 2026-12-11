@@ -2,12 +2,37 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
 )
+
+const serverInstructions = `LazyOption is an options scanning, paper/sandbox trading, trade-group reconciliation, and Databento historical replay server.
+All IV and Greeks are computed locally via Black-Scholes. Automated order execution is sandbox-only by default.
+
+DOMAIN MODEL & TOOL BOUNDARIES:
+- Core flow: BrokerAccount (sandbox/production) -> Strategy -> ScanRun -> Signal -> Order -> TradeGroup.
+- trade_group_close submits a REAL closing order at the broker.
+- trade_group_mark updates local bookkeeping ONLY (no broker order is sent).
+- trade_group_delete permanently removes the local record (no broker order is sent).
+- WARNING: scan_run scans option chains AND automatically submits orders for any scanned strategy with auto_execute=true. Check strategy_list first if you only want a dry scan.
+
+UNITS & CONVENTIONS (CRITICAL — DO NOT CONFUSE PER-SHARE VS PER-CONTRACT):
+- Option prices (limit_price, entry_credit, close_price, reprice_step, reprice_max_concession, slippage) are ALWAYS per-share USD (1 standard contract = 100 shares; e.g. 1.25 = $125 per contract).
+- Dollar totals (collateral, max_profit, max_loss, realized_pl, initial_cash) and commission (per contract, e.g. 0.65) are total USD.
+- Rates/percentages (min_annual_return, max_spread_pct, take_profit_pct, stop_loss_pct, risk_free_rate) are decimals (e.g. 0.12 = 12%, 0.50 = 50%, 2.0 = 200%).
+- Deltas (min_delta, max_delta, long_min_delta, long_max_delta) are absolute values in 0..1.
+- Dates use YYYY-MM-DD (US Eastern); intraday times (exit_time_et, schedule_fixed_times) use 24h US Eastern HH:MM.
+
+RECOMMENDED WORKFLOW & SAFETY DISCIPLINE:
+1. Before calling signal_execute: inspect signal_payoff (breakevens, max_loss) and broker_account_portfolio (verify env=sandbox vs production and available option buying power). Present exact symbol, expiration, legs, quantity, limit price, max loss, and account mode, and wait for explicit user confirmation.
+2. Before calling trade_group_close or order_cancel: call order_sync and broker_account_reconcile first to verify live broker state, then confirm exact parameters with the user.
+3. Prefer limit orders over market orders unless the user explicitly asks for a market order.`
 
 // Options controls MCP server permissions.
 type Options struct {
@@ -20,11 +45,82 @@ type Options struct {
 type emptyInput struct{}
 
 type statusOutput struct {
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
+	Status   string `json:"status"`
+	Resource string `json:"resource,omitempty"`
+	ID       int64  `json:"id,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+func schemaWithEnums[T any](enums map[string][]any) *jsonschema.Schema {
+	schema, err := jsonschema.For[T](nil)
+	if err != nil {
+		panic(fmt.Sprintf("mcpserver: build schema for %T: %v", *new(T), err))
+	}
+	for field, vals := range enums {
+		prop, ok := schema.Properties[field]
+		if !ok {
+			panic(fmt.Sprintf("mcpserver: enum field %q not found in schema for %T", field, *new(T)))
+		}
+		if prop.Type == "string" || len(prop.Types) > 0 {
+			prop.Enum = vals
+			continue
+		}
+		// Handle nullable/anyOf wrappers if present.
+		prop.Enum = vals
+	}
+	return schema
+}
+
+func wrapToolError(toolName string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var hint string
+	switch {
+	case errors.Is(err, app.ErrNotFound):
+		switch {
+		case strings.HasPrefix(toolName, "broker_account_"):
+			hint = "call broker_account_list to inspect valid broker account IDs"
+		case strings.HasPrefix(toolName, "strategy_"):
+			hint = "call strategy_list to inspect valid strategy IDs"
+		case strings.HasPrefix(toolName, "signal_"):
+			hint = "call signal_list or scan_run_list to inspect valid signal IDs"
+		case strings.HasPrefix(toolName, "order_"):
+			hint = "call order_list to inspect valid local order IDs"
+		case strings.HasPrefix(toolName, "trade_group_"):
+			hint = "call trade_group_list to inspect valid trade group IDs"
+		case strings.HasPrefix(toolName, "experiment_"):
+			hint = "call experiment_list to inspect valid experiment IDs"
+		default:
+			hint = "verify the referenced ID exists before retrying"
+		}
+	case errors.Is(err, app.ErrInvalidInput):
+		switch toolName {
+		case "trade_group_close":
+			hint = "check order_type (limit|market), duration (day|gtc), and limit_price (per-share USD, e.g. 1.25 = $125/contract; required for limit orders)"
+		case "trade_group_mark":
+			hint = "check status (closed|expired|assigned), quantity (>0), and close_price (per-share USD, e.g. 0.50 = $50/contract)"
+		case "broker_position_claim":
+			hint = "check structure (csp|cc|bull_put_spread|bear_call_spread|iron_condor), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
+		case "strategy_create", "strategy_update":
+			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, order_duration, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
+		case "signal_execute":
+			hint = "check signal_id (from signal_list), quantity (>0), order_type (limit|market), and duration (day|gtc)"
+		case "experiment_create":
+			hint = "check from_date/to_date (YYYY-MM-DD), fill_model (mid|natural), step_mode (auto|every_bar), and strategy_ids (from strategy_list)"
+		default:
+			hint = "check the tool input schema for required fields, allowed enum values, and unit conventions"
+		}
+	case errors.Is(err, app.ErrUpstream):
+		hint = "check system_health, settings_get, or broker_account_list to verify broker/Databento credentials and connectivity"
+	}
+	if hint == "" {
+		return err
+	}
+	return fmt.Errorf("%w (hint: %s)", err, hint)
+}
 
 func readOnlyAnn(title string, openWorld bool) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{
@@ -60,7 +156,7 @@ func NewServer(svc *app.Service, opts Options) *mcp.Server {
 		Name:    "lazyoption",
 		Version: app.Version,
 	}, &mcp.ServerOptions{
-		Instructions: "LazyOption options scanning, paper/sandbox trading, trade-group reconciliation, and Databento backtest replay server. All IV/Greeks are computed locally via Black-Scholes. Automated order execution is sandbox-only by default.",
+		Instructions: serverInstructions,
 	})
 
 	registerSystemTools(s, svc, opts)
@@ -73,7 +169,6 @@ func NewServer(svc *app.Service, opts Options) *mcp.Server {
 	registerExperimentTools(s, svc, opts)
 
 	registerResources(s, svc)
-	registerPrompts(s)
 
 	return s
 }

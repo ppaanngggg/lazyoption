@@ -71,12 +71,12 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "order_sync",
-		Description: "Sync live order statuses from the broker into LazyOption and reconcile open trade groups.",
+		Description: "Sync live order statuses from the broker into LazyOption and reconcile open trade groups. Call before trade_group_close or order_cancel to ensure state is fresh.",
 		Annotations: writeAnn("Sync Broker Orders", true, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in syncOrdersInput) (*mcp.CallToolResult, listOrdersOutput, error) {
 		orders, err := svc.SyncOrders(ctx, in.BrokerAccountID)
 		if err != nil {
-			return nil, listOrdersOutput{}, err
+			return nil, listOrdersOutput{}, wrapToolError("order_sync", err)
 		}
 		page, total, limit, offset, hasMore := paginateSlice(orders, 100, 0, 100, 200)
 		return nil, listOrdersOutput{
@@ -94,7 +94,11 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "signal_execute",
-		Description: "Submit a broker order for a persisted trade signal (subject to sandbox-only execution safeguards).",
+		Description: "Submit a REAL broker opening order for a persisted trade signal (subject to sandbox-only execution safeguards). Always inspect signal_payoff and broker_account_portfolio first, and obtain explicit user confirmation before calling.",
+		InputSchema: schemaWithEnums[executeSignalInput](map[string][]any{
+			"order_type": {"limit", "market"},
+			"duration":   {"day", "gtc"},
+		}),
 		Annotations: destructiveAnn("Execute Signal", true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in executeSignalInput) (*mcp.CallToolResult, store.TradeOrderRecord, error) {
 		created, err := svc.ExecuteSignal(ctx, in.SignalID, executor.ExecuteOptions{
@@ -103,19 +107,19 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Duration:  in.Duration,
 		})
 		if err != nil {
-			return nil, store.TradeOrderRecord{}, err
+			return nil, store.TradeOrderRecord{}, wrapToolError("signal_execute", err)
 		}
 		return nil, created, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "order_cancel",
-		Description: "Cancel an open order at the broker by local order ID.",
+		Description: "Cancel an open order at the broker by local order ID (from order_list). Call order_sync first to verify the order is still open, and confirm with the user before canceling.",
 		Annotations: destructiveAnn("Cancel Order", true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in orderIDInput) (*mcp.CallToolResult, *store.TradeOrderRecord, error) {
 		updated, err := svc.CancelOrder(ctx, in.ID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, wrapToolError("order_cancel", err)
 		}
 		return nil, updated, nil
 	})

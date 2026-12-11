@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -221,11 +222,108 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 	}
 
 	// Delete strategy and broker account
-	callToolJSON[map[string]any](t, session, "strategy_delete", map[string]any{"id": strat.ID})
-	callToolJSON[map[string]any](t, session, "broker_account_delete", map[string]any{"id": acc.ID})
+	delStrat := callToolJSON[map[string]any](t, session, "strategy_delete", map[string]any{"id": strat.ID})
+	if delStrat["status"] != "deleted" || delStrat["resource"] != "strategy" {
+		t.Fatalf("unexpected strategy_delete output: %+v", delStrat)
+	}
+	delAcc := callToolJSON[map[string]any](t, session, "broker_account_delete", map[string]any{"id": acc.ID})
+	if delAcc["status"] != "deleted" || delAcc["resource"] != "broker_account" {
+		t.Fatalf("unexpected broker_account_delete output: %+v", delAcc)
+	}
 }
 
-func TestResourcesAndPrompts(t *testing.T) {
+func TestInstructionsSchemasAndErrorHints(t *testing.T) {
+	svc := setupService(t)
+	session := connectInMemory(t, svc, mcpserver.Options{})
+	ctx := context.Background()
+
+	// 1. Server instructions document critical unit conventions and tool boundaries
+	initRes := session.InitializeResult()
+	if initRes == nil {
+		t.Fatalf("expected non-nil InitializeResult")
+	}
+	for _, want := range []string{"per-share USD", "trade_group_close", "trade_group_mark", "scan_run"} {
+		if !strings.Contains(initRes.Instructions, want) {
+			t.Errorf("server instructions missing %q", want)
+		}
+	}
+
+	// 2. Inspect generated InputSchemas for enums and non-empty field descriptions
+	toolsRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	toolByName := make(map[string]*mcp.Tool, len(toolsRes.Tools))
+	for _, tool := range toolsRes.Tools {
+		toolByName[tool.Name] = tool
+	}
+
+	getProps := func(toolName string) map[string]map[string]any {
+		t.Helper()
+		tool, ok := toolByName[toolName]
+		if !ok {
+			t.Fatalf("missing tool %s", toolName)
+		}
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal InputSchema for %s: %v", toolName, err)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatalf("unmarshal InputSchema for %s: %v", toolName, err)
+		}
+		propsRaw, _ := schema["properties"].(map[string]any)
+		props := make(map[string]map[string]any, len(propsRaw))
+		for k, v := range propsRaw {
+			if m, ok := v.(map[string]any); ok {
+				props[k] = m
+			}
+		}
+		return props
+	}
+
+	// Verify strategy_update has descriptions on all fields and real enum constraints
+	stratUpdateProps := getProps("strategy_update")
+	if len(stratUpdateProps) < 40 {
+		t.Fatalf("expected 40+ fields in strategy_update schema, got %d", len(stratUpdateProps))
+	}
+	for field, prop := range stratUpdateProps {
+		desc, _ := prop["description"].(string)
+		if strings.TrimSpace(desc) == "" {
+			t.Errorf("strategy_update.%s is missing description", field)
+		}
+	}
+	if _, ok := stratUpdateProps["structure"]["enum"]; !ok {
+		t.Errorf("strategy_update.structure is missing enum constraint")
+	}
+
+	// Verify trade_group_close clarifies per-share USD unit and constrains order_type enum
+	closeProps := getProps("trade_group_close")
+	if desc, _ := closeProps["limit_price"]["description"].(string); !strings.Contains(desc, "per-share USD") {
+		t.Errorf("trade_group_close.limit_price description should clarify per-share USD, got %q", desc)
+	}
+	if _, ok := closeProps["order_type"]["enum"]; !ok {
+		t.Errorf("trade_group_close.order_type is missing enum constraint")
+	}
+
+	// 3. Actionable error hints on NotFound
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "experiment_get",
+		Arguments: map[string]any{"id": 999999},
+	})
+	if err != nil {
+		t.Fatalf("CallTool(experiment_get) transport error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected tool error for missing experiment ID")
+	}
+	rawContent, _ := json.Marshal(res.Content)
+	if !strings.Contains(string(rawContent), "experiment_list") {
+		t.Errorf("expected actionable hint referencing experiment_list, got %s", string(rawContent))
+	}
+}
+
+func TestResources(t *testing.T) {
 	svc := setupService(t)
 	session := connectInMemory(t, svc, mcpserver.Options{})
 	ctx := context.Background()
@@ -252,25 +350,6 @@ func TestResourcesAndPrompts(t *testing.T) {
 	}
 	if len(tmplList.ResourceTemplates) != 1 || tmplList.ResourceTemplates[0].URITemplate != "lazyoption://experiments/{id}" {
 		t.Fatalf("unexpected resource templates: %+v", tmplList.ResourceTemplates)
-	}
-
-	promptList, err := session.ListPrompts(ctx, nil)
-	if err != nil {
-		t.Fatalf("ListPrompts: %v", err)
-	}
-	if len(promptList.Prompts) != 3 {
-		t.Fatalf("expected 3 prompts, got %d", len(promptList.Prompts))
-	}
-
-	gotPrompt, err := session.GetPrompt(ctx, &mcp.GetPromptParams{
-		Name:      "backtest_workflow",
-		Arguments: map[string]string{"from_date": "2026-01-01", "to_date": "2026-01-31"},
-	})
-	if err != nil {
-		t.Fatalf("GetPrompt: %v", err)
-	}
-	if len(gotPrompt.Messages) != 1 {
-		t.Fatalf("expected 1 prompt message, got %d", len(gotPrompt.Messages))
 	}
 }
 

@@ -68,7 +68,10 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "signal_list",
-		Description: "List option trade signals from a scan run (defaults to the latest completed run), with optional filters and pagination.",
+		Description: "List option trade signals from a scan run (defaults to the latest completed run), with optional filters and pagination. Prices on signals are per-share USD; collateral/max_profit/max_loss are total USD per contract.",
+		InputSchema: schemaWithEnums[listSignalsInput](map[string][]any{
+			"structure": {"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"},
+		}),
 		Annotations: readOnlyAnn("List Signals", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listSignalsInput) (*mcp.CallToolResult, listSignalsOutput, error) {
 		res, err := svc.ListSignals(app.ListSignalsInput{
@@ -78,7 +81,7 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 			OnlyAffordable: in.OnlyAffordable,
 		})
 		if err != nil {
-			return nil, listSignalsOutput{}, err
+			return nil, listSignalsOutput{}, wrapToolError("signal_list", err)
 		}
 		page, total, limit, offset, hasMore := paginateSlice(res.Signals, in.Limit, in.Offset, 50, 200)
 		return nil, listSignalsOutput{
@@ -93,12 +96,12 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "signal_payoff",
-		Description: "Compute the expiration payoff curve, breakevens, max profit, and max loss for a persisted signal.",
+		Description: "Compute the expiration payoff curve, breakevens, max profit, and max loss (in total USD per contract) for a persisted signal. Always call before signal_execute.",
 		Annotations: readOnlyAnn("Signal Payoff", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in signalIDInput) (*mcp.CallToolResult, app.SignalPayoff, error) {
 		payoff, err := svc.GetSignalPayoff(in.ID)
 		if err != nil {
-			return nil, app.SignalPayoff{}, err
+			return nil, app.SignalPayoff{}, wrapToolError("signal_payoff", err)
 		}
 		return nil, payoff, nil
 	})
@@ -109,12 +112,12 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "scan_run",
-		Description: "Trigger an option chain scan (all enabled strategies or one specific strategy_id). Also runs auto-execution for strategies with auto_execute enabled.",
+		Description: "Trigger an option chain scan (all enabled strategies or one specific strategy_id). WARNING: also automatically submits broker orders for any scanned strategy that has auto_execute=true (subject to sandbox-only safeguards). Call strategy_list first to check auto_execute flags if you only want a dry scan.",
 		Annotations: writeAnn("Run Option Scan", false, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runScanInput) (*mcp.CallToolResult, store.ScanRunRecord, error) {
 		run, err := svc.RunScan(ctx, in.StrategyID)
 		if err != nil {
-			return nil, store.ScanRunRecord{}, err
+			return nil, store.ScanRunRecord{}, wrapToolError("scan_run", err)
 		}
 		return nil, run, nil
 	})

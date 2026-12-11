@@ -47,7 +47,7 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Force:    in.Force,
 		})
 		if err != nil {
-			return nil, app.DownloadMarketDataResult{}, err
+			return nil, app.DownloadMarketDataResult{}, wrapToolError("market_data_download", err)
 		}
 		return nil, res, nil
 	})
@@ -58,8 +58,8 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Annotations: destructiveAnn("Clear Market Data", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, statusOutput, error) {
 		if err := svc.ClearMarketData(); err != nil {
-			return nil, statusOutput{}, err
+			return nil, statusOutput{}, wrapToolError("market_data_clear", err)
 		}
-		return nil, statusOutput{Status: "cleared"}, nil
+		return nil, statusOutput{Status: "cleared", Resource: "market_data"}, nil
 	})
 }

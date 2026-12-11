@@ -58,12 +58,12 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_portfolio",
-		Description: "Fetch live account balances (equity, cash, option buying power) and current broker positions for a broker account.",
+		Description: "Fetch live account balances (equity, cash, option buying power), environment (sandbox vs production), and current broker positions for a broker account. Always call before signal_execute to verify buying power and environment.",
 		Annotations: readOnlyAnn("Get Broker Portfolio", true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, executor.AccountPortfolio, error) {
 		portfolio, err := svc.GetBrokerAccountPortfolio(ctx, in.ID)
 		if err != nil {
-			return nil, executor.AccountPortfolio{}, err
+			return nil, executor.AccountPortfolio{}, wrapToolError("broker_account_portfolio", err)
 		}
 		return nil, portfolio, nil
 	})
@@ -75,6 +75,10 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_create",
 		Description: "Create a new broker account profile (Tradier or Alpaca, sandbox or production).",
+		InputSchema: schemaWithEnums[createBrokerAccountInput](map[string][]any{
+			"provider": {"tradier", "alpaca"},
+			"env":      {"sandbox", "production"},
+		}),
 		Annotations: writeAnn("Create Broker Account", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in createBrokerAccountInput) (*mcp.CallToolResult, store.BrokerAccountRecord, error) {
 		created, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
@@ -87,7 +91,7 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 			QuoteDelayMin: in.QuoteDelayMin,
 		})
 		if err != nil {
-			return nil, store.BrokerAccountRecord{}, err
+			return nil, store.BrokerAccountRecord{}, wrapToolError("broker_account_create", err)
 		}
 		return nil, created, nil
 	})
@@ -95,6 +99,10 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_update",
 		Description: "Partially update an existing broker account. Only supplied fields are modified; omitted fields retain their current values.",
+		InputSchema: schemaWithEnums[updateBrokerAccountInput](map[string][]any{
+			"provider": {"tradier", "alpaca"},
+			"env":      {"sandbox", "production"},
+		}),
 		Annotations: writeAnn("Update Broker Account", true, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in updateBrokerAccountInput) (*mcp.CallToolResult, store.BrokerAccountRecord, error) {
 		updated, err := svc.PatchBrokerAccount(in.ID, app.BrokerAccountPatch{
@@ -107,20 +115,20 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 			QuoteDelayMin: in.QuoteDelayMin,
 		})
 		if err != nil {
-			return nil, store.BrokerAccountRecord{}, err
+			return nil, store.BrokerAccountRecord{}, wrapToolError("broker_account_update", err)
 		}
 		return nil, updated, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_delete",
-		Description: "Delete a broker account profile by ID.",
+		Description: "Delete a broker account profile by ID. Does not close or affect positions at the broker.",
 		Annotations: destructiveAnn("Delete Broker Account", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, statusOutput, error) {
 		if err := svc.DeleteBrokerAccount(in.ID); err != nil {
-			return nil, statusOutput{}, err
+			return nil, statusOutput{}, wrapToolError("broker_account_delete", err)
 		}
-		return nil, statusOutput{Status: "deleted"}, nil
+		return nil, statusOutput{Status: "deleted", Resource: "broker_account", ID: in.ID}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -130,7 +138,7 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, brokerAccountListOutput, error) {
 		accounts, err := svc.SetDefaultBrokerAccount(in.ID)
 		if err != nil {
-			return nil, brokerAccountListOutput{}, err
+			return nil, brokerAccountListOutput{}, wrapToolError("broker_account_set_default", err)
 		}
 		if accounts == nil {
 			accounts = []store.BrokerAccountRecord{}

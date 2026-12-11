@@ -117,11 +117,11 @@ type createExperimentInput struct {
 	FromDate     string  `json:"from_date" jsonschema:"Backtest start date YYYY-MM-DD (US Eastern)"`
 	ToDate       string  `json:"to_date" jsonschema:"Backtest end date YYYY-MM-DD (US Eastern)"`
 	CronSpec     string  `json:"cron_spec,omitempty" jsonschema:"Legacy cron schedule override (default '0 10 * * 1-5')"`
-	InitialCash  float64 `json:"initial_cash,omitempty" jsonschema:"Starting cash balance (default 100000)"`
-	Commission   float64 `json:"commission,omitempty" jsonschema:"Commission per contract (default 0.65)"`
-	Slippage     float64 `json:"slippage,omitempty" jsonschema:"Slippage per share (default 0.01)"`
+	InitialCash  float64 `json:"initial_cash,omitempty" jsonschema:"Starting cash balance in total USD (default 100000)"`
+	Commission   float64 `json:"commission,omitempty" jsonschema:"Commission in USD per contract (default 0.65)"`
+	Slippage     float64 `json:"slippage,omitempty" jsonschema:"Slippage in per-share USD (default 0.01 = $1 per 100-share contract)"`
 	FillModel    string  `json:"fill_model,omitempty" jsonschema:"Fill price model: mid (default) or natural"`
-	RiskFreeRate float64 `json:"risk_free_rate,omitempty" jsonschema:"Risk-free rate decimal (default 0.045)"`
+	RiskFreeRate float64 `json:"risk_free_rate,omitempty" jsonschema:"Risk-free rate as decimal (default 0.045 = 4.5%)"`
 	StepMode     string  `json:"step_mode,omitempty" jsonschema:"Simulation step mode: auto (default) or every_bar"`
 	StrategyIDs  []int64 `json:"strategy_ids,omitempty" jsonschema:"Strategy IDs to replay; omit to replay all currently enabled strategies"`
 	APIKey       string  `json:"api_key,omitempty" jsonschema:"Optional Databento API key for auto_download"`
@@ -194,7 +194,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in getExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
 		exp, err := svc.GetExperiment(in.ID)
 		if err != nil {
-			return nil, experimentSummary{}, err
+			return nil, experimentSummary{}, wrapToolError("experiment_get", err)
 		}
 		return nil, summarizeExperiment(exp, in.IncludeEquityCurve, in.IncludeStrategiesSnapshot), nil
 	})
@@ -206,7 +206,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentSubListInput) (*mcp.CallToolResult, listOrdersOutput, error) {
 		orders, err := svc.ListExperimentOrders(in.ID, 1000)
 		if err != nil {
-			return nil, listOrdersOutput{}, err
+			return nil, listOrdersOutput{}, wrapToolError("experiment_orders", err)
 		}
 		page, total, limit, offset, hasMore := paginateSlice(orders, in.Limit, in.Offset, 50, 200)
 		return nil, listOrdersOutput{
@@ -225,7 +225,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentSubListInput) (*mcp.CallToolResult, experimentSignalsOutput, error) {
 		res, err := svc.ListExperimentSignals(in.ID)
 		if err != nil {
-			return nil, experimentSignalsOutput{}, err
+			return nil, experimentSignalsOutput{}, wrapToolError("experiment_signals", err)
 		}
 		page, total, limit, offset, hasMore := paginateSlice(res.Signals, in.Limit, in.Offset, 50, 200)
 		runs := res.Runs
@@ -249,7 +249,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentSubListInput) (*mcp.CallToolResult, experimentLedgerOutput, error) {
 		events, err := svc.ListExperimentLedger(in.ID)
 		if err != nil {
-			return nil, experimentLedgerOutput{}, err
+			return nil, experimentLedgerOutput{}, wrapToolError("experiment_ledger", err)
 		}
 		page, total, limit, offset, hasMore := paginateSlice(events, in.Limit, in.Offset, 50, 200)
 		return nil, experimentLedgerOutput{
@@ -267,7 +267,11 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_create",
-		Description: "Create and run an asynchronous offline historical replay/backtest experiment. Set wait=true to poll until completion (up to wait_timeout_sec).",
+		Description: "Create and run an asynchronous offline historical replay/backtest experiment (does NOT submit live/sandbox broker orders). Set wait=true to poll until completion (up to wait_timeout_sec).",
+		InputSchema: schemaWithEnums[createExperimentInput](map[string][]any{
+			"fill_model": {"mid", "natural"},
+			"step_mode":  {"auto", "every_bar"},
+		}),
 		Annotations: writeAnn("Create Experiment", false, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
 		created, err := svc.CreateExperiment(app.CreateExperimentInput{
@@ -286,7 +290,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			AutoDownload: in.AutoDownload,
 		})
 		if err != nil {
-			return nil, experimentSummary{}, err
+			return nil, experimentSummary{}, wrapToolError("experiment_create", err)
 		}
 
 		if in.Wait {
@@ -325,8 +329,8 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Annotations: destructiveAnn("Delete Experiment", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentIDInput) (*mcp.CallToolResult, statusOutput, error) {
 		if err := svc.DeleteExperiment(in.ID); err != nil {
-			return nil, statusOutput{}, err
+			return nil, statusOutput{}, wrapToolError("experiment_delete", err)
 		}
-		return nil, statusOutput{Status: "deleted"}, nil
+		return nil, statusOutput{Status: "deleted", Resource: "experiment", ID: in.ID}, nil
 	})
 }

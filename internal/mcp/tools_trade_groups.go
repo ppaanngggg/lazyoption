@@ -31,38 +31,47 @@ type tradeGroupIDInput struct {
 }
 
 type closeTradeGroupInput struct {
-	ID         int64   `json:"id" jsonschema:"Trade group ID to close"`
-	Quantity   int     `json:"quantity,omitempty" jsonschema:"Contracts to close (defaults to remaining quantity)"`
-	OrderType  string  `json:"order_type,omitempty" jsonschema:"Order type: limit or market"`
-	LimitPrice float64 `json:"limit_price,omitempty" jsonschema:"Limit debit price per contract (required for limit orders)"`
+	ID         int64   `json:"id" jsonschema:"Trade group ID to close (from trade_group_list)"`
+	Quantity   int     `json:"quantity,omitempty" jsonschema:"Number of contracts to close (defaults to remaining_quantity)"`
+	OrderType  string  `json:"order_type,omitempty" jsonschema:"Order type: limit or market (prefer limit unless user asks for market)"`
+	LimitPrice float64 `json:"limit_price,omitempty" jsonschema:"Limit debit price in per-share USD (e.g. 1.25 = $125 per 100-share contract; required when order_type=limit)"`
 	Duration   string  `json:"duration,omitempty" jsonschema:"Order duration: day or gtc"`
 }
 
 type markTradeGroupInput struct {
-	ID         int64   `json:"id" jsonschema:"Trade group ID to mark"`
-	Status     string  `json:"status" jsonschema:"Target status: closed, expired, or assigned"`
-	Quantity   int     `json:"quantity,omitempty" jsonschema:"Quantity to settle (defaults to remaining quantity)"`
-	ClosePrice float64 `json:"close_price,omitempty" jsonschema:"Closing debit price per contract (for realized PnL calculation)"`
+	ID         int64   `json:"id" jsonschema:"Trade group ID to mark (from trade_group_list)"`
+	Status     string  `json:"status" jsonschema:"Target local status: closed, expired, or assigned"`
+	Quantity   int     `json:"quantity,omitempty" jsonschema:"Number of contracts to settle (defaults to remaining_quantity)"`
+	ClosePrice float64 `json:"close_price,omitempty" jsonschema:"Closing debit price in per-share USD (e.g. 0.50 = $50 per 100-share contract; used for realized PnL when status=closed, ignored for expired)"`
 	Notes      string  `json:"notes,omitempty" jsonschema:"Optional note explaining manual status update"`
 }
 
 type claimBrokerPositionInput struct {
-	BrokerAccountID int64                   `json:"broker_account_id" jsonschema:"Broker account ID owning the untracked position"`
+	BrokerAccountID int64                   `json:"broker_account_id" jsonschema:"Broker account ID owning the untracked position (from broker_account_list)"`
 	StrategyID      *int64                  `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID to associate with this trade group"`
-	Symbol          string                  `json:"symbol" jsonschema:"Underlying ticker symbol"`
+	Symbol          string                  `json:"symbol" jsonschema:"Underlying ticker symbol (e.g. AAPL)"`
 	Structure       string                  `json:"structure" jsonschema:"Option structure: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
-	Expiration      string                  `json:"expiration" jsonschema:"Expiration date YYYY-MM-DD"`
+	Expiration      string                  `json:"expiration" jsonschema:"Expiration date YYYY-MM-DD (US Eastern)"`
 	Legs            []store.SignalLegRecord `json:"legs" jsonschema:"Option legs matching the broker positions"`
-	Quantity        int                     `json:"quantity" jsonschema:"Contract quantity"`
-	EntryCredit     float64                 `json:"entry_credit" jsonschema:"Entry credit per contract"`
-	Collateral      float64                 `json:"collateral,omitempty" jsonschema:"Optional collateral amount"`
+	Quantity        int                     `json:"quantity" jsonschema:"Number of contracts"`
+	EntryCredit     float64                 `json:"entry_credit" jsonschema:"Entry credit in per-share USD (e.g. 2.00 = $200 credit per 100-share contract)"`
+	Collateral      float64                 `json:"collateral,omitempty" jsonschema:"Optional total collateral in USD (e.g. 5000 for a $50 strike CSP x 1 contract)"`
 	Notes           string                  `json:"notes,omitempty" jsonschema:"Optional notes"`
+}
+
+type reconciliationOutput struct {
+	executor.AccountReconciliation
+	BrokerAccountName string `json:"broker_account_name,omitempty"`
+	Env               string `json:"env,omitempty"`
 }
 
 func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "trade_group_list",
-		Description: "List tracked trade groups (open/closed/expired/assigned option positions) with optional filtering and pagination.",
+		Description: "List tracked trade groups (open/closed/expired/assigned option positions) with optional filtering and pagination. Note: entry_credit is per-share USD; collateral and realized_pl are total USD.",
+		InputSchema: schemaWithEnums[listTradeGroupsInput](map[string][]any{
+			"status": {"open", "closed", "expired", "assigned"},
+		}),
 		Annotations: readOnlyAnn("List Trade Groups", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listTradeGroupsInput) (*mcp.CallToolResult, listTradeGroupsOutput, error) {
 		groups, err := svc.ListTradeGroups(store.TradeGroupFilter{
@@ -71,7 +80,7 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Status:          in.Status,
 		})
 		if err != nil {
-			return nil, listTradeGroupsOutput{}, err
+			return nil, listTradeGroupsOutput{}, wrapToolError("trade_group_list", err)
 		}
 		page, total, limit, offset, hasMore := paginateSlice(groups, in.Limit, in.Offset, 50, 200)
 		return nil, listTradeGroupsOutput{
@@ -85,14 +94,24 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_reconcile",
-		Description: "Compare local open trade groups against live broker positions for an account and report any quantity drift.",
+		Description: "Compare local open trade groups against live broker positions for an account and report any quantity drift. Call before trade_group_close, trade_group_mark, or broker_position_claim.",
 		Annotations: readOnlyAnn("Reconcile Broker Account", true),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, executor.AccountReconciliation, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, reconciliationOutput, error) {
 		rec, err := svc.ReconcileBrokerAccount(ctx, in.ID)
 		if err != nil {
-			return nil, executor.AccountReconciliation{}, err
+			return nil, reconciliationOutput{}, wrapToolError("broker_account_reconcile", err)
 		}
-		return nil, rec, nil
+		out := reconciliationOutput{AccountReconciliation: rec}
+		if accounts, lErr := svc.ListBrokerAccounts(); lErr == nil {
+			for _, a := range accounts {
+				if a.ID == in.ID {
+					out.BrokerAccountName = a.Name
+					out.Env = a.Env
+					break
+				}
+			}
+		}
+		return nil, out, nil
 	})
 
 	if opts.ReadOnly {
@@ -102,7 +121,11 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 	if !opts.DisableTrading {
 		mcp.AddTool(s, &mcp.Tool{
 			Name:        "trade_group_close",
-			Description: "Submit a closing broker order for an open trade group (subject to sandbox-only execution safeguards).",
+			Description: "Submit a REAL closing broker order for an open trade group (subject to sandbox-only execution safeguards). Use this ONLY when you want to place a closing order at the broker; do NOT use for local bookkeeping (use trade_group_mark instead). Always call order_sync and broker_account_reconcile first, and obtain explicit user confirmation.",
+			InputSchema: schemaWithEnums[closeTradeGroupInput](map[string][]any{
+				"order_type": {"limit", "market"},
+				"duration":   {"day", "gtc"},
+			}),
 			Annotations: destructiveAnn("Close Trade Group", true),
 		}, func(ctx context.Context, _ *mcp.CallToolRequest, in closeTradeGroupInput) (*mcp.CallToolResult, store.TradeOrderRecord, error) {
 			ord, err := svc.CloseTradeGroup(ctx, in.ID, executor.CloseTradeGroupOptions{
@@ -112,7 +135,7 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 				Duration:   in.Duration,
 			})
 			if err != nil {
-				return nil, store.TradeOrderRecord{}, err
+				return nil, store.TradeOrderRecord{}, wrapToolError("trade_group_close", err)
 			}
 			return nil, ord, nil
 		})
@@ -120,7 +143,10 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "trade_group_mark",
-		Description: "Manually mark a trade group as closed, expired, or assigned without placing a broker order.",
+		Description: "Manually mark a trade group as closed, expired, or assigned in local bookkeeping WITHOUT placing a broker order. Use this when a position was already closed/expired/assigned outside LazyOption; to actually close a live position at the broker, use trade_group_close.",
+		InputSchema: schemaWithEnums[markTradeGroupInput](map[string][]any{
+			"status": {"closed", "expired", "assigned"},
+		}),
 		Annotations: writeAnn("Mark Trade Group", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in markTradeGroupInput) (*mcp.CallToolResult, store.TradeGroupRecord, error) {
 		updated, err := svc.MarkTradeGroup(in.ID, executor.MarkTradeGroupInput{
@@ -130,25 +156,28 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Notes:      in.Notes,
 		})
 		if err != nil {
-			return nil, store.TradeGroupRecord{}, err
+			return nil, store.TradeGroupRecord{}, wrapToolError("trade_group_mark", err)
 		}
 		return nil, updated, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "trade_group_delete",
-		Description: "Delete a local trade group record by ID.",
+		Description: "Permanently delete a local trade group record by ID without placing a broker order. Do NOT use to close a live position (use trade_group_close) or record settlement PnL (use trade_group_mark).",
 		Annotations: destructiveAnn("Delete Trade Group", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in tradeGroupIDInput) (*mcp.CallToolResult, statusOutput, error) {
 		if err := svc.DeleteTradeGroup(in.ID); err != nil {
-			return nil, statusOutput{}, err
+			return nil, statusOutput{}, wrapToolError("trade_group_delete", err)
 		}
-		return nil, statusOutput{Status: "deleted"}, nil
+		return nil, statusOutput{Status: "deleted", Resource: "trade_group", ID: in.ID}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_position_claim",
-		Description: "Claim untracked broker option position(s) into a local trade group so reconciliation and exit monitoring track them.",
+		Description: "Claim untracked broker option position(s) into a local trade group so reconciliation and exit monitoring track them. Call broker_account_reconcile first to inspect untracked legs.",
+		InputSchema: schemaWithEnums[claimBrokerPositionInput](map[string][]any{
+			"structure": {"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"},
+		}),
 		Annotations: writeAnn("Claim Broker Position", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in claimBrokerPositionInput) (*mcp.CallToolResult, store.TradeGroupRecord, error) {
 		created, err := svc.ClaimBrokerPosition(in.BrokerAccountID, executor.ClaimPositionInput{
@@ -163,7 +192,7 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Notes:       in.Notes,
 		})
 		if err != nil {
-			return nil, store.TradeGroupRecord{}, err
+			return nil, store.TradeGroupRecord{}, wrapToolError("broker_position_claim", err)
 		}
 		return nil, created, nil
 	})

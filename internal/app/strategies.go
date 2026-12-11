@@ -9,53 +9,53 @@ import (
 
 // StrategyPatch holds optional fields for partially updating an existing strategy.
 type StrategyPatch struct {
-	Name                  *string   `json:"name,omitempty"`
-	BrokerAccountID       *int64    `json:"broker_account_id,omitempty"`
-	ClearBrokerAccount    bool      `json:"clear_broker_account,omitempty"`
-	Structure             *string   `json:"structure,omitempty"`
-	Symbols               *[]string `json:"symbols,omitempty"`
-	MinDTE                *int      `json:"min_dte,omitempty"`
-	MaxDTE                *int      `json:"max_dte,omitempty"`
-	MinDelta              *float64  `json:"min_delta,omitempty"`
-	MaxDelta              *float64  `json:"max_delta,omitempty"`
-	MinAnnualReturn       *float64  `json:"min_annual_return,omitempty"`
-	PricingMode           *string   `json:"pricing_mode,omitempty"`
-	MinOpenInterest       *int      `json:"min_open_interest,omitempty"`
-	MaxSpreadPct          *float64  `json:"max_spread_pct,omitempty"`
-	WingMode              *string   `json:"wing_mode,omitempty"`
-	WingWidth             *float64  `json:"wing_width,omitempty"`
-	LongMinDelta          *float64  `json:"long_min_delta,omitempty"`
-	LongMaxDelta          *float64  `json:"long_max_delta,omitempty"`
-	AutoCCPositions       *bool     `json:"auto_cc_positions,omitempty"`
-	FilterByBP            *bool     `json:"filter_by_bp,omitempty"`
-	RankBy                *string   `json:"rank_by,omitempty"`
-	Enabled               *bool     `json:"enabled,omitempty"`
-	AutoExecute           *bool     `json:"auto_execute,omitempty"`
-	OrderQuantity         *int      `json:"order_quantity,omitempty"`
-	MaxOpenPositions      *int      `json:"max_open_positions,omitempty"`
-	MaxOrdersPerRun       *int      `json:"max_orders_per_run,omitempty"`
-	MaxPositionsPerSymbol *int      `json:"max_positions_per_symbol,omitempty"`
-	OrderType             *string   `json:"order_type,omitempty"`
-	OrderDuration         *string   `json:"order_duration,omitempty"`
-	RepriceEnabled        *bool     `json:"reprice_enabled,omitempty"`
-	RepriceIntervalSec    *int      `json:"reprice_interval_sec,omitempty"`
-	RepriceStep           *float64  `json:"reprice_step,omitempty"`
-	RepriceMaxAttempts    *int      `json:"reprice_max_attempts,omitempty"`
-	RepriceMaxConcession  *float64  `json:"reprice_max_concession,omitempty"`
-	CancelAfterMin        *int      `json:"cancel_after_min,omitempty"`
-	ExitEnabled           *bool     `json:"exit_enabled,omitempty"`
-	TakeProfitPct         *float64  `json:"take_profit_pct,omitempty"`
-	StopLossPct           *float64  `json:"stop_loss_pct,omitempty"`
-	ExitDTE               *int      `json:"exit_dte,omitempty"`
-	ExitTimeET            *string   `json:"exit_time_et,omitempty"`
-	ExitOrderType         *string   `json:"exit_order_type,omitempty"`
-	ORBFilter             *string   `json:"orb_filter,omitempty"`
-	ORBWindowMin          *int      `json:"orb_window_min,omitempty"`
-	ScheduleMode          *string   `json:"schedule_mode,omitempty"`
-	ScheduleIntervalMin   *int      `json:"schedule_interval_min,omitempty"`
-	ScheduleFixedTimes    *[]string `json:"schedule_fixed_times,omitempty"`
-	MarketOpenOffsetMin   *int      `json:"market_open_offset_min,omitempty"`
-	MarketCloseOffsetMin  *int      `json:"market_close_offset_min,omitempty"`
+	Name                  *string   `json:"name,omitempty" jsonschema:"Strategy display name"`
+	BrokerAccountID       *int64    `json:"broker_account_id,omitempty" jsonschema:"Broker account ID to bind this strategy to (call broker_account_list for IDs)"`
+	ClearBrokerAccount    bool      `json:"clear_broker_account,omitempty" jsonschema:"Set true to unbind broker_account_id and fall back to the default broker account"`
+	Structure             *string   `json:"structure,omitempty" jsonschema:"Option structure: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
+	Symbols               *[]string `json:"symbols,omitempty" jsonschema:"Underlying ticker symbols (e.g. [\"AAPL\", \"NVDA\"])"`
+	MinDTE                *int      `json:"min_dte,omitempty" jsonschema:"Minimum days to expiration"`
+	MaxDTE                *int      `json:"max_dte,omitempty" jsonschema:"Maximum days to expiration"`
+	MinDelta              *float64  `json:"min_delta,omitempty" jsonschema:"Minimum short leg absolute delta (0..1)"`
+	MaxDelta              *float64  `json:"max_delta,omitempty" jsonschema:"Maximum short leg absolute delta (0..1)"`
+	MinAnnualReturn       *float64  `json:"min_annual_return,omitempty" jsonschema:"Minimum annualized return as decimal (e.g. 0.12 for 12%)"`
+	PricingMode           *string   `json:"pricing_mode,omitempty" jsonschema:"Pricing mode: mid or natural"`
+	MinOpenInterest       *int      `json:"min_open_interest,omitempty" jsonschema:"Minimum option open interest"`
+	MaxSpreadPct          *float64  `json:"max_spread_pct,omitempty" jsonschema:"Maximum bid-ask spread percentage as decimal (e.g. 0.10 for 10%)"`
+	WingMode              *string   `json:"wing_mode,omitempty" jsonschema:"Wing selection mode for spreads/condors: width (uses wing_width) or delta (uses long_min_delta/long_max_delta)"`
+	WingWidth             *float64  `json:"wing_width,omitempty" jsonschema:"Strike width in USD between short and long legs when wing_mode=width (e.g. 5.0)"`
+	LongMinDelta          *float64  `json:"long_min_delta,omitempty" jsonschema:"Minimum long leg absolute delta (0..1) when wing_mode=delta"`
+	LongMaxDelta          *float64  `json:"long_max_delta,omitempty" jsonschema:"Maximum long leg absolute delta (0..1) when wing_mode=delta"`
+	AutoCCPositions       *bool     `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls (cc structure only)"`
+	FilterByBP            *bool     `json:"filter_by_bp,omitempty" jsonschema:"Filter out signals exceeding available option buying power"`
+	RankBy                *string   `json:"rank_by,omitempty" jsonschema:"Ranking criterion: risk_adjusted, target_fit, pop, or annual_return"`
+	Enabled               *bool     `json:"enabled,omitempty" jsonschema:"Whether strategy is enabled for scheduled and all-strategy scans"`
+	AutoExecute           *bool     `json:"auto_execute,omitempty" jsonschema:"WARNING: if true, scan_run and scheduled scans will automatically submit orders (sandbox-only by default)"`
+	OrderQuantity         *int      `json:"order_quantity,omitempty" jsonschema:"Number of option contracts per order"`
+	MaxOpenPositions      *int      `json:"max_open_positions,omitempty" jsonschema:"Maximum concurrent open positions for this strategy"`
+	MaxOrdersPerRun       *int      `json:"max_orders_per_run,omitempty" jsonschema:"Maximum orders placed per scan run"`
+	MaxPositionsPerSymbol *int      `json:"max_positions_per_symbol,omitempty" jsonschema:"Maximum concurrent open positions per underlying symbol"`
+	OrderType             *string   `json:"order_type,omitempty" jsonschema:"Entry order type: limit or market"`
+	OrderDuration         *string   `json:"order_duration,omitempty" jsonschema:"Order duration: day or gtc"`
+	RepriceEnabled        *bool     `json:"reprice_enabled,omitempty" jsonschema:"Enable automatic limit order repricing for unfilled entry orders"`
+	RepriceIntervalSec    *int      `json:"reprice_interval_sec,omitempty" jsonschema:"Seconds between reprice attempts (when reprice_enabled=true)"`
+	RepriceStep           *float64  `json:"reprice_step,omitempty" jsonschema:"Price concession per reprice attempt in per-share USD (e.g. 0.05 = $5 per 100-share contract)"`
+	RepriceMaxAttempts    *int      `json:"reprice_max_attempts,omitempty" jsonschema:"Maximum reprice attempts (when reprice_enabled=true)"`
+	RepriceMaxConcession  *float64  `json:"reprice_max_concession,omitempty" jsonschema:"Maximum total price concession in per-share USD (e.g. 0.20 = $20 per 100-share contract)"`
+	CancelAfterMin        *int      `json:"cancel_after_min,omitempty" jsonschema:"Auto-cancel unfilled entry orders after N minutes (0 disables)"`
+	ExitEnabled           *bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit monitoring (take profit / stop loss / exit DTE / exit time)"`
+	TakeProfitPct         *float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = close at 50% max profit)"`
+	StopLossPct           *float64  `json:"stop_loss_pct,omitempty" jsonschema:"Stop loss threshold as decimal multiple of entry credit (e.g. 2.0 = stop out at 200% of credit loss)"`
+	ExitDTE               *int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables)"`
+	ExitTimeET            *string   `json:"exit_time_et,omitempty" jsonschema:"Intraday forced-close time in 24h US Eastern HH:MM (e.g. 15:45; empty disables)"`
+	ExitOrderType         *string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
+	ORBFilter             *string   `json:"orb_filter,omitempty" jsonschema:"Opening Range Breakout filter: none, breakout_up, breakout_down, or inside_range"`
+	ORBWindowMin          *int      `json:"orb_window_min,omitempty" jsonschema:"Opening Range Breakout window in minutes (default 15)"`
+	ScheduleMode          *string   `json:"schedule_mode,omitempty" jsonschema:"Schedule mode: manual, interval (uses schedule_interval_min), or fixed_times (uses schedule_fixed_times)"`
+	ScheduleIntervalMin   *int      `json:"schedule_interval_min,omitempty" jsonschema:"Scan interval in minutes when schedule_mode=interval"`
+	ScheduleFixedTimes    *[]string `json:"schedule_fixed_times,omitempty" jsonschema:"Fixed scan times in 24h US Eastern HH:MM when schedule_mode=fixed_times (e.g. [\"09:45\", \"14:30\"])"`
+	MarketOpenOffsetMin   *int      `json:"market_open_offset_min,omitempty" jsonschema:"Minutes after 09:30 ET before interval scans begin"`
+	MarketCloseOffsetMin  *int      `json:"market_close_offset_min,omitempty" jsonschema:"Minutes before 16:00 ET to stop interval scans"`
 }
 
 func isValidStructure(s string) bool {

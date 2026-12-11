@@ -44,6 +44,10 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "settings_update",
 		Description: "Update runtime settings (risk-free rate mode/manual value, Databento API key, or legacy Tradier fields). Omitted fields retain their current values.",
+		InputSchema: schemaWithEnums[updateSettingsInput](map[string][]any{
+			"tradier_env":         {"sandbox", "production"},
+			"risk_free_rate_mode": {"auto", "manual"},
+		}),
 		Annotations: writeAnn("Update Settings", true, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in updateSettingsInput) (*mcp.CallToolResult, settings.PublicConfig, error) {
 		cur := svc.GetSettings()
@@ -66,7 +70,7 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 			ClearDatabentoAPIKey: in.ClearDatabentoAPIKey,
 		})
 		if err != nil {
-			return nil, settings.PublicConfig{}, err
+			return nil, settings.PublicConfig{}, wrapToolError("settings_update", err)
 		}
 		return nil, updated, nil
 	})
@@ -78,7 +82,7 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, rates.YieldCurve, error) {
 		curve, err := svc.SyncTreasuryRates(ctx)
 		if err != nil {
-			return nil, rates.YieldCurve{}, err
+			return nil, rates.YieldCurve{}, wrapToolError("treasury_rates_sync", err)
 		}
 		return nil, curve, nil
 	})
