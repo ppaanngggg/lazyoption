@@ -478,6 +478,7 @@ export interface CreateExperimentPayload {
   risk_free_rate?: number
   step_mode?: 'auto' | 'every_bar'
   strategy_ids?: number[]
+  strategies_snapshot?: (StrategyPayload & { id?: number })[]
   api_key?: string
   auto_download?: boolean
 }

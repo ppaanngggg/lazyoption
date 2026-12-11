@@ -68,27 +68,47 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput with no strategies, got %v", err)
 	}
 
-	// Create an enabled strategy; still no market data lake.
-	if _, err := st.CreateStrategy(store.StrategyRecord{
+	// Create an enabled strategy; omitting both strategy_ids and strategies_snapshot must still fail.
+	stratRec, err := st.CreateStrategy(store.StrategyRecord{
 		Name: "SPY CSP", Structure: "csp", Symbols: []string{"SPY"},
 		MinDTE: 1, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.4, Enabled: true,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := svc.CreateExperiment(CreateExperimentInput{FromDate: "2026-05-04", ToDate: "2026-05-05"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when no strategies explicitly provided, got %v", err)
 	}
 
 	// 5. Missing market data lake without auto_download + api_key
-	if _, err := svc.CreateExperiment(CreateExperimentInput{FromDate: "2026-05-04", ToDate: "2026-05-05"}); !errors.Is(err, ErrInvalidInput) {
+	if _, err := svc.CreateExperiment(CreateExperimentInput{
+		FromDate:    "2026-05-04",
+		ToDate:      "2026-05-05",
+		StrategyIDs: []int64{stratRec.ID},
+	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput with missing market lake, got %v", err)
 	}
 
-	// 6. Seed lake, then launch with invalid cron_spec -> async failure persisted as status="failed".
+	// 6. Invalid inline strategy in strategies_snapshot
+	if _, err := svc.CreateExperiment(CreateExperimentInput{
+		FromDate: "2026-05-04",
+		ToDate:   "2026-05-05",
+		StrategiesSnapshot: []store.StrategyRecord{
+			{Name: "", Structure: "csp", Symbols: []string{"SPY"}},
+		},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for invalid strategies_snapshot entry, got %v", err)
+	}
+
+	// 7. Seed lake, then launch with invalid cron_spec -> async failure persisted as status="failed".
 	seedMinimalLake(t, dir)
 	created, err := svc.CreateExperiment(CreateExperimentInput{
-		FromDate:   "2026-05-04",
-		ToDate:     "2026-05-04",
-		CronSpec:   "not-a-valid-cron",
-		Commission: -1,
-		Slippage:   -1,
+		FromDate:    "2026-05-04",
+		ToDate:      "2026-05-04",
+		CronSpec:    "not-a-valid-cron",
+		Commission:  -1,
+		Slippage:    -1,
+		StrategyIDs: []int64{stratRec.ID},
 	})
 	if err != nil {
 		t.Fatalf("CreateExperiment: %v", err)
@@ -216,5 +236,83 @@ func TestMarketDataService_StatusDownloadAndClear(t *testing.T) {
 	statusAfter, err := svc.GetMarketDataStatus()
 	if err != nil || statusAfter.Exists {
 		t.Fatalf("expected empty lake after ClearMarketData, got %+v err=%v", statusAfter, err)
+	}
+}
+
+func TestCreateExperiment_BacktestOnlyStrategiesSnapshot(t *testing.T) {
+	svc, st, dir := setupTestAppService(t)
+	seedMinimalLake(t, dir)
+
+	// Zero persisted strategies in DB.
+	created, err := svc.CreateExperiment(CreateExperimentInput{
+		Name:     "Ad-hoc Snapshot Replay",
+		FromDate: "2026-05-04",
+		ToDate:   "2026-05-04",
+		StrategiesSnapshot: []store.StrategyRecord{
+			{
+				Name:               "Backtest CSP A",
+				Structure:          "csp",
+				Symbols:            []string{"SPY"},
+				MinDTE:             1,
+				MaxDTE:             30,
+				MinDelta:           0.1,
+				MaxDelta:           0.4,
+				AutoExecute:        true,
+				ScheduleMode:       "fixed_times",
+				ScheduleFixedTimes: []string{"10:00"},
+			},
+			{
+				Name:               "Backtest CSP B",
+				Structure:          "csp",
+				Symbols:            []string{"SPY"},
+				MinDTE:             1,
+				MaxDTE:             30,
+				MinDelta:           0.2,
+				MaxDelta:           0.35,
+				AutoExecute:        true,
+				ScheduleMode:       "fixed_times",
+				ScheduleFixedTimes: []string{"14:30"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment with strategies_snapshot: %v", err)
+	}
+	if len(created.StrategiesSnapshot) != 2 {
+		t.Fatalf("expected 2 strategies in snapshot, got %d", len(created.StrategiesSnapshot))
+	}
+	if created.StrategiesSnapshot[0].ID >= 0 || created.StrategiesSnapshot[1].ID >= 0 ||
+		created.StrategiesSnapshot[0].ID == created.StrategiesSnapshot[1].ID {
+		t.Fatalf("expected distinct synthetic negative IDs, got %d and %d",
+			created.StrategiesSnapshot[0].ID, created.StrategiesSnapshot[1].ID)
+	}
+
+	// Global strategies table must remain completely untouched.
+	globalStrats, err := st.ListStrategies()
+	if err != nil {
+		t.Fatalf("ListStrategies: %v", err)
+	}
+	if len(globalStrats) != 0 {
+		t.Fatalf("expected 0 global strategies, got %d", len(globalStrats))
+	}
+
+	// Wait for experiment to complete cleanly.
+	deadline := time.Now().Add(5 * time.Second)
+	var detail ExperimentDetail
+	for time.Now().Before(deadline) {
+		detail, err = svc.GetExperiment(created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail.Status == "completed" || detail.Status == "failed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if detail.Status != "completed" {
+		t.Fatalf("expected completed backtest-only experiment, got status=%q err=%q", detail.Status, detail.ErrorMsg)
+	}
+	if detail.ScanRuns != 2 {
+		t.Fatalf("expected 2 scan runs (10:00 + 14:30), got %d", detail.ScanRuns)
 	}
 }

@@ -322,7 +322,7 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateExperiment: %v", err)
 	}
-	if created.InitialCash != 100000 || created.FillModel != "mid" || created.StepMode != "auto" || created.CronSpec != "0 10 * * 1-5" {
+	if created.InitialCash != 100000 || created.FillModel != "mid" || created.StepMode != "auto" || created.CronSpec != "" {
 		t.Fatalf("unexpected normalized experiment defaults: %+v", created)
 	}
 

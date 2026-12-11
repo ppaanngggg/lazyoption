@@ -25,19 +25,20 @@ type ExperimentDetail struct {
 
 // CreateExperimentInput holds parameters for creating and starting a replay experiment.
 type CreateExperimentInput struct {
-	Name         string  `json:"name,omitempty"`
-	FromDate     string  `json:"from_date"`
-	ToDate       string  `json:"to_date"`
-	CronSpec     string  `json:"cron_spec,omitempty"`
-	InitialCash  float64 `json:"initial_cash,omitempty"`
-	Commission   float64 `json:"commission,omitempty"`
-	Slippage     float64 `json:"slippage,omitempty"`
-	FillModel    string  `json:"fill_model,omitempty"`
-	RiskFreeRate float64 `json:"risk_free_rate,omitempty"`
-	StepMode     string  `json:"step_mode,omitempty"`
-	StrategyIDs  []int64 `json:"strategy_ids,omitempty"`
-	APIKey       string  `json:"api_key,omitempty"`
-	AutoDownload bool    `json:"auto_download,omitempty"`
+	Name               string                 `json:"name,omitempty"`
+	FromDate           string                 `json:"from_date"`
+	ToDate             string                 `json:"to_date"`
+	CronSpec           string                 `json:"cron_spec,omitempty"`
+	InitialCash        float64                `json:"initial_cash,omitempty"`
+	Commission         float64                `json:"commission,omitempty"`
+	Slippage           float64                `json:"slippage,omitempty"`
+	FillModel          string                 `json:"fill_model,omitempty"`
+	RiskFreeRate       float64                `json:"risk_free_rate,omitempty"`
+	StepMode           string                 `json:"step_mode,omitempty"`
+	StrategyIDs        []int64                `json:"strategy_ids,omitempty"`
+	StrategiesSnapshot []store.StrategyRecord `json:"strategies_snapshot,omitempty"`
+	APIKey             string                 `json:"api_key,omitempty"`
+	AutoDownload       bool                   `json:"auto_download,omitempty"`
 }
 
 // ExperimentSignalsResult pairs an experiment's scan runs and signals.
@@ -134,36 +135,69 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	}
 	toEnd := time.Date(toDate.Year(), toDate.Month(), toDate.Day(), 23, 59, 59, 0, loc)
 
-	allStrats, err := s.store.ListStrategies()
-	if err != nil {
-		return ExperimentDetail{}, err
+	if len(req.StrategyIDs) == 0 && len(req.StrategiesSnapshot) == 0 {
+		return ExperimentDetail{}, invalidInput("at least one strategy is required (provide strategies_snapshot or strategy_ids)")
 	}
-	selectedSet := make(map[int64]bool, len(req.StrategyIDs))
-	for _, id := range req.StrategyIDs {
-		selectedSet[id] = true
-	}
+
 	var snapshots []store.StrategyRecord
-	var resolvedIDs []int64
+	resolvedIDs := make([]int64, 0, len(req.StrategyIDs))
+	usedIDs := make(map[int64]bool)
+	nextSyntheticID := int64(-1)
 	symSet := make(map[string]struct{})
-	for _, st := range allStrats {
-		if len(req.StrategyIDs) > 0 {
-			if !selectedSet[st.ID] {
+
+	if len(req.StrategyIDs) > 0 {
+		allStrats, err := s.store.ListStrategies()
+		if err != nil {
+			return ExperimentDetail{}, err
+		}
+		byID := make(map[int64]store.StrategyRecord, len(allStrats))
+		for _, st := range allStrats {
+			byID[st.ID] = st
+		}
+		for _, id := range req.StrategyIDs {
+			st, ok := byID[id]
+			if !ok {
+				return ExperimentDetail{}, invalidInput(fmt.Sprintf("strategy %d not found", id))
+			}
+			if usedIDs[st.ID] {
 				continue
 			}
-		} else if !st.Enabled {
-			continue
+			st.Enabled = true
+			snapshots = append(snapshots, st)
+			resolvedIDs = append(resolvedIDs, st.ID)
+			usedIDs[st.ID] = true
 		}
+	}
+
+	for i, st := range req.StrategiesSnapshot {
+		if msg := validateStrategyInputs(st); msg != "" {
+			return ExperimentDetail{}, invalidInput(fmt.Sprintf("strategies_snapshot[%d]: %s", i, msg))
+		}
+		st = store.NormalizeStrategyRecord(st)
 		st.Enabled = true
+		st.BrokerAccountID = nil
+		if st.ID <= 0 || usedIDs[st.ID] {
+			for usedIDs[nextSyntheticID] {
+				nextSyntheticID--
+			}
+			st.ID = nextSyntheticID
+			nextSyntheticID--
+		} else {
+			resolvedIDs = append(resolvedIDs, st.ID)
+		}
+		usedIDs[st.ID] = true
 		snapshots = append(snapshots, st)
-		resolvedIDs = append(resolvedIDs, st.ID)
+	}
+
+	if len(snapshots) == 0 {
+		return ExperimentDetail{}, invalidInput("at least one strategy is required (provide strategies_snapshot or strategy_ids)")
+	}
+	for _, st := range snapshots {
 		for _, sym := range st.Symbols {
 			if clean := strings.ToUpper(strings.TrimSpace(sym)); clean != "" {
 				symSet[clean] = struct{}{}
 			}
 		}
-	}
-	if len(snapshots) == 0 {
-		return ExperimentDetail{}, invalidInput("no enabled or selected strategies to replay")
 	}
 
 	lake, err := databento.OpenLake(s.marketLakeDir())
@@ -184,9 +218,6 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		name = fmt.Sprintf("Replay %s → %s", req.FromDate, req.ToDate)
 	}
 	cronSpec := strings.TrimSpace(req.CronSpec)
-	if cronSpec == "" {
-		cronSpec = "0 10 * * 1-5"
-	}
 	if req.InitialCash <= 0 {
 		req.InitialCash = 100000
 	}

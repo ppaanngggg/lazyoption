@@ -1,4 +1,14 @@
-import type { Experiment, LedgerEvent, Signal, TradeOrder } from '../../lib/api'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { BookmarkPlus, Check } from 'lucide-react'
+import { useState } from 'react'
+import {
+  api,
+  type Experiment,
+  type LedgerEvent,
+  type Signal,
+  type Strategy,
+  type TradeOrder,
+} from '../../lib/api'
 import {
   formatCurrency,
   formatLegsSummary,
@@ -6,6 +16,7 @@ import {
   STRATEGY_META,
   statusBadgeClass,
 } from '../../lib/format'
+import { queryKeys } from '../../lib/queryKeys'
 
 export function ExperimentOrdersTable({
   loading,
@@ -139,6 +150,77 @@ export function ExperimentSignalsTable({
 }
 
 export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
+  const queryClient = useQueryClient()
+  const [savedKeys, setSavedKeys] = useState<Record<string, boolean>>({})
+
+  const promoteMutation = useMutation({
+    mutationFn: async ({ key, st }: { key: string; st: Strategy }) => {
+      await api.createStrategy({
+        name: st.name,
+        broker_account_id: null,
+        structure: st.structure,
+        symbols: st.symbols,
+        min_dte: st.min_dte,
+        max_dte: st.max_dte,
+        min_delta: st.min_delta,
+        max_delta: st.max_delta,
+        min_annual_return: st.min_annual_return,
+        pricing_mode: st.pricing_mode,
+        min_open_interest: st.min_open_interest,
+        max_spread_pct: st.max_spread_pct,
+        wing_mode: st.wing_mode,
+        wing_width: st.wing_width,
+        long_min_delta: st.long_min_delta,
+        long_max_delta: st.long_max_delta,
+        auto_cc_positions: st.auto_cc_positions,
+        filter_by_bp: st.filter_by_bp,
+        rank_by: st.rank_by,
+        enabled: false,
+        auto_execute: false,
+        order_quantity: st.order_quantity,
+        max_open_positions: st.max_open_positions,
+        max_orders_per_run: st.max_orders_per_run,
+        max_positions_per_symbol: st.max_positions_per_symbol,
+        order_type: st.order_type,
+        order_duration: st.order_duration,
+        reprice_enabled: st.reprice_enabled,
+        reprice_interval_sec: st.reprice_interval_sec,
+        reprice_step: st.reprice_step,
+        reprice_max_attempts: st.reprice_max_attempts,
+        reprice_max_concession: st.reprice_max_concession,
+        cancel_after_min: st.cancel_after_min,
+        exit_enabled: st.exit_enabled,
+        take_profit_pct: st.take_profit_pct,
+        stop_loss_pct: st.stop_loss_pct,
+        exit_dte: st.exit_dte,
+        exit_time_et: st.exit_time_et,
+        exit_order_type: st.exit_order_type,
+        orb_filter: st.orb_filter,
+        orb_window_min: st.orb_window_min,
+        schedule_mode: st.schedule_mode,
+        schedule_interval_min: st.schedule_interval_min,
+        schedule_fixed_times: st.schedule_fixed_times,
+        market_open_offset_min: st.market_open_offset_min,
+        market_close_offset_min: st.market_close_offset_min,
+      })
+      return key
+    },
+    onSuccess: (key) => {
+      setSavedKeys((prev) => ({ ...prev, [key]: true }))
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+    },
+  })
+
+  const formatSchedule = (st: Strategy) => {
+    if (st.schedule_mode === 'fixed_times' && st.schedule_fixed_times?.length > 0) {
+      return `${st.schedule_fixed_times.join(', ')} ET`
+    }
+    if (st.schedule_mode === 'interval') {
+      return `Every ${st.schedule_interval_min || 15}m`
+    }
+    return exp.cron_spec ? `Cron (${exp.cron_spec})` : '10:00 ET (default)'
+  }
+
   return (
     <div className="space-y-5 text-sm">
       <div>
@@ -161,9 +243,10 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
             </div>
           </div>
           <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
-            <div className="text-(--e-muted)">Cron / Rate</div>
+            <div className="text-(--e-muted)">Schedule / Rate</div>
             <div className="text-(--e-ink) mt-0.5">
-              {exp.cron_spec} · {(exp.risk_free_rate * 100).toFixed(2)}%
+              {exp.cron_spec ? `${exp.cron_spec} · ` : 'Per-strategy · '}
+              {(exp.risk_free_rate * 100).toFixed(2)}%
             </div>
           </div>
         </div>
@@ -179,32 +262,71 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
               <th className="py-2 pr-3 font-medium">Name</th>
               <th className="py-2 pr-3 font-medium">Structure</th>
               <th className="py-2 pr-3 font-medium">Symbols</th>
+              <th className="py-2 pr-3 font-medium">Schedule</th>
               <th className="py-2 pr-3 font-medium">DTE</th>
               <th className="py-2 pr-3 font-medium">Delta</th>
-              <th className="py-2 font-medium">Min Ann. Return</th>
+              <th className="py-2 pr-3 font-medium">Min Ann. Return</th>
+              <th className="py-2 font-medium text-right">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-(--e-hairline)">
-            {exp.strategies_snapshot.map((st) => (
-              <tr key={`${st.id}-${st.name}-${st.structure}`}>
-                <td className="py-2 pr-3 text-(--e-ink)">{st.name}</td>
-                <td className="py-2 pr-3 font-mono-num uppercase text-(--e-secondary)">
-                  {st.structure}
-                </td>
-                <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
-                  {st.symbols.join(', ') || 'Auto CC'}
-                </td>
-                <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">
-                  {st.min_dte}–{st.max_dte}d
-                </td>
-                <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">
-                  {st.min_delta.toFixed(2)}–{st.max_delta.toFixed(2)}
-                </td>
-                <td className="py-2 font-mono-num text-(--e-profit)">
-                  {formatPct(st.min_annual_return)}
-                </td>
-              </tr>
-            ))}
+            {exp.strategies_snapshot.map((st) => {
+              const rowKey = `${st.id}-${st.name}-${st.structure}`
+              const saved = Boolean(savedKeys[rowKey])
+              return (
+                <tr key={rowKey}>
+                  <td className="py-2 pr-3 text-(--e-ink)">
+                    <div className="flex items-center gap-2">
+                      <span>{st.name}</span>
+                      {st.id < 0 && (
+                        <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted)">
+                          Backtest-only
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num uppercase text-(--e-secondary)">
+                    {st.structure}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
+                    {st.symbols.join(', ') || 'Auto CC'}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-xs text-(--e-secondary)">
+                    {formatSchedule(st)}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">
+                    {st.min_dte}–{st.max_dte}d
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">
+                    {st.min_delta.toFixed(2)}–{st.max_delta.toFixed(2)}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-profit)">
+                    {formatPct(st.min_annual_return)}
+                  </td>
+                  <td className="py-2 text-right">
+                    <button
+                      type="button"
+                      disabled={saved || promoteMutation.isPending}
+                      onClick={() => promoteMutation.mutate({ key: rowKey, st })}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs text-(--e-ink) disabled:opacity-60 transition-colors"
+                      title="Save a copy to global Strategies (disabled & manual by default for safety)"
+                    >
+                      {saved ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-(--e-profit)" />
+                          <span>Saved</span>
+                        </>
+                      ) : (
+                        <>
+                          <BookmarkPlus className="w-3.5 h-3.5 text-(--e-secondary)" />
+                          <span>Save to Strategies</span>
+                        </>
+                      )}
+                    </button>
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>

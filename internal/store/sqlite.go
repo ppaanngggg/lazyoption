@@ -681,6 +681,13 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
+// NormalizeStrategyRecord applies standard default values and field normalization
+// to a StrategyRecord without persisting it.
+func NormalizeStrategyRecord(r StrategyRecord) StrategyRecord {
+	normalizeStrategyDefaults(&r)
+	return r
+}
+
 func normalizeStrategyDefaults(r *StrategyRecord) {
 	r.Symbols = splitSymbols(normalizeSymbols(r.Symbols))
 	if r.PricingMode == "" {

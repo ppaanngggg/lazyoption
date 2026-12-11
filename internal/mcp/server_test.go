@@ -378,3 +378,41 @@ func TestStreamableHTTPMount(t *testing.T) {
 		t.Fatalf("unexpected health via HTTP MCP: %+v", health)
 	}
 }
+
+func TestExperimentCreate_RequiresStrategyAndAcceptsSnapshot(t *testing.T) {
+	svc := setupService(t)
+	session := connectInMemory(t, svc, mcpserver.Options{})
+
+	// Calling experiment_create with neither strategy_ids nor strategies_snapshot must fail.
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "experiment_create",
+		Arguments: map[string]any{
+			"from_date": "2026-05-04",
+			"to_date":   "2026-05-05",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool protocol error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("expected error when neither strategy_ids nor strategies_snapshot is provided")
+	}
+
+	// Providing an invalid strategies_snapshot entry must fail with validation error.
+	res2, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "experiment_create",
+		Arguments: map[string]any{
+			"from_date": "2026-05-04",
+			"to_date":   "2026-05-05",
+			"strategies_snapshot": []map[string]any{
+				{"name": "", "structure": "csp", "symbols": []string{"SPY"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool protocol error: %v", err)
+	}
+	if !res2.IsError {
+		t.Fatalf("expected validation error for unnamed strategy in strategies_snapshot")
+	}
+}

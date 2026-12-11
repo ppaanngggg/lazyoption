@@ -27,6 +27,7 @@ import { INPUT_CLASS } from '../ui/Modal'
 interface StrategyDrawerProps {
   open: boolean
   strategy: Strategy | null
+  mode?: 'global' | 'backtest'
   isSaving: boolean
   errorMessage?: string | null
   onClose: () => void
@@ -81,13 +82,17 @@ interface StrategyFormState {
   market_close_offset_min: string
 }
 
-function buildInitialState(strategy: Strategy | null): StrategyFormState {
+function buildInitialState(
+  strategy: Strategy | null,
+  mode: 'global' | 'backtest' = 'global',
+): StrategyFormState {
   if (!strategy) {
+    const isBacktest = mode === 'backtest'
     return {
       name: '',
       broker_account_id: '',
       structure: 'csp',
-      symbolsText: 'SPY, QQQ, AAPL, MSFT',
+      symbolsText: isBacktest ? 'SPY' : 'SPY, QQQ, AAPL, MSFT',
       min_dte: '21',
       max_dte: '45',
       min_delta: '0.15',
@@ -104,7 +109,7 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
       filter_by_bp: false,
       rank_by: DEFAULT_RANK_BY_BY_STRUCTURE.csp,
       enabled: true,
-      auto_execute: false,
+      auto_execute: isBacktest,
       order_quantity: '1',
       max_open_positions: '1',
       max_orders_per_run: '1',
@@ -124,9 +129,9 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
       exit_order_type: 'limit',
       orb_filter: '',
       orb_window_min: '30',
-      schedule_mode: 'manual',
+      schedule_mode: isBacktest ? 'fixed_times' : 'manual',
       schedule_interval_min: '15',
-      schedule_fixed_times_text: '10:00, 14:30',
+      schedule_fixed_times_text: isBacktest ? '10:00' : '10:00, 14:30',
       market_open_offset_min: '15',
       market_close_offset_min: '15',
     }
@@ -184,30 +189,32 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
 export function StrategyDrawer({
   open,
   strategy,
+  mode = 'global',
   isSaving,
   errorMessage,
   onClose,
   onSave,
 }: StrategyDrawerProps) {
-  const [form, setForm] = useState<StrategyFormState>(() => buildInitialState(strategy))
+  const isBacktest = mode === 'backtest'
+  const [form, setForm] = useState<StrategyFormState>(() => buildInitialState(strategy, mode))
   const [rankByTouched, setRankByTouched] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
 
   const accountsQuery = useQuery({
     queryKey: queryKeys.brokerAccounts,
     queryFn: api.getBrokerAccounts,
-    enabled: open,
+    enabled: open && !isBacktest,
   })
   const brokerAccounts = accountsQuery.data ?? []
   const defaultAccount = brokerAccounts.find((a) => a.is_default) ?? brokerAccounts[0]
 
   useEffect(() => {
     if (open) {
-      setForm(buildInitialState(strategy))
+      setForm(buildInitialState(strategy, mode))
       setRankByTouched(false)
       setValidationError(null)
     }
-  }, [open, strategy])
+  }, [open, strategy, mode])
 
   if (!open) return null
 
@@ -302,8 +309,9 @@ export function StrategyDrawer({
 
     const payload: StrategyPayload = {
       name: form.name.trim(),
-      broker_account_id:
-        parsedBrokerAccountId && Number.isFinite(parsedBrokerAccountId)
+      broker_account_id: isBacktest
+        ? null
+        : parsedBrokerAccountId && Number.isFinite(parsedBrokerAccountId)
           ? parsedBrokerAccountId
           : null,
       structure: form.structure,
@@ -358,16 +366,24 @@ export function StrategyDrawer({
   const inputClass = INPUT_CLASS
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/55">
+    <div className={`fixed inset-0 ${isBacktest ? 'z-60' : 'z-50'} flex justify-end bg-black/55`}>
       <div className="w-full max-w-xl bg-(--e-surface) border-l border-(--e-hairline) h-full flex flex-col">
         {/* Header */}
         <div className="px-6 py-4 border-b border-(--e-hairline) flex items-center justify-between">
           <div>
             <h3 className="font-serif-editorial text-2xl font-normal text-(--e-ink)">
-              {strategy ? 'Edit Strategy' : 'New Strategy'}
+              {isBacktest
+                ? strategy
+                  ? 'Edit Backtest Strategy'
+                  : 'New Backtest Strategy'
+                : strategy
+                  ? 'Edit Strategy'
+                  : 'New Strategy'}
             </h3>
             <p className="text-sm text-(--e-muted) mt-0.5">
-              Define deterministic option chain filters and optional Tradier Sandbox auto-execution.
+              {isBacktest
+                ? 'Scoped only to this replay experiment snapshot — will not modify your global strategies.'
+                : 'Define deterministic option chain filters and optional Tradier Sandbox auto-execution.'}
             </p>
           </div>
           <button
@@ -393,26 +409,28 @@ export function StrategyDrawer({
               />
             </label>
 
-            <label className="block text-sm sm:col-span-2">
-              <span className="text-(--e-secondary) font-medium">Broker Account</span>
-              <select
-                value={form.broker_account_id}
-                onChange={(e) => setForm((f) => ({ ...f, broker_account_id: e.target.value }))}
-                className={inputClass}
-              >
-                <option value="">
-                  {defaultAccount
-                    ? `Default Account (${defaultAccount.name} · ${defaultAccount.env === 'production' ? 'Live' : 'Sandbox'})`
-                    : 'Default Account (Not Configured)'}
-                </option>
-                {brokerAccounts.map((acc) => (
-                  <option key={acc.id} value={String(acc.id)}>
-                    {acc.name} ({acc.provider} · {acc.env === 'production' ? 'Live' : 'Sandbox'} ·{' '}
-                    {acc.account_id})
+            {!isBacktest && (
+              <label className="block text-sm sm:col-span-2">
+                <span className="text-(--e-secondary) font-medium">Broker Account</span>
+                <select
+                  value={form.broker_account_id}
+                  onChange={(e) => setForm((f) => ({ ...f, broker_account_id: e.target.value }))}
+                  className={inputClass}
+                >
+                  <option value="">
+                    {defaultAccount
+                      ? `Default Account (${defaultAccount.name} · ${defaultAccount.env === 'production' ? 'Live' : 'Sandbox'})`
+                      : 'Default Account (Not Configured)'}
                   </option>
-                ))}
-              </select>
-            </label>
+                  {brokerAccounts.map((acc) => (
+                    <option key={acc.id} value={String(acc.id)}>
+                      {acc.name} ({acc.provider} · {acc.env === 'production' ? 'Live' : 'Sandbox'} ·{' '}
+                      {acc.account_id})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">Structure</span>
@@ -1167,15 +1185,17 @@ export function StrategyDrawer({
               <span>Filter by Buying Power (exclude unaffordable trades)</span>
             </label>
 
-            <label className="flex items-center gap-2.5 text-sm text-(--e-secondary) cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.enabled}
-                onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
-                className="accent-(--e-ink)"
-              />
-              <span>Strategy Enabled (include in Scan All &amp; scheduled scans)</span>
-            </label>
+            {!isBacktest && (
+              <label className="flex items-center gap-2.5 text-sm text-(--e-secondary) cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.enabled}
+                  onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
+                  className="accent-(--e-ink)"
+                />
+                <span>Strategy Enabled (include in Scan All &amp; scheduled scans)</span>
+              </label>
+            )}
           </div>
 
           {(validationError || errorMessage) && (
@@ -1198,7 +1218,15 @@ export function StrategyDrawer({
               disabled={isSaving}
               className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
-              {isSaving ? 'Saving...' : strategy ? 'Save Changes' : 'Create Strategy'}
+              {isSaving
+                ? 'Saving...'
+                : isBacktest
+                  ? strategy
+                    ? 'Update Strategy'
+                    : 'Add to Backtest'
+                  : strategy
+                    ? 'Save Changes'
+                    : 'Create Strategy'}
             </button>
           </div>
         </form>
