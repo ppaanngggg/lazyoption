@@ -1,19 +1,37 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
-import { Loader2, Send, X } from 'lucide-react'
+import { Loader2, Send, X, XCircle } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { api, type Signal } from '../../lib/api'
-import { formatCurrency, formatPct, STRATEGY_META } from '../../lib/format'
+import { api, type Signal, type TradeGroup } from '../../lib/api'
+import { formatCurrency, formatPct, STRATEGY_META, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { getChartPalette, useTheme } from '../../lib/theme'
 import { EChart } from '../EChart'
+import {
+  formatShortDateTime,
+  isCancelableOrderStatus,
+  type SignalExecutionLink,
+} from './strategyUtils'
 
 interface SignalDetailPanelProps {
   signal: Signal
+  executionLink?: SignalExecutionLink
+  onCloseGroup?: (group: TradeGroup) => void
+  onMarkGroup?: (group: TradeGroup) => void
+  onCancelOrder?: (orderId: number) => void
+  cancelingOrderId?: number | null
   onClose: () => void
 }
 
-export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
+export function SignalDetailPanel({
+  signal,
+  executionLink,
+  onCloseGroup,
+  onMarkGroup,
+  onCancelOrder,
+  cancelingOrderId,
+  onClose,
+}: SignalDetailPanelProps) {
   const queryClient = useQueryClient()
   const { theme } = useTheme()
   const palette = useMemo(() => getChartPalette(theme), [theme])
@@ -32,6 +50,7 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
         text: `Submitted Sandbox order #${order.broker_order_id} (${order.status}).`,
       })
       queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
     },
     onError: (err) => {
@@ -183,7 +202,7 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
             ) : (
               <Send className="w-3.5 h-3.5" />
             )}
-            Execute on Sandbox
+            Execute
           </button>
 
           <button
@@ -218,41 +237,202 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
             </p>
           </div>
           <div className="p-3 border-b border-(--e-hairline)">
-            <p className="text-xs text-(--e-muted)">Annualized Yield</p>
+            <p className="text-xs text-(--e-muted)">Ann. Yield</p>
             <p className="font-mono-num text-base font-semibold text-(--e-ink) mt-0.5">
               {formatPct(signal.annual_return)}
             </p>
           </div>
           <div className="p-3 border-b border-r border-(--e-hairline)">
-            <p className="text-xs text-(--e-muted)">Prob. of Profit (POP)</p>
+            <p className="text-xs text-(--e-muted)">POP</p>
             <p className="font-mono-num text-base font-semibold text-(--e-ink) mt-0.5">
               {formatPct(signal.pop ?? 0)}
             </p>
           </div>
           <div className="p-3 border-b border-(--e-hairline)">
-            <p className="text-xs text-(--e-muted)">Max Loss / Collat.</p>
+            <p className="text-xs text-(--e-muted)">Max Loss</p>
             <p className="font-mono-num text-base font-semibold text-(--e-ink) mt-0.5">
               {formatCurrency(signal.max_loss || signal.collateral, 0)}
             </p>
           </div>
           <div className="p-3 border-r border-(--e-hairline)">
-            <p className="text-xs text-(--e-muted)">Risk-Adj (AR × POP)</p>
+            <p className="text-xs text-(--e-muted)">AR × POP</p>
             <p className="font-mono-num text-base font-semibold text-(--e-ink) mt-0.5">
               {formatPct(signal.annual_return * (signal.pop ?? 0))}
             </p>
           </div>
           <div className="p-3">
-            <p className="text-xs text-(--e-muted)">Net Delta / Theta</p>
+            <p className="text-xs text-(--e-muted)">Delta / Theta</p>
             <p className="font-mono-num text-base font-semibold text-(--e-ink) mt-0.5">
               {signal.net_delta.toFixed(2)}Δ · +{signal.net_theta.toFixed(2)}θ
             </p>
           </div>
         </div>
 
+        {/* Linked Positions & Orders for this Signal */}
+        {executionLink &&
+          (executionLink.tradeGroups.length > 0 || executionLink.orders.length > 0) && (
+            <div className="space-y-3">
+              {executionLink.tradeGroups.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-sm font-medium text-(--e-secondary)">
+                    Linked Position{executionLink.tradeGroups.length > 1 ? 's' : ''} (
+                    {executionLink.tradeGroups.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {executionLink.tradeGroups.map((tg) => (
+                      <div
+                        key={tg.id}
+                        className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono-num text-sm font-semibold text-(--e-ink)">
+                              Group #{tg.id}
+                            </span>
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(tg.status)}`}
+                            >
+                              {tg.status}
+                            </span>
+                            <span className="text-xs font-mono-num text-(--e-muted)">
+                              Qty {tg.remaining_quantity}/{tg.open_quantity}
+                            </span>
+                          </div>
+                          {tg.status === 'open' && (onCloseGroup || onMarkGroup) && (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {onCloseGroup && (
+                                <button
+                                  type="button"
+                                  onClick={() => onCloseGroup(tg)}
+                                  className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
+                                >
+                                  Close
+                                </button>
+                              )}
+                              {onMarkGroup && (
+                                <button
+                                  type="button"
+                                  onClick={() => onMarkGroup(tg)}
+                                  className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+                                >
+                                  Mark
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-xs font-mono-num">
+                          <div>
+                            <span className="text-(--e-muted) block">Entry Credit</span>
+                            <span className="text-(--e-profit) font-medium">
+                              {formatCurrency(tg.entry_credit)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-(--e-muted) block">Collateral</span>
+                            <span className="text-(--e-ink)">
+                              {formatCurrency(tg.collateral, 0)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-(--e-muted) block">Realized P&amp;L</span>
+                            <span
+                              className={
+                                tg.realized_pl > 0
+                                  ? 'text-(--e-profit) font-medium'
+                                  : tg.realized_pl < 0
+                                    ? 'text-(--e-loss) font-medium'
+                                    : 'text-(--e-secondary)'
+                              }
+                            >
+                              {tg.realized_pl >= 0 ? '+' : ''}
+                              {formatCurrency(tg.realized_pl)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-(--e-muted)">
+                          <span>Opened {formatShortDateTime(tg.opened_at)}</span>
+                          {tg.closed_at && (
+                            <span>
+                              Closed {formatShortDateTime(tg.closed_at)}
+                              {tg.close_reason ? ` · ${tg.close_reason}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {executionLink.orders.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-sm font-medium text-(--e-secondary)">
+                    Linked Order{executionLink.orders.length > 1 ? 's' : ''} (
+                    {executionLink.orders.length})
+                  </h4>
+                  <div className="rounded-(--r-sm) border border-(--e-hairline) divide-y divide-(--e-hairline) bg-(--e-canvas)">
+                    {executionLink.orders.map((ord) => (
+                      <div key={ord.id} className="px-3 py-2.5 text-sm space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span className="font-mono-num text-xs text-(--e-ink) font-medium">
+                              #{ord.broker_order_id || ord.id}
+                            </span>
+                            <span className="text-xs uppercase font-mono-num text-(--e-muted)">
+                              {ord.order_intent || 'open'}
+                            </span>
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(ord.status)}`}
+                            >
+                              {ord.status}
+                            </span>
+                            <span className="text-xs font-mono-num text-(--e-secondary)">
+                              {ord.filled_quantity ?? 0}/{ord.quantity}x
+                            </span>
+                          </div>
+                          {onCancelOrder && isCancelableOrderStatus(ord.status) && (
+                            <button
+                              type="button"
+                              onClick={() => onCancelOrder(ord.id)}
+                              disabled={cancelingOrderId === ord.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-loss)/35 text-xs text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-50 transition-colors shrink-0"
+                            >
+                              {cancelingOrderId === ord.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <XCircle className="w-3 h-3" />
+                              )}
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num text-(--e-muted)">
+                          <span>
+                            Limit {formatCurrency(ord.limit_price)}
+                            {ord.avg_fill_price > 0
+                              ? ` · Fill ${formatCurrency(ord.avg_fill_price)}`
+                              : ''}
+                          </span>
+                          <span>{formatShortDateTime(ord.created_at)}</span>
+                        </div>
+                        {ord.error_msg && (
+                          <p className="text-xs text-(--e-loss)">{ord.error_msg}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
         {/* Expiration Payoff Curve */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-sm">
-            <span className="font-medium text-(--e-secondary)">Expiration Payoff</span>
+            <span className="font-medium text-(--e-secondary)">Payoff</span>
             <span className="font-mono-num text-xs text-(--e-muted)">
               BE{breakevensList.length > 1 ? 's' : ''}{' '}
               {breakevensList.length > 0
@@ -279,9 +459,7 @@ export function SignalDetailPanel({ signal, onClose }: SignalDetailPanelProps) {
 
         {/* Multi-Leg Breakdown Table */}
         <div className="space-y-2">
-          <h4 className="text-sm font-medium text-(--e-secondary)">
-            Option Legs ({signal.legs.length})
-          </h4>
+          <h4 className="text-sm font-medium text-(--e-secondary)">Legs ({signal.legs.length})</h4>
           <div className="rounded-(--r-sm) border border-(--e-hairline) overflow-x-auto">
             <table className="w-full text-sm text-left border-collapse">
               <thead>

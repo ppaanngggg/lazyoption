@@ -235,9 +235,11 @@ export interface SignalPayoffResponse {
 
 export interface GetSignalsParams {
   run_id?: string | number
+  strategy_id?: number | null
   structure?: StrategyType | ''
   symbol?: string
   only_affordable?: boolean
+  limit?: number
 }
 
 export interface PayoffPoint {
@@ -593,9 +595,21 @@ export const api = {
   getSignals: (params: GetSignalsParams = {}) => {
     const query = new URLSearchParams()
     query.set('run_id', String(params.run_id ?? 'latest'))
-    query.set('structure', params.structure ?? '')
-    query.set('symbol', params.symbol ?? '')
-    query.set('only_affordable', String(Boolean(params.only_affordable)))
+    if (params.strategy_id != null) {
+      query.set('strategy_id', String(params.strategy_id))
+    }
+    if (params.structure) {
+      query.set('structure', params.structure)
+    }
+    if (params.symbol) {
+      query.set('symbol', params.symbol)
+    }
+    if (params.only_affordable) {
+      query.set('only_affordable', 'true')
+    }
+    if (params.limit != null && params.limit > 0) {
+      query.set('limit', String(params.limit))
+    }
     return request<SignalsResponse>(`/api/signals?${query.toString()}`)
   },
   getSignalPayoff: (id: number) => request<SignalPayoffResponse>(`/api/signals/${id}/payoff`),

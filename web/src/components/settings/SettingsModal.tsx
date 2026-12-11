@@ -223,8 +223,8 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
 
   return (
     <Modal
-      title="Settings (BYOK)"
-      subtitle="Manage brokerage accounts, market data keys, and risk-free rates. All secrets are stored locally in SQLite."
+      title="Settings"
+      subtitle="Accounts, market data, and risk-free rate. Stored locally."
       onClose={onClose}
     >
       <form onSubmit={handleSubmitSettings} className="flex-1 overflow-y-auto p-6 space-y-6">
@@ -233,10 +233,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="font-serif-editorial text-lg text-(--e-ink)">Broker Accounts</h3>
-              <p className="text-sm text-(--e-muted) mt-0.5">
-                Configure one or more brokerage profiles and select which account each strategy
-                uses.
-              </p>
             </div>
             {formMode === 'closed' && (
               <button

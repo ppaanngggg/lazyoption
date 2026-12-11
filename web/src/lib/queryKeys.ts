@@ -10,8 +10,12 @@ export const queryKeys = {
   strategies: ['strategies'] as const,
   strategyPerformance: ['strategy-performance'] as const,
   scanRuns: ['scan-runs'] as const,
-  signals: (runId: string, structure: string, onlyAffordable: boolean) =>
-    ['signals', runId, structure, onlyAffordable] as const,
+  signals: (
+    runId: string,
+    structure: string,
+    onlyAffordable: boolean,
+    strategyId: number | null = null,
+  ) => ['signals', runId, structure, onlyAffordable, strategyId] as const,
   signalsAll: ['signals'] as const,
   signalPayoff: (id: number) => ['signal-payoff', id] as const,
   orders: (accountId: number | null, strategyId: number | null, status?: string) =>
