@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { Copy, Loader2 } from 'lucide-react'
-import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { api, type Experiment } from '../../lib/api'
 import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import { mergeSearchParams, parseEnumParam } from '../../lib/routing'
 import { EquityCurveChart } from './EquityCurveChart'
 import {
   ExperimentConfigSnapshot,
@@ -12,7 +13,8 @@ import {
   ExperimentSignalsTable,
 } from './ExperimentTables'
 
-type DetailTab = 'orders' | 'ledger' | 'signals' | 'config'
+const DETAIL_TABS = ['orders', 'ledger', 'signals', 'config'] as const
+type DetailTab = (typeof DETAIL_TABS)[number]
 
 interface ExperimentDetailProps {
   experiment: Experiment | null
@@ -20,7 +22,14 @@ interface ExperimentDetailProps {
 }
 
 export function ExperimentDetail({ experiment, onClone }: ExperimentDetailProps) {
-  const [detailTab, setDetailTab] = useState<DetailTab>('orders')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const detailTab = parseEnumParam<DetailTab>(searchParams.get('tab'), DETAIL_TABS, 'orders')
+
+  const setDetailTab = (tab: DetailTab) => {
+    setSearchParams((prev) => mergeSearchParams(prev, { tab: tab === 'orders' ? null : tab }), {
+      replace: false,
+    })
+  }
 
   const expId = experiment?.id
   const expEnabled = Boolean(expId && experiment?.status === 'completed')

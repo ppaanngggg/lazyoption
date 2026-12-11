@@ -1,4 +1,5 @@
 import { Loader2, Trash2 } from 'lucide-react'
+import { Link } from 'react-router'
 import type { Experiment } from '../../lib/api'
 import { statusBadgeClass } from '../../lib/format'
 
@@ -6,7 +7,6 @@ interface ExperimentListProps {
   experiments: Experiment[]
   loading: boolean
   selectedId: number | null
-  onSelect: (id: number) => void
   onDelete: (id: number) => void
 }
 
@@ -14,7 +14,6 @@ export function ExperimentList({
   experiments,
   loading,
   selectedId,
-  onSelect,
   onDelete,
 }: ExperimentListProps) {
   return (
@@ -45,11 +44,7 @@ export function ExperimentList({
                     : 'hover:bg-(--e-row-active)'
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={() => onSelect(exp.id)}
-                  className="w-full text-left cursor-pointer"
-                >
+                <Link to={`/experiments/${exp.id}`} className="block w-full text-left">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-sm font-medium text-(--e-ink) truncate">{exp.name}</div>
@@ -84,7 +79,7 @@ export function ExperimentList({
                       </span>
                     )}
                   </div>
-                </button>
+                </Link>
 
                 <button
                   type="button"

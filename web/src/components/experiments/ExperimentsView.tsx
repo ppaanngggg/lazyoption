@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Database, Plus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate, useParams } from 'react-router'
 import { api, type Experiment } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
+import { parsePositiveInt } from '../../lib/routing'
 import { ExperimentDetail } from './ExperimentDetail'
 import { ExperimentList } from './ExperimentList'
 import { MarketDataModal } from './MarketDataModal'
@@ -10,7 +12,9 @@ import { NewExperimentModal } from './NewExperimentModal'
 
 export function ExperimentsView() {
   const queryClient = useQueryClient()
-  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const navigate = useNavigate()
+  const { experimentId: experimentIdParam } = useParams<{ experimentId?: string }>()
+  const selectedId = parsePositiveInt(experimentIdParam)
   const [marketModalOpen, setMarketModalOpen] = useState(false)
   const [newExpOpen, setNewExpOpen] = useState(false)
   const [cloneSource, setCloneSource] = useState<Experiment | null>(null)
@@ -32,14 +36,17 @@ export function ExperimentsView() {
   const experiments = experimentsQuery.data ?? []
 
   useEffect(() => {
+    if (experimentsQuery.isLoading) return
     if (experiments.length === 0) {
-      setSelectedId(null)
+      if (experimentIdParam !== undefined) {
+        navigate('/experiments', { replace: true })
+      }
       return
     }
-    if (selectedId == null || !experiments.some((e) => e.id === selectedId)) {
-      setSelectedId(experiments[0].id)
+    if (selectedId === null || !experiments.some((e) => e.id === selectedId)) {
+      navigate(`/experiments/${experiments[0].id}`, { replace: true })
     }
-  }, [experiments, selectedId])
+  }, [experimentsQuery.isLoading, experiments, experimentIdParam, selectedId, navigate])
 
   const selectedExp = useMemo(
     () => experiments.find((e) => e.id === selectedId) ?? null,
@@ -51,7 +58,8 @@ export function ExperimentsView() {
     onSuccess: (_void, deletedId) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
       if (selectedId === deletedId) {
-        setSelectedId(null)
+        const remaining = experiments.find((e) => e.id !== deletedId)
+        navigate(remaining ? `/experiments/${remaining.id}` : '/experiments', { replace: true })
       }
     },
   })
@@ -61,16 +69,10 @@ export function ExperimentsView() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
-            Experiments &amp; Replay
-          </h2>
-          <p className="text-sm text-(--e-secondary) mt-1">
-            Accelerated offline strategy replay over Databento 1-minute OPRA data with full config
-            &amp; trade history snapshots.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
+          Experiments
+        </h2>
 
         <div className="flex items-center gap-2.5">
           <button
@@ -106,7 +108,7 @@ export function ExperimentsView() {
           />
           {mStatus?.exists ? (
             <span className="text-(--e-secondary) truncate">
-              Offline Lake:{' '}
+              Data:{' '}
               <span className="font-mono-num text-(--e-ink)">{mStatus.symbols.join(', ')}</span> ·{' '}
               <span className="font-mono-num text-(--e-ink)">
                 {mStatus.min_date} → {mStatus.max_date}
@@ -118,8 +120,7 @@ export function ExperimentsView() {
             </span>
           ) : (
             <span className="text-(--e-muted)">
-              No offline Databento Parquet data cached yet. Click <strong>Market Data</strong> to
-              download or enable auto-download in a new experiment.
+              No cached data. Download via <strong>Market Data</strong> or enable auto-download.
             </span>
           )}
         </div>
@@ -131,7 +132,6 @@ export function ExperimentsView() {
           experiments={experiments}
           loading={experimentsQuery.isLoading}
           selectedId={selectedExp?.id ?? null}
-          onSelect={setSelectedId}
           onDelete={(id) => deleteMutation.mutate(id)}
         />
         <ExperimentDetail
@@ -150,7 +150,7 @@ export function ExperimentsView() {
         <NewExperimentModal
           marketStatus={mStatus}
           initialExperiment={cloneSource}
-          onCreated={(exp) => setSelectedId(exp.id)}
+          onCreated={(exp) => navigate(`/experiments/${exp.id}`)}
           onClose={() => setNewExpOpen(false)}
         />
       )}

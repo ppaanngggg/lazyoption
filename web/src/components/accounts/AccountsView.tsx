@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, RefreshCw, Settings, XCircle } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
   api,
   type BrokerAccount,
@@ -18,11 +19,10 @@ import {
   statusBadgeClass,
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
 import { ClaimPositionModal, CloseTradeGroupModal, MarkTradeGroupModal } from './TradeGroupModals'
 
 interface AccountsViewProps {
-  selectedAccountId: number | null
-  onSelectAccount: (id: number | null) => void
   onOpenSettings: () => void
 }
 
@@ -32,7 +32,11 @@ const ORDER_STATUS_OPTIONS = [
   { value: 'filled', label: 'Filled' },
   { value: 'canceled', label: 'Canceled' },
   { value: 'rejected', label: 'Rejected' },
-]
+] as const
+
+const ORDER_STATUS_VALUES = ['', 'open', 'filled', 'canceled', 'rejected'] as const
+const LEDGER_SUB_TABS = ['strategy', 'broker', 'reconciliation'] as const
+const GROUP_STATUS_VALUES = ['open', 'closed', 'expired', 'assigned', 'all'] as const
 
 const OCC_OPTION_RE = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/
 
@@ -76,18 +80,45 @@ function reconciliationBadgeClass(status: string): string {
   }
 }
 
-type LedgerSubTab = 'strategy' | 'broker' | 'reconciliation'
+type LedgerSubTab = (typeof LEDGER_SUB_TABS)[number]
 
-export function AccountsView({
-  selectedAccountId,
-  onSelectAccount,
-  onOpenSettings,
-}: AccountsViewProps) {
+export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   const queryClient = useQueryClient()
-  const [selectedStrategyId, setSelectedStrategyId] = useState<number | null>(null)
-  const [statusFilter, setStatusFilter] = useState<string>('')
-  const [ledgerTab, setLedgerTab] = useState<LedgerSubTab>('strategy')
-  const [groupStatusFilter, setGroupStatusFilter] = useState<string>('open')
+  const navigate = useNavigate()
+  const { accountId: accountIdParam } = useParams<{ accountId?: string }>()
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const selectedAccountId = parsePositiveInt(accountIdParam)
+  const selectedStrategyId = parsePositiveInt(searchParams.get('strategy'))
+  const statusFilter = parseEnumParam(searchParams.get('status'), ORDER_STATUS_VALUES, '')
+  const ledgerTab = parseEnumParam<LedgerSubTab>(
+    searchParams.get('tab'),
+    LEDGER_SUB_TABS,
+    'strategy',
+  )
+  const groupStatusFilter = parseEnumParam(
+    searchParams.get('group_status'),
+    GROUP_STATUS_VALUES,
+    'open',
+  )
+
+  const updateUrlParams = (updates: Record<string, string | null | undefined>, replace = true) => {
+    setSearchParams((prev) => mergeSearchParams(prev, updates), { replace })
+  }
+
+  const setSelectedStrategyId = (id: number | null) => {
+    updateUrlParams({ strategy: id !== null ? String(id) : null })
+  }
+  const setStatusFilter = (status: string) => {
+    updateUrlParams({ status: status || null })
+  }
+  const setLedgerTab = (tab: LedgerSubTab) => {
+    updateUrlParams({ tab: tab === 'strategy' ? null : tab }, false)
+  }
+  const setGroupStatusFilter = (status: string) => {
+    updateUrlParams({ group_status: status === 'open' ? null : status })
+  }
+
   const [closingGroup, setClosingGroup] = useState<TradeGroup | null>(null)
   const [markingGroup, setMarkingGroup] = useState<TradeGroup | null>(null)
   const [claimingItem, setClaimingItem] = useState<{
@@ -95,7 +126,6 @@ export function AccountsView({
     deltaQty: number
   } | null>(null)
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
-  const userSelectedAllRef = useRef(false)
 
   const accountsQuery = useQuery({
     queryKey: queryKeys.brokerAccounts,
@@ -104,20 +134,17 @@ export function AccountsView({
 
   const accounts = accountsQuery.data ?? []
 
-  // Auto-focus single account on initial load unless user explicitly chose All Accounts.
+  // Redirect malformed or non-existent account URLs back to /accounts.
   useEffect(() => {
-    if (accountsQuery.isLoading) return
-    if (selectedAccountId !== null) {
-      const exists = accounts.some((a) => a.id === selectedAccountId)
-      if (!exists) {
-        onSelectAccount(null)
-      }
+    if (accountIdParam !== undefined && selectedAccountId === null) {
+      navigate('/accounts', { replace: true })
       return
     }
-    if (accounts.length === 1 && !userSelectedAllRef.current) {
-      onSelectAccount(accounts[0].id)
+    if (accountsQuery.isLoading || selectedAccountId === null) return
+    if (!accounts.some((a) => a.id === selectedAccountId)) {
+      navigate('/accounts', { replace: true })
     }
-  }, [accountsQuery.isLoading, accounts, selectedAccountId, onSelectAccount])
+  }, [accountIdParam, accountsQuery.isLoading, accounts, selectedAccountId, navigate])
 
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) ?? null,
@@ -330,30 +357,17 @@ export function AccountsView({
     )
   }, [perfList, selectedAccount])
 
-  const handleSelectAll = () => {
-    userSelectedAllRef.current = true
-    setSelectedStrategyId(null)
-    onSelectAccount(null)
-  }
-
   const handleSelectAccountTab = (id: number) => {
-    userSelectedAllRef.current = false
-    setSelectedStrategyId(null)
-    onSelectAccount(id)
+    navigate(`/accounts/${id}`)
   }
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
-            Accounts
-          </h2>
-          <p className="text-sm text-(--e-secondary) mt-1">
-            Multi-account brokerage balances, live positions, bound strategies, and order history.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
+          Accounts
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -362,7 +376,7 @@ export function AccountsView({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
           >
             <Settings className="w-4 h-4 text-(--e-secondary)" />
-            Manage Accounts
+            Manage
           </button>
 
           {accounts.length > 0 && (
@@ -376,7 +390,7 @@ export function AccountsView({
               className="inline-flex items-center gap-2 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
               <RefreshCw className={`w-4 h-4 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
-              {selectedAccountId !== null ? 'Refresh & Sync' : 'Sync All Orders'}
+              {selectedAccountId !== null ? 'Sync' : 'Sync All'}
             </button>
           )}
         </div>
@@ -404,20 +418,14 @@ export function AccountsView({
       {/* Empty State when no accounts configured */}
       {!accountsQuery.isLoading && accounts.length === 0 ? (
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center space-y-3">
-          <p className="font-serif-editorial text-lg text-(--e-ink)">
-            No broker accounts configured
-          </p>
-          <p className="text-sm text-(--e-muted) max-w-md mx-auto">
-            Add a Tradier or Alpaca account in Settings to view live balances, positions, and
-            account-scoped order history.
-          </p>
+          <p className="font-serif-editorial text-lg text-(--e-ink)">No accounts configured</p>
           <div>
             <button
               type="button"
               onClick={onOpenSettings}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
             >
-              Configure Broker Account
+              Add Account
             </button>
           </div>
         </div>
@@ -426,9 +434,8 @@ export function AccountsView({
           {/* Account Switcher Tab Bar */}
           {accounts.length > 0 && (
             <div className="border-b border-(--e-hairline) flex items-center gap-1 overflow-x-auto">
-              <button
-                type="button"
-                onClick={handleSelectAll}
+              <Link
+                to="/accounts"
                 className={`px-3.5 py-2.5 text-sm whitespace-nowrap border-b-2 transition-colors ${
                   selectedAccountId === null
                     ? 'border-(--e-ink) text-(--e-ink) font-medium'
@@ -439,15 +446,14 @@ export function AccountsView({
                 <span className="ml-1.5 font-mono-num text-xs text-(--e-muted)">
                   ({accounts.length})
                 </span>
-              </button>
+              </Link>
 
               {accounts.map((acc) => {
                 const active = selectedAccountId === acc.id
                 return (
-                  <button
+                  <Link
                     key={acc.id}
-                    type="button"
-                    onClick={() => handleSelectAccountTab(acc.id)}
+                    to={`/accounts/${acc.id}`}
                     className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-sm whitespace-nowrap border-b-2 transition-colors ${
                       active
                         ? 'border-(--e-ink) text-(--e-ink) font-medium'
@@ -473,7 +479,7 @@ export function AccountsView({
                         Default
                       </span>
                     )}
-                  </button>
+                  </Link>
                 )
               })}
             </div>
@@ -700,9 +706,7 @@ export function AccountsView({
               <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
                 <div className="px-4 pt-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-serif-editorial text-lg text-(--e-ink)">
-                      Positions &amp; Ledger
-                    </h3>
+                    <h3 className="font-serif-editorial text-lg text-(--e-ink)">Positions</h3>
                     <div className="flex items-center gap-1 mt-2 -mb-px overflow-x-auto">
                       <button
                         type="button"
@@ -713,7 +717,7 @@ export function AccountsView({
                             : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
                         }`}
                       >
-                        Strategy Positions
+                        Strategy
                         <span className="ml-1.5 font-mono-num text-xs text-(--e-muted)">
                           ({(tradeGroupsQuery.data ?? []).length})
                         </span>
@@ -728,7 +732,7 @@ export function AccountsView({
                             : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
                         }`}
                       >
-                        Broker Positions (Raw)
+                        Broker
                         <span className="ml-1.5 font-mono-num text-xs text-(--e-muted)">
                           ({portfolioQuery.data?.positions.length ?? 0})
                         </span>
@@ -1296,7 +1300,7 @@ function OrderHistorySection({
     <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
       <div className="px-4 py-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <h3 className="font-serif-editorial text-lg text-(--e-ink)">Order History</h3>
+          <h3 className="font-serif-editorial text-lg text-(--e-ink)">Orders</h3>
           <span className="text-xs font-mono-num text-(--e-muted)">
             {orders.length} order{orders.length === 1 ? '' : 's'}
           </span>

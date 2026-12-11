@@ -1193,7 +1193,7 @@ export function StrategyDrawer({
                   onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.checked }))}
                   className="accent-(--e-ink)"
                 />
-                <span>Strategy Enabled (include in Scan All &amp; scheduled scans)</span>
+                <span>Strategy Enabled (active for scheduled scans)</span>
               </label>
             )}
           </div>
