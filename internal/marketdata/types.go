@@ -32,6 +32,13 @@ type OptionQuote struct {
 	Volume     int64   `parquet:"volume" json:"volume"`
 }
 
+// OptionDefinition represents a cached active OCC option contract definition for a trading date.
+type OptionDefinition struct {
+	Underlying string `parquet:"underlying" json:"underlying"`
+	Expiration string `parquet:"expiration" json:"expiration"`
+	RawSymbol  string `parquet:"raw_symbol" json:"raw_symbol"`
+}
+
 // Stats summarizes high-level cache presence and file counts.
 type Stats struct {
 	Exists           bool     `json:"exists"`

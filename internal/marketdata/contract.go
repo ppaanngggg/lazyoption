@@ -18,7 +18,7 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		t0930 := time.Date(2026, 11, 2, 9, 30, 0, 0, loc)
 		t1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc)
 
-		if cs.HasUnderlying("SPY", "2026-11-02") || cs.HasOptionExpiration("SPY", "2026-11-02", "2026-11-02") {
+		if cs.HasUnderlying("SPY", "2026-11-02") || cs.HasOptionDefinitions("SPY", "2026-11-02") || cs.HasOptionExpiration("SPY", "2026-11-02", "2026-11-02") {
 			t.Fatal("fresh store reported existing partitions")
 		}
 
@@ -29,6 +29,13 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		if err != nil || sz1 <= 0 {
 			t.Fatalf("WriteUnderlyingBars = (%d, %v)", sz1, err)
 		}
+		szDef, err := cs.WriteOptionDefinitions("SPY", "2026-11-02", map[string][]string{
+			"2026-11-02": {"SPY   261102P00570000"},
+			"2026-12-18": {"SPY   261218P00570000"},
+		})
+		if err != nil || szDef <= 0 {
+			t.Fatalf("WriteOptionDefinitions = (%d, %v)", szDef, err)
+		}
 		sz3, err := cs.WriteOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02", []OptionQuote{
 			{Underlying: "SPY", Expiration: "2026-11-02", TsNs: t1000.UnixNano(), RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1.1, Ask: 1.2},
 		})
@@ -36,13 +43,17 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			t.Fatalf("WriteOptionExpirationQuotes = (%d, %v)", sz3, err)
 		}
 
-		if !cs.HasUnderlying("SPY", "2026-11-02") || !cs.HasOptionExpiration("SPY", "2026-11-02", "2026-11-02") {
+		if !cs.HasUnderlying("SPY", "2026-11-02") || !cs.HasOptionDefinitions("SPY", "2026-11-02") || !cs.HasOptionExpiration("SPY", "2026-11-02", "2026-11-02") {
 			t.Fatal("expected partitions to exist after writes")
 		}
 
 		bars, err := cs.ReadUnderlyingBars("SPY", "2026-11-02")
 		if err != nil || len(bars) != 2 {
 			t.Fatalf("ReadUnderlyingBars = (%d, %v), want 2", len(bars), err)
+		}
+		defs, err := cs.ReadOptionDefinitions("SPY", "2026-11-02")
+		if err != nil || len(defs) != 2 || len(defs["2026-11-02"]) != 1 || defs["2026-11-02"][0] != "SPY   261102P00570000" {
+			t.Fatalf("ReadOptionDefinitions = (%+v, %v)", defs, err)
 		}
 		exps, err := cs.ListOptionExpirations("SPY", "2026-11-02")
 		if err != nil || len(exps) != 1 || exps[0] != "2026-11-02" {

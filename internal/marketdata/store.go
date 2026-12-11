@@ -9,14 +9,17 @@ type CacheStore interface {
 
 	// Atomic partition writes returning written byte count.
 	WriteUnderlyingBars(symbol, date string, rows []UnderlyingBar) (int64, error)
+	WriteOptionDefinitions(symbol, date string, defs map[string][]string) (int64, error)
 	WriteOptionExpirationQuotes(symbol, date, expiration string, rows []OptionQuote) (int64, error)
 
 	// Fast partition existence checks for resumable downloads.
 	HasUnderlying(symbol, date string) bool
+	HasOptionDefinitions(symbol, date string) bool
 	HasOptionExpiration(symbol, date, expiration string) bool
 
 	// Partition reads (return nil, nil when missing).
 	ReadUnderlyingBars(symbol, date string) ([]UnderlyingBar, error)
+	ReadOptionDefinitions(symbol, date string) (map[string][]string, error)
 	ReadOptionExpirationQuotes(symbol, date, expiration string) ([]OptionQuote, error)
 	ListOptionExpirations(symbol, date string) ([]string, error)
 

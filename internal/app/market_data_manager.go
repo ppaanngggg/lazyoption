@@ -468,20 +468,39 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 					continue
 				}
 
-				// Discover expirations via option definitions
-				defKey := fmt.Sprintf("definition|%s|%s|", dt.sym, dt.date)
-				_, defs, dErr := m.doSingleflight(ctx, defKey, func() (int64, map[string][]string, error) {
-					mDefs, err := src.FetchOptionDefinitionsDay(ctx, dt.sym, dt.date)
-					if err != nil {
-						return 0, nil, fmt.Errorf("definition %s %s: %w", dt.sym, dt.date, err)
+				// Discover expirations via cached or upstream option definitions
+				var defs map[string][]string
+				if !job.Force && cache.HasOptionDefinitions(dt.sym, dt.date) {
+					cachedDefs, rErr := cache.ReadOptionDefinitions(dt.sym, dt.date)
+					if rErr == nil {
+						defs = cachedDefs
 					}
-					return 0, mDefs, nil
-				})
-				if dErr != nil {
-					if !errors.Is(dErr, context.Canceled) {
-						setErr(dErr)
+				}
+				if defs == nil {
+					defKey := fmt.Sprintf("definition|%s|%s|", dt.sym, dt.date)
+					_, fetchedDefs, dErr := m.doSingleflight(ctx, defKey, func() (int64, map[string][]string, error) {
+						if !job.Force && cache.HasOptionDefinitions(dt.sym, dt.date) {
+							if cachedDefs, rErr := cache.ReadOptionDefinitions(dt.sym, dt.date); rErr == nil {
+								return 0, cachedDefs, nil
+							}
+						}
+						mDefs, err := src.FetchOptionDefinitionsDay(ctx, dt.sym, dt.date)
+						if err != nil {
+							return 0, nil, fmt.Errorf("definition %s %s: %w", dt.sym, dt.date, err)
+						}
+						written, wErr := cache.WriteOptionDefinitions(dt.sym, dt.date, mDefs)
+						if wErr != nil {
+							return 0, nil, wErr
+						}
+						return written, mDefs, nil
+					})
+					if dErr != nil {
+						if !errors.Is(dErr, context.Canceled) {
+							setErr(dErr)
+						}
+						return
 					}
-					return
+					defs = fetchedDefs
 				}
 
 				allExps := make([]string, 0, len(defs))

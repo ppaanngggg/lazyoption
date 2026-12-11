@@ -139,6 +139,19 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 		t.Fatalf("unexpected symbol inventory: %+v", inv.Symbols[0])
 	}
 
+	// Expanding DTE scope on the same date must reuse cached definitions on disk (0 additional definition calls).
+	expandReq := req
+	expandReq.MaxDTE = 60
+	if expJob, expErr := svc.mdManager.EnsureRangeBlocking(context.Background(), expandReq); expErr != nil || expJob.Status != "completed" {
+		t.Fatalf("expanded DTE job = (%+v, %v), want completed", expJob, expErr)
+	}
+	if defHits.Load() != 1 {
+		t.Fatalf("expected cached definition to be reused on expanded DTE job, got defHits=%d", defHits.Load())
+	}
+	if cbboHits.Load() != 2 {
+		t.Fatalf("expected cbbo-1m to fetch only the new 46DTE expiration, got cbboHits=%d", cbboHits.Load())
+	}
+
 	// Add a distant cached day in Jan to verify gap-aware coverage ranges (2 separate ranges, not 1 fake span).
 	cache, _ := svc.openCacheStore()
 	_, _ = cache.WriteUnderlyingBars("SPY", "2026-01-02", []marketdata.UnderlyingBar{{Symbol: "SPY", TsNs: ts1000, Close: 550}})

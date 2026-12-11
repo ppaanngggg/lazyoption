@@ -17,6 +17,7 @@ import (
 const (
 	subdirEquitiesOHLCV = "equities/ohlcv-1m"
 	subdirOpraCBBO      = "opra/cbbo-1m"
+	subdirOpraDefs      = "opra/definitions"
 )
 
 type partitionFile struct {
@@ -32,6 +33,7 @@ type partitionFile struct {
 // Layout:
 //
 //	<RootDir>/equities/ohlcv-1m/symbol=<SYM>/<YYYY-MM>/<YYYY-MM-DD>.parquet
+//	<RootDir>/opra/definitions/symbol=<SYM>/<YYYY-MM>/<YYYY-MM-DD>.parquet
 //	<RootDir>/opra/cbbo-1m/symbol=<SYM>/<YYYY-MM>/<YYYY-MM-DD>/exp=<YYYY-MM-DD>.parquet
 type Store struct {
 	RootDir string
@@ -65,6 +67,10 @@ func monthOfDate(date string) string {
 
 func (s *Store) underlyingPath(symbol, date string) string {
 	return filepath.Join(s.RootDir, subdirEquitiesOHLCV, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date), date+".parquet")
+}
+
+func (s *Store) optionDefinitionsPath(symbol, date string) string {
+	return filepath.Join(s.RootDir, subdirOpraDefs, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date), date+".parquet")
 }
 
 func (s *Store) optionExpirationPath(symbol, date, expiration string) string {
@@ -136,12 +142,37 @@ func (s *Store) WriteUnderlyingBars(symbol, date string, rows []marketdata.Under
 	return writeAtomicZstd(s.underlyingPath(symbol, date), rows)
 }
 
+func (s *Store) WriteOptionDefinitions(symbol, date string, defs map[string][]string) (int64, error) {
+	normSym := marketdata.NormalizeSymbol(symbol)
+	rows := make([]marketdata.OptionDefinition, 0)
+	for exp, syms := range defs {
+		for _, raw := range syms {
+			rows = append(rows, marketdata.OptionDefinition{
+				Underlying: normSym,
+				Expiration: exp,
+				RawSymbol:  raw,
+			})
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Expiration != rows[j].Expiration {
+			return rows[i].Expiration < rows[j].Expiration
+		}
+		return rows[i].RawSymbol < rows[j].RawSymbol
+	})
+	return writeAtomicZstd(s.optionDefinitionsPath(symbol, date), rows)
+}
+
 func (s *Store) WriteOptionExpirationQuotes(symbol, date, expiration string, rows []marketdata.OptionQuote) (int64, error) {
 	return writeAtomicZstd(s.optionExpirationPath(symbol, date, expiration), rows)
 }
 
 func (s *Store) HasUnderlying(symbol, date string) bool {
 	return hasRegularFile(s.underlyingPath(symbol, date))
+}
+
+func (s *Store) HasOptionDefinitions(symbol, date string) bool {
+	return hasRegularFile(s.optionDefinitionsPath(symbol, date))
 }
 
 func (s *Store) HasOptionExpiration(symbol, date, expiration string) bool {
@@ -154,6 +185,25 @@ func (s *Store) ReadUnderlyingBars(symbol, date string) ([]marketdata.Underlying
 		return nil, nil
 	}
 	return readFile[marketdata.UnderlyingBar](p)
+}
+
+func (s *Store) ReadOptionDefinitions(symbol, date string) (map[string][]string, error) {
+	p := s.optionDefinitionsPath(symbol, date)
+	if !hasRegularFile(p) {
+		return nil, nil
+	}
+	rows, err := readFile[marketdata.OptionDefinition](p)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string)
+	for _, r := range rows {
+		out[r.Expiration] = append(out[r.Expiration], r.RawSymbol)
+	}
+	for exp := range out {
+		sort.Strings(out[exp])
+	}
+	return out, nil
 }
 
 func (s *Store) ReadOptionExpirationQuotes(symbol, date, expiration string) ([]marketdata.OptionQuote, error) {
@@ -188,7 +238,7 @@ func (s *Store) ListOptionExpirations(symbol, date string) ([]string, error) {
 
 func (s *Store) ListSymbols() ([]string, error) {
 	seen := make(map[string]struct{})
-	for _, sub := range []string{subdirEquitiesOHLCV, subdirOpraCBBO} {
+	for _, sub := range []string{subdirEquitiesOHLCV, subdirOpraCBBO, subdirOpraDefs} {
 		dir := filepath.Join(s.RootDir, sub)
 		entries, err := os.ReadDir(dir)
 		if os.IsNotExist(err) {
@@ -417,6 +467,10 @@ func (s *Store) Stats() (marketdata.Stats, error) {
 	if err != nil {
 		return st, err
 	}
+	defFiles, err := s.listFilesInRange(subdirOpraDefs, "", "")
+	if err != nil {
+		return st, err
+	}
 
 	st.UnderlyingFiles = len(undFiles)
 	st.OptionQuoteFiles = len(optFiles)
@@ -439,6 +493,9 @@ func (s *Store) Stats() (marketdata.Stats, error) {
 	}
 	track(undFiles)
 	track(optFiles)
+	for _, f := range defFiles {
+		st.TotalBytes += f.Size
+	}
 
 	for sym := range symSet {
 		st.Symbols = append(st.Symbols, sym)
@@ -460,6 +517,10 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 		return inv, err
 	}
 	optFiles, err := s.listFilesInRange(subdirOpraCBBO, "", "")
+	if err != nil {
+		return inv, err
+	}
+	defFiles, err := s.listFilesInRange(subdirOpraDefs, "", "")
 	if err != nil {
 		return inv, err
 	}
@@ -489,6 +550,10 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 	for _, f := range undFiles {
 		d := getDay(f.Symbol, f.Date)
 		d.hasUnd = true
+		d.bytes += f.Size
+	}
+	for _, f := range defFiles {
+		d := getDay(f.Symbol, f.Date)
 		d.bytes += f.Size
 	}
 	for _, f := range optFiles {
@@ -581,7 +646,7 @@ func (s *Store) DeletePartitions(symbol, fromDate, toDate string) (marketdata.De
 	var res marketdata.DeleteResult
 	normSym := marketdata.NormalizeSymbol(symbol)
 
-	for _, sub := range []string{subdirEquitiesOHLCV, subdirOpraCBBO} {
+	for _, sub := range []string{subdirEquitiesOHLCV, subdirOpraCBBO, subdirOpraDefs} {
 		files, err := s.listFilesInRange(sub, fromDate, toDate)
 		if err != nil {
 			return res, err
