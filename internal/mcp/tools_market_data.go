@@ -37,7 +37,7 @@ type marketDataJobCreateInput struct {
 	MinDTE      int      `json:"min_dte,omitempty" jsonschema:"Minimum DTE to download (default 0)"`
 	MaxDTE      *int     `json:"max_dte,omitempty" jsonschema:"Maximum DTE to download (0 = 0DTE only, 7 = weekly, 45 = monthly, -1 = full chain; defaults to 0)"`
 	Force       bool     `json:"force,omitempty" jsonschema:"Re-download existing Parquet partitions if true"`
-	Concurrency int      `json:"concurrency,omitempty" jsonschema:"Concurrent partition workers (1-8, default 4)"`
+	Concurrency int      `json:"concurrency,omitempty" jsonschema:"Concurrent workers across (symbol, date) slots (1-8, default 8)"`
 }
 
 type marketDataJobCancelInput struct {

@@ -336,7 +336,7 @@ func (s *Service) executeExperimentAsync(
 			ToDate:       rec.ToDate,
 			MinDTE:       minDTE,
 			MaxDTE:       maxDTE,
-			Concurrency:  4,
+			Concurrency:  8,
 			Source:       "experiment",
 			ExperimentID: &expID,
 		}); err != nil {

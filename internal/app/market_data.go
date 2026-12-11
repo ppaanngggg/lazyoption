@@ -60,7 +60,7 @@ func (s *Service) DownloadMarketData(ctx context.Context, req DownloadMarketData
 		MinDTE:      req.MinDTE,
 		MaxDTE:      maxDTE,
 		Force:       req.Force,
-		Concurrency: 4,
+		Concurrency: 8,
 		Source:      "manual",
 	})
 	if err != nil {

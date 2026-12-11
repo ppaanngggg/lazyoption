@@ -2817,7 +2817,7 @@ func (s *SQLiteStore) CreateMarketDataJob(j MarketDataJobRecord) (MarketDataJobR
 		j.Status = "queued"
 	}
 	if j.Concurrency <= 0 {
-		j.Concurrency = 4
+		j.Concurrency = 8
 	}
 	j.Symbols = splitSymbols(normalizeSymbols(j.Symbols))
 	cfgJSON, progJSON, err := marshalMarketDataJobPayloads(j)

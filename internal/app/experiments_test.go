@@ -223,7 +223,7 @@ func TestMarketDataService_StatusDownloadAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DownloadMarketData: %v", err)
 	}
-	if !res.Status.Exists || res.Status.MinDate != "2026-05-04" || res.Summary.DownloadedFiles != 2 {
+	if !res.Status.Exists || res.Status.MinDate != "2026-05-04" || res.Summary.DownloadedFiles != 1 {
 		t.Fatalf("unexpected download result: %+v", res)
 	}
 

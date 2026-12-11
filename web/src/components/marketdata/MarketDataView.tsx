@@ -101,7 +101,6 @@ export function MarketDataView() {
         min_dte: job.min_dte,
         max_dte: job.max_dte,
         force: false,
-        concurrency: job.concurrency || 4,
       }),
     onSuccess: () => {
       setActionError(null)
@@ -298,9 +297,9 @@ export function MarketDataView() {
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-(--e-muted) font-mono-num">
                       <span>
-                        {done} / {job.total_units} files ({pct}%) · {job.completed_units} downloaded
+                        {done} / {job.total_units} days ({pct}%) · {job.completed_units} downloaded
                         · {job.skipped_units} cached · {formatBytes(job.bytes_written)} ·{' '}
-                        {formatUSD(job.cost_usd)} · {job.concurrency} workers
+                        {formatUSD(job.cost_usd)}
                       </span>
                       {job.current_item && (
                         <span className="text-(--e-secondary) truncate">{job.current_item}</span>
@@ -481,7 +480,6 @@ function DownloadJobModal({
   const [fromDate, setFromDate] = useState('2026-11-01')
   const [toDate, setToDate] = useState('2026-11-30')
   const [preset, setPreset] = useState<DtePreset>('0dte')
-  const [concurrency, setConcurrency] = useState('4')
   const [force, setForce] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -526,7 +524,6 @@ function DownloadJobModal({
       maxDte = -1
     }
 
-    const conc = Math.min(8, Math.max(1, Math.floor(Number(concurrency) || 4)))
     createMutation.mutate({
       provider: effectiveProvider,
       symbols,
@@ -535,7 +532,6 @@ function DownloadJobModal({
       min_dte: minDte,
       max_dte: maxDte,
       force,
-      concurrency: conc,
     })
   }
 
@@ -652,29 +648,15 @@ function DownloadJobModal({
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 items-end">
-            <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Concurrent Workers (1–8)</span>
-              <input
-                type="number"
-                min={1}
-                max={8}
-                value={concurrency}
-                onChange={(e) => setConcurrency(e.target.value)}
-                className={`${INPUT_CLASS} font-mono-num`}
-              />
-            </label>
-
-            <label className="flex items-center gap-2 text-sm text-(--e-secondary) pb-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={force}
-                onChange={(e) => setForce(e.target.checked)}
-                className="accent-(--e-ink)"
-              />
-              <span>Force re-download</span>
-            </label>
-          </div>
+          <label className="flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer">
+            <input
+              type="checkbox"
+              checked={force}
+              onChange={(e) => setForce(e.target.checked)}
+              className="accent-(--e-ink)"
+            />
+            <span>Force re-download existing partitions</span>
+          </label>
 
           {error && (
             <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">

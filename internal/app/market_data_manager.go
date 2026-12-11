@@ -159,7 +159,7 @@ func (m *MarketDataManager) startJobInternal(req CreateMarketDataJobInput) (stor
 
 	conc := req.Concurrency
 	if conc <= 0 {
-		conc = 4
+		conc = 8
 	} else if conc > 8 {
 		conc = 8
 	}
@@ -373,19 +373,12 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 		}
 	}
 
-	// Stage 1: underlying (ohlcv-1m) + option expiration discovery.
-	// Initial total estimate: 1 base file per day (underlying). Stage 2 expirations will be added once discovered.
+	// Each unit represents one (symbol, weekday) slot.
 	var progMu sync.Mutex
 	job.TotalUnits = len(dayTasks)
 	_ = m.svc.store.UpdateMarketDataJob(job)
+	m.svc.publish(TopicMarketData, "job_progress", job.ID, "")
 
-	type expUnit struct {
-		sym        string
-		date       string
-		exp        string
-		rawSymbols []string
-	}
-	var expUnits []expUnit
 	var firstErr error
 	setErr := func(e error) {
 		progMu.Lock()
@@ -411,30 +404,48 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 		m.svc.publish(TopicMarketData, "job_progress", snap.ID, "")
 	}
 
-	// Stage 1 worker pool
+	if len(dayTasks) == 0 {
+		finish("completed", "", fmt.Sprintf("Download #%d completed (0 days)", job.ID))
+		return
+	}
+
+	// Parallelize across (symbol, date) slots; allocate any remaining concurrency to per-day expirations.
+	slotWorkers := len(dayTasks)
+	if slotWorkers > job.Concurrency {
+		slotWorkers = job.Concurrency
+	}
+	if slotWorkers < 1 {
+		slotWorkers = 1
+	}
+	expWorkers := job.Concurrency / slotWorkers
+	if expWorkers < 1 {
+		expWorkers = 1
+	}
+
 	dayCh := make(chan dayTask, len(dayTasks))
 	for _, dt := range dayTasks {
 		dayCh <- dt
 	}
 	close(dayCh)
 
-	var wg1 sync.WaitGroup
-	for w := 0; w < job.Concurrency; w++ {
-		wg1.Add(1)
+	var wg sync.WaitGroup
+	for w := 0; w < slotWorkers; w++ {
+		wg.Add(1)
 		go func() {
-			defer wg1.Done()
+			defer wg.Done()
 			for dt := range dayCh {
 				if ctx.Err() != nil {
 					return
 				}
 
-				// 1a. Underlying ohlcv-1m
+				downloadedAny := false
+
+				// 1. Underlying ohlcv-1m
 				hasUndData := false
 				if !job.Force && cache.HasUnderlying(dt.sym, dt.date) {
 					if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
 						hasUndData = true
 					}
-					recordProgress(0, 1, 0, 0, 0, fmt.Sprintf("%s · %s · ohlcv-1m (cached)", dt.sym, dt.date))
 				} else {
 					key := fmt.Sprintf("ohlcv-1m|%s|%s|", dt.sym, dt.date)
 					sz, cost, _, fErr := m.doSingleflight(ctx, key, func() (int64, float64, map[string][]string, error) {
@@ -461,28 +472,33 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 						recordProgress(0, 0, 1, 0, 0, "")
 						return
 					}
+					downloadedAny = true
 					if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
 						hasUndData = true
 					}
-					recordProgress(1, 0, 0, sz, cost, fmt.Sprintf("%s · %s · ohlcv-1m", dt.sym, dt.date))
+					recordProgress(0, 0, 0, sz, cost, fmt.Sprintf("%s · %s · ohlcv-1m", dt.sym, dt.date))
 				}
 
-				if ctx.Err() != nil || !hasUndData {
+				if ctx.Err() != nil {
+					return
+				}
+				if !hasUndData {
+					// Market holiday (0 bars): mark day skipped without calling OPRA.
+					recordProgress(0, 1, 0, 0, 0, fmt.Sprintf("%s · %s · holiday", dt.sym, dt.date))
 					continue
 				}
 
-				// 1b. Fast-path for 0DTE-only when already cached on disk
+				// 2. Fast-path for 0DTE-only when already cached on disk
 				if !job.Force && job.MinDTE == 0 && job.MaxDTE == 0 && cache.HasOptionExpiration(dt.sym, dt.date, dt.date) {
-					progMu.Lock()
-					job.TotalUnits++
-					job.SkippedUnits++
-					snap := job
-					progMu.Unlock()
-					_ = m.svc.store.UpdateMarketDataJob(snap)
+					if downloadedAny {
+						recordProgress(1, 0, 0, 0, 0, fmt.Sprintf("%s · %s", dt.sym, dt.date))
+					} else {
+						recordProgress(0, 1, 0, 0, 0, fmt.Sprintf("%s · %s (cached)", dt.sym, dt.date))
+					}
 					continue
 				}
 
-				// Discover expirations via cached or upstream option definitions
+				// 3. Discover expirations via cached or upstream option definitions
 				var defs map[string][]string
 				if !job.Force && cache.HasOptionDefinitions(dt.sym, dt.date) {
 					cachedDefs, rErr := cache.ReadOptionDefinitions(dt.sym, dt.date)
@@ -518,9 +534,11 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 						if !errors.Is(dErr, context.Canceled) {
 							setErr(dErr)
 						}
+						recordProgress(0, 0, 1, 0, 0, "")
 						return
 					}
 					if defSz > 0 || defCost > 0 {
+						downloadedAny = true
 						recordProgress(0, 0, 0, defSz, defCost, fmt.Sprintf("%s · %s · definitions", dt.sym, dt.date))
 					}
 					defs = fetchedDefs
@@ -532,94 +550,91 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 				}
 				targetExps := marketdata.FilterExpirationsByDTE(dt.date, allExps, job.MinDTE, job.MaxDTE)
 
-				progMu.Lock()
+				var missingExps []string
 				for _, exp := range targetExps {
-					job.TotalUnits++
 					if !job.Force && cache.HasOptionExpiration(dt.sym, dt.date, exp) {
-						job.SkippedUnits++
 						continue
 					}
-					expUnits = append(expUnits, expUnit{
-						sym:        dt.sym,
-						date:       dt.date,
-						exp:        exp,
-						rawSymbols: defs[exp],
-					})
+					missingExps = append(missingExps, exp)
 				}
-				snap := job
-				progMu.Unlock()
-				_ = m.svc.store.UpdateMarketDataJob(snap)
-				m.svc.publish(TopicMarketData, "job_progress", snap.ID, "")
-			}
-		}()
-	}
-	wg1.Wait()
 
-	if ctx.Err() != nil {
-		finish("canceled", "canceled by user", fmt.Sprintf("Canceled download #%d", job.ID))
-		return
-	}
-	if firstErr != nil {
-		finish("failed", firstErr.Error(), fmt.Sprintf("Download #%d failed", job.ID))
-		return
-	}
+				// 4. Download missing expirations for this (symbol, date) using inner expWorkers
+				var dayErr error
+				var dayErrMu sync.Mutex
+				if len(missingExps) > 0 {
+					downloadedAny = true
+					innerWorkers := len(missingExps)
+					if innerWorkers > expWorkers {
+						innerWorkers = expWorkers
+					}
+					expCh := make(chan string, len(missingExps))
+					for _, exp := range missingExps {
+						expCh <- exp
+					}
+					close(expCh)
 
-	// Stage 2: Concurrent per-expiration cbbo-1m download
-	sort.Slice(expUnits, func(i, j int) bool {
-		if expUnits[i].date != expUnits[j].date {
-			return expUnits[i].date < expUnits[j].date
-		}
-		if expUnits[i].sym != expUnits[j].sym {
-			return expUnits[i].sym < expUnits[j].sym
-		}
-		return expUnits[i].exp < expUnits[j].exp
-	})
-
-	unitCh := make(chan expUnit, len(expUnits))
-	for _, u := range expUnits {
-		unitCh <- u
-	}
-	close(unitCh)
-
-	var wg2 sync.WaitGroup
-	for w := 0; w < job.Concurrency; w++ {
-		wg2.Add(1)
-		go func() {
-			defer wg2.Done()
-			for u := range unitCh {
-				if ctx.Err() != nil {
-					return
+					var ewg sync.WaitGroup
+					for ew := 0; ew < innerWorkers; ew++ {
+						ewg.Add(1)
+						go func() {
+							defer ewg.Done()
+							for exp := range expCh {
+								if ctx.Err() != nil {
+									return
+								}
+								rawSyms := defs[exp]
+								key := fmt.Sprintf("cbbo-1m|%s|%s|%s", dt.sym, dt.date, exp)
+								sz, cost, _, fErr := m.doSingleflight(ctx, key, func() (int64, float64, map[string][]string, error) {
+									rows, err := src.FetchOptionQuotesForExpiration(ctx, dt.sym, dt.date, exp, rawSyms)
+									if err != nil {
+										return 0, 0, nil, fmt.Errorf("cbbo-1m %s %s exp=%s: %w", dt.sym, dt.date, exp, err)
+									}
+									written, err := cache.WriteOptionExpirationQuotes(dt.sym, dt.date, exp, rows)
+									if err != nil {
+										return 0, 0, nil, err
+									}
+									var est float64
+									if estimator != nil {
+										if c, cErr := estimator.EstimateOptionQuotesCost(ctx, dt.sym, dt.date, rawSyms); cErr == nil {
+											est = c
+										}
+									}
+									return written, est, nil, nil
+								})
+								if fErr != nil {
+									dayErrMu.Lock()
+									if dayErr == nil {
+										dayErr = fErr
+									}
+									dayErrMu.Unlock()
+									return
+								}
+								recordProgress(0, 0, 0, sz, cost, fmt.Sprintf("%s · %s · exp=%s", dt.sym, dt.date, exp))
+							}
+						}()
+					}
+					ewg.Wait()
 				}
-				key := fmt.Sprintf("cbbo-1m|%s|%s|%s", u.sym, u.date, u.exp)
-				sz, cost, _, fErr := m.doSingleflight(ctx, key, func() (int64, float64, map[string][]string, error) {
-					rows, err := src.FetchOptionQuotesForExpiration(ctx, u.sym, u.date, u.exp, u.rawSymbols)
-					if err != nil {
-						return 0, 0, nil, fmt.Errorf("cbbo-1m %s %s exp=%s: %w", u.sym, u.date, u.exp, err)
-					}
-					written, err := cache.WriteOptionExpirationQuotes(u.sym, u.date, u.exp, rows)
-					if err != nil {
-						return 0, 0, nil, err
-					}
-					var est float64
-					if estimator != nil {
-						if c, cErr := estimator.EstimateOptionQuotesCost(ctx, u.sym, u.date, u.rawSymbols); cErr == nil {
-							est = c
-						}
-					}
-					return written, est, nil, nil
-				})
-				if fErr != nil {
-					if !errors.Is(fErr, context.Canceled) {
-						setErr(fErr)
+
+				if dayErr != nil {
+					if !errors.Is(dayErr, context.Canceled) {
+						setErr(dayErr)
 					}
 					recordProgress(0, 0, 1, 0, 0, "")
 					return
 				}
-				recordProgress(1, 0, 0, sz, cost, fmt.Sprintf("%s · %s · exp=%s", u.sym, u.date, u.exp))
+				if ctx.Err() != nil {
+					return
+				}
+				if downloadedAny {
+					recordProgress(1, 0, 0, 0, 0, fmt.Sprintf("%s · %s", dt.sym, dt.date))
+				} else {
+					recordProgress(0, 1, 0, 0, 0, fmt.Sprintf("%s · %s (cached)", dt.sym, dt.date))
+				}
 			}
 		}()
 	}
-	wg2.Wait()
+	wg.Wait()
 
 	if ctx.Err() != nil {
 		finish("canceled", "canceled by user", fmt.Sprintf("Canceled download #%d", job.ID))
@@ -630,5 +645,5 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 		return
 	}
 
-	finish("completed", "", fmt.Sprintf("Download #%d completed (%d files, %d skipped)", job.ID, job.CompletedUnits, job.SkippedUnits))
+	finish("completed", "", fmt.Sprintf("Download #%d completed (%d days downloaded, %d cached)", job.ID, job.CompletedUnits, job.SkippedUnits))
 }
