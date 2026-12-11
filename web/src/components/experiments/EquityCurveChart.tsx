@@ -36,7 +36,7 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
         borderWidth: 1,
         textStyle: {
           color: palette.ink,
-          fontSize: 11,
+          fontSize: 13,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
         },
         formatter: (params: unknown) => {
@@ -63,7 +63,7 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
         axisTick: { show: false },
         axisLabel: {
           color: palette.muted,
-          fontSize: 10,
+          fontSize: 12,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
         },
       },
@@ -73,7 +73,7 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
         splitLine: { lineStyle: { color: palette.hairline } },
         axisLabel: {
           color: palette.muted,
-          fontSize: 10,
+          fontSize: 12,
           fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
           formatter: (val: number) => `$${Math.round(val).toLocaleString()}`,
         },
@@ -98,7 +98,7 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
                     position: 'insideEndTop',
                     formatter: `Start ${formatCurrency(initialEquity)}`,
                     color: palette.muted,
-                    fontSize: 10,
+                    fontSize: 12,
                   },
                   data: [{ yAxis: initialEquity }],
                 }
@@ -110,7 +110,7 @@ export function EquityCurveChart({ points, initialEquity }: EquityCurveChartProp
 
   if (points.length === 0) {
     return (
-      <div className="h-56 flex items-center justify-center border border-(--e-hairline) rounded-(--r-md) bg-(--e-canvas) text-xs text-(--e-muted)">
+      <div className="h-56 flex items-center justify-center border border-(--e-hairline) rounded-(--r-md) bg-(--e-canvas) text-sm text-(--e-muted)">
         No equity curve snapshots recorded for this experiment.
       </div>
     )

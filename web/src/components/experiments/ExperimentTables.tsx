@@ -14,14 +14,14 @@ export function ExperimentOrdersTable({
   loading: boolean
   orders: TradeOrder[]
 }) {
-  if (loading) return <div className="text-xs text-(--e-muted) py-4">Loading orders...</div>
+  if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading orders...</div>
   if (orders.length === 0) {
-    return <div className="text-xs text-(--e-muted) py-4">No orders placed in this experiment.</div>
+    return <div className="text-sm text-(--e-muted) py-4">No orders placed in this experiment.</div>
   }
   return (
-    <table className="w-full text-left text-xs border-collapse">
+    <table className="w-full text-left text-sm border-collapse">
       <thead>
-        <tr className="border-b border-(--e-hairline) text-[11px] text-(--e-muted)">
+        <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
           <th className="py-2 pr-3 font-medium">Time (UTC)</th>
           <th className="py-2 pr-3 font-medium">Strategy</th>
           <th className="py-2 pr-3 font-medium">Symbol / Legs</th>
@@ -34,7 +34,7 @@ export function ExperimentOrdersTable({
       <tbody className="divide-y divide-(--e-hairline)">
         {orders.map((o) => (
           <tr key={o.id} className="hover:bg-(--e-row-active)">
-            <td className="py-2 pr-3 font-mono-num text-[11px] text-(--e-muted) whitespace-nowrap">
+            <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
               {o.created_at}
             </td>
             <td className="py-2 pr-3 text-(--e-ink)">{o.strategy_name || '—'}</td>
@@ -66,7 +66,7 @@ export function ExperimentOrdersTable({
             </td>
             <td className="py-2">
               <span
-                className={`inline-block px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase ${statusBadgeClass(
+                className={`inline-block px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
                   o.status,
                 )}`}
               >
@@ -87,16 +87,16 @@ export function ExperimentSignalsTable({
   loading: boolean
   signals: Signal[]
 }) {
-  if (loading) return <div className="text-xs text-(--e-muted) py-4">Loading signals...</div>
+  if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading signals...</div>
   if (signals.length === 0) {
     return (
-      <div className="text-xs text-(--e-muted) py-4">No signals generated in this experiment.</div>
+      <div className="text-sm text-(--e-muted) py-4">No signals generated in this experiment.</div>
     )
   }
   return (
-    <table className="w-full text-left text-xs border-collapse">
+    <table className="w-full text-left text-sm border-collapse">
       <thead>
-        <tr className="border-b border-(--e-hairline) text-[11px] text-(--e-muted)">
+        <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
           <th className="py-2 pr-3 font-medium">Time (UTC)</th>
           <th className="py-2 pr-3 font-medium">Symbol</th>
           <th className="py-2 pr-3 font-medium">Structure</th>
@@ -109,7 +109,7 @@ export function ExperimentSignalsTable({
       <tbody className="divide-y divide-(--e-hairline)">
         {signals.map((sig) => (
           <tr key={sig.id} className="hover:bg-(--e-row-active)">
-            <td className="py-2 pr-3 font-mono-num text-[11px] text-(--e-muted) whitespace-nowrap">
+            <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
               {sig.created_at}
             </td>
             <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
@@ -140,10 +140,10 @@ export function ExperimentSignalsTable({
 
 export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
   return (
-    <div className="space-y-5 text-xs">
+    <div className="space-y-5 text-sm">
       <div>
         <h4 className="font-medium text-(--e-ink) mb-2">Experiment Parameters</h4>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono-num text-[11px]">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono-num text-xs">
           <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
             <div className="text-(--e-muted)">Initial Cash</div>
             <div className="text-(--e-ink) mt-0.5">{formatCurrency(exp.initial_cash)}</div>
@@ -173,9 +173,9 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
         <h4 className="font-medium text-(--e-ink) mb-2">
           Frozen Strategy Snapshot ({exp.strategies_snapshot.length})
         </h4>
-        <table className="w-full text-left text-xs border-collapse">
+        <table className="w-full text-left text-sm border-collapse">
           <thead>
-            <tr className="border-b border-(--e-hairline) text-[11px] text-(--e-muted)">
+            <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
               <th className="py-2 pr-3 font-medium">Name</th>
               <th className="py-2 pr-3 font-medium">Structure</th>
               <th className="py-2 pr-3 font-medium">Symbols</th>
@@ -214,7 +214,7 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
           <h4 className="font-medium text-(--e-ink) mb-2">
             Ending Positions ({exp.final_positions.length})
           </h4>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono-num text-[11px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono-num text-xs">
             {exp.final_positions.map((pos) => (
               <div
                 key={pos.symbol}
@@ -240,10 +240,10 @@ export function ExperimentLedgerTable({
   loading: boolean
   events: LedgerEvent[]
 }) {
-  if (loading) return <div className="text-xs text-(--e-muted) py-4">Loading ledger...</div>
+  if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading ledger...</div>
   if (events.length === 0) {
     return (
-      <div className="text-xs text-(--e-muted) py-4">
+      <div className="text-sm text-(--e-muted) py-4">
         No settlement or cashflow events recorded in this experiment.
       </div>
     )
@@ -268,9 +268,9 @@ export function ExperimentLedgerTable({
   }
 
   return (
-    <table className="w-full text-left text-xs border-collapse">
+    <table className="w-full text-left text-sm border-collapse">
       <thead>
-        <tr className="border-b border-(--e-hairline) text-[11px] text-(--e-muted)">
+        <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
           <th className="py-2 pr-3 font-medium">Time (UTC)</th>
           <th className="py-2 pr-3 font-medium">Event</th>
           <th className="py-2 pr-3 font-medium">Contract</th>
@@ -284,12 +284,12 @@ export function ExperimentLedgerTable({
       <tbody className="divide-y divide-(--e-hairline)">
         {events.map((ev) => (
           <tr key={ev.id} className="hover:bg-(--e-row-active)">
-            <td className="py-2 pr-3 font-mono-num text-[11px] text-(--e-muted) whitespace-nowrap">
+            <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
               {ev.timestamp}
             </td>
-            <td className="py-2 pr-3">
+            <td className="py-2.5 pr-3">
               <span
-                className={`inline-block px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase ${eventPill(
+                className={`inline-block px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${eventPill(
                   ev.event_type,
                 )}`}
               >
@@ -327,7 +327,7 @@ export function ExperimentLedgerTable({
             <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
               {formatCurrency(ev.cash_after)}
             </td>
-            <td className="py-2 text-[11px] text-(--e-secondary)">{ev.note}</td>
+            <td className="py-2.5 text-xs text-(--e-secondary)">{ev.note}</td>
           </tr>
         ))}
       </tbody>

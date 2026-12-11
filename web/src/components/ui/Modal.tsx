@@ -2,7 +2,7 @@ import { X } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 
 export const INPUT_CLASS =
-  'mt-1.5 w-full rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-3 py-2 text-xs text-(--e-ink) placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-hairline-strong)'
+  'mt-1.5 w-full rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-3 py-2 text-sm text-(--e-ink) placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-hairline-strong)'
 
 interface ModalProps {
   title: string
@@ -42,10 +42,10 @@ export function Modal({
       >
         <div className="px-6 py-4 border-b border-(--e-hairline) flex items-start justify-between gap-4 shrink-0">
           <div>
-            <h2 className="font-serif-editorial text-xl font-normal tracking-tight text-(--e-ink)">
+            <h2 className="font-serif-editorial text-2xl font-normal tracking-tight text-(--e-ink)">
               {title}
             </h2>
-            {subtitle && <p className="text-xs text-(--e-secondary) mt-1">{subtitle}</p>}
+            {subtitle && <p className="text-sm text-(--e-secondary) mt-1">{subtitle}</p>}
           </div>
           <button
             type="button"

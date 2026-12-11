@@ -66,14 +66,14 @@ export function CloseTradeGroupModal({
     >
       <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
         {isProduction && (
-          <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-xs text-(--e-loss)">
+          <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">
             Live production order placement is currently disabled by the Sandbox-only guardrail. Use{' '}
             <strong>Mark</strong> to record external closes on live accounts.
           </div>
         )}
 
         {/* Reversed Closing Legs Preview */}
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3 space-y-1.5 text-xs">
+        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-1.5 text-sm">
           <div className="flex items-center justify-between text-(--e-muted)">
             <span>Closing Legs (Reversed)</span>
             <span className="font-mono-num">Exp {group.expiration || '—'}</span>
@@ -103,7 +103,7 @@ export function CloseTradeGroupModal({
         </div>
 
         <div className="grid grid-cols-2 gap-3">
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Close Quantity</span>
             <input
               type="number"
@@ -119,7 +119,7 @@ export function CloseTradeGroupModal({
             />
           </label>
 
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Order Type</span>
             <select
               value={orderType}
@@ -133,7 +133,7 @@ export function CloseTradeGroupModal({
 
           {orderType === 'limit' && (
             <>
-              <label className="block text-xs">
+              <label className="block text-sm">
                 <span className="text-(--e-secondary) font-medium">Limit Price (Max Debit $)</span>
                 <input
                   type="number"
@@ -145,7 +145,7 @@ export function CloseTradeGroupModal({
                 />
               </label>
 
-              <label className="block text-xs">
+              <label className="block text-sm">
                 <span className="text-(--e-secondary) font-medium">Duration</span>
                 <select
                   value={duration}
@@ -161,7 +161,7 @@ export function CloseTradeGroupModal({
         </div>
 
         {orderType === 'limit' && (
-          <p className="text-xs text-(--e-muted) font-mono-num">
+          <p className="text-sm text-(--e-muted) font-mono-num">
             Est. Realized P&amp;L on fill:{' '}
             <span
               className={
@@ -173,20 +173,20 @@ export function CloseTradeGroupModal({
           </p>
         )}
 
-        {error && <p className="text-xs text-(--e-loss)">{error}</p>}
+        {error && <p className="text-sm text-(--e-loss)">{error}</p>}
 
         <div className="flex justify-end gap-2 pt-2 border-t border-(--e-hairline)">
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink)"
+            className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) text-sm text-(--e-secondary) hover:text-(--e-ink)"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={isPending || isProduction}
-            className="px-4 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-45 transition-opacity"
+            className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-45 transition-opacity"
           >
             {isPending ? 'Submitting...' : 'Submit Close Order'}
           </button>
@@ -236,13 +236,13 @@ export function MarkTradeGroupModal({
       maxWidthClass="max-w-lg"
     >
       <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-        <p className="text-xs text-(--e-secondary)">
+        <p className="text-sm text-(--e-secondary)">
           Record an external close, expiration, or assignment in the local sub-ledger without
           submitting a brokerage order.
         </p>
 
         <div className="grid grid-cols-2 gap-3">
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Outcome</span>
             <select
               value={status}
@@ -255,7 +255,7 @@ export function MarkTradeGroupModal({
             </select>
           </label>
 
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Quantity</span>
             <input
               type="number"
@@ -272,7 +272,7 @@ export function MarkTradeGroupModal({
           </label>
 
           {status !== 'expired' && (
-            <label className="block text-xs col-span-2">
+            <label className="block text-sm col-span-2">
               <span className="text-(--e-secondary) font-medium">Close Debit / Price ($)</span>
               <input
                 type="number"
@@ -285,7 +285,7 @@ export function MarkTradeGroupModal({
             </label>
           )}
 
-          <label className="block text-xs col-span-2">
+          <label className="block text-sm col-span-2">
             <span className="text-(--e-secondary) font-medium">Notes (Optional)</span>
             <input
               type="text"
@@ -297,7 +297,7 @@ export function MarkTradeGroupModal({
           </label>
         </div>
 
-        <p className="text-xs text-(--e-muted) font-mono-num">
+        <p className="text-sm text-(--e-muted) font-mono-num">
           Realized P&amp;L delta:{' '}
           <span
             className={
@@ -308,20 +308,20 @@ export function MarkTradeGroupModal({
           </span>
         </p>
 
-        {error && <p className="text-xs text-(--e-loss)">{error}</p>}
+        {error && <p className="text-sm text-(--e-loss)">{error}</p>}
 
         <div className="flex justify-end gap-2 pt-2 border-t border-(--e-hairline)">
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink)"
+            className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) text-sm text-(--e-secondary) hover:text-(--e-ink)"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={isPending}
-            className="px-4 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
             {isPending ? 'Saving...' : 'Confirm Mark'}
           </button>
@@ -422,7 +422,7 @@ export function ClaimPositionModal({
       maxWidthClass="max-w-lg"
     >
       <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3 text-xs space-y-1 font-mono-num">
+        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 text-sm space-y-1 font-mono-num">
           <div className="flex justify-between">
             <span className="text-(--e-muted)">Contract</span>
             <span className="text-(--e-ink)">{contractSymbol}</span>
@@ -445,7 +445,7 @@ export function ClaimPositionModal({
         </div>
 
         <div className="grid grid-cols-2 gap-3">
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Assign to Strategy</span>
             <select
               value={strategyId}
@@ -461,7 +461,7 @@ export function ClaimPositionModal({
             </select>
           </label>
 
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Structure</span>
             <select
               value={structure}
@@ -476,7 +476,7 @@ export function ClaimPositionModal({
             </select>
           </label>
 
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Quantity</span>
             <input
               type="number"
@@ -487,7 +487,7 @@ export function ClaimPositionModal({
             />
           </label>
 
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Entry Credit / Price ($)</span>
             <input
               type="number"
@@ -499,7 +499,7 @@ export function ClaimPositionModal({
             />
           </label>
 
-          <label className="block text-xs col-span-2">
+          <label className="block text-sm col-span-2">
             <span className="text-(--e-secondary) font-medium">Notes</span>
             <input
               type="text"
@@ -510,20 +510,20 @@ export function ClaimPositionModal({
           </label>
         </div>
 
-        {error && <p className="text-xs text-(--e-loss)">{error}</p>}
+        {error && <p className="text-sm text-(--e-loss)">{error}</p>}
 
         <div className="flex justify-end gap-2 pt-2 border-t border-(--e-hairline)">
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink)"
+            className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) text-sm text-(--e-secondary) hover:text-(--e-ink)"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={isPending}
-            className="px-4 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
             {isPending ? 'Claiming...' : 'Claim Position'}
           </button>

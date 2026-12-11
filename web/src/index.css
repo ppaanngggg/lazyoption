@@ -9,8 +9,8 @@
   --e-hairline: rgba(245, 240, 230, 0.1);
   --e-hairline-strong: rgba(245, 240, 230, 0.2);
   --e-ink: #f2efe9;
-  --e-secondary: #a8a298;
-  --e-muted: #736d65;
+  --e-secondary: #b5afa4;
+  --e-muted: #928b80;
   --e-btn-bg: #f2efe9;
   --e-btn-text: #11100e;
   --e-profit: #34d399;
@@ -33,8 +33,8 @@
   --e-hairline: rgba(28, 25, 23, 0.1);
   --e-hairline-strong: rgba(28, 25, 23, 0.2);
   --e-ink: #191715;
-  --e-secondary: #5c564e;
-  --e-muted: #8c8478;
+  --e-secondary: #524c45;
+  --e-muted: #6e675d;
   --e-btn-bg: #191715;
   --e-btn-text: #fdfcfa;
   --e-profit: #166534;
@@ -56,6 +56,9 @@
     font-family:
       ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
       sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
     transition:
       background-color 150ms ease,
       color 150ms ease;

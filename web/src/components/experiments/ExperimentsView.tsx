@@ -66,7 +66,7 @@ export function ExperimentsView() {
           <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
             Experiments &amp; Replay
           </h2>
-          <p className="text-xs text-(--e-secondary) mt-1">
+          <p className="text-sm text-(--e-secondary) mt-1">
             Accelerated offline strategy replay over Databento 1-minute OPRA data with full config
             &amp; trade history snapshots.
           </p>
@@ -76,9 +76,9 @@ export function ExperimentsView() {
           <button
             type="button"
             onClick={() => setMarketModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-xs text-(--e-ink) transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) transition-colors"
           >
-            <Database className="w-3.5 h-3.5 text-(--e-secondary)" />
+            <Database className="w-4 h-4 text-(--e-secondary)" />
             <span>Market Data</span>
           </button>
 
@@ -88,16 +88,16 @@ export function ExperimentsView() {
               setCloneSource(null)
               setNewExpOpen(true)
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 transition-opacity"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" />
             <span>New Experiment</span>
           </button>
         </div>
       </div>
 
       {/* Market Lake Status Strip */}
-      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm">
         <div className="flex items-center gap-3 min-w-0">
           <span
             className={`w-1.5 h-1.5 rounded-full shrink-0 ${

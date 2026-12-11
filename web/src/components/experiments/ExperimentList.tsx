@@ -19,15 +19,15 @@ export function ExperimentList({
 }: ExperimentListProps) {
   return (
     <div className="lg:col-span-4 rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-      <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between text-xs">
+      <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between text-sm">
         <span className="font-medium text-(--e-ink)">Saved Experiments</span>
-        <span className="font-mono-num text-(--e-muted)">{experiments.length}</span>
+        <span className="font-mono-num text-xs text-(--e-muted)">{experiments.length}</span>
       </div>
 
       {loading ? (
-        <div className="p-6 text-center text-xs text-(--e-muted)">Loading experiments...</div>
+        <div className="p-6 text-center text-sm text-(--e-muted)">Loading experiments...</div>
       ) : experiments.length === 0 ? (
-        <div className="p-6 text-center text-xs text-(--e-muted) space-y-2">
+        <div className="p-6 text-center text-sm text-(--e-muted) space-y-2">
           <p>No replay experiments saved yet.</p>
           <p>Run your first experiment to compare strategy configs &amp; equity curves.</p>
         </div>
@@ -52,22 +52,22 @@ export function ExperimentList({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-(--e-ink) truncate">{exp.name}</div>
-                      <div className="font-mono-num text-[11px] text-(--e-muted) mt-0.5">
+                      <div className="text-sm font-medium text-(--e-ink) truncate">{exp.name}</div>
+                      <div className="font-mono-num text-xs text-(--e-muted) mt-0.5">
                         {exp.from_date} → {exp.to_date}
                       </div>
                     </div>
                     <span
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase shrink-0 ${statusBadgeClass(
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase shrink-0 ${statusBadgeClass(
                         exp.status,
                       )}`}
                     >
-                      {exp.status === 'running' && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+                      {exp.status === 'running' && <Loader2 className="w-3 h-3 animate-spin" />}
                       {exp.status}
                     </span>
                   </div>
 
-                  <div className="mt-2 pr-7 flex items-center justify-between text-[11px] font-mono-num">
+                  <div className="mt-2 pr-7 flex items-center justify-between text-xs font-mono-num">
                     {exp.status === 'completed' ? (
                       <>
                         <span className={retPositive ? 'text-(--e-profit)' : 'text-(--e-loss)'}>

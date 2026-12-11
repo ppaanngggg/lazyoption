@@ -350,7 +350,7 @@ export function AccountsView({
           <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
             Accounts
           </h2>
-          <p className="text-xs text-(--e-secondary) mt-1">
+          <p className="text-sm text-(--e-secondary) mt-1">
             Multi-account brokerage balances, live positions, bound strategies, and order history.
           </p>
         </div>
@@ -359,9 +359,9 @@ export function AccountsView({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
           >
-            <Settings className="w-3.5 h-3.5 text-(--e-secondary)" />
+            <Settings className="w-4 h-4 text-(--e-secondary)" />
             Manage Accounts
           </button>
 
@@ -373,11 +373,9 @@ export function AccountsView({
                 syncMutation.mutate(selectedAccountId)
               }}
               disabled={syncMutation.isPending}
-              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${syncMutation.isPending ? 'animate-spin' : ''}`}
-              />
+              <RefreshCw className={`w-4 h-4 ${syncMutation.isPending ? 'animate-spin' : ''}`} />
               {selectedAccountId !== null ? 'Refresh & Sync' : 'Sync All Orders'}
             </button>
           )}
@@ -386,7 +384,7 @@ export function AccountsView({
 
       {banner && (
         <div
-          className={`rounded-(--r-sm) border px-4 py-2.5 text-xs flex items-center justify-between ${
+          className={`rounded-(--r-sm) border px-4 py-2.5 text-sm flex items-center justify-between ${
             banner.type === 'ok'
               ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
               : 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
@@ -406,10 +404,10 @@ export function AccountsView({
       {/* Empty State when no accounts configured */}
       {!accountsQuery.isLoading && accounts.length === 0 ? (
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center space-y-3">
-          <p className="font-serif-editorial text-base text-(--e-ink)">
+          <p className="font-serif-editorial text-lg text-(--e-ink)">
             No broker accounts configured
           </p>
-          <p className="text-xs text-(--e-muted) max-w-md mx-auto">
+          <p className="text-sm text-(--e-muted) max-w-md mx-auto">
             Add a Tradier or Alpaca account in Settings to view live balances, positions, and
             account-scoped order history.
           </p>
@@ -417,7 +415,7 @@ export function AccountsView({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 transition-opacity"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
             >
               Configure Broker Account
             </button>
@@ -431,14 +429,14 @@ export function AccountsView({
               <button
                 type="button"
                 onClick={handleSelectAll}
-                className={`px-3.5 py-2 text-xs whitespace-nowrap border-b-2 transition-colors ${
+                className={`px-3.5 py-2.5 text-sm whitespace-nowrap border-b-2 transition-colors ${
                   selectedAccountId === null
                     ? 'border-(--e-ink) text-(--e-ink) font-medium'
                     : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
                 }`}
               >
                 All Accounts
-                <span className="ml-1.5 font-mono-num text-[11px] text-(--e-muted)">
+                <span className="ml-1.5 font-mono-num text-xs text-(--e-muted)">
                   ({accounts.length})
                 </span>
               </button>
@@ -450,7 +448,7 @@ export function AccountsView({
                     key={acc.id}
                     type="button"
                     onClick={() => handleSelectAccountTab(acc.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs whitespace-nowrap border-b-2 transition-colors ${
+                    className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-sm whitespace-nowrap border-b-2 transition-colors ${
                       active
                         ? 'border-(--e-ink) text-(--e-ink) font-medium'
                         : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
@@ -464,14 +462,14 @@ export function AccountsView({
                     />
                     <span>{acc.name}</span>
                     <span
-                      className={`font-mono-num text-[10px] uppercase ${
+                      className={`font-mono-num text-xs uppercase ${
                         acc.env === 'production' ? 'text-(--e-loss)' : 'text-(--e-profit)'
                       }`}
                     >
                       {acc.env === 'production' ? 'Live' : 'Sandbox'}
                     </span>
                     {acc.is_default && (
-                      <span className="px-1 py-0.2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-[10px] text-(--e-secondary)">
+                      <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-secondary)">
                         Default
                       </span>
                     )}
@@ -488,10 +486,10 @@ export function AccountsView({
               <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
                 <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="font-serif-editorial text-base text-(--e-ink)">
+                    <h3 className="font-serif-editorial text-lg text-(--e-ink)">
                       Accounts Overview
                     </h3>
-                    <p className="text-xs text-(--e-muted) mt-0.5">
+                    <p className="text-sm text-(--e-muted) mt-0.5">
                       Select an account to inspect live balances, open positions, and bound
                       strategies.
                     </p>
@@ -499,9 +497,9 @@ export function AccountsView({
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left border-collapse">
+                  <table className="w-full text-sm text-left border-collapse">
                     <thead>
-                      <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+                      <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                         <th className="pl-4 pr-3 py-2.5 font-medium">Account</th>
                         <th className="px-3 py-2.5 font-medium">Provider / Env</th>
                         <th className="px-3 py-2.5 font-medium">Account ID</th>
@@ -524,7 +522,7 @@ export function AccountsView({
                             <div className="inline-flex items-center gap-2">
                               <span>{row.account.name}</span>
                               {row.account.is_default && (
-                                <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-canvas) text-[10px] font-normal text-(--e-secondary)">
+                                <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-canvas) text-xs font-normal text-(--e-secondary)">
                                   Default
                                 </span>
                               )}
@@ -532,7 +530,7 @@ export function AccountsView({
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <span
-                              className={`inline-flex px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase ${
+                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${
                                 row.account.env === 'production'
                                   ? 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
                                   : 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
@@ -589,11 +587,11 @@ export function AccountsView({
           {selectedAccount && (
             <div className="space-y-6">
               {/* Account Identity Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) px-4 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) px-4 py-3 text-sm">
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <span className="font-medium text-(--e-ink)">{selectedAccount.name}</span>
                   <span
-                    className={`inline-flex px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-[10px] uppercase ${
+                    className={`inline-flex px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${
                       selectedAccount.env === 'production'
                         ? 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
                         : 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
@@ -602,20 +600,20 @@ export function AccountsView({
                     {selectedAccount.provider} ·{' '}
                     {selectedAccount.env === 'production' ? 'Live' : 'Sandbox'}
                   </span>
-                  <span className="font-mono-num text-(--e-muted)">
+                  <span className="font-mono-num text-xs text-(--e-muted)">
                     ID: {selectedAccount.account_id}
                   </span>
                   {selectedAccount.is_default && (
-                    <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-canvas) text-[10px] text-(--e-secondary)">
+                    <span className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-canvas) text-xs text-(--e-secondary)">
                       Default
                     </span>
                   )}
                 </div>
 
-                <div className="font-mono-num text-[11px] text-(--e-muted)">
+                <div className="font-mono-num text-xs text-(--e-muted)">
                   {portfolioQuery.isFetching ? (
                     <span className="inline-flex items-center gap-1.5">
-                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       Fetching live portfolio...
                     </span>
                   ) : portfolioQuery.data?.fetched_at ? (
@@ -626,7 +624,7 @@ export function AccountsView({
 
               {/* Portfolio Fetch Error Banner (non-blocking for local tables) */}
               {portfolioQuery.isError && (
-                <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-4 py-2.5 text-xs text-(--e-loss) flex items-center justify-between gap-3">
+                <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-4 py-2.5 text-sm text-(--e-loss) flex items-center justify-between gap-3">
                   <span>
                     Unable to load live balances/positions:{' '}
                     {(portfolioQuery.error as Error).message || 'Broker request failed.'}
@@ -634,7 +632,7 @@ export function AccountsView({
                   <button
                     type="button"
                     onClick={() => portfolioQuery.refetch()}
-                    className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-loss)/40 text-(--e-loss) hover:bg-(--e-surface) transition-colors shrink-0"
+                    className="px-3 py-1 rounded-(--r-sm) border border-(--e-loss)/40 text-(--e-loss) hover:bg-(--e-surface) transition-colors shrink-0"
                   >
                     Retry
                   </button>
@@ -645,7 +643,7 @@ export function AccountsView({
               <div className="grid grid-cols-2 lg:grid-cols-4 border border-(--e-hairline) rounded-(--r-md) bg-(--e-surface)">
                 <div className="p-4 border-(--e-hairline)">
                   <p className="text-xs font-medium text-(--e-muted)">Total Equity</p>
-                  <p className="font-mono-num text-xl font-semibold mt-1 text-(--e-ink)">
+                  <p className="font-mono-num text-2xl font-semibold mt-1 text-(--e-ink)">
                     {portfolioQuery.data
                       ? formatCurrency(portfolioQuery.data.balance.total_equity)
                       : portfolioQuery.isLoading
@@ -657,7 +655,7 @@ export function AccountsView({
 
                 <div className="p-4 border-l border-(--e-hairline)">
                   <p className="text-xs font-medium text-(--e-muted)">Option Buying Power</p>
-                  <p className="font-mono-num text-xl font-semibold mt-1 text-(--e-ink)">
+                  <p className="font-mono-num text-2xl font-semibold mt-1 text-(--e-ink)">
                     {portfolioQuery.data
                       ? formatCurrency(portfolioQuery.data.balance.option_buying_power)
                       : '—'}
@@ -667,7 +665,7 @@ export function AccountsView({
 
                 <div className="p-4 border-t lg:border-t-0 lg:border-l border-(--e-hairline)">
                   <p className="text-xs font-medium text-(--e-muted)">Total Cash</p>
-                  <p className="font-mono-num text-xl font-semibold mt-1 text-(--e-ink)">
+                  <p className="font-mono-num text-2xl font-semibold mt-1 text-(--e-ink)">
                     {portfolioQuery.data
                       ? formatCurrency(portfolioQuery.data.balance.total_cash)
                       : '—'}
@@ -678,7 +676,7 @@ export function AccountsView({
                 <div className="p-4 border-t lg:border-t-0 border-l border-(--e-hairline)">
                   <p className="text-xs font-medium text-(--e-muted)">Unrealized P&amp;L</p>
                   <p
-                    className={`font-mono-num text-xl font-semibold mt-1 ${
+                    className={`font-mono-num text-2xl font-semibold mt-1 ${
                       !portfolioQuery.data
                         ? 'text-(--e-ink)'
                         : portfolioQuery.data.balance.unrealized_pl >= 0
@@ -702,21 +700,21 @@ export function AccountsView({
               <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
                 <div className="px-4 pt-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-serif-editorial text-base text-(--e-ink)">
+                    <h3 className="font-serif-editorial text-lg text-(--e-ink)">
                       Positions &amp; Ledger
                     </h3>
                     <div className="flex items-center gap-1 mt-2 -mb-px overflow-x-auto">
                       <button
                         type="button"
                         onClick={() => setLedgerTab('strategy')}
-                        className={`px-3 py-2 text-xs whitespace-nowrap border-b-2 transition-colors ${
+                        className={`px-3 py-2 text-sm whitespace-nowrap border-b-2 transition-colors ${
                           ledgerTab === 'strategy'
                             ? 'border-(--e-ink) text-(--e-ink) font-medium'
                             : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
                         }`}
                       >
                         Strategy Positions
-                        <span className="ml-1.5 font-mono-num text-[11px] text-(--e-muted)">
+                        <span className="ml-1.5 font-mono-num text-xs text-(--e-muted)">
                           ({(tradeGroupsQuery.data ?? []).length})
                         </span>
                       </button>
@@ -724,14 +722,14 @@ export function AccountsView({
                       <button
                         type="button"
                         onClick={() => setLedgerTab('broker')}
-                        className={`px-3 py-2 text-xs whitespace-nowrap border-b-2 transition-colors ${
+                        className={`px-3 py-2 text-sm whitespace-nowrap border-b-2 transition-colors ${
                           ledgerTab === 'broker'
                             ? 'border-(--e-ink) text-(--e-ink) font-medium'
                             : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
                         }`}
                       >
                         Broker Positions (Raw)
-                        <span className="ml-1.5 font-mono-num text-[11px] text-(--e-muted)">
+                        <span className="ml-1.5 font-mono-num text-xs text-(--e-muted)">
                           ({portfolioQuery.data?.positions.length ?? 0})
                         </span>
                       </button>
@@ -739,7 +737,7 @@ export function AccountsView({
                       <button
                         type="button"
                         onClick={() => setLedgerTab('reconciliation')}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap border-b-2 transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 text-sm whitespace-nowrap border-b-2 transition-colors ${
                           ledgerTab === 'reconciliation'
                             ? 'border-(--e-ink) text-(--e-ink) font-medium'
                             : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
@@ -748,11 +746,11 @@ export function AccountsView({
                         <span>Reconciliation</span>
                         {reconciliationQuery.data &&
                           (reconciliationQuery.data.drift_count === 0 ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) font-mono-num text-[10px] text-(--e-profit)">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) font-mono-num text-xs text-(--e-profit)">
                               Synced
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-[10px] text-(--e-caution)">
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs text-(--e-caution)">
                               {reconciliationQuery.data.drift_count} Drift
                             </span>
                           ))}
@@ -766,7 +764,7 @@ export function AccountsView({
                         value={groupStatusFilter}
                         onChange={(e) => setGroupStatusFilter(e.target.value)}
                         aria-label="Filter trade groups by status"
-                        className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
+                        className="px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
                       >
                         <option value="open">Open Lots</option>
                         <option value="closed">Closed</option>
@@ -782,21 +780,21 @@ export function AccountsView({
                 {ledgerTab === 'strategy' && (
                   <>
                     {tradeGroupsQuery.isLoading ? (
-                      <div className="p-8 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
+                      <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Loading strategy positions...
                       </div>
                     ) : (tradeGroupsQuery.data ?? []).length === 0 ? (
-                      <div className="p-8 text-center text-xs text-(--e-muted)">
+                      <div className="p-8 text-center text-sm text-(--e-muted)">
                         No {groupStatusFilter === 'all' ? '' : `${groupStatusFilter} `}strategy
                         positions in this account. Filled opening orders automatically create
                         tracked lots here.
                       </div>
                     ) : (
                       <div className="overflow-x-auto">
-                        <table className="w-full text-xs text-left border-collapse">
+                        <table className="w-full text-sm text-left border-collapse">
                           <thead>
-                            <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+                            <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                               <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
                               <th className="px-3 py-2.5 font-medium">Structure</th>
                               <th className="px-3 py-2.5 font-medium">Symbol / Legs</th>
@@ -823,7 +821,7 @@ export function AccountsView({
                                   <td className="pl-4 pr-3 py-2.5 text-(--e-ink) font-medium whitespace-nowrap">
                                     <span>{tg.strategy_name || 'Manual'}</span>
                                     {tg.source === 'claimed' && (
-                                      <span className="ml-1.5 px-1 py-0.2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-[10px] font-normal text-(--e-muted)">
+                                      <span className="ml-1.5 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-normal text-(--e-muted)">
                                         Claimed
                                       </span>
                                     )}
@@ -869,7 +867,7 @@ export function AccountsView({
                                   </td>
                                   <td className="px-3 py-2.5 whitespace-nowrap">
                                     <span
-                                      className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-[11px] font-mono-num uppercase border ${statusBadgeClass(
+                                      className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num uppercase border ${statusBadgeClass(
                                         tg.status,
                                       )}`}
                                       title={tg.notes || tg.close_reason || undefined}
@@ -919,23 +917,23 @@ export function AccountsView({
                 {ledgerTab === 'broker' && (
                   <>
                     {portfolioQuery.isLoading ? (
-                      <div className="p-8 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
+                      <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Loading live positions...
                       </div>
                     ) : portfolioQuery.isError ? (
-                      <div className="p-6 text-center text-xs text-(--e-muted)">
+                      <div className="p-6 text-center text-sm text-(--e-muted)">
                         Live positions unavailable. Check account credentials or retry above.
                       </div>
                     ) : (portfolioQuery.data?.positions.length ?? 0) === 0 ? (
-                      <div className="p-8 text-center text-xs text-(--e-muted)">
+                      <div className="p-8 text-center text-sm text-(--e-muted)">
                         No open positions in this account.
                       </div>
                     ) : (
                       <div className="overflow-x-auto">
-                        <table className="w-full text-xs text-left border-collapse">
+                        <table className="w-full text-sm text-left border-collapse">
                           <thead>
-                            <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+                            <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                               <th className="pl-4 pr-3 py-2.5 font-medium">Symbol</th>
                               <th className="px-3 py-2.5 font-medium">Type</th>
                               <th className="px-3 py-2.5 font-medium text-right">Quantity</th>
@@ -957,7 +955,7 @@ export function AccountsView({
                                     {pos.symbol}
                                   </td>
                                   <td className="px-3 py-2.5 whitespace-nowrap">
-                                    <span className="inline-flex px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-[10px] text-(--e-secondary)">
+                                    <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary)">
                                       {opt ? 'OPT' : 'STK'}
                                     </span>
                                   </td>
@@ -992,25 +990,25 @@ export function AccountsView({
                 {ledgerTab === 'reconciliation' && (
                   <>
                     {reconciliationQuery.isLoading ? (
-                      <div className="p-8 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
+                      <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Reconciling sub-ledger with broker positions...
                       </div>
                     ) : reconciliationQuery.isError ? (
-                      <div className="p-6 text-center text-xs text-(--e-muted)">
+                      <div className="p-6 text-center text-sm text-(--e-muted)">
                         Reconciliation unavailable:{' '}
                         {(reconciliationQuery.error as Error).message || 'Broker request failed.'}
                       </div>
                     ) : (reconciliationQuery.data?.items.length ?? 0) === 0 ? (
-                      <div className="p-8 text-center text-xs text-(--e-muted)">
+                      <div className="p-8 text-center text-sm text-(--e-muted)">
                         No open option contracts in either local Strategy Positions or Broker
                         Positions.
                       </div>
                     ) : (
                       <div className="overflow-x-auto">
-                        <table className="w-full text-xs text-left border-collapse">
+                        <table className="w-full text-sm text-left border-collapse">
                           <thead>
-                            <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+                            <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                               <th className="pl-4 pr-3 py-2.5 font-medium">OCC Contract</th>
                               <th className="px-3 py-2.5 font-medium text-right">Local Net</th>
                               <th className="px-3 py-2.5 font-medium text-right">Broker Net</th>
@@ -1044,7 +1042,7 @@ export function AccountsView({
                                 </td>
                                 <td className="px-3 py-2.5 whitespace-nowrap">
                                   <span
-                                    className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-[11px] font-mono-num uppercase border ${reconciliationBadgeClass(
+                                    className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num uppercase border ${reconciliationBadgeClass(
                                       item.status,
                                     )}`}
                                   >
@@ -1059,7 +1057,7 @@ export function AccountsView({
                                       {item.trade_groups.map((ref) => (
                                         <span
                                           key={`${ref.trade_group_id}-${ref.signed_leg_qty}`}
-                                          className="inline-flex px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-[11px]"
+                                          className="inline-flex px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs"
                                         >
                                           #{ref.trade_group_id} {ref.strategy_name} (
                                           {ref.signed_leg_qty > 0
@@ -1113,10 +1111,10 @@ export function AccountsView({
               <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
                 <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between">
                   <div>
-                    <h3 className="font-serif-editorial text-base text-(--e-ink)">
+                    <h3 className="font-serif-editorial text-lg text-(--e-ink)">
                       Bound Strategies
                     </h3>
-                    <p className="text-xs text-(--e-muted) mt-0.5">
+                    <p className="text-sm text-(--e-muted) mt-0.5">
                       Strategies executing on {selectedAccount.name}. Click a row to filter order
                       history below.
                     </p>
@@ -1125,7 +1123,7 @@ export function AccountsView({
                     <button
                       type="button"
                       onClick={() => setSelectedStrategyId(null)}
-                      className="text-xs text-(--e-secondary) hover:text-(--e-ink) underline"
+                      className="text-sm text-(--e-secondary) hover:text-(--e-ink) underline"
                     >
                       Show All Strategies
                     </button>
@@ -1133,19 +1131,19 @@ export function AccountsView({
                 </div>
 
                 {perfQuery.isLoading ? (
-                  <div className="p-8 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
+                  <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin" />
                     Loading strategies...
                   </div>
                 ) : accountStrategies.length === 0 ? (
-                  <div className="p-8 text-center text-xs text-(--e-muted)">
+                  <div className="p-8 text-center text-sm text-(--e-muted)">
                     No strategies are bound to this account yet.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left border-collapse">
+                    <table className="w-full text-sm text-left border-collapse">
                       <thead>
-                        <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+                        <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                           <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
                           <th className="px-3 py-2.5 font-medium">Structure</th>
                           <th className="px-3 py-2.5 font-medium">Auto</th>
@@ -1174,7 +1172,7 @@ export function AccountsView({
                               <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink)">
                                 <span>{p.strategy_name}</span>
                                 {p.broker_account_id === null && (
-                                  <span className="ml-1.5 text-[10px] font-normal text-(--e-muted)">
+                                  <span className="ml-1.5 text-xs font-normal text-(--e-muted)">
                                     (Default)
                                   </span>
                                 )}
@@ -1298,7 +1296,7 @@ function OrderHistorySection({
     <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
       <div className="px-4 py-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <h3 className="font-serif-editorial text-base text-(--e-ink)">Order History</h3>
+          <h3 className="font-serif-editorial text-lg text-(--e-ink)">Order History</h3>
           <span className="text-xs font-mono-num text-(--e-muted)">
             {orders.length} order{orders.length === 1 ? '' : 's'}
           </span>
@@ -1313,7 +1311,7 @@ function OrderHistorySection({
                 if (val > 0) onJumpToAccount(val)
               }}
               aria-label="Jump to account"
-              className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-secondary) focus:outline-none focus:border-(--e-hairline-strong)"
+              className="px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) focus:outline-none focus:border-(--e-hairline-strong)"
             >
               <option value="">Jump to Account...</option>
               {accounts.map((acc) => (
@@ -1328,7 +1326,7 @@ function OrderHistorySection({
             value={statusFilter}
             onChange={(e) => onStatusFilterChange(e.target.value)}
             aria-label="Filter by status"
-            className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
+            className="px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
           >
             {ORDER_STATUS_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -1340,19 +1338,19 @@ function OrderHistorySection({
       </div>
 
       {isLoading ? (
-        <div className="p-8 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
+        <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin" />
           Loading orders...
         </div>
       ) : orders.length === 0 ? (
-        <div className="p-8 text-center text-xs text-(--e-muted)">
+        <div className="p-8 text-center text-sm text-(--e-muted)">
           No orders match the current filter.
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left border-collapse">
+          <table className="w-full text-sm text-left border-collapse">
             <thead>
-              <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+              <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                 <th className="pl-4 pr-3 py-2.5 font-medium">Broker ID</th>
                 {showAccountColumn && <th className="px-3 py-2.5 font-medium">Account</th>}
                 <th className="px-3 py-2.5 font-medium">Strategy</th>
@@ -1395,7 +1393,7 @@ function OrderHistorySection({
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     <span className="font-semibold text-(--e-ink)">{ord.symbol}</span>{' '}
                     {ord.order_intent === 'close' && (
-                      <span className="inline-flex px-1 py-0.2 mr-1 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-[10px] uppercase text-(--e-caution)">
+                      <span className="inline-flex px-1.5 py-0.5 mr-1 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs uppercase text-(--e-caution)">
                         CLOSE
                       </span>
                     )}
@@ -1425,7 +1423,7 @@ function OrderHistorySection({
                           </span>
                           {(ord.reprice_count ?? 0) > 0 && (
                             <span
-                              className="ml-1 text-[10px] text-(--e-muted)"
+                              className="ml-1 text-xs text-(--e-muted)"
                               title={`Initial $${(ord.initial_limit_price ?? ord.limit_price).toFixed(2)} → $${ord.limit_price.toFixed(2)} · repriced ${ord.reprice_count}x`}
                             >
                               ×{ord.reprice_count}
@@ -1443,7 +1441,7 @@ function OrderHistorySection({
                   <td className="px-3 py-2.5 capitalize text-(--e-muted)">{ord.trigger_source}</td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     <span
-                      className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-[11px] font-mono-num uppercase border ${statusBadgeClass(
+                      className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num uppercase border ${statusBadgeClass(
                         ord.status,
                       )}`}
                       title={ord.error_msg || undefined}
@@ -1457,9 +1455,9 @@ function OrderHistorySection({
                         type="button"
                         onClick={() => onCancelOrder(ord.id)}
                         disabled={isCanceling}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/40 transition-colors"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/40 transition-colors"
                       >
-                        <XCircle className="w-3 h-3" />
+                        <XCircle className="w-3.5 h-3.5" />
                         Cancel
                       </button>
                     ) : (
