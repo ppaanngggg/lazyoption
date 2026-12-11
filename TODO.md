@@ -7,6 +7,12 @@
 - [ ] **Optional OPRA Real-Time Feed**: Support switching the market data source to a dedicated OPRA real-time feed (e.g., Polygon/Massive, MarketData.app, Databento, or IBKR/Futu/Longbridge) while keeping LazyOption's local deterministic Black-Scholes Greeks computation as the default.
 - [ ] **Quote & Chain Caching / Rate Limiting**: Add a short-TTL in-memory cache (e.g., 30–60s) and per-provider rate limiting in front of market data calls so multi-strategy scans over shared symbols do not trigger redundant API requests.
 
+## 0DTE & Intraday Execution
+
+- [x] **Intraday Forced-Close Time (`exit_time_et`)**: Support 24h ET forced-close timestamps (e.g., `15:45`) in `OrderSupervisor` (`auto_time` / `time_exit`) and `replay.Runner`, plus strategy drawer UI controls.
+- [x] **1-Minute ORB Directional Filter (`orb_filter`, `orb_window_min`)**: Gate strategy entries by Opening Range Breakout (`breakout_up`, `breakout_down`, `inside_range`) using 1-minute underlying bars (`IntradayBarProvider`), implemented in the Databento offline provider for backtesting.
+- [ ] **Live Broker 1-Minute Bars for ORB**: Implement `broker.IntradayBarProvider` in Tradier and Alpaca adapters so ORB directional filters also run in live/sandbox scans.
+
 ## Persistence & Database
 
 - [ ] **SQLite Schema Migrations**: Once the v1 schema stabilizes or existing databases need lossless upgrades, add a `schema_migrations(version, name, applied_at)` tracking table, freeze the current schema as `001_initial_schema` (with baseline detection for existing DBs), run numbered embedded SQL migrations in order on startup, and update `AGENTS.md` to replace the clean-v1-schema rule.

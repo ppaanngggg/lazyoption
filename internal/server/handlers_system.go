@@ -63,15 +63,6 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cronSpec := strings.TrimSpace(body.ScanScheduleCron)
-	if cronSpec == "" {
-		cronSpec = settings.DefaultScanScheduleCron
-	}
-	if err := s.syncSchedule(body.ScanScheduleEnabled, cronSpec); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid cron expression: "+err.Error())
-		return
-	}
-
 	updated, err := s.settings.Update(body)
 	if err != nil {
 		if errors.Is(err, settings.ErrInvalidInput) {

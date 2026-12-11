@@ -74,6 +74,7 @@ func (s *Server) handleCloseTradeGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.reconcileRuntime()
 	writeJSON(w, http.StatusCreated, ord)
 }
 
@@ -102,6 +103,7 @@ func (s *Server) handleMarkTradeGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.reconcileRuntime()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -121,6 +123,7 @@ func (s *Server) handleDeleteTradeGroup(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "failed to delete trade group")
 		return
 	}
+	s.reconcileRuntime()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -174,5 +177,6 @@ func (s *Server) handleClaimBrokerPosition(w http.ResponseWriter, r *http.Reques
 		}
 		return
 	}
+	s.reconcileRuntime()
 	writeJSON(w, http.StatusCreated, created)
 }

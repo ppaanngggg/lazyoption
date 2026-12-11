@@ -12,12 +12,26 @@ import (
 )
 
 type brokerAccountRequest struct {
-	Name      string `json:"name"`
-	Provider  string `json:"provider"`
-	Env       string `json:"env"`
-	AccountID string `json:"account_id"`
-	Token     string `json:"token"`
-	IsDefault bool   `json:"is_default"`
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+	Env           string `json:"env"`
+	AccountID     string `json:"account_id"`
+	Token         string `json:"token"`
+	IsDefault     bool   `json:"is_default"`
+	QuoteDelayMin *int   `json:"quote_delay_min"`
+}
+
+func resolveBrokerQuoteDelay(env string, explicit *int) int {
+	if explicit != nil {
+		if *explicit < 0 {
+			return 0
+		}
+		return *explicit
+	}
+	if strings.EqualFold(env, "production") {
+		return 0
+	}
+	return 15
 }
 
 func validateBrokerAccountPayload(req *brokerAccountRequest, requireToken bool) string {
@@ -71,17 +85,19 @@ func (s *Server) handleCreateBrokerAccount(w http.ResponseWriter, r *http.Reques
 	}
 
 	created, err := s.store.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name:      body.Name,
-		Provider:  body.Provider,
-		Env:       body.Env,
-		AccountID: body.AccountID,
-		Token:     body.Token,
-		IsDefault: body.IsDefault,
+		Name:          body.Name,
+		Provider:      body.Provider,
+		Env:           body.Env,
+		AccountID:     body.AccountID,
+		Token:         body.Token,
+		IsDefault:     body.IsDefault,
+		QuoteDelayMin: resolveBrokerQuoteDelay(body.Env, body.QuoteDelayMin),
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create broker account")
 		return
 	}
+	s.reconcileRuntime()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -103,13 +119,14 @@ func (s *Server) handleUpdateBrokerAccount(w http.ResponseWriter, r *http.Reques
 	}
 
 	updated, err := s.store.UpdateBrokerAccount(store.BrokerAccountRecord{
-		ID:        id,
-		Name:      body.Name,
-		Provider:  body.Provider,
-		Env:       body.Env,
-		AccountID: body.AccountID,
-		Token:     body.Token,
-		IsDefault: body.IsDefault,
+		ID:            id,
+		Name:          body.Name,
+		Provider:      body.Provider,
+		Env:           body.Env,
+		AccountID:     body.AccountID,
+		Token:         body.Token,
+		IsDefault:     body.IsDefault,
+		QuoteDelayMin: resolveBrokerQuoteDelay(body.Env, body.QuoteDelayMin),
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "broker account not found")
@@ -119,6 +136,7 @@ func (s *Server) handleUpdateBrokerAccount(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "failed to update broker account")
 		return
 	}
+	s.reconcileRuntime()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -137,6 +155,7 @@ func (s *Server) handleDeleteBrokerAccount(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "failed to delete broker account")
 		return
 	}
+	s.reconcileRuntime()
 	w.WriteHeader(http.StatusNoContent)
 }
 

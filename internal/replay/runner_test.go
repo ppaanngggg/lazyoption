@@ -15,6 +15,8 @@ import (
 type barSnapshot struct {
 	ts     time.Time
 	spot   float64
+	high   float64
+	low    float64
 	chains map[string][]broker.OptionContract
 }
 
@@ -70,6 +72,39 @@ func (f *fakeMarketSource) GetOptionChain(_ context.Context, _ string, expiratio
 		return nil, nil
 	}
 	return b.chains[expiration], nil
+}
+
+func (f *fakeMarketSource) GetIntradayBars(_ context.Context, _ string, from, to time.Time) ([]broker.UnderlyingBar, error) {
+	effectiveTo := to
+	if now := f.clock.Now(); now.Before(effectiveTo) {
+		effectiveTo = now
+	}
+	if !effectiveTo.After(from) {
+		return nil, nil
+	}
+	var out []broker.UnderlyingBar
+	for _, b := range f.bars {
+		if b.ts.Before(from) || !b.ts.Before(effectiveTo) {
+			continue
+		}
+		h := b.high
+		if h <= 0 {
+			h = b.spot
+		}
+		l := b.low
+		if l <= 0 {
+			l = b.spot
+		}
+		out = append(out, broker.UnderlyingBar{
+			Timestamp: b.ts,
+			Open:      b.spot,
+			High:      h,
+			Low:       l,
+			Close:     b.spot,
+			Volume:    100,
+		})
+	}
+	return out, nil
 }
 
 func (f *fakeMarketSource) Timestamps(from, to time.Time) ([]time.Time, error) {
@@ -265,5 +300,111 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	}
 	if runs[0].Mode != "replay" {
 		t.Fatalf("expected scan run mode 'replay', got %q", runs[0].Mode)
+	}
+}
+
+func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, err = st.CreateStrategy(store.StrategyRecord{
+		Name:             "0DTE ORB Bull Put",
+		Structure:        "bull_put_spread",
+		Symbols:          []string{"SPY"},
+		MinDTE:           0,
+		MaxDTE:           0,
+		MinDelta:         0.05,
+		MaxDelta:         0.45,
+		WingMode:         "width",
+		WingWidth:        5,
+		MinAnnualReturn:  0.01,
+		PricingMode:      "mid",
+		MinOpenInterest:  50,
+		MaxSpreadPct:     0.50,
+		Enabled:          true,
+		AutoExecute:      true,
+		OrderQuantity:    1,
+		MaxOpenPositions: 1,
+		MaxOrdersPerRun:  1,
+		OrderType:        "market",
+		OrderDuration:    "day",
+		ExitEnabled:      true,
+		ExitTimeET:       "15:45",
+		ExitOrderType:    "market",
+		ORBFilter:        "breakout_up",
+		ORBWindowMin:     30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	t0935 := time.Date(2026, 5, 4, 9, 35, 0, 0, loc)
+	t0950 := time.Date(2026, 5, 4, 9, 50, 0, 0, loc)
+	t1000 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	t1545 := time.Date(2026, 5, 4, 15, 45, 0, 0, loc)
+	t1600 := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+
+	chain1000 := map[string][]broker.OptionContract{
+		"2026-05-04": {
+			{Symbol: "SPY   260504P00495000", Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: "2026-05-04", Bid: 0.35, Ask: 0.45, OpenInterest: 500},
+			{Symbol: "SPY   260504P00500000", Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-04", Bid: 1.15, Ask: 1.25, OpenInterest: 500},
+		},
+	}
+	chain1545 := map[string][]broker.OptionContract{
+		"2026-05-04": {
+			{Symbol: "SPY   260504P00495000", Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: "2026-05-04", Bid: 0.05, Ask: 0.07, OpenInterest: 500},
+			{Symbol: "SPY   260504P00500000", Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-04", Bid: 0.15, Ask: 0.19, OpenInterest: 500},
+		},
+	}
+
+	clock := sim.NewClock(t0935)
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			// ORB range [499.0, 503.0]
+			{ts: t0935, spot: 500.0, high: 502.0, low: 499.0},
+			{ts: t0950, spot: 501.5, high: 503.0, low: 500.0},
+			// 10:00 ET: spot 504.5 > ORB high 503.0 -> breakout_up passes!
+			{ts: t1000, spot: 504.5, high: 505.0, low: 504.0, chains: chain1000},
+			// 15:45 ET: forced time close executes before 16:00 expiry!
+			{ts: t1545, spot: 505.0, high: 505.2, low: 504.8, chains: chain1545},
+			{ts: t1600, spot: 505.0, high: 505.0, low: 505.0, chains: chain1545},
+		},
+	}
+
+	runner := New(st, cfgMgr, clock, md, Config{
+		From:                  time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
+		To:                    time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
+		CronSpec:              "0 10 * * 1-5",
+		InitialCash:           100000,
+		CommissionPerContract: 0.65,
+		SlippagePerShare:      0.01,
+		FillModel:             "mid",
+		RiskFreeRate:          0.045,
+		StepMode:              "every_bar",
+	})
+
+	res, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	// Expect 1 open order (at 10:00) + 1 close order (at 15:45), and 0 expirations because closed before 16:00.
+	if res.OrdersPlaced != 2 || res.OrdersFilled != 2 {
+		t.Fatalf("expected 2 placed & 2 filled orders (open + 15:45 forced close), got %+v", res)
+	}
+	if res.Expirations != 0 {
+		t.Fatalf("expected 0 expirations (closed at 15:45 ET), got %d", res.Expirations)
+	}
+	if len(res.FinalPositions) != 0 {
+		t.Fatalf("expected flat final positions, got %+v", res.FinalPositions)
 	}
 }

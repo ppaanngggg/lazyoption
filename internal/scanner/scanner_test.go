@@ -1,8 +1,10 @@
 package scanner
 
 import (
+	"context"
 	"math"
 	"testing"
+	"time"
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
@@ -144,4 +146,78 @@ func TestCandidateToSignalRecord_NetGreeksSign(t *testing.T) {
 			t.Fatalf("expected 4 legs, got %d", len(rec.Legs))
 		}
 	})
+}
+
+type fakeORBBarProvider struct {
+	bars []broker.UnderlyingBar
+}
+
+func (f *fakeORBBarProvider) Name() string { return "fake-orb" }
+func (f *fakeORBBarProvider) GetQuotes(context.Context, []string) (map[string]float64, error) {
+	return nil, nil
+}
+func (f *fakeORBBarProvider) GetExpirations(context.Context, string) ([]string, error) {
+	return nil, nil
+}
+func (f *fakeORBBarProvider) GetOptionChain(context.Context, string, string) ([]broker.OptionContract, error) {
+	return nil, nil
+}
+func (f *fakeORBBarProvider) GetIntradayBars(_ context.Context, _ string, from, to time.Time) ([]broker.UnderlyingBar, error) {
+	var out []broker.UnderlyingBar
+	for _, b := range f.bars {
+		if !b.Timestamp.Before(from) && b.Timestamp.Before(to) {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func TestCheckORBFilter(t *testing.T) {
+	ctx := context.Background()
+	loc := scannerNYLocation()
+	prov := &fakeORBBarProvider{
+		bars: []broker.UnderlyingBar{
+			{Timestamp: time.Date(2026, 5, 1, 9, 30, 0, 0, loc), Open: 500, High: 502.0, Low: 499.0, Close: 501.0},
+			{Timestamp: time.Date(2026, 5, 1, 9, 45, 0, 0, loc), Open: 501, High: 504.0, Low: 498.5, Close: 500.5},
+			{Timestamp: time.Date(2026, 5, 1, 9, 59, 0, 0, loc), Open: 500, High: 503.0, Low: 499.5, Close: 502.0},
+			// 10:00 bar must NOT be included in 30m ORB [09:30, 10:00)
+			{Timestamp: time.Date(2026, 5, 1, 10, 0, 0, 0, loc), Open: 505, High: 510.0, Low: 490.0, Close: 505.0},
+		},
+	}
+
+	at1000 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+	at0955 := time.Date(2026, 5, 1, 9, 55, 0, 0, loc)
+
+	tests := []struct {
+		name   string
+		filter string
+		spot   float64
+		now    time.Time
+		want   bool
+	}{
+		{"disabled always passes", "", 500.0, at0955, true},
+		{"before window completes blocked", "breakout_up", 510.0, at0955, false},
+		{"breakout_up passes above ORB high", "breakout_up", 504.5, at1000, true},
+		{"breakout_up blocked at ORB high", "breakout_up", 504.0, at1000, false},
+		{"breakout_down passes below ORB low", "breakout_down", 498.0, at1000, true},
+		{"breakout_down blocked inside range", "breakout_down", 500.0, at1000, false},
+		{"inside_range passes inside", "inside_range", 501.0, at1000, true},
+		{"inside_range blocked outside", "inside_range", 505.0, at1000, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			strat := store.StrategyRecord{
+				ORBFilter:    tc.filter,
+				ORBWindowMin: 30,
+			}
+			got, err := checkORBFilter(ctx, prov, strat, "SPY", tc.spot, tc.now)
+			if err != nil {
+				t.Fatalf("checkORBFilter error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("checkORBFilter(%s, spot=%.2f) = %v, want %v", tc.filter, tc.spot, got, tc.want)
+			}
+		})
+	}
 }

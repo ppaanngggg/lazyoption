@@ -102,10 +102,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 	cronSpec := strings.TrimSpace(r.cfg.CronSpec)
 	if cronSpec == "" {
-		cronSpec = r.cfgMgr.Get().ScanScheduleCron
-	}
-	if cronSpec == "" {
-		cronSpec = settings.DefaultScanScheduleCron
+		cronSpec = "0 10 * * 1-5"
 	}
 	sched, err := cron.ParseStandard(cronSpec)
 	if err != nil {
@@ -119,12 +116,10 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	}
 	curCfg := r.cfgMgr.Get()
 	if _, err := r.cfgMgr.Update(settings.UpdateInput{
-		TradierEnv:          curCfg.TradierEnv,
-		TradierAccountID:    curCfg.TradierAccountID,
-		ScanScheduleEnabled: curCfg.ScanScheduleEnabled,
-		ScanScheduleCron:    cronSpec,
-		RiskFreeRateMode:    "manual",
-		RiskFreeRateManual:  &rate,
+		TradierEnv:         curCfg.TradierEnv,
+		TradierAccountID:   curCfg.TradierAccountID,
+		RiskFreeRateMode:   "manual",
+		RiskFreeRateManual: &rate,
 	}); err != nil {
 		return nil, fmt.Errorf("configure offline risk-free rate: %w", err)
 	}
@@ -154,17 +149,29 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	sc.SetTradingBrokerFactory(tradingFactory)
 	ex.SetTradingBrokerFactory(tradingFactory)
 
+	type exitClock struct {
+		hour   int
+		minute int
+	}
+	exitClocks := make(map[string]exitClock)
 	hasExitStrategies := false
+	addExitStrategy := func(st *store.StrategyRecord) {
+		if st == nil || !st.Enabled || !st.ExitEnabled {
+			return
+		}
+		hasExitStrategies = true
+		if h, m, ok := store.ParseClockHHMM(st.ExitTimeET); ok {
+			key := fmt.Sprintf("%02d:%02d", h, m)
+			exitClocks[key] = exitClock{hour: h, minute: m}
+		}
+	}
 	if r.cfg.StrategyID != nil {
-		if st, sErr := r.store.GetStrategy(*r.cfg.StrategyID); sErr == nil && st != nil && st.Enabled && st.ExitEnabled {
-			hasExitStrategies = true
+		if st, sErr := r.store.GetStrategy(*r.cfg.StrategyID); sErr == nil {
+			addExitStrategy(st)
 		}
 	} else if strats, sErr := r.store.ListStrategies(); sErr == nil {
-		for _, st := range strats {
-			if st.Enabled && st.ExitEnabled {
-				hasExitStrategies = true
-				break
-			}
+		for i := range strats {
+			addExitStrategy(&strats[i])
 		}
 	}
 
@@ -184,7 +191,8 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 	isCron := make(map[int64]bool)
 	isClose := make(map[int64]bool)
-	timelineMap := make(map[int64]time.Time, len(marketTS)+len(tradingDates)*2)
+	isExitTime := make(map[int64]bool)
+	timelineMap := make(map[int64]time.Time, len(marketTS)+len(tradingDates)*(2+len(exitClocks)))
 
 	for _, t := range marketTS {
 		ns := t.UnixNano()
@@ -207,11 +215,20 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		cursor = next
 	}
 
-	// Add 16:00 ET market-close settlement & equity snapshot points for each trading date.
+	// Add 16:00 ET market-close settlement & equity snapshot points, plus any intraday forced-close timestamps.
 	for dateStr := range tradingDates {
 		d, pErr := time.ParseInLocation("2006-01-02", dateStr, loc)
 		if pErr != nil {
 			continue
+		}
+		for _, ec := range exitClocks {
+			exitT := time.Date(d.Year(), d.Month(), d.Day(), ec.hour, ec.minute, 0, 0, loc)
+			if exitT.Before(r.cfg.From) || exitT.After(r.cfg.To) {
+				continue
+			}
+			ns := exitT.UnixNano()
+			isExitTime[ns] = true
+			timelineMap[ns] = exitT
 		}
 		closeT := time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc)
 		if closeT.Before(r.cfg.From) || closeT.After(r.cfg.To) {
@@ -246,7 +263,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		}
 
 		ns := t.UnixNano()
-		if stepMode == "auto" && !simBroker.HasOpenOrders() && !isCron[ns] && !isClose[ns] {
+		if stepMode == "auto" && !simBroker.HasOpenOrders() && !isCron[ns] && !isClose[ns] && !isExitTime[ns] {
 			continue
 		}
 
@@ -262,7 +279,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			}
 		}
 
-		if hasExitStrategies && (isCron[ns] || isClose[ns] || stepMode == "every_bar") {
+		if hasExitStrategies && (isCron[ns] || isClose[ns] || isExitTime[ns] || stepMode == "every_bar") {
 			exitRes, exitErr := ex.SuperviseExitRules(ctx)
 			if exitErr != nil {
 				return nil, fmt.Errorf("supervise exits at %s: %w", t.Format(time.RFC3339), exitErr)

@@ -27,13 +27,12 @@ import (
 
 const Version = "0.1.0"
 
-const globalScanJobKey = "global_scan"
-
 // Server serves the REST API and embedded React SPA.
 type Server struct {
 	store            store.Store
 	settings         *settings.Manager
 	sched            *scheduler.Scheduler
+	runtime          *scheduler.Runtime
 	scanner          *scanner.Scanner
 	executor         *executor.Executor
 	supervisor       *executor.OrderSupervisor
@@ -122,11 +121,27 @@ func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) (*Se
 		r.Delete("/experiments/{id}", s.handleDeleteExperiment)
 	})
 
-	s.router.Handle("/*", spaHandler(distFS))
+	s.runtime = scheduler.NewRuntime(scheduler.RuntimeConfig{
+		Store: st,
+		OnStrategyScan: func(ctx context.Context, strategyID int64) {
+			idCopy := strategyID
+			if _, err := s.runScanAndExecute(ctx, "scheduled", &idCopy); err != nil {
+				log.Printf("scheduled strategy #%d scan failed: %v", strategyID, err)
+			}
+			s.reconcileRuntime()
+		},
+		OnMonitorTradeGroup: func(ctx context.Context, groupID int64) bool {
+			_, stillOpen, err := s.executor.SuperviseTradeGroup(ctx, groupID)
+			if err != nil {
+				log.Printf("trade group #%d exit monitor error: %v", groupID, err)
+			}
+			return stillOpen
+		},
+	})
+	s.supervisor.SetExitRulesEnabled(false)
+	s.supervisor.SetOnReconcile(s.reconcileRuntime)
 
-	if err := s.syncScheduleFromSettings(); err != nil {
-		log.Printf("warning: failed to initialize scan schedule: %v", err)
-	}
+	s.router.Handle("/*", spaHandler(distFS))
 
 	return s, nil
 }
@@ -136,17 +151,29 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
-// StartSupervisor starts the background order supervisor loop.
+// StartSupervisor starts the background order supervisor and per-strategy/per-group runtimes.
 func (s *Server) StartSupervisor(ctx context.Context) {
+	if s.runtime != nil {
+		s.runtime.Start(ctx)
+	}
 	if s.supervisor != nil {
 		s.supervisor.Start(ctx)
 	}
 }
 
-// StopSupervisor stops the background order supervisor loop.
+// StopSupervisor stops the per-strategy/per-group runtimes and background order supervisor.
 func (s *Server) StopSupervisor() {
+	if s.runtime != nil {
+		s.runtime.Stop()
+	}
 	if s.supervisor != nil {
 		s.supervisor.Stop()
+	}
+}
+
+func (s *Server) reconcileRuntime() {
+	if s.runtime != nil {
+		s.runtime.Reconcile()
 	}
 }
 
@@ -245,28 +272,6 @@ func (s *Server) runScanAndExecute(ctx context.Context, triggerType string, stra
 	}
 
 	return outcome.Run, nil
-}
-
-func (s *Server) syncScheduleFromSettings() error {
-	cfg := s.settings.Get()
-	return s.syncSchedule(cfg.ScanScheduleEnabled, cfg.ScanScheduleCron)
-}
-
-func (s *Server) syncSchedule(enabled bool, cronSpec string) error {
-	if s.sched == nil {
-		return nil
-	}
-	if !enabled {
-		s.sched.RemoveFunc(globalScanJobKey)
-		return nil
-	}
-	return s.sched.ReplaceFunc(globalScanJobKey, cronSpec, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if _, err := s.runScanAndExecute(ctx, "scheduled", nil); err != nil {
-			log.Printf("scheduled scan failed: %v", err)
-		}
-	})
 }
 
 func spaHandler(distFS fs.FS) http.Handler {

@@ -269,10 +269,7 @@ func (s *Server) handleCreateExperiment(w http.ResponseWriter, r *http.Request) 
 	}
 	cronSpec := strings.TrimSpace(req.CronSpec)
 	if cronSpec == "" {
-		cronSpec = s.settings.Get().ScanScheduleCron
-	}
-	if cronSpec == "" {
-		cronSpec = settings.DefaultScanScheduleCron
+		cronSpec = "0 10 * * 1-5"
 	}
 	if req.InitialCash <= 0 {
 		req.InitialCash = 100000

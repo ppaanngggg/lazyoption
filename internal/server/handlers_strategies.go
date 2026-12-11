@@ -23,6 +23,43 @@ func isValidStructure(s string) bool {
 	}
 }
 
+func isValidORBFilter(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "none", "breakout_up", "breakout_down", "inside_range":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateStrategyInputs(body store.StrategyRecord) string {
+	if strings.TrimSpace(body.Name) == "" {
+		return "strategy name is required"
+	}
+	if !isValidStructure(body.Structure) {
+		return "unsupported strategy structure"
+	}
+	if strings.TrimSpace(body.ExitTimeET) != "" {
+		if _, _, ok := store.ParseClockHHMM(body.ExitTimeET); !ok {
+			return "invalid exit_time_et (expected HH:MM in 24h ET, e.g. 15:45)"
+		}
+	}
+	if !isValidORBFilter(body.ORBFilter) {
+		return "invalid orb_filter (expected none, breakout_up, breakout_down, or inside_range)"
+	}
+	switch strings.ToLower(strings.TrimSpace(body.ScheduleMode)) {
+	case "", "manual", "interval", "fixed_times":
+	default:
+		return "invalid schedule_mode (expected manual, interval, or fixed_times)"
+	}
+	for _, raw := range body.ScheduleFixedTimes {
+		if _, _, ok := store.ParseClockHHMM(raw); !ok {
+			return "invalid schedule_fixed_times entry (expected HH:MM in 24h ET, e.g. 10:00)"
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleListStrategies(w http.ResponseWriter, r *http.Request) {
 	strategies, err := s.store.ListStrategies()
 	if err != nil {
@@ -38,12 +75,8 @@ func (s *Server) handleCreateStrategy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" {
-		writeError(w, http.StatusBadRequest, "strategy name is required")
-		return
-	}
-	if !isValidStructure(body.Structure) {
-		writeError(w, http.StatusBadRequest, "unsupported strategy structure")
+	if msg := validateStrategyInputs(body); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	if body.BrokerAccountID != nil {
@@ -63,6 +96,7 @@ func (s *Server) handleCreateStrategy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create strategy")
 		return
 	}
+	s.reconcileRuntime()
 	writeJSON(w, http.StatusCreated, created)
 }
 
@@ -78,12 +112,8 @@ func (s *Server) handleUpdateStrategy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" {
-		writeError(w, http.StatusBadRequest, "strategy name is required")
-		return
-	}
-	if !isValidStructure(body.Structure) {
-		writeError(w, http.StatusBadRequest, "unsupported strategy structure")
+	if msg := validateStrategyInputs(body); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	if body.BrokerAccountID != nil {
@@ -108,6 +138,7 @@ func (s *Server) handleUpdateStrategy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update strategy")
 		return
 	}
+	s.reconcileRuntime()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -121,6 +152,7 @@ func (s *Server) handleDeleteStrategy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete strategy")
 		return
 	}
+	s.reconcileRuntime()
 	w.WriteHeader(http.StatusNoContent)
 }
 

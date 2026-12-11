@@ -199,6 +199,8 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 				tg.CloseReason = "stop_loss"
 			case "auto_dte":
 				tg.CloseReason = "dte_exit"
+			case "auto_time":
+				tg.CloseReason = "time_exit"
 			default:
 				tg.CloseReason = "order"
 			}

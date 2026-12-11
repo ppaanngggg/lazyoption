@@ -10,6 +10,7 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
+	"lazyoption/internal/scheduler"
 	"lazyoption/internal/store"
 )
 
@@ -145,7 +146,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 				if !isOpen || !strat.RepriceEnabled || strings.EqualFold(ord.OrderType, "market") || !strings.EqualFold(ord.OrderIntent, "open") {
 					continue
 				}
-				if e.marketHoursOnly && !isUSRegularMarketHours(now) {
+				if e.marketHoursOnly && !scheduler.IsEffectiveRegularMarketHours(now, quoteDelayForAccount(e.store, accIDPtr, mode)) {
 					continue
 				}
 				if strat.RepriceMaxAttempts > 0 && ord.RepriceCount >= strat.RepriceMaxAttempts {
@@ -454,7 +455,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				if err != nil || strat == nil || !strat.ExitEnabled {
 					continue
 				}
-				if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 {
+				if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 && strings.TrimSpace(strat.ExitTimeET) == "" {
 					continue
 				}
 
@@ -502,6 +503,14 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 						triggerSource = "auto_dte"
 					}
 				}
+				if triggerSource == "" && strings.TrimSpace(strat.ExitTimeET) != "" {
+					if exitH, exitM, ok := store.ParseClockHHMM(strat.ExitTimeET); ok {
+						nowET := now.In(nyLocation())
+						if nowET.Hour()*60+nowET.Minute() >= exitH*60+exitM {
+							triggerSource = "auto_time"
+						}
+					}
+				}
 				if triggerSource == "" {
 					continue
 				}
@@ -538,6 +547,14 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 	return res, nil
 }
 
+func nyLocation() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.FixedZone("EST", -5*3600)
+	}
+	return loc
+}
+
 func parseOrderTimestamp(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -554,10 +571,201 @@ func parseOrderTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// SuperviseTradeGroup evaluates a single open TradeGroup against its strategy's exit rules.
+// It returns stillOpen=false when the trade group is no longer open or no longer requires exit monitoring.
+func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (SuperviseResult, bool, error) {
+	var res SuperviseResult
+
+	tg, err := e.store.GetTradeGroup(groupID)
+	if err != nil {
+		return res, true, err
+	}
+	if tg == nil || !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+		return res, false, nil
+	}
+	if tg.StrategyID == nil || len(tg.Legs) == 0 {
+		return res, false, nil
+	}
+
+	strat, err := e.store.GetStrategy(*tg.StrategyID)
+	if err != nil {
+		return res, true, err
+	}
+	if strat == nil || !strat.ExitEnabled {
+		return res, false, nil
+	}
+	if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 && strings.TrimSpace(strat.ExitTimeET) == "" {
+		return res, false, nil
+	}
+
+	var accIDPtr *int64
+	if tg.BrokerAccountID != nil {
+		idCopy := *tg.BrokerAccountID
+		accIDPtr = &idCopy
+	}
+
+	unlock := e.lockAccount(accIDPtr)
+	defer unlock()
+
+	cfg := e.settings.Get()
+	now := e.now()
+	nowTS := now.UTC().Format(time.RFC3339)
+
+	acc, creds, err := resolveAccountCredentials(e.store, cfg, accIDPtr)
+	if err != nil {
+		res.Errors++
+		return res, true, err
+	}
+	client, mode, err := e.ResolveTradingBroker(creds)
+	if err != nil {
+		res.Errors++
+		return res, true, err
+	}
+	if !isSimulatedMode(mode) {
+		return res, true, nil
+	}
+
+	delayMin := quoteDelayForResolvedAccount(acc, mode)
+	if e.marketHoursOnly && !scheduler.IsEffectiveRegularMarketHours(now, delayMin) {
+		return res, true, nil
+	}
+
+	if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, accIDPtr, nowTS); err != nil {
+		res.Errors++
+		log.Printf("supervisor: trade group #%d pre-check order sync failed: %v", groupID, err)
+		return res, true, err
+	}
+
+	// Re-read trade group after sync (a pending close order may have just filled).
+	tg, err = e.store.GetTradeGroup(groupID)
+	if err != nil || tg == nil || !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+		return res, false, err
+	}
+
+	activeOrders, err := e.store.ListTradeOrders(store.TradeOrderFilter{
+		BrokerAccountID: accIDPtr,
+		Status:          "active",
+		Limit:           500,
+	})
+	if err != nil {
+		res.Errors++
+		return res, true, err
+	}
+	for _, ord := range activeOrders {
+		if strings.EqualFold(ord.OrderIntent, "close") && ord.TradeGroupID != nil && *ord.TradeGroupID == tg.ID {
+			return res, true, nil
+		}
+	}
+
+	res.Checked++
+	effectiveNow := scheduler.EffectiveMarketTime(now, delayMin)
+
+	needsQuote := (tg.EntryCredit > 0 && (strat.TakeProfitPct > 0 || strat.StopLossPct > 0)) ||
+		!strings.EqualFold(strat.ExitOrderType, "market")
+
+	var closeMid, closeNatural float64
+	var hasQuote bool
+	if needsQuote && tg.Symbol != "" && tg.Expiration != "" {
+		if mdClient, mErr := e.ResolveMarketData(creds); mErr == nil && mdClient != nil {
+			if chain, cErr := mdClient.GetOptionChain(ctx, tg.Symbol, tg.Expiration); cErr == nil && len(chain) > 0 {
+				closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, chain)
+			}
+		}
+	}
+
+	markCost := closeMid
+	if strings.EqualFold(strat.PricingMode, "natural") && closeNatural > 0 {
+		markCost = closeNatural
+	}
+
+	triggerSource := ""
+	if hasQuote && tg.EntryCredit > 0 {
+		plFrac := (tg.EntryCredit - markCost) / tg.EntryCredit
+		if strat.StopLossPct > 0 && plFrac <= -strat.StopLossPct {
+			triggerSource = "auto_sl"
+		} else if strat.TakeProfitPct > 0 && plFrac >= strat.TakeProfitPct {
+			triggerSource = "auto_tp"
+		}
+	}
+	if triggerSource == "" && strat.ExitDTE > 0 && tg.Expiration != "" {
+		if dte, dErr := engine.DaysToExpiration(tg.Expiration, effectiveNow); dErr == nil && dte <= strat.ExitDTE {
+			triggerSource = "auto_dte"
+		}
+	}
+	if triggerSource == "" && strings.TrimSpace(strat.ExitTimeET) != "" {
+		if exitH, exitM, ok := store.ParseClockHHMM(strat.ExitTimeET); ok {
+			nowET := effectiveNow.In(nyLocation())
+			if nowET.Hour()*60+nowET.Minute() >= exitH*60+exitM {
+				triggerSource = "auto_time"
+			}
+		}
+	}
+	if triggerSource == "" {
+		return res, true, nil
+	}
+	if !strings.EqualFold(strat.ExitOrderType, "market") && !hasQuote {
+		return res, true, nil
+	}
+
+	limitPx := math.Round(markCost*100) / 100
+	if limitPx < 0.01 {
+		limitPx = 0.01
+	}
+
+	accName := tg.BrokerAccountName
+	if acc != nil {
+		accName = acc.Name
+	}
+	_, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
+		Quantity:      tg.RemainingQuantity,
+		OrderType:     strat.ExitOrderType,
+		LimitPrice:    limitPx,
+		Duration:      "day",
+		TriggerSource: triggerSource,
+	})
+	if cErr != nil {
+		res.Errors++
+		log.Printf("supervisor: auto-exit trade group #%d (%s) failed: %v", tg.ID, triggerSource, cErr)
+		return res, true, cErr
+	}
+	res.ExitsTriggered++
+	return res, true, nil
+}
+
+func quoteDelayForResolvedAccount(acc *store.BrokerAccountRecord, mode string) int {
+	if mode == "replay" {
+		return 0
+	}
+	if acc != nil {
+		return acc.QuoteDelayMin
+	}
+	if mode == "sandbox" {
+		return 15
+	}
+	return 0
+}
+
+func quoteDelayForAccount(st store.Store, accID *int64, mode string) int {
+	if mode == "replay" {
+		return 0
+	}
+	if accID != nil && st != nil {
+		if acc, err := st.GetBrokerAccount(*accID); err == nil && acc != nil {
+			return acc.QuoteDelayMin
+		}
+	}
+	if mode == "sandbox" {
+		return 15
+	}
+	return 0
+}
+
 // OrderSupervisor runs a non-overlapping background ticker to supervise open orders.
 type OrderSupervisor struct {
-	exec     *Executor
-	interval time.Duration
+	exec             *Executor
+	interval         time.Duration
+	exitRulesEnabled bool
+	onReconcile      func()
 
 	mu     sync.Mutex
 	tickMu sync.Mutex
@@ -571,9 +779,30 @@ func NewOrderSupervisor(exec *Executor, interval time.Duration) *OrderSupervisor
 		interval = 15 * time.Second
 	}
 	return &OrderSupervisor{
-		exec:     exec,
-		interval: interval,
+		exec:             exec,
+		interval:         interval,
+		exitRulesEnabled: true,
 	}
+}
+
+// SetExitRulesEnabled controls whether Step runs batch SuperviseExitRules (disable when per-TradeGroup goroutines handle exit monitoring).
+func (s *OrderSupervisor) SetExitRulesEnabled(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.exitRulesEnabled = enabled
+	s.mu.Unlock()
+}
+
+// SetOnReconcile registers a callback invoked after each supervision pass to reconcile external runtimes.
+func (s *OrderSupervisor) SetOnReconcile(fn func()) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onReconcile = fn
+	s.mu.Unlock()
 }
 
 // Start launches the background order supervisor loop if not already running.
@@ -644,7 +873,20 @@ func (s *OrderSupervisor) Step(ctx context.Context) (SuperviseResult, error) {
 	defer s.tickMu.Unlock()
 
 	openRes, openErr := s.exec.SuperviseOpenOrders(ctx)
-	exitRes, exitErr := s.exec.SuperviseExitRules(ctx)
+
+	s.mu.Lock()
+	runExitRules := s.exitRulesEnabled
+	onReconcile := s.onReconcile
+	s.mu.Unlock()
+
+	var exitRes SuperviseResult
+	var exitErr error
+	if runExitRules {
+		exitRes, exitErr = s.exec.SuperviseExitRules(ctx)
+	}
+	if onReconcile != nil {
+		onReconcile()
+	}
 
 	combined := SuperviseResult{
 		Checked:        openRes.Checked + exitRes.Checked,

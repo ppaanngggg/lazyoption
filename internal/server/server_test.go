@@ -494,44 +494,51 @@ func TestScheduleSettingsUpdate(t *testing.T) {
 	srv, _, _ := setupTestServer(t)
 	h := srv.Handler()
 
-	// Check defaults
-	rec := doJSON(t, h, http.MethodGet, "/api/settings", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/settings status=%d", rec.Code)
-	}
-	var settings struct {
-		ScanScheduleEnabled bool   `json:"scan_schedule_enabled"`
-		ScanScheduleCron    string `json:"scan_schedule_cron"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &settings); err != nil {
-		t.Fatalf("unmarshal settings: %v", err)
-	}
-	if settings.ScanScheduleEnabled || settings.ScanScheduleCron != "0 10 * * 1-5" {
-		t.Fatalf("unexpected default schedule settings: %+v", settings)
-	}
-
-	// Invalid cron when enabled -> 400
-	rec = doJSON(t, h, http.MethodPut, "/api/settings", map[string]any{
-		"scan_schedule_enabled": true,
-		"scan_schedule_cron":    "not a valid cron",
+	// Invalid schedule_mode on strategy -> 400
+	rec := doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
+		"name":          "Bad Schedule",
+		"structure":     "csp",
+		"symbols":       []string{"SPY"},
+		"schedule_mode": "cron",
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid cron, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for invalid schedule_mode, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Valid cron when enabled -> 200
-	rec = doJSON(t, h, http.MethodPut, "/api/settings", map[string]any{
-		"scan_schedule_enabled": true,
-		"scan_schedule_cron":    "30 9 * * 1-5",
+	// Invalid fixed time -> 400
+	rec = doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
+		"name":                 "Bad Fixed Time",
+		"structure":            "csp",
+		"symbols":              []string{"SPY"},
+		"schedule_mode":        "fixed_times",
+		"schedule_fixed_times": []string{"25:99"},
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT /api/settings valid cron status=%d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid schedule_fixed_times, got %d body=%s", rec.Code, rec.Body.String())
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &settings); err != nil {
-		t.Fatalf("unmarshal updated settings: %v", err)
+
+	// Valid fixed_times strategy -> 201
+	rec = doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
+		"name":                    "Scheduled CSP",
+		"structure":               "csp",
+		"symbols":                 []string{"SPY"},
+		"enabled":                 true,
+		"schedule_mode":           "fixed_times",
+		"schedule_fixed_times":    []string{"14:30", "10:00"},
+		"market_open_offset_min":  15,
+		"market_close_offset_min": 20,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/strategies status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if !settings.ScanScheduleEnabled || settings.ScanScheduleCron != "30 9 * * 1-5" {
-		t.Fatalf("unexpected updated schedule settings: %+v", settings)
+	var created store.StrategyRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("unmarshal strategy: %v", err)
+	}
+	if created.ScheduleMode != "fixed_times" || len(created.ScheduleFixedTimes) != 2 ||
+		created.ScheduleFixedTimes[0] != "10:00" || created.ScheduleFixedTimes[1] != "14:30" ||
+		created.MarketOpenOffsetMin != 15 || created.MarketCloseOffsetMin != 20 {
+		t.Fatalf("unexpected created strategy schedule: %+v", created)
 	}
 }
 

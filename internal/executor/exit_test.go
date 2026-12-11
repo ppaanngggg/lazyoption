@@ -145,6 +145,94 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 			{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 1.40, Ask: 1.60},
 		}, "2026-05-15", nowMarket, "auto_dte", "dte_exit", 1.50)
 	})
+
+	t.Run("IntradayExitTimeET", func(t *testing.T) {
+		ctx := context.Background()
+		st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+		loc := nyLocation()
+		*nowPtr = time.Date(2026, 5, 1, 15, 44, 0, 0, loc)
+
+		strat, err := st.CreateStrategy(store.StrategyRecord{
+			Name:          "0DTE Time Exit",
+			Structure:     "csp",
+			Symbols:       []string{"SPY"},
+			Enabled:       true,
+			ExitEnabled:   true,
+			ExitTimeET:    "15:45",
+			ExitOrderType: "market",
+		})
+		if err != nil {
+			t.Fatalf("CreateStrategy: %v", err)
+		}
+
+		tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
+			StrategyID:   &strat.ID,
+			StrategyName: strat.Name,
+			Symbol:       "SPY",
+			Structure:    "csp",
+			Expiration:   "2026-05-01",
+			Legs: []store.SignalLegRecord{
+				{
+					LegIndex:       0,
+					Action:         "sell",
+					OptionType:     "put",
+					ContractSymbol: "SPY   260501P00500000",
+					Strike:         500,
+					Expiration:     "2026-05-01",
+					Quantity:       1,
+				},
+			},
+			OpenQuantity:      1,
+			RemainingQuantity: 1,
+			EntryCredit:       1.50,
+			Status:            "open",
+			Source:            "order",
+		})
+		if err != nil {
+			t.Fatalf("CreateTradeGroup: %v", err)
+		}
+
+		// At 15:44 ET: must NOT trigger forced close yet.
+		resBefore, err := exec.SuperviseExitRules(ctx)
+		if err != nil {
+			t.Fatalf("SuperviseExitRules before exit time: %v", err)
+		}
+		if resBefore.ExitsTriggered != 0 {
+			t.Fatalf("expected 0 exits at 15:44 ET, got %d", resBefore.ExitsTriggered)
+		}
+
+		// At 15:45 ET: must trigger auto_time close.
+		*nowPtr = time.Date(2026, 5, 1, 15, 45, 0, 0, loc)
+		resAt, err := exec.SuperviseExitRules(ctx)
+		if err != nil {
+			t.Fatalf("SuperviseExitRules at exit time: %v", err)
+		}
+		if resAt.ExitsTriggered != 1 {
+			t.Fatalf("expected 1 exit at 15:45 ET, got %d", resAt.ExitsTriggered)
+		}
+
+		orders, err := st.ListTradeOrders(store.TradeOrderFilter{})
+		if err != nil || len(orders) != 1 {
+			t.Fatalf("expected 1 close order, got %d (err=%v)", len(orders), err)
+		}
+		if orders[0].TriggerSource != "auto_time" || orders[0].OrderIntent != "close" {
+			t.Fatalf("close order = %+v, want TriggerSource=auto_time OrderIntent=close", orders[0])
+		}
+		mock.mu.Lock()
+		bo := mock.orders[orders[0].BrokerOrderID]
+		bo.Status = "filled"
+		bo.AvgFillPrice = 0.25
+		bo.ExecQuantity = 1
+		mock.orders[orders[0].BrokerOrderID] = bo
+		mock.mu.Unlock()
+		if _, err := exec.SyncOrders(ctx); err != nil {
+			t.Fatalf("SyncOrders: %v", err)
+		}
+		gotTG, err := st.GetTradeGroup(tg.ID)
+		if err != nil || gotTG == nil || gotTG.Status != "closed" || gotTG.CloseReason != "time_exit" {
+			t.Fatalf("expected closed TradeGroup with CloseReason=time_exit, got %+v (err=%v)", gotTG, err)
+		}
+	})
 }
 
 func TestSuperviseExitRules_ProductionBlocked(t *testing.T) {

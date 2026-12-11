@@ -113,6 +113,7 @@ func (s *Server) handleSyncOrders(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.reconcileRuntime()
 	writeJSON(w, http.StatusOK, orders)
 }
 

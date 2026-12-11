@@ -27,6 +27,7 @@ type AccountContext struct {
 	Positions         []broker.Position
 	OptionBP          float64
 	HasAccountBP      bool
+	QuoteDelayMin     int
 }
 
 // ScanOutcome holds the persisted scan run and the context needed by downstream execution.
@@ -205,16 +206,23 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		var key int64
 		var accIDPtr *int64
 		var accName string
+		quoteDelayMin := 0
 		if acc != nil {
 			key = acc.ID
 			idCopy := acc.ID
 			accIDPtr = &idCopy
 			accName = acc.Name
+			quoteDelayMin = acc.QuoteDelayMin
+		} else if !strings.EqualFold(creds.Env, "production") {
+			quoteDelayMin = 15
 		}
 
 		tradingClient, mode, err := trFactory(creds)
 		if err != nil {
 			return 0, nil, err
+		}
+		if mode == "replay" {
+			quoteDelayMin = 0
 		}
 		mdClient, err := mdFactory(creds)
 		if err != nil {
@@ -243,6 +251,7 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 				Positions:         pos,
 				OptionBP:          optionBP,
 				HasAccountBP:      hasAccountBP,
+				QuoteDelayMin:     quoteDelayMin,
 			},
 			mdClient: mdClient,
 		}, nil
@@ -309,7 +318,11 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 			key = *acc.BrokerAccountID
 		}
 		grp := groupsByKey[key]
-		stratSignals, err := sc.evaluateStrategy(ctx, grp.mdClient, strat, grp.ctx.Positions, grp.ctx.OptionBP, grp.ctx.HasAccountBP, now, run.ID, rateForDTE)
+		evalNow := now
+		if grp.ctx.QuoteDelayMin > 0 {
+			evalNow = now.Add(-time.Duration(grp.ctx.QuoteDelayMin) * time.Minute)
+		}
+		stratSignals, err := sc.evaluateStrategy(ctx, grp.mdClient, strat, grp.ctx.Positions, grp.ctx.OptionBP, grp.ctx.HasAccountBP, evalNow, run.ID, rateForDTE)
 		if err != nil {
 			scanErrors = append(scanErrors, fmt.Sprintf("strategy %d (%s): %v", strat.ID, strat.Name, err))
 			continue
@@ -374,6 +387,15 @@ func (sc *Scanner) evaluateStrategy(
 
 	var out []store.SignalRecord
 	for _, sym := range symbols {
+		passORB, err := checkORBFilter(ctx, client, strat, sym, quotes[sym], now)
+		if err != nil {
+			log.Printf("scanner: ORB filter for %s failed: %v", sym, err)
+			continue
+		}
+		if !passORB {
+			continue
+		}
+
 		expirations, err := client.GetExpirations(ctx, sym)
 		if err != nil {
 			log.Printf("scanner: get expirations for %s failed: %v", sym, err)
@@ -453,6 +475,81 @@ func (sc *Scanner) evaluateStrategy(
 	}
 
 	return out, nil
+}
+
+func scannerNYLocation() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.FixedZone("EST", -5*3600)
+	}
+	return loc
+}
+
+func checkORBFilter(
+	ctx context.Context,
+	client broker.MarketDataProvider,
+	strat store.StrategyRecord,
+	sym string,
+	spot float64,
+	now time.Time,
+) (bool, error) {
+	filter := store.NormalizeORBFilter(strat.ORBFilter)
+	if filter == "" {
+		return true, nil
+	}
+	if spot <= 0 {
+		return false, nil
+	}
+
+	loc := scannerNYLocation()
+	nowET := now.In(loc)
+	openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, loc)
+	windowMin := strat.ORBWindowMin
+	if windowMin <= 0 {
+		windowMin = 30
+	}
+	orbEndET := openET.Add(time.Duration(windowMin) * time.Minute)
+	if nowET.Before(orbEndET) {
+		return false, nil
+	}
+
+	barProvider, ok := client.(broker.IntradayBarProvider)
+	if !ok {
+		return false, fmt.Errorf("ORB filter %q requires 1-minute intraday bars (unsupported by %s)", filter, client.Name())
+	}
+
+	bars, err := barProvider.GetIntradayBars(ctx, sym, openET, orbEndET)
+	if err != nil {
+		return false, err
+	}
+	if len(bars) == 0 {
+		return false, nil
+	}
+
+	orbHigh := 0.0
+	orbLow := 0.0
+	for _, b := range bars {
+		if b.High > 0 && (orbHigh == 0 || b.High > orbHigh) {
+			orbHigh = b.High
+		}
+		if b.Low > 0 && (orbLow == 0 || b.Low < orbLow) {
+			orbLow = b.Low
+		}
+	}
+	if orbHigh <= 0 || orbLow <= 0 {
+		return false, nil
+	}
+
+	switch filter {
+	case "breakout_up":
+		return spot > orbHigh, nil
+	case "breakout_down":
+		return spot < orbLow, nil
+	case "inside_range":
+		return spot >= orbLow && spot <= orbHigh, nil
+	default:
+		return true, nil
+	}
 }
 
 func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Config, now time.Time) func(dte int) float64 {
