@@ -20,7 +20,6 @@ type ReplayProvider struct {
 	loadedDate        string
 	underlyingBars    map[string][]UnderlyingBar
 	optionQuotesByExp map[string]map[string][]OptionQuote
-	optionOI          map[string]map[string]int64
 	lastSpot          map[string]float64
 }
 
@@ -39,7 +38,6 @@ func NewReplayProvider(cache CacheStore, clock *sim.Clock) *ReplayProvider {
 		clock:             clock,
 		underlyingBars:    make(map[string][]UnderlyingBar),
 		optionQuotesByExp: make(map[string]map[string][]OptionQuote),
-		optionOI:          make(map[string]map[string]int64),
 		lastSpot:          make(map[string]float64),
 	}
 }
@@ -72,7 +70,6 @@ func (p *ReplayProvider) ensureDateLoaded(dateStr string) error {
 	}
 
 	newBars := make(map[string][]UnderlyingBar, len(symbols))
-	newOI := make(map[string]map[string]int64, len(symbols))
 
 	for _, sym := range symbols {
 		bars, err := p.cache.ReadUnderlyingBars(sym, dateStr)
@@ -83,24 +80,11 @@ func (p *ReplayProvider) ensureDateLoaded(dateStr string) error {
 			sort.Slice(bars, func(i, j int) bool { return bars[i].TsNs < bars[j].TsNs })
 			newBars[sym] = bars
 		}
-
-		oiRows, err := p.cache.ReadOptionOI(sym, dateStr)
-		if err != nil {
-			return err
-		}
-		if len(oiRows) > 0 {
-			m := make(map[string]int64, len(oiRows))
-			for _, r := range oiRows {
-				m[r.RawSymbol] = r.OpenInterest
-			}
-			newOI[sym] = m
-		}
 	}
 
 	p.loadedDate = dateStr
 	p.underlyingBars = newBars
 	p.optionQuotesByExp = make(map[string]map[string][]OptionQuote)
-	p.optionOI = newOI
 	return nil
 }
 
@@ -270,7 +254,6 @@ func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration st
 		return nil, nil
 	}
 
-	oiMap := p.optionOI[sym]
 	seen := make(map[string]bool)
 	var out []broker.OptionContract
 
@@ -296,7 +279,6 @@ func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration st
 			Ask:            q.Ask,
 			Last:           q.Last,
 			Volume:         q.Volume,
-			OpenInterest:   oiMap[q.RawSymbol],
 		})
 	}
 

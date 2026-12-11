@@ -22,8 +22,6 @@ func TestSource_FetchAllSchemas(t *testing.T) {
 		switch r.FormValue("schema") {
 		case "ohlcv-1m":
 			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"580","high":"581","low":"579","close":"580.5","volume":"100"}`+"\n", ts1000)
-		case "statistics":
-			fmt.Fprintf(w, `{"symbol":"SPY   261102P00570000","stat_type":9,"quantity":500}`+"\n")
 		case "definition":
 			fmt.Fprintf(w, `{"raw_symbol":"SPY   261102P00570000"}`+"\n")
 			fmt.Fprintf(w, `{"raw_symbol":"SPY   261218P00570000"}`+"\n")
@@ -44,10 +42,6 @@ func TestSource_FetchAllSchemas(t *testing.T) {
 	bars, err := src.FetchUnderlyingDay(ctx, "SPY", "2026-11-02")
 	if err != nil || len(bars) != 1 || bars[0].Close != 580.5 {
 		t.Fatalf("FetchUnderlyingDay = (%+v, %v)", bars, err)
-	}
-	ois, err := src.FetchOptionOIDay(ctx, "SPY", "2026-11-02")
-	if err != nil || len(ois) != 1 || ois[0].OpenInterest != 500 {
-		t.Fatalf("FetchOptionOIDay = (%+v, %v)", ois, err)
 	}
 	defs, err := src.FetchOptionDefinitionsDay(ctx, "SPY", "2026-11-02")
 	if err != nil || len(defs) != 2 || len(defs["2026-11-02"]) != 1 {

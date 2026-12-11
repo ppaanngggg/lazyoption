@@ -209,8 +209,6 @@ func TestMarketDataService_StatusDownloadAndClear(t *testing.T) {
 			_, _ = w.Write([]byte(`{"raw_symbol":"SPY   260515P00500000"}` + "\n"))
 		case "cbbo-1m":
 			_, _ = w.Write([]byte(`{"hd":{"ts_event":"` + fmt.Sprintf("%d", ts.UnixNano()) + `"},"symbol":"SPY   260515P00500000","levels":[{"bid_px":2.4,"ask_px":2.6}],"price":2.5,"size":10}` + "\n"))
-		case "statistics":
-			_, _ = w.Write([]byte(`{"hd":{"ts_event":"` + fmt.Sprintf("%d", ts.UnixNano()) + `"},"symbol":"SPY   260515P00500000","stat_type":9,"quantity":500}` + "\n"))
 		}
 	}))
 	defer tsSrv.Close()
@@ -225,7 +223,7 @@ func TestMarketDataService_StatusDownloadAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DownloadMarketData: %v", err)
 	}
-	if !res.Status.Exists || res.Status.MinDate != "2026-05-04" || res.Summary.DownloadedFiles != 3 {
+	if !res.Status.Exists || res.Status.MinDate != "2026-05-04" || res.Summary.DownloadedFiles != 2 {
 		t.Fatalf("unexpected download result: %+v", res)
 	}
 

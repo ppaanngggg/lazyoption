@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"lazyoption/internal/marketdata"
+	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
@@ -167,7 +168,24 @@ func (m *MarketDataManager) startJobInternal(req CreateMarketDataJobInput) (stor
 		source = "manual"
 	}
 
-	apiKey := m.svc.settings.Get().ResolveDatabentoAPIKey(req.APIKey)
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	cfg := m.svc.settings.Get()
+	if provider == "" {
+		if configured := cfg.ConfiguredMarketDataProviders(); len(configured) > 0 {
+			provider = configured[0]
+		} else if strings.TrimSpace(req.APIKey) != "" || m.svc.sourceFactory != nil {
+			provider = "databento"
+		} else {
+			return store.MarketDataJobRecord{}, nil, invalidInput("no historical market data source configured; configure one in Settings -> Market Data first")
+		}
+	} else if !settings.IsSupportedMarketDataProvider(provider) && m.svc.sourceFactory == nil {
+		return store.MarketDataJobRecord{}, nil, invalidInput(fmt.Sprintf("unsupported historical market data source %q", provider))
+	}
+
+	apiKey := cfg.ResolveMarketDataAPIKey(provider, req.APIKey)
+	if apiKey == "" && m.svc.sourceFactory == nil {
+		return store.MarketDataJobRecord{}, nil, invalidInput(fmt.Sprintf("market data source %q is not configured; set its API key in Settings -> Market Data", provider))
+	}
 
 	created, err := m.svc.store.CreateMarketDataJob(store.MarketDataJobRecord{
 		Source:       source,
@@ -215,7 +233,7 @@ func (m *MarketDataManager) startJobInternal(req CreateMarketDataJobInput) (stor
 			m.mu.Unlock()
 			close(doneCh)
 		}()
-		m.executeJob(jobCtx, created, fromDate, toDate, req.Provider, apiKey)
+		m.executeJob(jobCtx, created, fromDate, toDate, provider, apiKey)
 	}()
 
 	return created, doneCh, nil
@@ -351,10 +369,10 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 		}
 	}
 
-	// Stage 1: underlying (ohlcv-1m) + OI (statistics) + option expiration discovery.
-	// Initial total estimate: 2 base files per day (underlying + OI). Stage 2 expirations will be added once discovered.
+	// Stage 1: underlying (ohlcv-1m) + option expiration discovery.
+	// Initial total estimate: 1 base file per day (underlying). Stage 2 expirations will be added once discovered.
 	var progMu sync.Mutex
-	job.TotalUnits = len(dayTasks) * 2
+	job.TotalUnits = len(dayTasks)
 	_ = m.svc.store.UpdateMarketDataJob(job)
 
 	type expUnit struct {
@@ -435,41 +453,11 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 					recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · ohlcv-1m", dt.sym, dt.date))
 				}
 
-				if ctx.Err() != nil {
-					return
-				}
-
-				// 1b. OPRA statistics (OI)
-				if !job.Force && cache.HasOptionOI(dt.sym, dt.date) {
-					recordProgress(0, 1, 0, 0, fmt.Sprintf("%s · %s · statistics (cached)", dt.sym, dt.date))
-				} else if !hasUndData {
-					sz, _ := cache.WriteOptionOI(dt.sym, dt.date, nil)
-					recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · holiday", dt.sym, dt.date))
-				} else {
-					key := fmt.Sprintf("statistics|%s|%s|", dt.sym, dt.date)
-					sz, _, fErr := m.doSingleflight(ctx, key, func() (int64, map[string][]string, error) {
-						rows, err := src.FetchOptionOIDay(ctx, dt.sym, dt.date)
-						if err != nil {
-							return 0, nil, fmt.Errorf("statistics %s %s: %w", dt.sym, dt.date, err)
-						}
-						written, err := cache.WriteOptionOI(dt.sym, dt.date, rows)
-						return written, nil, err
-					})
-					if fErr != nil {
-						if !errors.Is(fErr, context.Canceled) {
-							setErr(fErr)
-						}
-						recordProgress(0, 0, 1, 0, "")
-						return
-					}
-					recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · statistics", dt.sym, dt.date))
-				}
-
 				if ctx.Err() != nil || !hasUndData {
 					continue
 				}
 
-				// 1c. Fast-path for 0DTE-only when already cached on disk
+				// 1b. Fast-path for 0DTE-only when already cached on disk
 				if !job.Force && job.MinDTE == 0 && job.MaxDTE == 0 && cache.HasOptionExpiration(dt.sym, dt.date, dt.date) {
 					progMu.Lock()
 					job.TotalUnits++

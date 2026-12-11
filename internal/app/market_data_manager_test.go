@@ -32,7 +32,6 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 
 	var (
 		ohlcvHits atomic.Int32
-		statsHits atomic.Int32
 		defHits   atomic.Int32
 		cbboHits  atomic.Int32
 		gateOnce  sync.Once
@@ -55,9 +54,6 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 				<-release
 			})
 			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"580.0","high":"581.0","low":"579.5","close":"580.5","volume":"1000"}`+"\n", ts1000)
-		case "statistics":
-			statsHits.Add(1)
-			fmt.Fprintf(w, `{"symbol":"SPY   261102P00570000","stat_type":9,"quantity":500}`+"\n")
 		case "definition":
 			defHits.Add(1)
 			// Return both a 0DTE contract (2026-11-02) and a 46DTE contract (2026-12-18).
@@ -126,9 +122,9 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 	if job1.Status != "completed" || job2.Status != "completed" {
 		t.Fatalf("expected both jobs completed, got job1=%s job2=%s", job1.Status, job2.Status)
 	}
-	if ohlcvHits.Load() != 1 || statsHits.Load() != 1 || defHits.Load() != 1 || cbboHits.Load() != 1 {
-		t.Fatalf("expected exactly 1 singleflight call per schema, got ohlcv=%d stats=%d def=%d cbbo=%d",
-			ohlcvHits.Load(), statsHits.Load(), defHits.Load(), cbboHits.Load())
+	if ohlcvHits.Load() != 1 || defHits.Load() != 1 || cbboHits.Load() != 1 {
+		t.Fatalf("expected exactly 1 singleflight call per schema, got ohlcv=%d def=%d cbbo=%d",
+			ohlcvHits.Load(), defHits.Load(), cbboHits.Load())
 	}
 
 	// Verify inventory shows 1 complete 0DTE day and did NOT download the 46DTE expiration.
@@ -146,7 +142,6 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 	// Add a distant cached day in Jan to verify gap-aware coverage ranges (2 separate ranges, not 1 fake span).
 	cache, _ := svc.openCacheStore()
 	_, _ = cache.WriteUnderlyingBars("SPY", "2026-01-02", []marketdata.UnderlyingBar{{Symbol: "SPY", TsNs: ts1000, Close: 550}})
-	_, _ = cache.WriteOptionOI("SPY", "2026-01-02", []marketdata.OptionOI{{Underlying: "SPY", RawSymbol: "SPY   260102P00540000", TradeDate: "2026-01-02", OpenInterest: 100}})
 	_, _ = cache.WriteOptionExpirationQuotes("SPY", "2026-01-02", "2026-01-02", []marketdata.OptionQuote{{Underlying: "SPY", Expiration: "2026-01-02", TsNs: ts1000, RawSymbol: "SPY   260102P00540000", OptionType: "put", Strike: 540, Bid: 1, Ask: 1.1}})
 
 	inv2, err := svc.GetMarketDataInventory()
@@ -163,8 +158,8 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 		FromDate: "2026-01-01",
 		ToDate:   "2026-01-31",
 	})
-	if err != nil || delRes.FilesDeleted != 3 {
-		t.Fatalf("DeleteMarketDataPartitions Jan = (%+v, %v), want 3 files", delRes, err)
+	if err != nil || delRes.FilesDeleted != 2 {
+		t.Fatalf("DeleteMarketDataPartitions Jan = (%+v, %v), want 2 files", delRes, err)
 	}
 	inv3, _ := svc.GetMarketDataInventory()
 	if inv3.TotalCompleteDays != 1 || inv3.Symbols[0].Months[0].Month != "2026-11" {
@@ -297,5 +292,49 @@ func TestMarketDataManager_HolidayCancelAndRecoverOnStartup(t *testing.T) {
 	recovered, _ := st.GetMarketDataJob(orphan.ID)
 	if recovered == nil || recovered.Status != "canceled" {
 		t.Fatalf("expected orphaned running job marked canceled on startup, got %+v", recovered)
+	}
+}
+
+func TestMarketDataManager_RejectsUnconfiguredOrUnsupportedProvider(t *testing.T) {
+	t.Setenv("DATABENTO_API_KEY", "")
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("settings.NewManager: %v", err)
+	}
+
+	svc := New(st, cfgMgr)
+	svc.SetDataDir(t.TempDir())
+
+	if _, err := svc.CreateMarketDataJob(CreateMarketDataJobInput{
+		Symbols:  []string{"SPY"},
+		FromDate: "2026-11-02",
+		ToDate:   "2026-11-02",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when no market data source configured, got %v", err)
+	}
+
+	if _, err := svc.CreateMarketDataJob(CreateMarketDataJobInput{
+		Provider: "unknown",
+		Symbols:  []string{"SPY"},
+		FromDate: "2026-11-02",
+		ToDate:   "2026-11-02",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for unsupported provider, got %v", err)
+	}
+
+	if _, err := svc.CreateMarketDataJob(CreateMarketDataJobInput{
+		Provider: "databento",
+		Symbols:  []string{"SPY"},
+		FromDate: "2026-11-02",
+		ToDate:   "2026-11-02",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when databento is unconfigured, got %v", err)
 	}
 }

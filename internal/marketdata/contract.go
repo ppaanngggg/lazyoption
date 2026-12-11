@@ -18,7 +18,7 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		t0930 := time.Date(2026, 11, 2, 9, 30, 0, 0, loc)
 		t1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc)
 
-		if cs.HasUnderlying("SPY", "2026-11-02") || cs.HasOptionOI("SPY", "2026-11-02") || cs.HasOptionExpiration("SPY", "2026-11-02", "2026-11-02") {
+		if cs.HasUnderlying("SPY", "2026-11-02") || cs.HasOptionExpiration("SPY", "2026-11-02", "2026-11-02") {
 			t.Fatal("fresh store reported existing partitions")
 		}
 
@@ -29,12 +29,6 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		if err != nil || sz1 <= 0 {
 			t.Fatalf("WriteUnderlyingBars = (%d, %v)", sz1, err)
 		}
-		sz2, err := cs.WriteOptionOI("SPY", "2026-11-02", []OptionOI{
-			{Underlying: "SPY", RawSymbol: "SPY   261102P00570000", TradeDate: "2026-11-02", OpenInterest: 450},
-		})
-		if err != nil || sz2 <= 0 {
-			t.Fatalf("WriteOptionOI = (%d, %v)", sz2, err)
-		}
 		sz3, err := cs.WriteOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02", []OptionQuote{
 			{Underlying: "SPY", Expiration: "2026-11-02", TsNs: t1000.UnixNano(), RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1.1, Ask: 1.2},
 		})
@@ -42,17 +36,13 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			t.Fatalf("WriteOptionExpirationQuotes = (%d, %v)", sz3, err)
 		}
 
-		if !cs.HasUnderlying("SPY", "2026-11-02") || !cs.HasOptionOI("SPY", "2026-11-02") || !cs.HasOptionExpiration("SPY", "2026-11-02", "2026-11-02") {
+		if !cs.HasUnderlying("SPY", "2026-11-02") || !cs.HasOptionExpiration("SPY", "2026-11-02", "2026-11-02") {
 			t.Fatal("expected partitions to exist after writes")
 		}
 
 		bars, err := cs.ReadUnderlyingBars("SPY", "2026-11-02")
 		if err != nil || len(bars) != 2 {
 			t.Fatalf("ReadUnderlyingBars = (%d, %v), want 2", len(bars), err)
-		}
-		ois, err := cs.ReadOptionOI("SPY", "2026-11-02")
-		if err != nil || len(ois) != 1 || ois[0].OpenInterest != 450 {
-			t.Fatalf("ReadOptionOI = (%+v, %v)", ois, err)
 		}
 		exps, err := cs.ListOptionExpirations("SPY", "2026-11-02")
 		if err != nil || len(exps) != 1 || exps[0] != "2026-11-02" {
@@ -72,7 +62,7 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		}
 		clock.Set(t1000)
 		chain, err := prov.GetOptionChain(context.Background(), "SPY", "2026-11-02")
-		if err != nil || len(chain) != 1 || chain[0].OpenInterest != 450 {
+		if err != nil || len(chain) != 1 || chain[0].Strike != 570 {
 			t.Fatalf("GetOptionChain = (%+v, %v)", chain, err)
 		}
 	})
@@ -88,7 +78,6 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			ts   int64
 		}{{"2026-01-02", tJan}, {"2026-11-02", tNov}} {
 			_, _ = cs.WriteUnderlyingBars("SPY", tc.date, []UnderlyingBar{{Symbol: "SPY", TsNs: tc.ts, Close: 580}})
-			_, _ = cs.WriteOptionOI("SPY", tc.date, []OptionOI{{Underlying: "SPY", RawSymbol: "SPY   261102P00570000", TradeDate: tc.date, OpenInterest: 100}})
 			_, _ = cs.WriteOptionExpirationQuotes("SPY", tc.date, tc.date, []OptionQuote{{Underlying: "SPY", Expiration: tc.date, TsNs: tc.ts, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1, Ask: 1.1}})
 		}
 
@@ -98,8 +87,8 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		}
 
 		delRes, err := cs.DeletePartitions("SPY", "2026-01-01", "2026-01-31")
-		if err != nil || delRes.FilesDeleted != 3 {
-			t.Fatalf("DeletePartitions Jan = (%+v, %v), want 3", delRes, err)
+		if err != nil || delRes.FilesDeleted != 2 {
+			t.Fatalf("DeletePartitions Jan = (%+v, %v), want 2", delRes, err)
 		}
 		st, err := cs.Stats()
 		if err != nil || !st.Exists || st.MinDate != "2026-11-02" || st.MaxDate != "2026-11-02" {

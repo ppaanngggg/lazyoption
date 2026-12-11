@@ -67,11 +67,6 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cache.WriteOptionOI("SPY", "2026-05-04", []marketdata.OptionOI{
-		{Underlying: "SPY", RawSymbol: "SPY   260515P00500000", TradeDate: "2026-05-04", OpenInterest: 500},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-15", []marketdata.UnderlyingBar{
 		{Symbol: "SPY", TsNs: t2.UnixNano(), Open: 505, High: 505, Low: 505, Close: 505, Volume: 1000},
 	}); err != nil {
@@ -100,7 +95,6 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		MaxDelta:         0.45,
 		MinAnnualReturn:  0.05,
 		PricingMode:      "mid",
-		MinOpenInterest:  50,
 		MaxSpreadPct:     0.25,
 		Enabled:          true,
 		AutoExecute:      true,

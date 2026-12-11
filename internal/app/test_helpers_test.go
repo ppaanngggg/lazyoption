@@ -363,7 +363,6 @@ func validCSPStrategy(name string, brokerAccountID *int64) store.StrategyRecord 
 		MaxDelta:              0.45,
 		MinAnnualReturn:       0.01,
 		PricingMode:           "mid",
-		MinOpenInterest:       50,
 		MaxSpreadPct:          0.30,
 		Enabled:               true,
 		AutoExecute:           false,
@@ -410,11 +409,6 @@ func seedMarketLake(t *testing.T, dataDir string) {
 		},
 	}); err != nil {
 		t.Fatalf("WriteOptionExpirationQuotes: %v", err)
-	}
-	if _, err := cache.WriteOptionOI("SPY", "2026-05-04", []marketdata.OptionOI{
-		{Underlying: "SPY", RawSymbol: "SPY   260515P00500000", TradeDate: "2026-05-04", OpenInterest: 500},
-	}); err != nil {
-		t.Fatalf("WriteOptionOI: %v", err)
 	}
 	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-15", []marketdata.UnderlyingBar{
 		{Symbol: "SPY", TsNs: t2.UnixNano(), Open: 505, High: 506, Low: 504, Close: 505, Volume: 1000},

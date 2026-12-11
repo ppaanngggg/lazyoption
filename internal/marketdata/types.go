@@ -32,15 +32,7 @@ type OptionQuote struct {
 	Volume     int64   `parquet:"volume" json:"volume"`
 }
 
-// OptionOI represents a canonical daily Open Interest record for an option contract.
-type OptionOI struct {
-	Underlying   string `parquet:"underlying" json:"underlying"`
-	RawSymbol    string `parquet:"raw_symbol" json:"raw_symbol"`
-	TradeDate    string `parquet:"trade_date" json:"trade_date"`
-	OpenInterest int64  `parquet:"open_interest" json:"open_interest"`
-}
-
-// Stats summarizes high-level cache presence and file counts (backwards-compatible DTO).
+// Stats summarizes high-level cache presence and file counts.
 type Stats struct {
 	Exists           bool     `json:"exists"`
 	RootDir          string   `json:"root_dir"`
@@ -49,7 +41,6 @@ type Stats struct {
 	MaxDate          string   `json:"max_date"`
 	UnderlyingFiles  int      `json:"underlying_files"`
 	OptionQuoteFiles int      `json:"option_quote_files"`
-	OIFiles          int      `json:"oi_files"`
 	TotalBytes       int64    `json:"total_bytes"`
 }
 
@@ -69,7 +60,6 @@ type MonthInventory struct {
 	CompleteDays    int    `json:"complete_days"`
 	ZeroDTEDays     int    `json:"zero_dte_days"`
 	UnderlyingFiles int    `json:"underlying_files"`
-	OIFiles         int    `json:"oi_files"`
 	OptionExpFiles  int    `json:"option_exp_files"`
 	Bytes           int64  `json:"bytes"`
 }
@@ -82,7 +72,6 @@ type SymbolInventory struct {
 	CompleteDays    int              `json:"complete_days"`
 	ZeroDTEDays     int              `json:"zero_dte_days"`
 	UnderlyingFiles int              `json:"underlying_files"`
-	OIFiles         int              `json:"oi_files"`
 	OptionExpFiles  int              `json:"option_exp_files"`
 	CoverageRanges  []DateRange      `json:"coverage_ranges"`
 	Months          []MonthInventory `json:"months"`

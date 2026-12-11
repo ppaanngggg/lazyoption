@@ -17,7 +17,6 @@ import (
 const (
 	subdirEquitiesOHLCV = "equities/ohlcv-1m"
 	subdirOpraCBBO      = "opra/cbbo-1m"
-	subdirOpraStats     = "opra/statistics"
 )
 
 type partitionFile struct {
@@ -33,8 +32,7 @@ type partitionFile struct {
 // Layout:
 //
 //	<RootDir>/equities/ohlcv-1m/symbol=<SYM>/<YYYY-MM>/<YYYY-MM-DD>.parquet
-//	<RootDir>/opra/statistics/symbol=<SYM>/<YYYY-MM>/<YYYY-MM-DD>.parquet
-//	<RootDir>/opra/cbbo-1m/symbol=<SYM>/<YYYY-MM>/<YYYY-MM-DD>__exp=<YYYY-MM-DD>.parquet
+//	<RootDir>/opra/cbbo-1m/symbol=<SYM>/<YYYY-MM>/<YYYY-MM-DD>/exp=<YYYY-MM-DD>.parquet
 type Store struct {
 	RootDir string
 }
@@ -69,13 +67,9 @@ func (s *Store) underlyingPath(symbol, date string) string {
 	return filepath.Join(s.RootDir, subdirEquitiesOHLCV, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date), date+".parquet")
 }
 
-func (s *Store) optionOIPath(symbol, date string) string {
-	return filepath.Join(s.RootDir, subdirOpraStats, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date), date+".parquet")
-}
-
 func (s *Store) optionExpirationPath(symbol, date, expiration string) string {
-	fname := fmt.Sprintf("%s__exp=%s.parquet", date, expiration)
-	return filepath.Join(s.RootDir, subdirOpraCBBO, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date), fname)
+	fname := fmt.Sprintf("exp=%s.parquet", expiration)
+	return filepath.Join(s.RootDir, subdirOpraCBBO, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date), date, fname)
 }
 
 func hasRegularFile(path string) bool {
@@ -142,20 +136,12 @@ func (s *Store) WriteUnderlyingBars(symbol, date string, rows []marketdata.Under
 	return writeAtomicZstd(s.underlyingPath(symbol, date), rows)
 }
 
-func (s *Store) WriteOptionOI(symbol, date string, rows []marketdata.OptionOI) (int64, error) {
-	return writeAtomicZstd(s.optionOIPath(symbol, date), rows)
-}
-
 func (s *Store) WriteOptionExpirationQuotes(symbol, date, expiration string, rows []marketdata.OptionQuote) (int64, error) {
 	return writeAtomicZstd(s.optionExpirationPath(symbol, date, expiration), rows)
 }
 
 func (s *Store) HasUnderlying(symbol, date string) bool {
 	return hasRegularFile(s.underlyingPath(symbol, date))
-}
-
-func (s *Store) HasOptionOI(symbol, date string) bool {
-	return hasRegularFile(s.optionOIPath(symbol, date))
 }
 
 func (s *Store) HasOptionExpiration(symbol, date, expiration string) bool {
@@ -170,14 +156,6 @@ func (s *Store) ReadUnderlyingBars(symbol, date string) ([]marketdata.Underlying
 	return readFile[marketdata.UnderlyingBar](p)
 }
 
-func (s *Store) ReadOptionOI(symbol, date string) ([]marketdata.OptionOI, error) {
-	p := s.optionOIPath(symbol, date)
-	if !hasRegularFile(p) {
-		return nil, nil
-	}
-	return readFile[marketdata.OptionOI](p)
-}
-
 func (s *Store) ReadOptionExpirationQuotes(symbol, date, expiration string) ([]marketdata.OptionQuote, error) {
 	p := s.optionExpirationPath(symbol, date, expiration)
 	if !hasRegularFile(p) {
@@ -187,7 +165,7 @@ func (s *Store) ReadOptionExpirationQuotes(symbol, date, expiration string) ([]m
 }
 
 func (s *Store) ListOptionExpirations(symbol, date string) ([]string, error) {
-	dir := filepath.Join(s.RootDir, subdirOpraCBBO, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date))
+	dir := filepath.Join(s.RootDir, subdirOpraCBBO, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date), date)
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -195,14 +173,12 @@ func (s *Store) ListOptionExpirations(symbol, date string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read dir %s: %w", dir, err)
 	}
-	prefix := date + "__exp="
 	var exps []string
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".parquet") || !strings.HasPrefix(e.Name(), prefix) {
+		if e.IsDir() {
 			continue
 		}
-		exp := strings.TrimSuffix(strings.TrimPrefix(e.Name(), prefix), ".parquet")
-		if len(exp) == 10 {
+		if exp, ok := parseExpFilename(e.Name()); ok {
 			exps = append(exps, exp)
 		}
 	}
@@ -212,7 +188,7 @@ func (s *Store) ListOptionExpirations(symbol, date string) ([]string, error) {
 
 func (s *Store) ListSymbols() ([]string, error) {
 	seen := make(map[string]struct{})
-	for _, sub := range []string{subdirEquitiesOHLCV, subdirOpraCBBO, subdirOpraStats} {
+	for _, sub := range []string{subdirEquitiesOHLCV, subdirOpraCBBO} {
 		dir := filepath.Join(s.RootDir, sub)
 		entries, err := os.ReadDir(dir)
 		if os.IsNotExist(err) {
@@ -238,23 +214,26 @@ func (s *Store) ListSymbols() ([]string, error) {
 	return out, nil
 }
 
-func parseFilename(name string) (dateStr, expStr string, ok bool) {
+func parseDateFilename(name string) (dateStr string, ok bool) {
 	if !strings.HasSuffix(name, ".parquet") {
-		return "", "", false
+		return "", false
 	}
 	base := strings.TrimSuffix(name, ".parquet")
-	if idx := strings.Index(base, "__exp="); idx == 10 {
-		d := base[:10]
-		e := base[idx+len("__exp="):]
-		if len(e) == 10 {
-			return d, e, true
-		}
-		return "", "", false
-	}
 	if len(base) == 10 {
-		return base, "", true
+		return base, true
 	}
-	return "", "", false
+	return "", false
+}
+
+func parseExpFilename(name string) (expStr string, ok bool) {
+	if !strings.HasPrefix(name, "exp=") || !strings.HasSuffix(name, ".parquet") {
+		return "", false
+	}
+	exp := strings.TrimSuffix(strings.TrimPrefix(name, "exp="), ".parquet")
+	if len(exp) == 10 {
+		return exp, true
+	}
+	return "", false
 }
 
 func (s *Store) listFilesInRange(subdir, fromDate, toDate string) ([]partitionFile, error) {
@@ -286,15 +265,55 @@ func (s *Store) listFilesInRange(subdir, fromDate, toDate string) ([]partitionFi
 				continue
 			}
 			monthPath := filepath.Join(symPath, m.Name())
-			files, rErr := os.ReadDir(monthPath)
+			entries, rErr := os.ReadDir(monthPath)
 			if rErr != nil {
 				continue
 			}
-			for _, f := range files {
+			if subdir == subdirOpraCBBO {
+				for _, dayDir := range entries {
+					if !dayDir.IsDir() || len(dayDir.Name()) != 10 {
+						continue
+					}
+					d := dayDir.Name()
+					if fromDate != "" && d < fromDate {
+						continue
+					}
+					if toDate != "" && d > toDate {
+						continue
+					}
+					dayPath := filepath.Join(monthPath, d)
+					expFiles, dErr := os.ReadDir(dayPath)
+					if dErr != nil {
+						continue
+					}
+					for _, f := range expFiles {
+						if f.IsDir() {
+							continue
+						}
+						exp, ok := parseExpFilename(f.Name())
+						if !ok {
+							continue
+						}
+						var sz int64
+						if info, iErr := f.Info(); iErr == nil {
+							sz = info.Size()
+						}
+						out = append(out, partitionFile{
+							Symbol:     sym,
+							Date:       d,
+							Expiration: exp,
+							Path:       filepath.Join(dayPath, f.Name()),
+							Size:       sz,
+						})
+					}
+				}
+				continue
+			}
+			for _, f := range entries {
 				if f.IsDir() {
 					continue
 				}
-				d, exp, ok := parseFilename(f.Name())
+				d, ok := parseDateFilename(f.Name())
 				if !ok {
 					continue
 				}
@@ -309,11 +328,10 @@ func (s *Store) listFilesInRange(subdir, fromDate, toDate string) ([]partitionFi
 					sz = info.Size()
 				}
 				out = append(out, partitionFile{
-					Symbol:     sym,
-					Date:       d,
-					Expiration: exp,
-					Path:       filepath.Join(monthPath, f.Name()),
-					Size:       sz,
+					Symbol: sym,
+					Date:   d,
+					Path:   filepath.Join(monthPath, f.Name()),
+					Size:   sz,
 				})
 			}
 		}
@@ -399,15 +417,10 @@ func (s *Store) Stats() (marketdata.Stats, error) {
 	if err != nil {
 		return st, err
 	}
-	oiFiles, err := s.listFilesInRange(subdirOpraStats, "", "")
-	if err != nil {
-		return st, err
-	}
 
 	st.UnderlyingFiles = len(undFiles)
 	st.OptionQuoteFiles = len(optFiles)
-	st.OIFiles = len(oiFiles)
-	st.Exists = st.UnderlyingFiles > 0 || st.OptionQuoteFiles > 0 || st.OIFiles > 0
+	st.Exists = st.UnderlyingFiles > 0 || st.OptionQuoteFiles > 0
 
 	symSet := make(map[string]struct{})
 	minDate := ""
@@ -426,7 +439,6 @@ func (s *Store) Stats() (marketdata.Stats, error) {
 	}
 	track(undFiles)
 	track(optFiles)
-	track(oiFiles)
 
 	for sym := range symSet {
 		st.Symbols = append(st.Symbols, sym)
@@ -451,14 +463,9 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 	if err != nil {
 		return inv, err
 	}
-	oiFiles, err := s.listFilesInRange(subdirOpraStats, "", "")
-	if err != nil {
-		return inv, err
-	}
 
 	type dayAgg struct {
 		hasUnd     bool
-		hasOI      bool
 		hasZeroDTE bool
 		optCount   int
 		bytes      int64
@@ -482,11 +489,6 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 	for _, f := range undFiles {
 		d := getDay(f.Symbol, f.Date)
 		d.hasUnd = true
-		d.bytes += f.Size
-	}
-	for _, f := range oiFiles {
-		d := getDay(f.Symbol, f.Date)
-		d.hasOI = true
 		d.bytes += f.Size
 	}
 	for _, f := range optFiles {
@@ -544,17 +546,13 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 				si.UnderlyingFiles++
 				mi.UnderlyingFiles++
 			}
-			if agg.hasOI {
-				si.OIFiles++
-				mi.OIFiles++
-			}
 			si.OptionExpFiles += agg.optCount
 			mi.OptionExpFiles += agg.optCount
 			if agg.hasZeroDTE {
 				si.ZeroDTEDays++
 				mi.ZeroDTEDays++
 			}
-			if agg.hasUnd && agg.hasOI && agg.optCount > 0 {
+			if agg.hasUnd && agg.optCount > 0 {
 				si.CompleteDays++
 				mi.CompleteDays++
 				completeDates = append(completeDates, dt)
@@ -583,7 +581,7 @@ func (s *Store) DeletePartitions(symbol, fromDate, toDate string) (marketdata.De
 	var res marketdata.DeleteResult
 	normSym := marketdata.NormalizeSymbol(symbol)
 
-	for _, sub := range []string{subdirEquitiesOHLCV, subdirOpraCBBO, subdirOpraStats} {
+	for _, sub := range []string{subdirEquitiesOHLCV, subdirOpraCBBO} {
 		files, err := s.listFilesInRange(sub, fromDate, toDate)
 		if err != nil {
 			return res, err
@@ -598,10 +596,16 @@ func (s *Store) DeletePartitions(symbol, fromDate, toDate string) (marketdata.De
 			}
 			res.FilesDeleted++
 			res.BytesFreed += f.Size
-			dirsToPrune[filepath.Dir(f.Path)] = struct{}{}
-			dirsToPrune[filepath.Dir(filepath.Dir(f.Path))] = struct{}{}
+			for cur := filepath.Dir(f.Path); len(cur) > len(filepath.Join(s.RootDir, sub)); cur = filepath.Dir(cur) {
+				dirsToPrune[cur] = struct{}{}
+			}
 		}
+		pruneList := make([]string, 0, len(dirsToPrune))
 		for dir := range dirsToPrune {
+			pruneList = append(pruneList, dir)
+		}
+		sort.Slice(pruneList, func(i, j int) bool { return len(pruneList[i]) > len(pruneList[j]) })
+		for _, dir := range pruneList {
 			_ = os.Remove(dir)
 		}
 	}
