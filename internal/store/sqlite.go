@@ -759,7 +759,9 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 	if r.ExitDTE < 0 {
 		r.ExitDTE = 0
 	}
-	r.ExitTimeET = NormalizeClockHHMM(r.ExitTimeET)
+	if r.ExitMinutesBeforeClose < 0 {
+		r.ExitMinutesBeforeClose = 0
+	}
 	if strings.EqualFold(strings.TrimSpace(r.ExitOrderType), "market") {
 		r.ExitOrderType = "market"
 	} else {
@@ -895,9 +897,9 @@ type strategyConfigPayload struct {
 	ExitEnabled           bool     `json:"exit_enabled"`
 	TakeProfitPct         float64  `json:"take_profit_pct"`
 	StopLossPct           float64  `json:"stop_loss_pct"`
-	ExitDTE               int      `json:"exit_dte"`
-	ExitTimeET            string   `json:"exit_time_et"`
-	ExitOrderType         string   `json:"exit_order_type"`
+	ExitDTE                int      `json:"exit_dte"`
+	ExitMinutesBeforeClose int      `json:"exit_minutes_before_close"`
+	ExitOrderType          string   `json:"exit_order_type"`
 	ORBFilter             string   `json:"orb_filter"`
 	ORBWindowMin          int      `json:"orb_window_min"`
 	ScheduleMode          string   `json:"schedule_mode"`
@@ -940,9 +942,9 @@ func marshalStrategyConfig(r StrategyRecord) (string, error) {
 		ExitEnabled:           r.ExitEnabled,
 		TakeProfitPct:         r.TakeProfitPct,
 		StopLossPct:           r.StopLossPct,
-		ExitDTE:               r.ExitDTE,
-		ExitTimeET:            r.ExitTimeET,
-		ExitOrderType:         r.ExitOrderType,
+		ExitDTE:                r.ExitDTE,
+		ExitMinutesBeforeClose: r.ExitMinutesBeforeClose,
+		ExitOrderType:          r.ExitOrderType,
 		ORBFilter:             r.ORBFilter,
 		ORBWindowMin:          r.ORBWindowMin,
 		ScheduleMode:          r.ScheduleMode,
@@ -998,7 +1000,7 @@ func applyStrategyConfigJSON(r *StrategyRecord, raw string) error {
 	r.TakeProfitPct = p.TakeProfitPct
 	r.StopLossPct = p.StopLossPct
 	r.ExitDTE = p.ExitDTE
-	r.ExitTimeET = p.ExitTimeET
+	r.ExitMinutesBeforeClose = p.ExitMinutesBeforeClose
 	r.ExitOrderType = p.ExitOrderType
 	r.ORBFilter = p.ORBFilter
 	r.ORBWindowMin = p.ORBWindowMin

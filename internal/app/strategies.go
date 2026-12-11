@@ -46,9 +46,9 @@ type StrategyPatch struct {
 	ExitEnabled           *bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit monitoring (take profit / stop loss / exit DTE / exit time)"`
 	TakeProfitPct         *float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = close at 50% max profit)"`
 	StopLossPct           *float64  `json:"stop_loss_pct,omitempty" jsonschema:"Stop loss threshold as decimal multiple of entry credit (e.g. 2.0 = stop out at 200% of credit loss)"`
-	ExitDTE               *int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables)"`
-	ExitTimeET            *string   `json:"exit_time_et,omitempty" jsonschema:"Intraday forced-close time in 24h US Eastern HH:MM (e.g. 15:45; empty disables)"`
-	ExitOrderType         *string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
+	ExitDTE                *int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables)"`
+	ExitMinutesBeforeClose *int      `json:"exit_minutes_before_close,omitempty" jsonschema:"Force close N minutes before NYSE session close (e.g. 15 -> 15:45 ET regular, 12:45 ET early close; 0 disables)"`
+	ExitOrderType          *string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
 	ORBFilter             *string   `json:"orb_filter,omitempty" jsonschema:"Opening Range Breakout filter: none, breakout_up, breakout_down, or inside_range"`
 	ORBWindowMin          *int      `json:"orb_window_min,omitempty" jsonschema:"Opening Range Breakout window in minutes (default 15)"`
 	ScheduleMode          *string   `json:"schedule_mode,omitempty" jsonschema:"Schedule mode: manual, interval (uses schedule_interval_min), or fixed_times (uses schedule_fixed_times)"`
@@ -87,10 +87,8 @@ func validateStrategyInputs(body store.StrategyRecord) string {
 	if !isValidStructure(body.Structure) {
 		return "unsupported strategy structure"
 	}
-	if strings.TrimSpace(body.ExitTimeET) != "" {
-		if _, _, ok := store.ParseClockHHMM(body.ExitTimeET); !ok {
-			return "invalid exit_time_et (expected HH:MM in 24h ET, e.g. 15:45)"
-		}
+	if body.ExitMinutesBeforeClose < 0 || body.ExitMinutesBeforeClose > 390 {
+		return "invalid exit_minutes_before_close (expected 0..390 minutes before NYSE close)"
 	}
 	if !isValidORBFilter(body.ORBFilter) {
 		return "invalid orb_filter (expected none, breakout_up, breakout_down, or inside_range)"
@@ -296,8 +294,8 @@ func (s *Service) PatchStrategy(id int64, patch StrategyPatch) (store.StrategyRe
 	if patch.ExitDTE != nil {
 		existing.ExitDTE = *patch.ExitDTE
 	}
-	if patch.ExitTimeET != nil {
-		existing.ExitTimeET = *patch.ExitTimeET
+	if patch.ExitMinutesBeforeClose != nil {
+		existing.ExitMinutesBeforeClose = *patch.ExitMinutesBeforeClose
 	}
 	if patch.ExitOrderType != nil {
 		existing.ExitOrderType = *patch.ExitOrderType

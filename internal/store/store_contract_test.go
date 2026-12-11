@@ -171,8 +171,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			ExitEnabled:           true,
 			TakeProfitPct:         1.5, // clamped to 1.0
 			StopLossPct:           -0.2, // clamped to 0
-			ExitDTE:               -5,   // clamped to 0
-			ExitTimeET:            "bad-time", // sanitized to ""
+			ExitDTE:                -5, // clamped to 0
+			ExitMinutesBeforeClose: -3, // clamped to 0
 			ExitOrderType:         "unknown",
 			ORBFilter:             "unknown", // sanitized to ""
 			ORBWindowMin:          -10,       // defaulted to 30
@@ -183,7 +183,7 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			MarketCloseOffsetMin:  999, // clamped to 240
 		})
 		if err != nil || s1.ID == 0 || len(s1.Symbols) != 2 || s1.RankBy != "risk_adjusted" || s1.MaxPositionsPerSymbol != 2 ||
-			!s1.ExitEnabled || s1.TakeProfitPct != 1.0 || s1.StopLossPct != 0 || s1.ExitDTE != 0 || s1.ExitTimeET != "" || s1.ExitOrderType != "limit" ||
+			!s1.ExitEnabled || s1.TakeProfitPct != 1.0 || s1.StopLossPct != 0 || s1.ExitDTE != 0 || s1.ExitMinutesBeforeClose != 0 || s1.ExitOrderType != "limit" ||
 			s1.ORBFilter != "" || s1.ORBWindowMin != 30 ||
 			s1.ScheduleMode != "manual" || s1.ScheduleIntervalMin != 15 || len(s1.ScheduleFixedTimes) != 2 || s1.ScheduleFixedTimes[0] != "09:45" || s1.ScheduleFixedTimes[1] != "14:30" ||
 			s1.MarketOpenOffsetMin != 0 || s1.MarketCloseOffsetMin != 240 {
@@ -207,7 +207,7 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		s1.TakeProfitPct = 0.50
 		s1.StopLossPct = 1.00
 		s1.ExitDTE = 21
-		s1.ExitTimeET = "9:45"
+		s1.ExitMinutesBeforeClose = 15
 		s1.ExitOrderType = "MARKET"
 		s1.ORBFilter = "breakout_up"
 		s1.ORBWindowMin = 15
@@ -217,7 +217,7 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		s1.MarketCloseOffsetMin = 30
 		upd, err := st.UpdateStrategy(s1)
 		if err != nil || upd.Name != "SPY Wheel v2" || upd.MaxDTE != 40 ||
-			upd.TakeProfitPct != 0.50 || upd.StopLossPct != 1.00 || upd.ExitDTE != 21 || upd.ExitTimeET != "09:45" || upd.ExitOrderType != "market" ||
+			upd.TakeProfitPct != 0.50 || upd.StopLossPct != 1.00 || upd.ExitDTE != 21 || upd.ExitMinutesBeforeClose != 15 || upd.ExitOrderType != "market" ||
 			upd.ORBFilter != "breakout_up" || upd.ORBWindowMin != 15 ||
 			upd.ScheduleMode != "interval" || upd.ScheduleIntervalMin != 5 || upd.MarketOpenOffsetMin != 15 || upd.MarketCloseOffsetMin != 30 {
 			t.Fatalf("UpdateStrategy = %+v (err=%v)", upd, err)

@@ -9,7 +9,7 @@
 
 ## 0DTE & Intraday Execution
 
-- [x] **Intraday Forced-Close Time (`exit_time_et`)**: Support 24h ET forced-close timestamps (e.g., `15:45`) in `OrderSupervisor` (`auto_time` / `time_exit`) and `replay.Runner`, plus strategy drawer UI controls.
+- [x] **Intraday Forced-Close Before Session Close (`exit_minutes_before_close`)**: Support NYSE-calendar-aware forced-close offsets before session close (e.g., `15` min → `15:45 ET` regular / `12:45 ET` early close) in `OrderSupervisor` (`auto_time` / `time_exit`) and `replay.Runner`, plus strategy drawer UI controls.
 - [x] **1-Minute ORB Directional Filter (`orb_filter`, `orb_window_min`)**: Gate strategy entries by Opening Range Breakout (`breakout_up`, `breakout_down`, `inside_range`) using 1-minute underlying bars (`IntradayBarProvider`), implemented in the Databento offline provider for backtesting.
 - [x] **Historical Market Data Abstraction (`internal/marketdata`)**: Decoupled canonical models, `CacheStore` (with `parquet` Zstd implementation + `RunCacheStoreContractSuite`), `HistoricalSource` (with `sources/databento` implementation), and generic `ReplayProvider` from `internal/app`.
 - [x] **Market Data Manager & Dedicated Tab**: Monthly-archived & date-partitioned `<YYYY-MM>/<YYYY-MM-DD>/exp=<YYYY-MM-DD>.parquet` Zstd partitions, Databento DTE-filtered concurrent downloader with per-partition singleflight and delete guard, `market_data_jobs` table, SSE live progress, REST + MCP parity, and dedicated `Market Data` tab.

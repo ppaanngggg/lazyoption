@@ -311,9 +311,9 @@ func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 		Symbols:         []string{"SPY"},
 		ExitEnabled:     true,
 		TakeProfitPct:   0.50,
-		StopLossPct:     1.00,
-		ExitTimeET:      "15:45",
-		ExitOrderType:   "limit",
+		StopLossPct:            1.00,
+		ExitMinutesBeforeClose: 15,
+		ExitOrderType:          "limit",
 		Enabled:         true,
 	})
 	if err != nil {

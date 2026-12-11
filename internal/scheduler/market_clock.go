@@ -90,6 +90,24 @@ func IsWithinStrategyWindow(wallNow time.Time, quoteDelayMin, openOffsetMin, clo
 	return !eff.Before(start) && !eff.After(end)
 }
 
+// IsPastMinutesBeforeClose reports whether t (in US Eastern) is on or after
+// (sessionClose - minutesBeforeClose) for that trading day.
+// Uses NYSE SessionBounds (16:00 ET regular close, 13:00 ET early close).
+// On non-trading days (e.g., synthetic tests), falls back to 16:00 ET.
+func IsPastMinutesBeforeClose(t time.Time, minutesBeforeClose int) bool {
+	if minutesBeforeClose <= 0 {
+		return false
+	}
+	loc := NYLocation()
+	et := t.In(loc)
+	_, closeT, ok := SessionBounds(et)
+	if !ok {
+		closeT = time.Date(et.Year(), et.Month(), et.Day(), 16, 0, 0, 0, loc)
+	}
+	cutoff := closeT.Add(-time.Duration(minutesBeforeClose) * time.Minute)
+	return !et.Before(cutoff)
+}
+
 func isNYSEHoliday(y int, m time.Month, d int) bool {
 	// Fixed-date holidays with NYSE observed rules (Sat -> Fri, Sun -> Mon).
 	if isObservedFixedHoliday(y, m, d, time.January, 1) {

@@ -59,9 +59,9 @@ type createStrategyInput struct {
 	ExitEnabled           bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit rules (take profit / stop loss / exit DTE / exit time)"`
 	TakeProfitPct         float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = close at 50% max profit)"`
 	StopLossPct           float64  `json:"stop_loss_pct,omitempty" jsonschema:"Stop loss threshold as decimal multiple of entry credit (e.g. 2.0 = stop out at 200% of credit loss)"`
-	ExitDTE               int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables)"`
-	ExitTimeET            string   `json:"exit_time_et,omitempty" jsonschema:"Intraday forced-close time in 24h US Eastern HH:MM (e.g. 15:45; empty disables)"`
-	ExitOrderType         string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
+	ExitDTE                int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables)"`
+	ExitMinutesBeforeClose int      `json:"exit_minutes_before_close,omitempty" jsonschema:"Force close N minutes before NYSE session close (e.g. 15 -> 15:45 ET regular, 12:45 ET early close; 0 disables)"`
+	ExitOrderType          string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
 	ORBFilter             string   `json:"orb_filter,omitempty" jsonschema:"Opening Range Breakout filter: none, breakout_up, breakout_down, or inside_range"`
 	ORBWindowMin          int      `json:"orb_window_min,omitempty" jsonschema:"ORB window in minutes (default 15)"`
 	ScheduleMode          string   `json:"schedule_mode,omitempty" jsonschema:"Schedule mode: manual, interval (uses schedule_interval_min), or fixed_times (uses schedule_fixed_times)"`
@@ -165,9 +165,9 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 			ExitEnabled:           in.ExitEnabled,
 			TakeProfitPct:         in.TakeProfitPct,
 			StopLossPct:           in.StopLossPct,
-			ExitDTE:               in.ExitDTE,
-			ExitTimeET:            in.ExitTimeET,
-			ExitOrderType:         in.ExitOrderType,
+			ExitDTE:                in.ExitDTE,
+			ExitMinutesBeforeClose: in.ExitMinutesBeforeClose,
+			ExitOrderType:          in.ExitOrderType,
 			ORBFilter:             in.ORBFilter,
 			ORBWindowMin:          in.ORBWindowMin,
 			ScheduleMode:          in.ScheduleMode,

@@ -151,11 +151,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	sc.SetTradingBrokerFactory(tradingFactory)
 	ex.SetTradingBrokerFactory(tradingFactory)
 
-	type exitClock struct {
-		hour   int
-		minute int
-	}
-	exitClocks := make(map[string]exitClock)
+	exitOffsets := make(map[int]bool)
 	hasExitStrategies := false
 	var activeStrategies []store.StrategyRecord
 	registerStrategy := func(st *store.StrategyRecord) {
@@ -167,9 +163,8 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			return
 		}
 		hasExitStrategies = true
-		if h, m, ok := store.ParseClockHHMM(st.ExitTimeET); ok {
-			key := fmt.Sprintf("%02d:%02d", h, m)
-			exitClocks[key] = exitClock{hour: h, minute: m}
+		if st.ExitMinutesBeforeClose > 0 {
+			exitOffsets[st.ExitMinutesBeforeClose] = true
 		}
 	}
 	if r.cfg.StrategyID != nil {
@@ -200,7 +195,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	scheduledSeen := make(map[int64]map[int64]bool)
 	isClose := make(map[int64]bool)
 	isExitTime := make(map[int64]bool)
-	timelineMap := make(map[int64]time.Time, len(marketTS)+len(tradingDates)*(2+len(exitClocks)))
+	timelineMap := make(map[int64]time.Time, len(marketTS)+len(tradingDates)*(2+len(exitOffsets)))
 
 	for _, t := range marketTS {
 		ns := t.UnixNano()
@@ -317,14 +312,19 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		}
 	}
 
-	// Add 16:00 ET market-close settlement & equity snapshot points, plus any intraday forced-close timestamps.
+	// Add session-close settlement & equity snapshot points (16:00 ET regular, 13:00 ET early close),
+	// plus any intraday forced-close timestamps (close - exit_minutes_before_close).
 	for dateStr := range tradingDates {
 		d, pErr := time.ParseInLocation("2006-01-02", dateStr, loc)
 		if pErr != nil {
 			continue
 		}
-		for _, ec := range exitClocks {
-			exitT := time.Date(d.Year(), d.Month(), d.Day(), ec.hour, ec.minute, 0, 0, loc)
+		openT, closeT := sessionBoundsOrDefault(d, loc)
+		for offsetMin := range exitOffsets {
+			exitT := closeT.Add(-time.Duration(offsetMin) * time.Minute)
+			if exitT.Before(openT) {
+				exitT = openT
+			}
 			if exitT.Before(r.cfg.From) || exitT.After(r.cfg.To) {
 				continue
 			}
@@ -332,7 +332,6 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			isExitTime[ns] = true
 			timelineMap[ns] = exitT
 		}
-		closeT := time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc)
 		if closeT.Before(r.cfg.From) || closeT.After(r.cfg.To) {
 			continue
 		}

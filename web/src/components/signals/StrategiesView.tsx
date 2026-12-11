@@ -336,7 +336,7 @@ export function StrategiesView() {
                       (strat.take_profit_pct > 0 ||
                         strat.stop_loss_pct > 0 ||
                         strat.exit_dte > 0 ||
-                        Boolean(strat.exit_time_et)) && (
+                        strat.exit_minutes_before_close > 0) && (
                         <div className="col-span-2 truncate">
                           Exit:{' '}
                           <span className="text-(--e-ink) font-mono-num">
@@ -348,7 +348,9 @@ export function StrategiesView() {
                                 ? `SL ${Math.round(strat.stop_loss_pct * 100)}%`
                                 : null,
                               strat.exit_dte > 0 ? `≤${strat.exit_dte}d` : null,
-                              strat.exit_time_et ? `${strat.exit_time_et} ET` : null,
+                              strat.exit_minutes_before_close > 0
+                                ? `-${strat.exit_minutes_before_close}m close`
+                                : null,
                             ]
                               .filter(Boolean)
                               .join(' · ')}

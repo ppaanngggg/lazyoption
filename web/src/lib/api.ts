@@ -167,7 +167,7 @@ export interface Strategy {
   take_profit_pct: number
   stop_loss_pct: number
   exit_dte: number
-  exit_time_et: string
+  exit_minutes_before_close: number
   exit_order_type: OrderType
   orb_filter: ORBFilter
   orb_window_min: number

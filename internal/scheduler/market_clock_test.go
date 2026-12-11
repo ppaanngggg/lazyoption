@@ -167,3 +167,27 @@ func TestStrategyWindowWithSandboxDelay(t *testing.T) {
 		t.Fatalf("expected holiday to be outside strategy window")
 	}
 }
+
+func TestIsPastMinutesBeforeClose(t *testing.T) {
+	loc := NYLocation()
+	cases := []struct {
+		name string
+		ts   time.Time
+		min  int
+		want bool
+	}{
+		{"disabled zero", time.Date(2026, 11, 2, 15, 55, 0, 0, loc), 0, false},
+		{"regular before cutoff", time.Date(2026, 11, 2, 15, 44, 59, 0, loc), 15, false},
+		{"regular exact cutoff", time.Date(2026, 11, 2, 15, 45, 0, 0, loc), 15, true},
+		{"early close before cutoff", time.Date(2026, 11, 27, 12, 44, 59, 0, loc), 15, false},
+		{"early close exact cutoff", time.Date(2026, 11, 27, 12, 45, 0, 0, loc), 15, true},
+		{"early close after cutoff", time.Date(2026, 11, 27, 12, 50, 0, 0, loc), 15, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsPastMinutesBeforeClose(tc.ts, tc.min); got != tc.want {
+				t.Fatalf("IsPastMinutesBeforeClose(%v, %d) = %v, want %v", tc.ts, tc.min, got, tc.want)
+			}
+		})
+	}
+}

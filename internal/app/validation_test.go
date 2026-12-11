@@ -42,7 +42,7 @@ func TestValidation_Strategies(t *testing.T) {
 		}{
 			{"empty name", func(s *store.StrategyRecord) { s.Name = "   " }},
 			{"unsupported structure", func(s *store.StrategyRecord) { s.Structure = "strangle" }},
-			{"invalid exit_time_et", func(s *store.StrategyRecord) { s.ExitTimeET = "25:99" }},
+			{"invalid exit_minutes_before_close", func(s *store.StrategyRecord) { s.ExitMinutesBeforeClose = 500 }},
 			{"invalid orb_filter", func(s *store.StrategyRecord) { s.ORBFilter = "moon_rocket" }},
 			{"invalid schedule_mode", func(s *store.StrategyRecord) { s.ScheduleMode = "cron_magic" }},
 			{"invalid schedule_fixed_times", func(s *store.StrategyRecord) { s.ScheduleFixedTimes = []string{"10:00", "99:00"} }},
@@ -82,7 +82,7 @@ func TestValidation_Strategies(t *testing.T) {
 			MaxDTE:             intPtr(30),
 			ORBFilter:          strPtr("breakout_up"),
 			ORBWindowMin:       intPtr(15),
-			ExitTimeET:         strPtr("15:45"),
+			ExitMinutesBeforeClose: intPtr(15),
 			ScheduleMode:       strPtr("fixed_times"),
 			ScheduleFixedTimes: &[]string{"10:00", "14:30"},
 			Enabled:            boolPtr(false),
@@ -93,7 +93,7 @@ func TestValidation_Strategies(t *testing.T) {
 		if patched.Name != "Patched" || patched.BrokerAccountID != nil || patched.MinDTE != 7 || patched.MaxDTE != 30 {
 			t.Fatalf("unexpected patched strategy: %+v", patched)
 		}
-		if patched.ORBFilter != "breakout_up" || patched.ExitTimeET != "15:45" || patched.Enabled {
+		if patched.ORBFilter != "breakout_up" || patched.ExitMinutesBeforeClose != 15 || patched.Enabled {
 			t.Fatalf("unexpected patched fields: %+v", patched)
 		}
 

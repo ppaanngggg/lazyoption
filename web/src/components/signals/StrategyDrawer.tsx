@@ -70,7 +70,7 @@ interface StrategyFormState {
   take_profit_pct: string
   stop_loss_pct: string
   exit_dte: string
-  exit_time_et: string
+  exit_minutes_before_close: string
   exit_order_type: OrderType
   orb_filter: ORBFilter
   orb_window_min: string
@@ -123,7 +123,7 @@ function buildInitialState(
       take_profit_pct: '50',
       stop_loss_pct: '100',
       exit_dte: '21',
-      exit_time_et: '',
+      exit_minutes_before_close: '0',
       exit_order_type: 'limit',
       orb_filter: '',
       orb_window_min: '30',
@@ -171,7 +171,7 @@ function buildInitialState(
     take_profit_pct: String(Number(((strategy.take_profit_pct ?? 0) * 100).toFixed(2))),
     stop_loss_pct: String(Number(((strategy.stop_loss_pct ?? 0) * 100).toFixed(2))),
     exit_dte: String(strategy.exit_dte ?? 0),
-    exit_time_et: strategy.exit_time_et ?? '',
+    exit_minutes_before_close: String(strategy.exit_minutes_before_close ?? 0),
     exit_order_type: strategy.exit_order_type === 'market' ? 'market' : 'limit',
     orb_filter: strategy.orb_filter ?? '',
     orb_window_min: String(strategy.orb_window_min || 30),
@@ -265,9 +265,13 @@ export function StrategyDrawer({
       return
     }
 
-    const trimmedExitTime = form.exit_time_et.trim()
-    if (trimmedExitTime && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(trimmedExitTime)) {
-      setValidationError('Forced Close Time (ET) must be HH:MM in 24h format (e.g. 15:45).')
+    const exitMinutesBeforeClose = Math.floor(Number(form.exit_minutes_before_close) || 0)
+    if (
+      Number.isNaN(exitMinutesBeforeClose) ||
+      exitMinutesBeforeClose < 0 ||
+      exitMinutesBeforeClose > 390
+    ) {
+      setValidationError('Force Close Before Close must be between 0 and 390 minutes.')
       return
     }
 
@@ -344,7 +348,7 @@ export function StrategyDrawer({
       take_profit_pct: Math.min(1, Math.max(0, (Number(form.take_profit_pct) || 0) / 100)),
       stop_loss_pct: Math.max(0, (Number(form.stop_loss_pct) || 0) / 100),
       exit_dte: Math.max(0, Math.floor(Number(form.exit_dte) || 0)),
-      exit_time_et: trimmedExitTime,
+      exit_minutes_before_close: exitMinutesBeforeClose,
       exit_order_type: form.exit_order_type,
       orb_filter: form.orb_filter,
       orb_window_min: orbWindowMin,
@@ -949,16 +953,22 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Force Close (ET)</span>
+                  <span className="text-(--e-secondary) font-medium">
+                    Close Before Market Close
+                  </span>
                   <input
-                    type="text"
-                    placeholder="15:45"
-                    value={form.exit_time_et}
-                    onChange={(e) => setForm((f) => ({ ...f, exit_time_et: e.target.value }))}
+                    type="number"
+                    min={0}
+                    max={390}
+                    placeholder="15"
+                    value={form.exit_minutes_before_close}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, exit_minutes_before_close: e.target.value }))
+                    }
                     className={`${inputClass} font-mono-num`}
                   />
                   <span className="text-xs text-(--e-muted) mt-1 block">
-                    Blank = Off · 24h HH:MM
+                    0 = Off · Min before close (16:00 / 13:00 ET)
                   </span>
                 </label>
 

@@ -48,7 +48,7 @@ export function strategyToPayload(
     take_profit_pct: strat.take_profit_pct ?? 0,
     stop_loss_pct: strat.stop_loss_pct ?? 0,
     exit_dte: strat.exit_dte ?? 0,
-    exit_time_et: strat.exit_time_et ?? '',
+    exit_minutes_before_close: strat.exit_minutes_before_close ?? 0,
     exit_order_type: strat.exit_order_type === 'market' ? 'market' : 'limit',
     orb_filter: strat.orb_filter ?? '',
     orb_window_min: strat.orb_window_min ?? 30,

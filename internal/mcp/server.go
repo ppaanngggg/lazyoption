@@ -27,7 +27,7 @@ UNITS & CONVENTIONS (CRITICAL — DO NOT CONFUSE PER-SHARE VS PER-CONTRACT):
 - Dollar totals (collateral, max_profit, max_loss, realized_pl, initial_cash) and commission (per contract, e.g. 0.65) are total USD.
 - Rates/percentages (min_annual_return, max_spread_pct, take_profit_pct, stop_loss_pct, risk_free_rate) are decimals (e.g. 0.12 = 12%, 0.50 = 50%, 2.0 = 200%).
 - Deltas (min_delta, max_delta, long_min_delta, long_max_delta) are absolute values in 0..1.
-- Dates use YYYY-MM-DD (US Eastern); intraday times (exit_time_et, schedule_fixed_times) use 24h US Eastern HH:MM.
+- Dates use YYYY-MM-DD (US Eastern); schedule_fixed_times uses 24h US Eastern HH:MM; exit_minutes_before_close is integer minutes before NYSE session close (16:00 ET regular, 13:00 ET early close).
 
 RECOMMENDED WORKFLOW & SAFETY DISCIPLINE:
 1. Before calling signal_execute: inspect signal_payoff (breakevens, max_loss) and broker_account_portfolio (verify env=sandbox vs production and available option buying power). Present exact symbol, expiration, legs, quantity, limit price, max loss, and account mode, and wait for explicit user confirmation.

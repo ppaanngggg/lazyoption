@@ -377,17 +377,17 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 		t.Fatalf("create strategy: %v", err)
 	}
 
-	// Strategy with ExitEnabled=true and only ExitTimeET set -> SHOULD spawn position worker.
+	// Strategy with ExitEnabled=true and only ExitMinutesBeforeClose set -> SHOULD spawn position worker.
 	stratExitTime, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                "0DTE ExitTime",
-		Structure:           "bull_put_spread",
-		Symbols:             []string{"SPY"},
-		BrokerAccountID:     &acc.ID,
-		Enabled:             true,
-		ScheduleMode:        "interval",
-		ScheduleIntervalMin: 30,
-		ExitEnabled:         true,
-		ExitTimeET:          "15:45",
+		Name:                   "0DTE ExitTime",
+		Structure:              "bull_put_spread",
+		Symbols:                []string{"SPY"},
+		BrokerAccountID:        &acc.ID,
+		Enabled:                true,
+		ScheduleMode:           "interval",
+		ScheduleIntervalMin:    30,
+		ExitEnabled:            true,
+		ExitMinutesBeforeClose: 15,
 	})
 	if err != nil {
 		t.Fatalf("create exit-time strategy: %v", err)

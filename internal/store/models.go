@@ -53,9 +53,9 @@ type StrategyRecord struct {
 	ExitEnabled          bool     `json:"exit_enabled"`
 	TakeProfitPct        float64  `json:"take_profit_pct"`
 	StopLossPct          float64  `json:"stop_loss_pct"`
-	ExitDTE              int      `json:"exit_dte"`
-	ExitTimeET           string   `json:"exit_time_et"`
-	ExitOrderType        string   `json:"exit_order_type"`
+	ExitDTE                int      `json:"exit_dte"`
+	ExitMinutesBeforeClose int      `json:"exit_minutes_before_close"`
+	ExitOrderType          string   `json:"exit_order_type"`
 	ORBFilter            string   `json:"orb_filter"`
 	ORBWindowMin         int      `json:"orb_window_min"`
 	ScheduleMode         string   `json:"schedule_mode"`

@@ -146,20 +146,20 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 		}, "2026-05-15", nowMarket, "auto_dte", "dte_exit", 1.50)
 	})
 
-	t.Run("IntradayExitTimeET", func(t *testing.T) {
+	t.Run("IntradayExitMinutesBeforeClose", func(t *testing.T) {
 		ctx := context.Background()
 		st, exec, mock, nowPtr := setupSupervisorTest(t, false)
 		loc := nyLocation()
 		*nowPtr = time.Date(2026, 5, 1, 15, 44, 0, 0, loc)
 
 		strat, err := st.CreateStrategy(store.StrategyRecord{
-			Name:          "0DTE Time Exit",
-			Structure:     "csp",
-			Symbols:       []string{"SPY"},
-			Enabled:       true,
-			ExitEnabled:   true,
-			ExitTimeET:    "15:45",
-			ExitOrderType: "market",
+			Name:                   "0DTE Time Exit",
+			Structure:              "csp",
+			Symbols:                []string{"SPY"},
+			Enabled:                true,
+			ExitEnabled:            true,
+			ExitMinutesBeforeClose: 15,
+			ExitOrderType:          "market",
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)

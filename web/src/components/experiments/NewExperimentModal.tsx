@@ -69,7 +69,7 @@ function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strate
     take_profit_pct: payload.take_profit_pct,
     stop_loss_pct: payload.stop_loss_pct,
     exit_dte: payload.exit_dte,
-    exit_time_et: payload.exit_time_et,
+    exit_minutes_before_close: payload.exit_minutes_before_close,
     exit_order_type: payload.exit_order_type,
     orb_filter: payload.orb_filter,
     orb_window_min: payload.orb_window_min,

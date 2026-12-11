@@ -708,7 +708,9 @@ export function StrategyDetailView() {
                         ? `SL ${Math.round(strategy.stop_loss_pct * 100)}%`
                         : null,
                       strategy.exit_dte > 0 ? `≤${strategy.exit_dte}d` : null,
-                      strategy.exit_time_et ? `${strategy.exit_time_et} ET` : null,
+                      strategy.exit_minutes_before_close > 0
+                        ? `-${strategy.exit_minutes_before_close}m before close`
+                        : null,
                     ]
                       .filter(Boolean)
                       .join(' · ') || 'Enabled (no thresholds)'

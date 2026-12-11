@@ -192,7 +192,7 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
         take_profit_pct: st.take_profit_pct,
         stop_loss_pct: st.stop_loss_pct,
         exit_dte: st.exit_dte,
-        exit_time_et: st.exit_time_et,
+        exit_minutes_before_close: st.exit_minutes_before_close,
         exit_order_type: st.exit_order_type,
         orb_filter: st.orb_filter,
         orb_window_min: st.orb_window_min,

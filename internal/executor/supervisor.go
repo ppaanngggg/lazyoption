@@ -455,7 +455,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				if err != nil || strat == nil || !strat.ExitEnabled {
 					continue
 				}
-				if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 && strings.TrimSpace(strat.ExitTimeET) == "" {
+				if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 && strat.ExitMinutesBeforeClose <= 0 {
 					continue
 				}
 
@@ -503,12 +503,9 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 						triggerSource = "auto_dte"
 					}
 				}
-				if triggerSource == "" && strings.TrimSpace(strat.ExitTimeET) != "" {
-					if exitH, exitM, ok := store.ParseClockHHMM(strat.ExitTimeET); ok {
-						nowET := now.In(nyLocation())
-						if nowET.Hour()*60+nowET.Minute() >= exitH*60+exitM {
-							triggerSource = "auto_time"
-						}
+				if triggerSource == "" && strat.ExitMinutesBeforeClose > 0 {
+					if scheduler.IsPastMinutesBeforeClose(now, strat.ExitMinutesBeforeClose) {
+						triggerSource = "auto_time"
 					}
 				}
 				if triggerSource == "" {
@@ -594,7 +591,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	if strat == nil || !strat.ExitEnabled {
 		return res, false, nil
 	}
-	if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 && strings.TrimSpace(strat.ExitTimeET) == "" {
+	if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 && strat.ExitMinutesBeforeClose <= 0 {
 		return res, false, nil
 	}
 
@@ -692,12 +689,9 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 			triggerSource = "auto_dte"
 		}
 	}
-	if triggerSource == "" && strings.TrimSpace(strat.ExitTimeET) != "" {
-		if exitH, exitM, ok := store.ParseClockHHMM(strat.ExitTimeET); ok {
-			nowET := effectiveNow.In(nyLocation())
-			if nowET.Hour()*60+nowET.Minute() >= exitH*60+exitM {
-				triggerSource = "auto_time"
-			}
+	if triggerSource == "" && strat.ExitMinutesBeforeClose > 0 {
+		if scheduler.IsPastMinutesBeforeClose(effectiveNow, strat.ExitMinutesBeforeClose) {
+			triggerSource = "auto_time"
 		}
 	}
 	if triggerSource == "" {

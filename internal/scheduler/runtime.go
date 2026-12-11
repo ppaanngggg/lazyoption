@@ -306,7 +306,7 @@ func (r *Runtime) reconcileTradeGroups(
 		if !ok || !st.ExitEnabled {
 			continue
 		}
-		if st.TakeProfitPct <= 0 && st.StopLossPct <= 0 && st.ExitDTE <= 0 && strings.TrimSpace(st.ExitTimeET) == "" {
+		if st.TakeProfitPct <= 0 && st.StopLossPct <= 0 && st.ExitDTE <= 0 && st.ExitMinutesBeforeClose <= 0 {
 			continue
 		}
 		delay := resolveQuoteDelay(tg.BrokerAccountID, delayByAcc, defaultDelay)

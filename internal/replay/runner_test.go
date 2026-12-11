@@ -328,9 +328,9 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 		MaxOrdersPerRun:  1,
 		OrderType:        "market",
 		OrderDuration:    "day",
-		ExitEnabled:      true,
-		ExitTimeET:       "15:45",
-		ExitOrderType:    "market",
+		ExitEnabled:            true,
+		ExitMinutesBeforeClose: 15,
+		ExitOrderType:          "market",
 		ORBFilter:        "breakout_up",
 		ORBWindowMin:     30,
 	})
