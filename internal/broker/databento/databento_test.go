@@ -243,3 +243,62 @@ func TestProvider_GetIntradayBars_NoLookahead(t *testing.T) {
 		t.Fatalf("unexpected bar values: %+v", barsFull[1])
 	}
 }
+
+func TestLake_Stats_HasMissingInRange_And_Helpers(t *testing.T) {
+	dir := t.TempDir()
+	lake, err := OpenLake(dir)
+	if err != nil {
+		t.Fatalf("OpenLake: %v", err)
+	}
+
+	// Empty lake stats
+	emptyStats, err := lake.Stats()
+	if err != nil {
+		t.Fatalf("Stats empty: %v", err)
+	}
+	if emptyStats.Exists || len(emptyStats.Symbols) != 0 {
+		t.Fatalf("expected empty stats, got %+v", emptyStats)
+	}
+
+	// Missing range before writing files
+	if !lake.HasMissingInRange([]string{"SPY", " "}, "2026-05-04", "2026-05-04", []string{"2026-05-04"}) {
+		t.Fatalf("expected HasMissingInRange=true on empty lake")
+	}
+
+	// Write all 3 Parquet datasets for SPY on 2026-05-04 and underlying only on 2026-05-05
+	if err := lake.WriteUnderlyingBars("SPY", "2026-05-04", []UnderlyingBarRow{{TsNs: 1, Close: 500}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lake.WriteOptionQuotes("SPY", "2026-05-04", []OptionQuoteRow{{TsNs: 1, RawSymbol: "SPY   260515P00500000"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lake.WriteOptionOI("SPY", "2026-05-04", []OptionOIRow{{RawSymbol: "SPY   260515P00500000", OpenInterest: 100}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := lake.WriteUnderlyingBars("QQQ", "2026-05-05", []UnderlyingBarRow{{TsNs: 2, Close: 450}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if lake.HasMissingInRange([]string{"SPY"}, "2026-05-04", "2026-05-04", []string{"2026-05-04"}) {
+		t.Fatalf("expected HasMissingInRange=false when all 3 files exist")
+	}
+	if !lake.HasMissingInRange([]string{"SPY"}, "2026-05-04", "2026-05-05", []string{"2026-05-04", "2026-05-05"}) {
+		t.Fatalf("expected HasMissingInRange=true when 2026-05-05 is missing for SPY")
+	}
+
+	st, err := lake.Stats()
+	if err != nil {
+		t.Fatalf("Stats populated: %v", err)
+	}
+	if !st.Exists || st.UnderlyingFiles != 2 || st.OptionQuoteFiles != 1 || st.OIFiles != 1 {
+		t.Fatalf("unexpected lake stats counts: %+v", st)
+	}
+	if st.MinDate != "2026-05-04" || st.MaxDate != "2026-05-05" || len(st.Symbols) != 2 {
+		t.Fatalf("unexpected lake stats range/symbols: %+v", st)
+	}
+
+	prov := NewProvider(lake, nil)
+	if prov.Name() != "databento-parquet" {
+		t.Fatalf("expected provider Name() == 'databento-parquet', got %q", prov.Name())
+	}
+}

@@ -367,3 +367,263 @@ func TestSimBroker_BuyToCloseAndMultiLegDebitClose(t *testing.T) {
 		t.Fatalf("expected cumulative RealizedPL $180.00, got %.2f", sum2.RealizedPL)
 	}
 }
+
+func TestSimBroker_CancelAndModifyOrder(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	putSym := "SPY   260515P00500000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 505.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-15": {
+				{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 2.00, Ask: 2.20},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{InitialCash: 100000, FillModel: "mid"})
+	if b.Name() != "sim" {
+		t.Fatalf("expected Name() == 'sim', got %q", b.Name())
+	}
+
+	// Empty legs rejected.
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{Symbol: "SPY"}); err == nil {
+		t.Fatalf("expected error for order with no legs")
+	}
+
+	// 1. Limit order above mid (2.50 > 2.10) stays open -> ModifyOrder lowers to 2.05 -> fills on Step.
+	resp1, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     2.50,
+		Legs:      []broker.OrderLeg{{Action: "sell", OptionSymbol: putSym, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder 1: %v", err)
+	}
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step 1: %v", err)
+	}
+	if !b.HasOpenOrders() {
+		t.Fatalf("expected order 1 to remain open")
+	}
+
+	modResp, err := b.ModifyOrder(ctx, "sim", resp1.ID, broker.ModifyOrderRequest{
+		OrderType: "LIMIT",
+		Duration:  "GTC",
+		Price:     2.05,
+	})
+	if err != nil || modResp.Status != "open" {
+		t.Fatalf("ModifyOrder 1: resp=%+v err=%v", modResp, err)
+	}
+
+	t1 := t0.Add(5 * time.Minute)
+	clock.Set(t1)
+	changed, err := b.Step(ctx, t1)
+	if err != nil || !changed {
+		t.Fatalf("Step after modify: changed=%v err=%v", changed, err)
+	}
+	if b.HasOpenOrders() {
+		t.Fatalf("expected order 1 filled after repricing")
+	}
+
+	// Modifying or canceling a filled order must fail.
+	if _, err := b.ModifyOrder(ctx, "sim", resp1.ID, broker.ModifyOrderRequest{Price: 1.90}); err == nil {
+		t.Fatalf("expected ModifyOrder on filled order to fail")
+	}
+	if err := b.CancelOrder(ctx, "sim", resp1.ID); err == nil {
+		t.Fatalf("expected CancelOrder on filled order to fail")
+	}
+
+	// 2. Place a second open order and cancel it.
+	resp2, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     3.00,
+		Legs:      []broker.OrderLeg{{Action: "sell", OptionSymbol: putSym, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder 2: %v", err)
+	}
+	if err := b.CancelOrder(ctx, "sim", resp2.ID); err != nil {
+		t.Fatalf("CancelOrder 2: %v", err)
+	}
+	if b.HasOpenOrders() {
+		t.Fatalf("expected no open orders after cancel")
+	}
+	if err := b.CancelOrder(ctx, "sim", "sim-999"); err == nil {
+		t.Fatalf("expected CancelOrder on unknown ID to fail")
+	}
+	if _, err := b.ModifyOrder(ctx, "sim", "sim-999", broker.ModifyOrderRequest{Price: 1.0}); err == nil {
+		t.Fatalf("expected ModifyOrder on unknown ID to fail")
+	}
+
+	sum := b.Summary(ctx)
+	if sum.OrdersPlaced != 2 || sum.OrdersFilled != 1 || sum.OrdersCanceled != 1 {
+		t.Fatalf("unexpected summary: %+v", sum)
+	}
+}
+
+func TestSimBroker_InitialPositions_EquityCurve_And_Ledger(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	putSym := "SPY   260515P00500000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 505.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-15": {
+				{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Last: 1.50},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{
+		InitialCash: 50000,
+		InitialPositions: []broker.Position{
+			{Symbol: "SPY", Quantity: 100, CostBasis: 49500, DateAcquired: "2026-04-01"},
+			{Symbol: putSym, Quantity: -1, CostBasis: -200, DateAcquired: "2026-04-20"},
+			{Symbol: "", Quantity: 10}, // ignored
+		},
+	})
+
+	positions, err := b.GetPositions(ctx, "sim")
+	if err != nil || len(positions) != 2 {
+		t.Fatalf("expected 2 initial positions, got %+v err=%v", positions, err)
+	}
+
+	// Verify contractMidPrice fallback to Last when Bid/Ask are 0.
+	if mid := contractMidPrice(broker.OptionContract{Last: 1.50}); math.Abs(mid-1.50) > 1e-6 {
+		t.Fatalf("expected Last fallback 1.50, got %.4f", mid)
+	}
+	if mid := contractMidPrice(broker.OptionContract{Bid: 1.20}); math.Abs(mid-1.20) > 1e-6 {
+		t.Fatalf("expected Bid fallback 1.20, got %.4f", mid)
+	}
+	if mid := contractMidPrice(broker.OptionContract{Ask: 1.40}); math.Abs(mid-1.40) > 1e-6 {
+		t.Fatalf("expected Ask fallback 1.40, got %.4f", mid)
+	}
+
+	pt0 := b.RecordEquityPoint(ctx, t0)
+	// Equity = 50000 cash + 50500 SPY - 150 short put mark = 100350
+	if math.Abs(pt0.TotalEquity-100350.0) > 0.01 {
+		t.Fatalf("expected initial mark equity 100350.00, got %.2f", pt0.TotalEquity)
+	}
+
+	// Expire the short put OTM at 2026-05-15 16:00 ET.
+	tExp := time.Date(2026, 5, 15, 16, 0, 0, 0, loc)
+	clock.Set(tExp)
+	if _, err := b.Step(ctx, tExp); err != nil {
+		t.Fatalf("Step expiration: %v", err)
+	}
+	b.RecordEquityPoint(ctx, tExp)
+
+	curve := b.EquityCurve()
+	if len(curve) != 2 {
+		t.Fatalf("expected 2 equity points, got %d", len(curve))
+	}
+	if math.Abs(curve[1].RealizedPL-200.0) > 0.01 {
+		t.Fatalf("expected RealizedPL 200 after OTM expiry, got %.2f", curve[1].RealizedPL)
+	}
+
+	ledger := b.Ledger()
+	if len(ledger) != 1 || ledger[0].EventType != "expire_otm" {
+		t.Fatalf("expected 1 expire_otm ledger event, got %+v", ledger)
+	}
+}
+
+func TestSimBroker_Settlement_SpreadITM_UncoveredCall_LongOption_And_AccumulatedAssignment(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	// 1. Bull put spread 500P / 495P expiring 2026-05-15 -> spot 498 -> cash-settled for -$200 (no share assignment).
+	shortPut := "SPY   260515P00500000"
+	longPut := "SPY   260515P00495000"
+	// 2. Uncovered short call 200C on AAPL -> spot 205 -> cash-settled for -$500.
+	shortCall := "AAPL  260515C00200000"
+	// 3. Unpaired long call 100C on MSFT -> spot 104 -> cash-settled for +$400.
+	longCall := "MSFT  260515C00100000"
+	// 4. Short put 50P on QQQ with existing 100 QQQ shares -> spot 45 -> accumulates to 200 shares.
+	qqqPut := "QQQ   260515P00050000"
+
+	md := &mockMarketData{
+		quotes: map[string]float64{
+			"SPY":  498.0,
+			"AAPL": 205.0,
+			"MSFT": 104.0,
+			"QQQ":  45.0,
+		},
+	}
+
+	b := New(clock, md, Config{
+		InitialCash: 100000,
+		InitialPositions: []broker.Position{
+			{Symbol: shortPut, Quantity: -1, CostBasis: -200},
+			{Symbol: longPut, Quantity: 1, CostBasis: 100},
+			{Symbol: shortCall, Quantity: -1, CostBasis: -150},
+			{Symbol: longCall, Quantity: 1, CostBasis: 120},
+			{Symbol: "QQQ", Quantity: 100, CostBasis: 4800, DateAcquired: "2026-04-01"},
+			{Symbol: qqqPut, Quantity: -1, CostBasis: -100},
+		},
+	})
+
+	// Check Iron Condor collateral helper (put spread + call spread with no naked shorts -> max of the two widths).
+	icCol := estimateOrderCollateral(broker.OrderRequest{
+		Legs: []broker.OrderLeg{
+			{Action: "sell", OptionSymbol: "SPY   260515P00500000", Quantity: 1},
+			{Action: "buy", OptionSymbol: "SPY   260515P00495000", Quantity: 1},
+			{Action: "sell", OptionSymbol: "SPY   260515C00520000", Quantity: 1},
+			{Action: "buy", OptionSymbol: "SPY   260515C00530000", Quantity: 1},
+		},
+	})
+	if math.Abs(icCol-1000.0) > 0.01 {
+		t.Fatalf("expected iron condor collateral max(500,1000)=1000, got %.2f", icCol)
+	}
+
+	tExp := time.Date(2026, 5, 15, 16, 0, 0, 0, loc)
+	clock.Set(tExp)
+	changed, err := b.Step(ctx, tExp)
+	if err != nil || !changed {
+		t.Fatalf("Step settlement: changed=%v err=%v", changed, err)
+	}
+
+	positions, _ := b.GetPositions(ctx, "sim")
+	// Only QQQ equity should remain (200 shares, basis = 4800 + 5000 - 100 = 9700).
+	if len(positions) != 1 || positions[0].Symbol != "QQQ" || positions[0].Quantity != 200 {
+		t.Fatalf("expected 200 QQQ shares remaining, got %+v", positions)
+	}
+	if math.Abs(positions[0].CostBasis-9700.0) > 0.01 {
+		t.Fatalf("expected accumulated QQQ cost basis 9700, got %.2f", positions[0].CostBasis)
+	}
+
+	// Verify ledger event types cover all 4 settlement paths.
+	seen := map[string]bool{}
+	for _, ev := range b.Ledger() {
+		seen[ev.EventType] = true
+	}
+	for _, want := range []string{"spread_settle", "assign_call", "expire_long", "assign_put"} {
+		if !seen[want] {
+			t.Fatalf("expected ledger event %q, got %+v", want, b.Ledger())
+		}
+	}
+
+	// Realized PL:
+	// - SPY spread: netCash=-200, basis=(-200+100)=-100 -> PL = -200 - (-100) = -100
+	// - AAPL uncovered call: cashOut=500, basis=-150 -> PL = -500 - (-150) = -350
+	// - MSFT long call: cashIn=400, basis=120 -> PL = 400 - 120 = +280
+	// Total RealizedPL = -170
+	sum := b.Summary(ctx)
+	if math.Abs(sum.RealizedPL-(-170.0)) > 0.01 {
+		t.Fatalf("expected RealizedPL -170.00, got %.2f", sum.RealizedPL)
+	}
+}

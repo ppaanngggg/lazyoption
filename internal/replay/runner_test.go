@@ -408,3 +408,256 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 		t.Fatalf("expected flat final positions, got %+v", res.FinalPositions)
 	}
 }
+
+func TestCopyStrategiesAndCopySelectedStrategies(t *testing.T) {
+	src, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+
+	s1, err := src.CreateStrategy(store.StrategyRecord{
+		Name: "Enabled CSP", Structure: "csp", Symbols: []string{"SPY"},
+		MinDTE: 7, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.3, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := src.CreateStrategy(store.StrategyRecord{
+		Name: "Disabled CC", Structure: "cc", Symbols: []string{"SPY"},
+		MinDTE: 7, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.3, Enabled: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. CopyStrategies copies all regardless of Enabled.
+	dstAll, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dstAll.Close()
+	n, err := CopyStrategies(src, dstAll)
+	if err != nil || n != 2 {
+		t.Fatalf("CopyStrategies: n=%d err=%v", n, err)
+	}
+	allCopied, _ := dstAll.ListStrategies()
+	if len(allCopied) != 2 {
+		t.Fatalf("expected 2 copied strategies, got %d", len(allCopied))
+	}
+
+	// 2. CopySelectedStrategies with nil ids copies only enabled strategies.
+	dstEnabled, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dstEnabled.Close()
+	snaps, err := CopySelectedStrategies(src, dstEnabled, nil)
+	if err != nil || len(snaps) != 1 || snaps[0].ID != s1.ID {
+		t.Fatalf("CopySelectedStrategies(nil): snaps=%+v err=%v", snaps, err)
+	}
+
+	// 3. CopySelectedStrategies with explicit disabled ID copies and enables it.
+	dstSelected, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dstSelected.Close()
+	snaps2, err := CopySelectedStrategies(src, dstSelected, []int64{s2.ID})
+	if err != nil || len(snaps2) != 1 || snaps2[0].ID != s2.ID || !snaps2[0].Enabled {
+		t.Fatalf("CopySelectedStrategies([s2]): snaps=%+v err=%v", snaps2, err)
+	}
+	dstList, _ := dstSelected.ListStrategies()
+	if len(dstList) != 1 || !dstList[0].Enabled || dstList[0].Name != "Disabled CC" {
+		t.Fatalf("expected enabled copy of s2, got %+v", dstList)
+	}
+}
+
+func TestRunner_ValidationAndCancellation(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	t1 := time.Date(2026, 5, 4, 0, 0, 0, 0, loc)
+	t2 := time.Date(2026, 5, 5, 0, 0, 0, 0, loc)
+	md := &fakeMarketSource{clock: sim.NewClock(t1)}
+
+	// nil market data source
+	if _, err := New(st, cfgMgr, nil, nil, Config{From: t1, To: t2}).Run(context.Background()); err == nil {
+		t.Fatalf("expected error for nil market data source")
+	}
+	// To < From
+	if _, err := New(st, cfgMgr, nil, md, Config{From: t2, To: t1}).Run(context.Background()); err == nil {
+		t.Fatalf("expected error when To < From")
+	}
+	// Invalid cron spec
+	if _, err := New(st, cfgMgr, nil, md, Config{From: t1, To: t2, CronSpec: "not a cron"}).Run(context.Background()); err == nil {
+		t.Fatalf("expected error for invalid cron spec")
+	}
+	// Empty trading dates -> succeeds with 0 scans
+	res, err := New(st, cfgMgr, nil, md, Config{From: t1, To: t2, InitialCash: 50000}).Run(context.Background())
+	if err != nil || res.ScanRuns != 0 || math.Abs(res.FinalEquity-50000) > 0.01 {
+		t.Fatalf("expected empty run with 50000 equity, got res=%+v err=%v", res, err)
+	}
+	// Canceled context
+	mdWithBar := &fakeMarketSource{
+		clock: sim.NewClock(t1),
+		bars:  []barSnapshot{{ts: time.Date(2026, 5, 4, 10, 0, 0, 0, loc), spot: 500}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := New(st, cfgMgr, mdWithBar.clock, mdWithBar, Config{From: t1, To: t2}).Run(ctx); err == nil {
+		t.Fatalf("expected context cancellation error")
+	}
+
+	// computeMaxDrawdownPct edge cases
+	if dd := computeMaxDrawdownPct(nil); dd != 0 {
+		t.Fatalf("expected 0 drawdown for empty curve, got %f", dd)
+	}
+	dd := computeMaxDrawdownPct([]sim.EquityPoint{
+		{TotalEquity: 100},
+		{TotalEquity: 120},
+		{TotalEquity: 90}, // 25% drawdown from 120
+		{TotalEquity: 110},
+	})
+	if math.Abs(dd-25.0) > 1e-6 {
+		t.Fatalf("expected 25%% max drawdown, got %.4f%%", dd)
+	}
+}
+
+func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Strategy 1: targeted CSP with 50% take profit.
+	s1, err := st.CreateStrategy(store.StrategyRecord{
+		Name:             "Target CSP TP",
+		Structure:        "csp",
+		Symbols:          []string{"SPY"},
+		MinDTE:           1,
+		MaxDTE:           21,
+		MinDelta:         0.10,
+		MaxDelta:         0.45,
+		MinAnnualReturn:  0.05,
+		PricingMode:      "mid",
+		MinOpenInterest:  50,
+		MaxSpreadPct:     0.25,
+		Enabled:          true,
+		AutoExecute:      true,
+		OrderQuantity:    1,
+		MaxOpenPositions: 1,
+		MaxOrdersPerRun:  1,
+		OrderType:        "market",
+		OrderDuration:    "day",
+		ExitEnabled:      true,
+		TakeProfitPct:    0.50,
+		ExitOrderType:    "market",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strategy 2: another enabled CSP that should NOT run when StrategyID=&s1.ID.
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name:             "Ignored CSP",
+		Structure:        "csp",
+		Symbols:          []string{"SPY"},
+		MinDTE:           1,
+		MaxDTE:           21,
+		MinDelta:         0.10,
+		MaxDelta:         0.45,
+		MinAnnualReturn:  0.05,
+		PricingMode:      "mid",
+		MinOpenInterest:  50,
+		MaxSpreadPct:     0.25,
+		Enabled:          true,
+		AutoExecute:      true,
+		OrderQuantity:    1,
+		MaxOpenPositions: 1,
+		MaxOrdersPerRun:  1,
+		OrderType:        "market",
+		OrderDuration:    "day",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	t1000 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	t1400 := time.Date(2026, 5, 4, 14, 0, 0, 0, loc)
+
+	clock := sim.NewClock(t1000)
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{
+				ts:   t1000,
+				spot: 510.0,
+				chains: map[string][]broker.OptionContract{
+					"2026-05-15": {
+						{
+							Symbol: "SPY   260515P00500000", Underlying: "SPY", OptionType: "put",
+							Strike: 500, ExpirationDate: "2026-05-15", Bid: 1.95, Ask: 2.05, OpenInterest: 500,
+						},
+					},
+				},
+			},
+			{
+				ts:   t1400,
+				spot: 520.0,
+				chains: map[string][]broker.OptionContract{
+					"2026-05-15": {
+						{
+							// Mid dropped from 2.00 to 0.80 -> 60% profit >= 50% TP!
+							Symbol: "SPY   260515P00500000", Underlying: "SPY", OptionType: "put",
+							Strike: 500, ExpirationDate: "2026-05-15", Bid: 0.78, Ask: 0.82, OpenInterest: 500,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	stratID := s1.ID
+	runner := New(st, cfgMgr, clock, md, Config{
+		From:             time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
+		To:               time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
+		CronSpec:         "0 10 * * 1-5",
+		InitialCash:      100000,
+		InitialPositions: []broker.Position{{Symbol: "AAPL", Quantity: 10, CostBasis: 2000}},
+		FillModel:        "mid",
+		RiskFreeRate:     0.045,
+		StrategyID:       &stratID,
+		StepMode:         "every_bar",
+	})
+
+	res, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+
+	// Only Strategy 1 opened (1 order) and closed on 50% take profit (1 order) -> total 2 filled orders.
+	if res.OrdersPlaced != 2 || res.OrdersFilled != 2 {
+		t.Fatalf("expected 2 orders (open + TP close) for targeted strategy only, got %+v", res)
+	}
+	if res.RealizedPL <= 100.0 {
+		t.Fatalf("expected positive realized PL from 60%% take profit (~$120), got %.2f", res.RealizedPL)
+	}
+	// Initial AAPL equity position should still be present.
+	if len(res.FinalPositions) != 1 || res.FinalPositions[0].Symbol != "AAPL" {
+		t.Fatalf("expected initial AAPL position preserved, got %+v", res.FinalPositions)
+	}
+}
