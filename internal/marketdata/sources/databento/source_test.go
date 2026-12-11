@@ -1,0 +1,120 @@
+package databento
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"lazyoption/internal/marketdata"
+)
+
+func TestSource_FetchAllSchemas(t *testing.T) {
+	loc := marketdata.NYLocation()
+	ts1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc).UnixNano()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch r.FormValue("schema") {
+		case "ohlcv-1m":
+			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"580","high":"581","low":"579","close":"580.5","volume":"100"}`+"\n", ts1000)
+		case "statistics":
+			fmt.Fprintf(w, `{"symbol":"SPY   261102P00570000","stat_type":9,"quantity":500}`+"\n")
+		case "definition":
+			fmt.Fprintf(w, `{"raw_symbol":"SPY   261102P00570000"}`+"\n")
+			fmt.Fprintf(w, `{"raw_symbol":"SPY   261218P00570000"}`+"\n")
+		case "cbbo-1m":
+			if r.FormValue("stype_in") != "raw_symbol" {
+				t.Errorf("expected raw_symbol, got %q", r.FormValue("stype_in"))
+			}
+			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"symbol":"SPY   261102P00570000","levels":[{"bid_px":"1.10","ask_px":"1.20"}],"price":"1.15","size":"5"}`+"\n", ts1000)
+		default:
+			http.Error(w, "unknown schema", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
+	ctx := context.Background()
+
+	bars, err := src.FetchUnderlyingDay(ctx, "SPY", "2026-11-02")
+	if err != nil || len(bars) != 1 || bars[0].Close != 580.5 {
+		t.Fatalf("FetchUnderlyingDay = (%+v, %v)", bars, err)
+	}
+	ois, err := src.FetchOptionOIDay(ctx, "SPY", "2026-11-02")
+	if err != nil || len(ois) != 1 || ois[0].OpenInterest != 500 {
+		t.Fatalf("FetchOptionOIDay = (%+v, %v)", ois, err)
+	}
+	defs, err := src.FetchOptionDefinitionsDay(ctx, "SPY", "2026-11-02")
+	if err != nil || len(defs) != 2 || len(defs["2026-11-02"]) != 1 {
+		t.Fatalf("FetchOptionDefinitionsDay = (%+v, %v)", defs, err)
+	}
+	quotes, err := src.FetchOptionQuotesForExpiration(ctx, "SPY", "2026-11-02", "2026-11-02", defs["2026-11-02"])
+	if err != nil || len(quotes) != 1 || quotes[0].Bid != 1.10 || quotes[0].Ask != 1.20 {
+		t.Fatalf("FetchOptionQuotesForExpiration = (%+v, %v)", quotes, err)
+	}
+}
+
+func TestSource_HTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = w.Write([]byte(`{"detail":"Insufficient credits"}`))
+	}))
+	defer srv.Close()
+
+	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
+	_, err := src.FetchUnderlyingDay(context.Background(), "SPY", "2026-11-02")
+	if err == nil || !strings.Contains(err.Error(), "402") || !strings.Contains(err.Error(), "Insufficient credits") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestSource_RetryOn429AndChunking(t *testing.T) {
+	loc := marketdata.NYLocation()
+	ts1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc).UnixNano()
+
+	// 1. Missing API key fails fast without network.
+	noKeySrc := New(Config{APIKey: ""})
+	if _, err := noKeySrc.FetchUnderlyingDay(context.Background(), "SPY", "2026-11-02"); err == nil {
+		t.Fatal("expected error when API key is missing")
+	}
+
+	// 2. HTTP 429 retries and recovers; >1500 symbols chunk into 2 HTTP requests.
+	var ohlcvAttempts atomic.Int32
+	var cbboChunks atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch r.FormValue("schema") {
+		case "ohlcv-1m":
+			if ohlcvAttempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"detail":"rate limited"}`))
+				return
+			}
+			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"580","high":"581","low":"579","close":"580.5","volume":"100"}`+"\n", ts1000)
+		case "cbbo-1m":
+			cbboChunks.Add(1)
+			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"symbol":"SPY   261102P00570000","levels":[{"bid_px":"1.10","ask_px":"1.20"}],"price":"1.15","size":"5"}`+"\n", ts1000)
+		}
+	}))
+	defer srv.Close()
+
+	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
+	bars, err := src.FetchUnderlyingDay(context.Background(), "SPY", "2026-11-02")
+	if err != nil || len(bars) != 1 || ohlcvAttempts.Load() != 2 {
+		t.Fatalf("429 retry failed: bars=%d attempts=%d err=%v", len(bars), ohlcvAttempts.Load(), err)
+	}
+
+	manySyms := make([]string, 1600)
+	for i := range manySyms {
+		manySyms[i] = fmt.Sprintf("SPY   261102P%08d", (400+i)*1000)
+	}
+	quotes, err := src.FetchOptionQuotesForExpiration(context.Background(), "SPY", "2026-11-02", "2026-11-02", manySyms)
+	if err != nil || len(quotes) != 2 || cbboChunks.Load() != 2 {
+		t.Fatalf("chunking failed: quotes=%d chunks=%d err=%v", len(quotes), cbboChunks.Load(), err)
+	}
+}

@@ -1,0 +1,217 @@
+package marketdata
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// UnderlyingBar represents a canonical 1-minute equity/ETF OHLCV bar.
+type UnderlyingBar struct {
+	Symbol string  `parquet:"symbol" json:"symbol"`
+	TsNs   int64   `parquet:"ts_ns" json:"ts_ns"`
+	Open   float64 `parquet:"open" json:"open"`
+	High   float64 `parquet:"high" json:"high"`
+	Low    float64 `parquet:"low" json:"low"`
+	Close  float64 `parquet:"close" json:"close"`
+	Volume int64   `parquet:"volume" json:"volume"`
+}
+
+// OptionQuote represents a canonical 1-minute OPRA option BBO/quote snapshot.
+type OptionQuote struct {
+	Underlying string  `parquet:"underlying" json:"underlying"`
+	Expiration string  `parquet:"expiration" json:"expiration"`
+	TsNs       int64   `parquet:"ts_ns" json:"ts_ns"`
+	RawSymbol  string  `parquet:"raw_symbol" json:"raw_symbol"`
+	OptionType string  `parquet:"option_type" json:"option_type"`
+	Strike     float64 `parquet:"strike" json:"strike"`
+	Bid        float64 `parquet:"bid" json:"bid"`
+	Ask        float64 `parquet:"ask" json:"ask"`
+	Last       float64 `parquet:"last" json:"last"`
+	Volume     int64   `parquet:"volume" json:"volume"`
+}
+
+// OptionOI represents a canonical daily Open Interest record for an option contract.
+type OptionOI struct {
+	Underlying   string `parquet:"underlying" json:"underlying"`
+	RawSymbol    string `parquet:"raw_symbol" json:"raw_symbol"`
+	TradeDate    string `parquet:"trade_date" json:"trade_date"`
+	OpenInterest int64  `parquet:"open_interest" json:"open_interest"`
+}
+
+// Stats summarizes high-level cache presence and file counts (backwards-compatible DTO).
+type Stats struct {
+	Exists           bool     `json:"exists"`
+	RootDir          string   `json:"root_dir"`
+	Symbols          []string `json:"symbols"`
+	MinDate          string   `json:"min_date"`
+	MaxDate          string   `json:"max_date"`
+	UnderlyingFiles  int      `json:"underlying_files"`
+	OptionQuoteFiles int      `json:"option_quote_files"`
+	OIFiles          int      `json:"oi_files"`
+	TotalBytes       int64    `json:"total_bytes"`
+}
+
+// DateRange represents a contiguous block of cached weekdays.
+type DateRange struct {
+	FromDate string `json:"from_date"`
+	ToDate   string `json:"to_date"`
+	Days     int    `json:"days"`
+}
+
+// MonthInventory summarizes cached data for one (symbol, YYYY-MM) month.
+type MonthInventory struct {
+	Month           string `json:"month"`
+	MinDate         string `json:"min_date"`
+	MaxDate         string `json:"max_date"`
+	TotalDays       int    `json:"total_days"`
+	CompleteDays    int    `json:"complete_days"`
+	ZeroDTEDays     int    `json:"zero_dte_days"`
+	UnderlyingFiles int    `json:"underlying_files"`
+	OIFiles         int    `json:"oi_files"`
+	OptionExpFiles  int    `json:"option_exp_files"`
+	Bytes           int64  `json:"bytes"`
+}
+
+// SymbolInventory summarizes all cached partitions for a single underlying symbol.
+type SymbolInventory struct {
+	Symbol          string           `json:"symbol"`
+	TotalBytes      int64            `json:"total_bytes"`
+	TotalDays       int              `json:"total_days"`
+	CompleteDays    int              `json:"complete_days"`
+	ZeroDTEDays     int              `json:"zero_dte_days"`
+	UnderlyingFiles int              `json:"underlying_files"`
+	OIFiles         int              `json:"oi_files"`
+	OptionExpFiles  int              `json:"option_exp_files"`
+	CoverageRanges  []DateRange      `json:"coverage_ranges"`
+	Months          []MonthInventory `json:"months"`
+}
+
+// Inventory provides a detailed, gap-aware inventory across all cached symbols and months.
+type Inventory struct {
+	RootDir           string            `json:"root_dir"`
+	TotalBytes        int64             `json:"total_bytes"`
+	TotalSymbols      int               `json:"total_symbols"`
+	TotalCompleteDays int               `json:"total_complete_days"`
+	TotalOptionFiles  int               `json:"total_option_files"`
+	Symbols           []SymbolInventory `json:"symbols"`
+}
+
+// DeleteResult summarizes targeted partition deletion.
+type DeleteResult struct {
+	FilesDeleted int   `json:"files_deleted"`
+	BytesFreed   int64 `json:"bytes_freed"`
+}
+
+// NYLocation returns the America/New_York time.Location with a fixed EST fallback.
+func NYLocation() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.FixedZone("EST", -5*3600)
+	}
+	return loc
+}
+
+// NormalizeSymbol uppercases and trims a ticker symbol.
+func NormalizeSymbol(symbol string) string {
+	return strings.ToUpper(strings.TrimSpace(symbol))
+}
+
+// DayBoundsISO converts a NY trading date (YYYY-MM-DD) into UTC RFC3339 [start, end) bounds.
+func DayBoundsISO(dateStr string) (string, string, error) {
+	loc := NYLocation()
+	dayStart, err := time.ParseInLocation("2006-01-02", dateStr, loc)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid date %q: %w", dateStr, err)
+	}
+	dayEnd := dayStart.AddDate(0, 0, 1)
+	return dayStart.UTC().Format(time.RFC3339), dayEnd.UTC().Format(time.RFC3339), nil
+}
+
+// WeekdaysInRange returns all Mon-Fri calendar dates (YYYY-MM-DD in America/New_York) within [from, to].
+func WeekdaysInRange(from, to time.Time) []string {
+	loc := NYLocation()
+	start := from.In(loc)
+	end := to.In(loc)
+	cur := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, loc)
+	endDay := time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, loc)
+
+	var dates []string
+	for !cur.After(endDay) {
+		wd := cur.Weekday()
+		if wd != time.Saturday && wd != time.Sunday {
+			dates = append(dates, cur.Format("2006-01-02"))
+		}
+		cur = cur.AddDate(0, 0, 1)
+	}
+	return dates
+}
+
+// FilterExpirationsByDTE filters expiration dates relative to tradeDate by [minDTE, maxDTE].
+// A negative maxDTE means no upper bound (full chain).
+func FilterExpirationsByDTE(tradeDate string, exps []string, minDTE, maxDTE int) []string {
+	t0, err := time.Parse("2006-01-02", tradeDate)
+	if err != nil {
+		return nil
+	}
+	if minDTE < 0 {
+		minDTE = 0
+	}
+	var out []string
+	for _, exp := range exps {
+		te, pErr := time.Parse("2006-01-02", exp)
+		if pErr != nil {
+			continue
+		}
+		dte := int(te.Sub(t0).Hours() / 24)
+		if dte < minDTE {
+			continue
+		}
+		if maxDTE >= 0 && dte > maxDTE {
+			continue
+		}
+		out = append(out, exp)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// BuildContiguousWeekdayRanges groups sorted YYYY-MM-DD dates into contiguous Mon-Fri spans.
+func BuildContiguousWeekdayRanges(sortedDates []string) []DateRange {
+	if len(sortedDates) == 0 {
+		return []DateRange{}
+	}
+	var ranges []DateRange
+	start := sortedDates[0]
+	prev := sortedDates[0]
+	count := 1
+
+	for i := 1; i < len(sortedDates); i++ {
+		cur := sortedDates[i]
+		if isNextWeekday(prev, cur) {
+			prev = cur
+			count++
+		} else {
+			ranges = append(ranges, DateRange{FromDate: start, ToDate: prev, Days: count})
+			start = cur
+			prev = cur
+			count = 1
+		}
+	}
+	ranges = append(ranges, DateRange{FromDate: start, ToDate: prev, Days: count})
+	return ranges
+}
+
+func isNextWeekday(prevStr, curStr string) bool {
+	p, err1 := time.Parse("2006-01-02", prevStr)
+	c, err2 := time.Parse("2006-01-02", curStr)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	next := p.AddDate(0, 0, 1)
+	for next.Weekday() == time.Saturday || next.Weekday() == time.Sunday {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next.Equal(c)
+}

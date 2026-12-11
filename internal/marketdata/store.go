@@ -1,0 +1,34 @@
+package marketdata
+
+import "time"
+
+// CacheStore abstracts historical market data persistence (e.g. local Zstd Parquet, DuckDB, S3).
+// Implementations MUST write partitions atomically so readers never observe partial files.
+type CacheStore interface {
+	Name() string
+
+	// Atomic partition writes returning written byte count.
+	WriteUnderlyingBars(symbol, date string, rows []UnderlyingBar) (int64, error)
+	WriteOptionOI(symbol, date string, rows []OptionOI) (int64, error)
+	WriteOptionExpirationQuotes(symbol, date, expiration string, rows []OptionQuote) (int64, error)
+
+	// Fast partition existence checks for resumable downloads.
+	HasUnderlying(symbol, date string) bool
+	HasOptionOI(symbol, date string) bool
+	HasOptionExpiration(symbol, date, expiration string) bool
+
+	// Partition reads (return nil, nil when missing).
+	ReadUnderlyingBars(symbol, date string) ([]UnderlyingBar, error)
+	ReadOptionOI(symbol, date string) ([]OptionOI, error)
+	ReadOptionExpirationQuotes(symbol, date, expiration string) ([]OptionQuote, error)
+	ListOptionExpirations(symbol, date string) ([]string, error)
+
+	// Discovery, inventory, and cleanup.
+	ListSymbols() ([]string, error)
+	ListTimestamps(from, to time.Time) ([]time.Time, error)
+	Stats() (Stats, error)
+	Inventory() (Inventory, error)
+	DeletePartitions(symbol, fromDate, toDate string) (DeleteResult, error)
+	Clear() error
+	CleanStaleTempFiles() (int, error)
+}
