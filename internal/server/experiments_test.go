@@ -215,7 +215,17 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		t.Fatalf("expected 1 signal, got %d err=%v", len(sigResp.Signals), err)
 	}
 
-	// 7. Delete experiment & verify 404 afterwards.
+	// 7. List experiments before deleting.
+	listRec := doJSON(t, h, http.MethodGet, "/api/experiments", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/experiments: %d %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp []json.RawMessage
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil || len(listResp) != 1 {
+		t.Fatalf("expected 1 experiment in list, got %d err=%v", len(listResp), err)
+	}
+
+	// 8. Delete experiment & verify 404 afterwards.
 	dRec := doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/experiments/%d", created.ID), nil)
 	if dRec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /api/experiments/%d: %d", created.ID, dRec.Code)
@@ -223,5 +233,44 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	gAfter := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d", created.ID), nil)
 	if gAfter.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after delete, got %d", gAfter.Code)
+	}
+
+	// 9. Validation & error endpoints on market-data download, clear, and invalid experiment IDs.
+	badDl := doJSON(t, h, http.MethodPost, "/api/market-data/download", map[string]any{
+		"symbols":   []string{},
+		"from_date": "2026-05-04",
+		"to_date":   "2026-05-04",
+	})
+	if badDl.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty download symbols, got %d", badDl.Code)
+	}
+
+	clrRec := doJSON(t, h, http.MethodDelete, "/api/market-data", nil)
+	if clrRec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/market-data: %d %s", clrRec.Code, clrRec.Body.String())
+	}
+	stAfterClr := doJSON(t, h, http.MethodGet, "/api/market-data/status", nil)
+	if stAfterClr.Code != http.StatusOK {
+		t.Fatalf("GET /api/market-data/status after clear: %d", stAfterClr.Code)
+	}
+	if err := json.Unmarshal(stAfterClr.Body.Bytes(), &mStatus); err != nil || mStatus.Exists {
+		t.Fatalf("expected empty lake after DELETE /api/market-data, got %+v err=%v", mStatus, err)
+	}
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{http.MethodGet, "/api/experiments/notanid", http.StatusBadRequest},
+		{http.MethodGet, "/api/experiments/999/orders", http.StatusNotFound},
+		{http.MethodGet, "/api/experiments/999/signals", http.StatusNotFound},
+		{http.MethodGet, "/api/experiments/999/ledger", http.StatusNotFound},
+		{http.MethodDelete, "/api/experiments/999", http.StatusNotFound},
+	} {
+		r := doJSON(t, h, tc.method, tc.path, nil)
+		if r.Code != tc.want {
+			t.Fatalf("%s %s: expected %d, got %d (%s)", tc.method, tc.path, tc.want, r.Code, r.Body.String())
+		}
 	}
 }
