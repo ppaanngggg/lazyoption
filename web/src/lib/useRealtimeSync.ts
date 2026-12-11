@@ -12,7 +12,7 @@ export interface RealtimeEvent {
 
 const TOAST_TTL_MS = 4000
 const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000]
-const HEARTBEAT_TIMEOUT_MS = 45000
+const HEARTBEAT_TIMEOUT_MS = 10000
 
 export function useRealtimeSync() {
   const queryClient = useQueryClient()

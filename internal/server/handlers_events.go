@@ -31,7 +31,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
-	pingTicker := time.NewTicker(25 * time.Second)
+	pingTicker := time.NewTicker(4 * time.Second)
 	defer pingTicker.Stop()
 
 	ctx := r.Context()
