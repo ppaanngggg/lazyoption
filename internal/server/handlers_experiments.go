@@ -16,6 +16,83 @@ func (s *Server) handleGetMarketDataStatus(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, stats)
 }
 
+func (s *Server) handleGetMarketDataInventory(w http.ResponseWriter, r *http.Request) {
+	inv, err := s.svc.GetMarketDataInventory()
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, inv)
+}
+
+func (s *Server) handleListMarketDataJobs(w http.ResponseWriter, r *http.Request) {
+	jobs, err := s.svc.ListMarketDataJobs(50)
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, jobs)
+}
+
+func (s *Server) handleCreateMarketDataJob(w http.ResponseWriter, r *http.Request) {
+	var req app.CreateMarketDataJobInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if req.Source == "" {
+		req.Source = "manual"
+	}
+	job, err := s.svc.CreateMarketDataJob(req)
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *Server) handleCancelMarketDataJob(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid job id")
+		return
+	}
+	job, err := s.svc.CancelMarketDataJob(id)
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (s *Server) handleDeleteMarketDataPartitions(w http.ResponseWriter, r *http.Request) {
+	req := app.DeleteMarketDataInput{
+		Symbol:   r.URL.Query().Get("symbol"),
+		FromDate: r.URL.Query().Get("from_date"),
+		ToDate:   r.URL.Query().Get("to_date"),
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		var bodyReq app.DeleteMarketDataInput
+		if err := json.NewDecoder(r.Body).Decode(&bodyReq); err == nil {
+			if bodyReq.Symbol != "" {
+				req.Symbol = bodyReq.Symbol
+			}
+			if bodyReq.FromDate != "" {
+				req.FromDate = bodyReq.FromDate
+			}
+			if bodyReq.ToDate != "" {
+				req.ToDate = bodyReq.ToDate
+			}
+		}
+	}
+	res, err := s.svc.DeleteMarketDataPartitions(req)
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleDownloadMarketData(w http.ResponseWriter, r *http.Request) {
 	var req app.DownloadMarketDataInput
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

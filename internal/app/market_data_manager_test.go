@@ -1,0 +1,301 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/settings"
+	"lazyoption/internal/store"
+)
+
+func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("settings.NewManager: %v", err)
+	}
+
+	var (
+		ohlcvHits atomic.Int32
+		statsHits atomic.Int32
+		defHits   atomic.Int32
+		cbboHits  atomic.Int32
+		gateOnce  sync.Once
+		inFlight  = make(chan struct{})
+		release   = make(chan struct{})
+	)
+
+	loc, _ := time.LoadLocation("America/New_York")
+	ts1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc).UnixNano()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		schema := r.FormValue("schema")
+		switch schema {
+		case "ohlcv-1m":
+			ohlcvHits.Add(1)
+			// Hold first ohlcv request briefly so concurrent job + delete guard can observe active state.
+			gateOnce.Do(func() {
+				close(inFlight)
+				<-release
+			})
+			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"580.0","high":"581.0","low":"579.5","close":"580.5","volume":"1000"}`+"\n", ts1000)
+		case "statistics":
+			statsHits.Add(1)
+			fmt.Fprintf(w, `{"symbol":"SPY   261102P00570000","stat_type":9,"quantity":500}`+"\n")
+		case "definition":
+			defHits.Add(1)
+			// Return both a 0DTE contract (2026-11-02) and a 46DTE contract (2026-12-18).
+			fmt.Fprintf(w, `{"raw_symbol":"SPY   261102P00570000"}`+"\n")
+			fmt.Fprintf(w, `{"raw_symbol":"SPY   261218P00570000"}`+"\n")
+		case "cbbo-1m":
+			cbboHits.Add(1)
+			if r.FormValue("stype_in") != "raw_symbol" {
+				t.Errorf("expected stype_in=raw_symbol, got %q", r.FormValue("stype_in"))
+			}
+			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"symbol":"SPY   261102P00570000","levels":[{"bid_px":"1.10","ask_px":"1.20"}],"price":"1.15","size":"10"}`+"\n", ts1000)
+		default:
+			http.Error(w, "unexpected schema "+schema, http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	svc := New(st, cfgMgr)
+	svc.SetDataDir(t.TempDir())
+	svc.SetDatabentoBaseURL(srv.URL)
+
+	req := CreateMarketDataJobInput{
+		APIKey:      "db-test-key",
+		Symbols:     []string{"SPY"},
+		FromDate:    "2026-11-02",
+		ToDate:      "2026-11-02",
+		MinDTE:      0,
+		MaxDTE:      0, // 0DTE only
+		Concurrency: 4,
+		Source:      "manual",
+	}
+
+	// Launch two identical jobs concurrently; singleflight must deduplicate every Databento request.
+	var wg sync.WaitGroup
+	var job1, job2 store.MarketDataJobRecord
+	var err1, err2 error
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		job1, err1 = svc.mdManager.EnsureRangeBlocking(context.Background(), req)
+	}()
+
+	// Wait until job1 is actively in-flight.
+	<-inFlight
+
+	// Delete Guard MUST reject deletion while job1 is running.
+	if _, delErr := svc.DeleteMarketDataPartitions(DeleteMarketDataInput{Symbol: "SPY"}); !errors.Is(delErr, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput from Delete Guard while job active, got %v", delErr)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		job2, err2 = svc.mdManager.EnsureRangeBlocking(context.Background(), req)
+	}()
+
+	// Let both jobs share the in-flight partition calls and finish.
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if err1 != nil || err2 != nil {
+		t.Fatalf("concurrent jobs failed: err1=%v err2=%v", err1, err2)
+	}
+	if job1.Status != "completed" || job2.Status != "completed" {
+		t.Fatalf("expected both jobs completed, got job1=%s job2=%s", job1.Status, job2.Status)
+	}
+	if ohlcvHits.Load() != 1 || statsHits.Load() != 1 || defHits.Load() != 1 || cbboHits.Load() != 1 {
+		t.Fatalf("expected exactly 1 singleflight call per schema, got ohlcv=%d stats=%d def=%d cbbo=%d",
+			ohlcvHits.Load(), statsHits.Load(), defHits.Load(), cbboHits.Load())
+	}
+
+	// Verify inventory shows 1 complete 0DTE day and did NOT download the 46DTE expiration.
+	inv, err := svc.GetMarketDataInventory()
+	if err != nil {
+		t.Fatalf("GetMarketDataInventory: %v", err)
+	}
+	if inv.TotalSymbols != 1 || inv.TotalCompleteDays != 1 || inv.TotalOptionFiles != 1 {
+		t.Fatalf("unexpected inventory: %+v", inv)
+	}
+	if inv.Symbols[0].ZeroDTEDays != 1 || len(inv.Symbols[0].CoverageRanges) != 1 {
+		t.Fatalf("unexpected symbol inventory: %+v", inv.Symbols[0])
+	}
+
+	// Add a distant cached day in Jan to verify gap-aware coverage ranges (2 separate ranges, not 1 fake span).
+	cache, _ := svc.openCacheStore()
+	_, _ = cache.WriteUnderlyingBars("SPY", "2026-01-02", []marketdata.UnderlyingBar{{Symbol: "SPY", TsNs: ts1000, Close: 550}})
+	_, _ = cache.WriteOptionOI("SPY", "2026-01-02", []marketdata.OptionOI{{Underlying: "SPY", RawSymbol: "SPY   260102P00540000", TradeDate: "2026-01-02", OpenInterest: 100}})
+	_, _ = cache.WriteOptionExpirationQuotes("SPY", "2026-01-02", "2026-01-02", []marketdata.OptionQuote{{Underlying: "SPY", Expiration: "2026-01-02", TsNs: ts1000, RawSymbol: "SPY   260102P00540000", OptionType: "put", Strike: 540, Bid: 1, Ask: 1.1}})
+
+	inv2, err := svc.GetMarketDataInventory()
+	if err != nil {
+		t.Fatalf("GetMarketDataInventory 2: %v", err)
+	}
+	if len(inv2.Symbols[0].CoverageRanges) != 2 {
+		t.Fatalf("expected 2 separate coverage ranges (Jan + Nov), got %+v", inv2.Symbols[0].CoverageRanges)
+	}
+
+	// Targeted delete of Jan only must leave Nov intact.
+	delRes, err := svc.DeleteMarketDataPartitions(DeleteMarketDataInput{
+		Symbol:   "SPY",
+		FromDate: "2026-01-01",
+		ToDate:   "2026-01-31",
+	})
+	if err != nil || delRes.FilesDeleted != 3 {
+		t.Fatalf("DeleteMarketDataPartitions Jan = (%+v, %v), want 3 files", delRes, err)
+	}
+	inv3, _ := svc.GetMarketDataInventory()
+	if inv3.TotalCompleteDays != 1 || inv3.Symbols[0].Months[0].Month != "2026-11" {
+		t.Fatalf("expected only 2026-11 remaining, got %+v", inv3)
+	}
+}
+
+func TestMarketDataManager_HolidayCancelAndRecoverOnStartup(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("settings.NewManager: %v", err)
+	}
+
+	// 1. Holiday handling: 0 ohlcv-1m bars must skip definition & cbbo-1m calls.
+	var defOrCbboHits atomic.Int32
+	holidaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch r.FormValue("schema") {
+		case "ohlcv-1m":
+			w.WriteHeader(http.StatusOK) // empty body = holiday
+		case "definition", "cbbo-1m":
+			defOrCbboHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer holidaySrv.Close()
+
+	svc := New(st, cfgMgr)
+	svc.SetDataDir(t.TempDir())
+	svc.SetDatabentoBaseURL(holidaySrv.URL)
+
+	holJob, err := svc.mdManager.EnsureRangeBlocking(context.Background(), CreateMarketDataJobInput{
+		APIKey:      "db-test",
+		Symbols:     []string{"SPY"},
+		FromDate:    "2026-01-01",
+		ToDate:      "2026-01-01",
+		MinDTE:      0,
+		MaxDTE:      0,
+		Concurrency: 2,
+	})
+	if err != nil || holJob.Status != "completed" {
+		t.Fatalf("holiday job = (%+v, %v), want completed", holJob, err)
+	}
+	if defOrCbboHits.Load() != 0 {
+		t.Fatalf("expected 0 definition/cbbo calls on market holiday, got %d", defOrCbboHits.Load())
+	}
+
+	// 2. Active job cancellation: CancelMarketDataJob transitions in-flight job to canceled.
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	blockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	}))
+	defer func() {
+		close(unblock)
+		blockSrv.Close()
+	}()
+	svc.SetDatabentoBaseURL(blockSrv.URL)
+
+	activeJob, err := svc.CreateMarketDataJob(CreateMarketDataJobInput{
+		APIKey:      "db-test",
+		Symbols:     []string{"SPY"},
+		FromDate:    "2026-11-02",
+		ToDate:      "2026-11-02",
+		MinDTE:      0,
+		MaxDTE:      0,
+		Concurrency: 1,
+	})
+	if err != nil {
+		t.Fatalf("CreateMarketDataJob: %v", err)
+	}
+	<-started
+
+	if _, err := svc.CancelMarketDataJob(activeJob.ID); err != nil {
+		t.Fatalf("CancelMarketDataJob: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cur, _ := st.GetMarketDataJob(activeJob.ID)
+		if cur != nil && cur.Status == "canceled" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	cur, _ := st.GetMarketDataJob(activeJob.ID)
+	if cur == nil || cur.Status != "canceled" {
+		t.Fatalf("expected canceled status after CancelMarketDataJob, got %+v", cur)
+	}
+
+	// 3. RecoverOnStartup: cleans stale *.tmp files and marks orphaned running jobs as canceled.
+	staleTmp := filepath.Join(svc.marketLakeDir(), "equities", "ohlcv-1m", "symbol=SPY", "2026-11", "stale.123.tmp")
+	if err := os.MkdirAll(filepath.Dir(staleTmp), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleTmp, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orphan, err := st.CreateMarketDataJob(store.MarketDataJobRecord{
+		Source:   "manual",
+		Status:   "running",
+		Symbols:  []string{"SPY"},
+		FromDate: "2026-11-02",
+		ToDate:   "2026-11-02",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	svc.mdManager.RecoverOnStartup()
+
+	if _, statErr := os.Stat(staleTmp); !os.IsNotExist(statErr) {
+		t.Fatalf("expected stale tmp file removed, statErr=%v", statErr)
+	}
+	recovered, _ := st.GetMarketDataJob(orphan.ID)
+	if recovered == nil || recovered.Status != "canceled" {
+		t.Fatalf("expected orphaned running job marked canceled on startup, got %+v", recovered)
+	}
+}

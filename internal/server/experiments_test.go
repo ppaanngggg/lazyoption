@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"lazyoption/internal/broker/databento"
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/store"
 )
 
@@ -25,7 +26,7 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/market-data/status: %d %s", rec.Code, rec.Body.String())
 	}
-	var mStatus databento.LakeStats
+	var mStatus marketdata.Stats
 	if err := json.Unmarshal(rec.Body.Bytes(), &mStatus); err != nil {
 		t.Fatal(err)
 	}
@@ -33,8 +34,8 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		t.Fatalf("expected empty market lake initially, got %+v", mStatus)
 	}
 
-	// 2. Seed ParquetLake for 2026-05-04 and 2026-05-15.
-	lake, err := databento.OpenLake(filepath.Join(dataDir, "market"))
+	// 2. Seed Parquet cache for 2026-05-04 and 2026-05-15.
+	cache, err := parquet.Open(filepath.Join(dataDir, "market"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,12 +46,12 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	t1 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
 	t2 := time.Date(2026, 5, 15, 16, 0, 0, 0, loc)
 
-	if err := lake.WriteUnderlyingBars("SPY", "2026-05-04", []databento.UnderlyingBarRow{
+	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-04", []marketdata.UnderlyingBar{
 		{Symbol: "SPY", TsNs: t1.UnixNano(), Open: 510, High: 510, Low: 510, Close: 510, Volume: 1000},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := lake.WriteOptionQuotes("SPY", "2026-05-04", []databento.OptionQuoteRow{
+	if _, err := cache.WriteOptionExpirationQuotes("SPY", "2026-05-04", "2026-05-15", []marketdata.OptionQuote{
 		{
 			Underlying: "SPY",
 			Expiration: "2026-05-15",
@@ -66,12 +67,12 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := lake.WriteOptionOI("SPY", "2026-05-04", []databento.OptionOIRow{
+	if _, err := cache.WriteOptionOI("SPY", "2026-05-04", []marketdata.OptionOI{
 		{Underlying: "SPY", RawSymbol: "SPY   260515P00500000", TradeDate: "2026-05-04", OpenInterest: 500},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := lake.WriteUnderlyingBars("SPY", "2026-05-15", []databento.UnderlyingBarRow{
+	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-15", []marketdata.UnderlyingBar{
 		{Symbol: "SPY", TsNs: t2.UnixNano(), Open: 505, High: 505, Low: 505, Close: 505, Volume: 1000},
 	}); err != nil {
 		t.Fatal(err)
@@ -267,10 +268,25 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		{http.MethodGet, "/api/experiments/999/signals", http.StatusNotFound},
 		{http.MethodGet, "/api/experiments/999/ledger", http.StatusNotFound},
 		{http.MethodDelete, "/api/experiments/999", http.StatusNotFound},
+		{http.MethodGet, "/api/market-data/inventory", http.StatusOK},
+		{http.MethodGet, "/api/market-data/jobs", http.StatusOK},
+		{http.MethodPost, "/api/market-data/jobs/notanid/cancel", http.StatusBadRequest},
+		{http.MethodPost, "/api/market-data/jobs/9999/cancel", http.StatusNotFound},
+		{http.MethodDelete, "/api/market-data/partitions?symbol=SPY&from_date=bad-date", http.StatusBadRequest},
+		{http.MethodDelete, "/api/market-data/partitions?symbol=SPY&from_date=2026-11-01&to_date=2026-11-30", http.StatusOK},
 	} {
 		r := doJSON(t, h, tc.method, tc.path, nil)
 		if r.Code != tc.want {
 			t.Fatalf("%s %s: expected %d, got %d (%s)", tc.method, tc.path, tc.want, r.Code, r.Body.String())
 		}
+	}
+
+	badJob := doJSON(t, h, http.MethodPost, "/api/market-data/jobs", map[string]any{
+		"symbols":   []string{},
+		"from_date": "2026-11-01",
+		"to_date":   "2026-11-30",
+	})
+	if badJob.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/market-data/jobs empty symbols = %d, want 400", badJob.Code)
 	}
 }

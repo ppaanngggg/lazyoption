@@ -11,6 +11,9 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/executor"
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/marketdata/parquet"
+	databentosrc "lazyoption/internal/marketdata/sources/databento"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/scanner"
 	"lazyoption/internal/scheduler"
@@ -39,6 +42,9 @@ type Service struct {
 	executor         *executor.Executor
 	supervisor       *executor.OrderSupervisor
 	events           *EventBus
+	mdManager        *MarketDataManager
+	cacheStore       marketdata.CacheStore
+	sourceFactory    marketdata.SourceFactory
 	treasuryBaseURL  string
 	databentoBaseURL string
 	dataDir          string
@@ -63,6 +69,7 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 		dataDir:         dataDir,
 	}
 
+	svc.mdManager = newMarketDataManager(svc)
 	svc.runtime = scheduler.NewRuntime(scheduler.RuntimeConfig{
 		Store: st,
 		OnStrategyScan: func(ctx context.Context, strategyID int64) {
@@ -92,6 +99,9 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 
 // StartSupervisor starts the background order supervisor and per-strategy/per-group runtimes.
 func (s *Service) StartSupervisor(ctx context.Context) {
+	if s.mdManager != nil {
+		s.mdManager.RecoverOnStartup()
+	}
 	if s.runtime != nil {
 		s.runtime.Start(ctx)
 	}
@@ -189,6 +199,43 @@ func (s *Service) SetDataDir(dir string) {
 // SetDatabentoBaseURL overrides the Databento HTTP API base URL (intended for tests).
 func (s *Service) SetDatabentoBaseURL(url string) {
 	s.databentoBaseURL = url
+}
+
+// SetMarketDataCacheStore overrides the historical market data CacheStore implementation.
+func (s *Service) SetMarketDataCacheStore(cs marketdata.CacheStore) {
+	s.cacheStore = cs
+}
+
+// SetHistoricalSourceFactory overrides how upstream historical data sources are constructed.
+func (s *Service) SetHistoricalSourceFactory(fn marketdata.SourceFactory) {
+	s.sourceFactory = fn
+}
+
+func (s *Service) openCacheStore() (marketdata.CacheStore, error) {
+	if s.cacheStore != nil {
+		return s.cacheStore, nil
+	}
+	return parquet.Open(s.marketLakeDir())
+}
+
+func (s *Service) resolveHistoricalSource(provider, apiKey string) (marketdata.HistoricalSource, error) {
+	cfg := marketdata.SourceConfig{
+		Provider: strings.ToLower(strings.TrimSpace(provider)),
+		APIKey:   apiKey,
+		BaseURL:  s.databentoBaseURL,
+	}
+	if s.sourceFactory != nil {
+		return s.sourceFactory(cfg)
+	}
+	switch cfg.Provider {
+	case "", "databento":
+		return databentosrc.New(databentosrc.Config{
+			APIKey:  cfg.APIKey,
+			BaseURL: cfg.BaseURL,
+		}), nil
+	default:
+		return nil, invalidInput(fmt.Sprintf("unsupported historical market data source %q", provider))
+	}
 }
 
 func (s *Service) marketLakeDir() string {

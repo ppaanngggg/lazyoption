@@ -97,8 +97,10 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		"scan_run", "scan_run_list", "signal_list", "signal_payoff",
 		// Orders & Signal Execution (4)
 		"signal_execute", "order_list", "order_sync", "order_cancel",
-		// Market Data (3)
-		"market_data_status", "market_data_download", "market_data_clear",
+		// Market Data (8)
+		"market_data_status", "market_data_inventory", "market_data_job_list",
+		"market_data_job_create", "market_data_job_cancel", "market_data_delete",
+		"market_data_download", "market_data_clear",
 		// Experiments (7)
 		"experiment_list", "experiment_create", "experiment_get",
 		"experiment_orders", "experiment_signals", "experiment_ledger", "experiment_delete",
@@ -146,8 +148,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools read-only: %v", err)
 	}
-	if len(roTools.Tools) != 18 {
-		t.Fatalf("expected 18 read-only tools, got %d", len(roTools.Tools))
+	if len(roTools.Tools) != 20 {
+		t.Fatalf("expected 20 read-only tools, got %d", len(roTools.Tools))
 	}
 	for _, tool := range roTools.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {

@@ -1,0 +1,595 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/store"
+)
+
+type inflightPartition struct {
+	done  chan struct{}
+	bytes int64
+	defs  map[string][]string
+	err   error
+}
+
+type activeDownloadHandle struct {
+	jobID    int64
+	symbols  map[string]bool
+	fromDate string
+	toDate   string
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+// MarketDataManager serializes partition writes via per-partition singleflight,
+// runs bounded concurrent downloads, tracks persistent job progress, and guards deletions.
+type MarketDataManager struct {
+	svc *Service
+
+	mu         sync.Mutex
+	activeJobs map[int64]*activeDownloadHandle
+	inFlight   map[string]*inflightPartition
+}
+
+func newMarketDataManager(svc *Service) *MarketDataManager {
+	return &MarketDataManager{
+		svc:        svc,
+		activeJobs: make(map[int64]*activeDownloadHandle),
+		inFlight:   make(map[string]*inflightPartition),
+	}
+}
+
+// RecoverOnStartup marks interrupted jobs from a prior process as canceled and removes stale *.tmp files.
+func (m *MarketDataManager) RecoverOnStartup() {
+	if m == nil || m.svc == nil {
+		return
+	}
+	_, _ = m.svc.store.CancelInterruptedMarketDataJobs()
+	if cache, err := m.svc.openCacheStore(); err == nil {
+		_, _ = cache.CleanStaleTempFiles()
+	}
+}
+
+// CreateMarketDataJobInput configures an asynchronous market data download job.
+type CreateMarketDataJobInput struct {
+	Provider     string   `json:"provider,omitempty"`
+	APIKey       string   `json:"api_key"`
+	Symbols      []string `json:"symbols"`
+	FromDate     string   `json:"from_date"`
+	ToDate       string   `json:"to_date"`
+	MinDTE       int      `json:"min_dte"`
+	MaxDTE       int      `json:"max_dte"` // <0 means full chain
+	Force        bool     `json:"force"`
+	Concurrency  int      `json:"concurrency"`
+	Source       string   `json:"source"`
+	ExperimentID *int64   `json:"experiment_id,omitempty"`
+}
+
+// DeleteMarketDataInput configures targeted partition deletion.
+type DeleteMarketDataInput struct {
+	Symbol   string `json:"symbol"`
+	FromDate string `json:"from_date"`
+	ToDate   string `json:"to_date"`
+}
+
+func normalizeSymbolsSlice(raw []string) []string {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		clean := strings.ToUpper(strings.TrimSpace(s))
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (m *MarketDataManager) StartJob(req CreateMarketDataJobInput) (store.MarketDataJobRecord, error) {
+	job, _, err := m.startJobInternal(req)
+	return job, err
+}
+
+func (m *MarketDataManager) EnsureRangeBlocking(ctx context.Context, req CreateMarketDataJobInput) (store.MarketDataJobRecord, error) {
+	job, doneCh, err := m.startJobInternal(req)
+	if err != nil {
+		return store.MarketDataJobRecord{}, err
+	}
+	select {
+	case <-ctx.Done():
+		_, _ = m.CancelJob(job.ID)
+		return job, ctx.Err()
+	case <-doneCh:
+	}
+	latest, err := m.svc.store.GetMarketDataJob(job.ID)
+	if err != nil || latest == nil {
+		return job, err
+	}
+	if latest.Status == "failed" {
+		return *latest, errors.New(latest.ErrorMsg)
+	}
+	if latest.Status == "canceled" {
+		return *latest, context.Canceled
+	}
+	return *latest, nil
+}
+
+func (m *MarketDataManager) startJobInternal(req CreateMarketDataJobInput) (store.MarketDataJobRecord, <-chan struct{}, error) {
+	syms := normalizeSymbolsSlice(req.Symbols)
+	if len(syms) == 0 {
+		return store.MarketDataJobRecord{}, nil, invalidInput("symbols is required")
+	}
+
+	loc := nyLocation()
+	fromDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(req.FromDate), loc)
+	if err != nil {
+		return store.MarketDataJobRecord{}, nil, invalidInput("invalid from_date (expected YYYY-MM-DD)")
+	}
+	toDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(req.ToDate), loc)
+	if err != nil {
+		return store.MarketDataJobRecord{}, nil, invalidInput("invalid to_date (expected YYYY-MM-DD)")
+	}
+	if toDate.Before(fromDate) {
+		return store.MarketDataJobRecord{}, nil, invalidInput("to_date must be >= from_date")
+	}
+
+	minDTE := req.MinDTE
+	if minDTE < 0 {
+		minDTE = 0
+	}
+	maxDTE := req.MaxDTE
+	if maxDTE >= 0 && maxDTE < minDTE {
+		return store.MarketDataJobRecord{}, nil, invalidInput("max_dte must be >= min_dte (or < 0 for full chain)")
+	}
+
+	conc := req.Concurrency
+	if conc <= 0 {
+		conc = 4
+	} else if conc > 8 {
+		conc = 8
+	}
+
+	source := strings.TrimSpace(req.Source)
+	if source == "" {
+		source = "manual"
+	}
+
+	apiKey := m.svc.settings.Get().ResolveDatabentoAPIKey(req.APIKey)
+
+	created, err := m.svc.store.CreateMarketDataJob(store.MarketDataJobRecord{
+		Source:       source,
+		ExperimentID: req.ExperimentID,
+		Status:       "queued",
+		Symbols:      syms,
+		FromDate:     fromDate.Format("2006-01-02"),
+		ToDate:       toDate.Format("2006-01-02"),
+		MinDTE:       minDTE,
+		MaxDTE:       maxDTE,
+		Force:        req.Force,
+		Concurrency:  conc,
+	})
+	if err != nil {
+		return store.MarketDataJobRecord{}, nil, err
+	}
+
+	jobCtx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan struct{})
+	symMap := make(map[string]bool, len(syms))
+	for _, s := range syms {
+		symMap[s] = true
+	}
+
+	handle := &activeDownloadHandle{
+		jobID:    created.ID,
+		symbols:  symMap,
+		fromDate: created.FromDate,
+		toDate:   created.ToDate,
+		cancel:   cancel,
+		done:     doneCh,
+	}
+
+	m.mu.Lock()
+	m.activeJobs[created.ID] = handle
+	m.mu.Unlock()
+
+	m.svc.publish(TopicMarketData, "job_created", created.ID, fmt.Sprintf("Queued download #%d (%s %s..%s)", created.ID, strings.Join(syms, ","), created.FromDate, created.ToDate))
+
+	go func() {
+		defer func() {
+			cancel()
+			m.mu.Lock()
+			delete(m.activeJobs, created.ID)
+			m.mu.Unlock()
+			close(doneCh)
+		}()
+		m.executeJob(jobCtx, created, fromDate, toDate, req.Provider, apiKey)
+	}()
+
+	return created, doneCh, nil
+}
+
+// CancelJob cancels an in-progress market data download job.
+func (m *MarketDataManager) CancelJob(id int64) (store.MarketDataJobRecord, error) {
+	if id <= 0 {
+		return store.MarketDataJobRecord{}, invalidInput("invalid job id")
+	}
+	rec, err := m.svc.store.GetMarketDataJob(id)
+	if err != nil {
+		return store.MarketDataJobRecord{}, err
+	}
+	if rec == nil {
+		return store.MarketDataJobRecord{}, ErrNotFound
+	}
+
+	m.mu.Lock()
+	handle, active := m.activeJobs[id]
+	m.mu.Unlock()
+
+	if active {
+		handle.cancel()
+		return *rec, nil
+	}
+
+	if rec.Status == "queued" || rec.Status == "running" {
+		now := time.Now().UTC().Format(time.RFC3339)
+		rec.Status = "canceled"
+		rec.FinishedAt = &now
+		rec.ErrorMsg = "canceled by user"
+		if err := m.svc.store.UpdateMarketDataJob(*rec); err != nil {
+			return store.MarketDataJobRecord{}, err
+		}
+		m.svc.publish(TopicMarketData, "job_canceled", rec.ID, fmt.Sprintf("Canceled download #%d", rec.ID))
+	}
+	return *rec, nil
+}
+
+// CheckDeleteSafe refuses deletion if an active download job or running experiment overlaps the target scope.
+func (m *MarketDataManager) CheckDeleteSafe(symbol, fromDate, toDate string) error {
+	normSym := strings.ToUpper(strings.TrimSpace(symbol))
+
+	m.mu.Lock()
+	for _, h := range m.activeJobs {
+		symMatch := normSym == "" || h.symbols[normSym]
+		dateOverlap := (fromDate == "" || h.toDate >= fromDate) && (toDate == "" || h.fromDate <= toDate)
+		if symMatch && dateOverlap {
+			m.mu.Unlock()
+			return invalidInput(fmt.Sprintf("cannot delete market data while download job #%d is running; cancel it first", h.jobID))
+		}
+	}
+	m.mu.Unlock()
+
+	if exps, err := m.svc.store.ListExperiments(50); err == nil {
+		for _, exp := range exps {
+			if exp.Status == "running" {
+				return invalidInput(fmt.Sprintf("cannot delete market data while experiment #%d (%s) is running", exp.ID, exp.Name))
+			}
+		}
+	}
+	return nil
+}
+
+func (m *MarketDataManager) doSingleflight(ctx context.Context, key string, fn func() (int64, map[string][]string, error)) (int64, map[string][]string, error) {
+	m.mu.Lock()
+	if call, ok := m.inFlight[key]; ok {
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		case <-call.done:
+			return call.bytes, call.defs, call.err
+		}
+	}
+	call := &inflightPartition{done: make(chan struct{})}
+	m.inFlight[key] = call
+	m.mu.Unlock()
+
+	bytes, defs, err := fn()
+	call.bytes = bytes
+	call.defs = defs
+	call.err = err
+
+	m.mu.Lock()
+	delete(m.inFlight, key)
+	m.mu.Unlock()
+	close(call.done)
+
+	return bytes, defs, err
+}
+
+func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketDataJobRecord, fromDate, toDate time.Time, provider, apiKey string) {
+	started := time.Now().UTC().Format(time.RFC3339)
+	job.Status = "running"
+	job.StartedAt = &started
+	_ = m.svc.store.UpdateMarketDataJob(job)
+	m.svc.publish(TopicMarketData, "job_progress", job.ID, "")
+
+	finish := func(status, errMsg, summary string) {
+		now := time.Now().UTC().Format(time.RFC3339)
+		job.Status = status
+		job.ErrorMsg = errMsg
+		job.CurrentItem = ""
+		job.FinishedAt = &now
+		_ = m.svc.store.UpdateMarketDataJob(job)
+		action := "job_" + status
+		m.svc.publish(TopicMarketData, action, job.ID, summary)
+	}
+
+	cache, err := m.svc.openCacheStore()
+	if err != nil {
+		finish("failed", err.Error(), fmt.Sprintf("Download #%d failed", job.ID))
+		return
+	}
+
+	src, err := m.svc.resolveHistoricalSource(provider, apiKey)
+	if err != nil {
+		finish("failed", err.Error(), fmt.Sprintf("Download #%d failed", job.ID))
+		return
+	}
+
+	dates := marketdata.WeekdaysInRange(fromDate, toDate)
+	type dayTask struct {
+		sym  string
+		date string
+	}
+	var dayTasks []dayTask
+	for _, sym := range job.Symbols {
+		for _, d := range dates {
+			dayTasks = append(dayTasks, dayTask{sym: sym, date: d})
+		}
+	}
+
+	// Stage 1: underlying (ohlcv-1m) + OI (statistics) + option expiration discovery.
+	// Initial total estimate: 2 base files per day (underlying + OI). Stage 2 expirations will be added once discovered.
+	var progMu sync.Mutex
+	job.TotalUnits = len(dayTasks) * 2
+	_ = m.svc.store.UpdateMarketDataJob(job)
+
+	type expUnit struct {
+		sym        string
+		date       string
+		exp        string
+		rawSymbols []string
+	}
+	var expUnits []expUnit
+	var firstErr error
+	setErr := func(e error) {
+		progMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+		}
+		progMu.Unlock()
+	}
+
+	recordProgress := func(completedDelta, skippedDelta, failedDelta int, bytesDelta int64, item string) {
+		progMu.Lock()
+		job.CompletedUnits += completedDelta
+		job.SkippedUnits += skippedDelta
+		job.FailedUnits += failedDelta
+		job.BytesWritten += bytesDelta
+		if item != "" {
+			job.CurrentItem = item
+		}
+		snap := job
+		progMu.Unlock()
+		_ = m.svc.store.UpdateMarketDataJob(snap)
+		m.svc.publish(TopicMarketData, "job_progress", snap.ID, "")
+	}
+
+	// Stage 1 worker pool
+	dayCh := make(chan dayTask, len(dayTasks))
+	for _, dt := range dayTasks {
+		dayCh <- dt
+	}
+	close(dayCh)
+
+	var wg1 sync.WaitGroup
+	for w := 0; w < job.Concurrency; w++ {
+		wg1.Add(1)
+		go func() {
+			defer wg1.Done()
+			for dt := range dayCh {
+				if ctx.Err() != nil {
+					return
+				}
+
+				// 1a. Underlying ohlcv-1m
+				hasUndData := false
+				if !job.Force && cache.HasUnderlying(dt.sym, dt.date) {
+					if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
+						hasUndData = true
+					}
+					recordProgress(0, 1, 0, 0, fmt.Sprintf("%s · %s · ohlcv-1m (cached)", dt.sym, dt.date))
+				} else {
+					key := fmt.Sprintf("ohlcv-1m|%s|%s|", dt.sym, dt.date)
+					sz, _, fErr := m.doSingleflight(ctx, key, func() (int64, map[string][]string, error) {
+						rows, err := src.FetchUnderlyingDay(ctx, dt.sym, dt.date)
+						if err != nil {
+							return 0, nil, fmt.Errorf("ohlcv-1m %s %s: %w", dt.sym, dt.date, err)
+						}
+						written, err := cache.WriteUnderlyingBars(dt.sym, dt.date, rows)
+						return written, nil, err
+					})
+					if fErr != nil {
+						if !errors.Is(fErr, context.Canceled) {
+							setErr(fErr)
+						}
+						recordProgress(0, 0, 1, 0, "")
+						return
+					}
+					if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
+						hasUndData = true
+					}
+					recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · ohlcv-1m", dt.sym, dt.date))
+				}
+
+				if ctx.Err() != nil {
+					return
+				}
+
+				// 1b. OPRA statistics (OI)
+				if !job.Force && cache.HasOptionOI(dt.sym, dt.date) {
+					recordProgress(0, 1, 0, 0, fmt.Sprintf("%s · %s · statistics (cached)", dt.sym, dt.date))
+				} else if !hasUndData {
+					sz, _ := cache.WriteOptionOI(dt.sym, dt.date, nil)
+					recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · holiday", dt.sym, dt.date))
+				} else {
+					key := fmt.Sprintf("statistics|%s|%s|", dt.sym, dt.date)
+					sz, _, fErr := m.doSingleflight(ctx, key, func() (int64, map[string][]string, error) {
+						rows, err := src.FetchOptionOIDay(ctx, dt.sym, dt.date)
+						if err != nil {
+							return 0, nil, fmt.Errorf("statistics %s %s: %w", dt.sym, dt.date, err)
+						}
+						written, err := cache.WriteOptionOI(dt.sym, dt.date, rows)
+						return written, nil, err
+					})
+					if fErr != nil {
+						if !errors.Is(fErr, context.Canceled) {
+							setErr(fErr)
+						}
+						recordProgress(0, 0, 1, 0, "")
+						return
+					}
+					recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · statistics", dt.sym, dt.date))
+				}
+
+				if ctx.Err() != nil || !hasUndData {
+					continue
+				}
+
+				// 1c. Fast-path for 0DTE-only when already cached on disk
+				if !job.Force && job.MinDTE == 0 && job.MaxDTE == 0 && cache.HasOptionExpiration(dt.sym, dt.date, dt.date) {
+					progMu.Lock()
+					job.TotalUnits++
+					job.SkippedUnits++
+					snap := job
+					progMu.Unlock()
+					_ = m.svc.store.UpdateMarketDataJob(snap)
+					continue
+				}
+
+				// Discover expirations via option definitions
+				defKey := fmt.Sprintf("definition|%s|%s|", dt.sym, dt.date)
+				_, defs, dErr := m.doSingleflight(ctx, defKey, func() (int64, map[string][]string, error) {
+					mDefs, err := src.FetchOptionDefinitionsDay(ctx, dt.sym, dt.date)
+					if err != nil {
+						return 0, nil, fmt.Errorf("definition %s %s: %w", dt.sym, dt.date, err)
+					}
+					return 0, mDefs, nil
+				})
+				if dErr != nil {
+					if !errors.Is(dErr, context.Canceled) {
+						setErr(dErr)
+					}
+					return
+				}
+
+				allExps := make([]string, 0, len(defs))
+				for exp := range defs {
+					allExps = append(allExps, exp)
+				}
+				targetExps := marketdata.FilterExpirationsByDTE(dt.date, allExps, job.MinDTE, job.MaxDTE)
+
+				progMu.Lock()
+				for _, exp := range targetExps {
+					job.TotalUnits++
+					if !job.Force && cache.HasOptionExpiration(dt.sym, dt.date, exp) {
+						job.SkippedUnits++
+						continue
+					}
+					expUnits = append(expUnits, expUnit{
+						sym:        dt.sym,
+						date:       dt.date,
+						exp:        exp,
+						rawSymbols: defs[exp],
+					})
+				}
+				snap := job
+				progMu.Unlock()
+				_ = m.svc.store.UpdateMarketDataJob(snap)
+				m.svc.publish(TopicMarketData, "job_progress", snap.ID, "")
+			}
+		}()
+	}
+	wg1.Wait()
+
+	if ctx.Err() != nil {
+		finish("canceled", "canceled by user", fmt.Sprintf("Canceled download #%d", job.ID))
+		return
+	}
+	if firstErr != nil {
+		finish("failed", firstErr.Error(), fmt.Sprintf("Download #%d failed", job.ID))
+		return
+	}
+
+	// Stage 2: Concurrent per-expiration cbbo-1m download
+	sort.Slice(expUnits, func(i, j int) bool {
+		if expUnits[i].date != expUnits[j].date {
+			return expUnits[i].date < expUnits[j].date
+		}
+		if expUnits[i].sym != expUnits[j].sym {
+			return expUnits[i].sym < expUnits[j].sym
+		}
+		return expUnits[i].exp < expUnits[j].exp
+	})
+
+	unitCh := make(chan expUnit, len(expUnits))
+	for _, u := range expUnits {
+		unitCh <- u
+	}
+	close(unitCh)
+
+	var wg2 sync.WaitGroup
+	for w := 0; w < job.Concurrency; w++ {
+		wg2.Add(1)
+		go func() {
+			defer wg2.Done()
+			for u := range unitCh {
+				if ctx.Err() != nil {
+					return
+				}
+				key := fmt.Sprintf("cbbo-1m|%s|%s|%s", u.sym, u.date, u.exp)
+				sz, _, fErr := m.doSingleflight(ctx, key, func() (int64, map[string][]string, error) {
+					rows, err := src.FetchOptionQuotesForExpiration(ctx, u.sym, u.date, u.exp, u.rawSymbols)
+					if err != nil {
+						return 0, nil, fmt.Errorf("cbbo-1m %s %s exp=%s: %w", u.sym, u.date, u.exp, err)
+					}
+					written, err := cache.WriteOptionExpirationQuotes(u.sym, u.date, u.exp, rows)
+					return written, nil, err
+				})
+				if fErr != nil {
+					if !errors.Is(fErr, context.Canceled) {
+						setErr(fErr)
+					}
+					recordProgress(0, 0, 1, 0, "")
+					return
+				}
+				recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · exp=%s", u.sym, u.date, u.exp))
+			}
+		}()
+	}
+	wg2.Wait()
+
+	if ctx.Err() != nil {
+		finish("canceled", "canceled by user", fmt.Sprintf("Canceled download #%d", job.ID))
+		return
+	}
+	if firstErr != nil {
+		finish("failed", firstErr.Error(), fmt.Sprintf("Download #%d failed", job.ID))
+		return
+	}
+
+	finish("completed", "", fmt.Sprintf("Download #%d completed (%d files, %d skipped)", job.ID, job.CompletedUnits, job.SkippedUnits))
+}

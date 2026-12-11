@@ -95,6 +95,11 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Post("/orders/{id}/cancel", s.handleCancelOrder)
 
 		r.Get("/market-data/status", s.handleGetMarketDataStatus)
+		r.Get("/market-data/inventory", s.handleGetMarketDataInventory)
+		r.Get("/market-data/jobs", s.handleListMarketDataJobs)
+		r.Post("/market-data/jobs", s.handleCreateMarketDataJob)
+		r.Post("/market-data/jobs/{id}/cancel", s.handleCancelMarketDataJob)
+		r.Delete("/market-data/partitions", s.handleDeleteMarketDataPartitions)
 		r.Post("/market-data/download", s.handleDownloadMarketData)
 		r.Delete("/market-data", s.handleClearMarketData)
 

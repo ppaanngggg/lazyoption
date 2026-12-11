@@ -12,7 +12,8 @@ import (
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/databento"
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -375,12 +376,12 @@ func validCSPStrategy(name string, brokerAccountID *int64) store.StrategyRecord 
 	}
 }
 
-// seedMarketLake populates a deterministic two-date Parquet lake for replay tests.
+// seedMarketLake populates a deterministic two-date Parquet cache for replay tests.
 func seedMarketLake(t *testing.T, dataDir string) {
 	t.Helper()
-	lake, err := databento.OpenLake(filepath.Join(dataDir, "market"))
+	cache, err := parquet.Open(filepath.Join(dataDir, "market"))
 	if err != nil {
-		t.Fatalf("OpenLake: %v", err)
+		t.Fatalf("parquet.Open: %v", err)
 	}
 	loc, err := time.LoadLocation("America/New_York")
 	if err != nil {
@@ -389,12 +390,12 @@ func seedMarketLake(t *testing.T, dataDir string) {
 	t1 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
 	t2 := time.Date(2026, 5, 15, 16, 0, 0, 0, loc)
 
-	if err := lake.WriteUnderlyingBars("SPY", "2026-05-04", []databento.UnderlyingBarRow{
+	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-04", []marketdata.UnderlyingBar{
 		{Symbol: "SPY", TsNs: t1.UnixNano(), Open: 510, High: 511, Low: 509, Close: 510, Volume: 1000},
 	}); err != nil {
 		t.Fatalf("WriteUnderlyingBars day1: %v", err)
 	}
-	if err := lake.WriteOptionQuotes("SPY", "2026-05-04", []databento.OptionQuoteRow{
+	if _, err := cache.WriteOptionExpirationQuotes("SPY", "2026-05-04", "2026-05-15", []marketdata.OptionQuote{
 		{
 			Underlying: "SPY",
 			Expiration: "2026-05-15",
@@ -408,14 +409,14 @@ func seedMarketLake(t *testing.T, dataDir string) {
 			Volume:     50,
 		},
 	}); err != nil {
-		t.Fatalf("WriteOptionQuotes: %v", err)
+		t.Fatalf("WriteOptionExpirationQuotes: %v", err)
 	}
-	if err := lake.WriteOptionOI("SPY", "2026-05-04", []databento.OptionOIRow{
+	if _, err := cache.WriteOptionOI("SPY", "2026-05-04", []marketdata.OptionOI{
 		{Underlying: "SPY", RawSymbol: "SPY   260515P00500000", TradeDate: "2026-05-04", OpenInterest: 500},
 	}); err != nil {
 		t.Fatalf("WriteOptionOI: %v", err)
 	}
-	if err := lake.WriteUnderlyingBars("SPY", "2026-05-15", []databento.UnderlyingBarRow{
+	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-15", []marketdata.UnderlyingBar{
 		{Symbol: "SPY", TsNs: t2.UnixNano(), Open: 505, High: 506, Low: 504, Close: 505, Volume: 1000},
 	}); err != nil {
 		t.Fatalf("WriteUnderlyingBars day2: %v", err)

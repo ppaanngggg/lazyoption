@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/databento"
 	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/marketdata"
 	"lazyoption/internal/replay"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -200,11 +200,11 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		}
 	}
 
-	lake, err := databento.OpenLake(s.marketLakeDir())
+	cache, err := s.openCacheStore()
 	if err != nil {
 		return ExperimentDetail{}, err
 	}
-	stats, err := lake.Stats()
+	stats, err := cache.Stats()
 	if err != nil {
 		return ExperimentDetail{}, err
 	}
@@ -267,6 +267,38 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	return s.toExperimentDetail(created), nil
 }
 
+func resolveExperimentDTEBounds(strategies []store.StrategyRecord) (int, int) {
+	if len(strategies) == 0 {
+		return 0, -1
+	}
+	minDTE := -1
+	maxDTE := 0
+	unbounded := false
+	for _, st := range strategies {
+		sMin := st.MinDTE
+		if sMin < 0 {
+			sMin = 0
+		}
+		if minDTE < 0 || sMin < minDTE {
+			minDTE = sMin
+		}
+		if st.MaxDTE == 0 && sMin > 0 {
+			unbounded = true
+			continue
+		}
+		if st.MaxDTE > maxDTE {
+			maxDTE = st.MaxDTE
+		}
+	}
+	if minDTE < 0 {
+		minDTE = 0
+	}
+	if unbounded {
+		return minDTE, -1
+	}
+	return minDTE, maxDTE
+}
+
 func (s *Service) executeExperimentAsync(
 	rec store.ExperimentRecord,
 	fromDate, toEnd time.Time,
@@ -288,18 +320,26 @@ func (s *Service) executeExperimentAsync(
 		return
 	}
 
-	lake, err := databento.OpenLake(s.marketLakeDir())
+	cache, err := s.openCacheStore()
 	if err != nil {
 		fail(err)
 		return
 	}
 
 	if autoDownload && apiKey != "" && len(symbols) > 0 {
-		dl := databento.NewDownloader(databento.DownloadConfig{
-			APIKey:  apiKey,
-			BaseURL: s.databentoBaseURL,
-		})
-		if _, err := dl.EnsureRange(ctx, lake, symbols, fromDate, toEnd); err != nil {
+		minDTE, maxDTE := resolveExperimentDTEBounds(rec.StrategiesSnapshot)
+		expID := rec.ID
+		if _, err := s.mdManager.EnsureRangeBlocking(ctx, CreateMarketDataJobInput{
+			APIKey:       apiKey,
+			Symbols:      symbols,
+			FromDate:     rec.FromDate,
+			ToDate:       rec.ToDate,
+			MinDTE:       minDTE,
+			MaxDTE:       maxDTE,
+			Concurrency:  4,
+			Source:       "experiment",
+			ExperimentID: &expID,
+		}); err != nil {
 			fail(fmt.Errorf("download market data: %w", err))
 			return
 		}
@@ -313,7 +353,7 @@ func (s *Service) executeExperimentAsync(
 		return
 	}
 
-	provider := databento.NewProvider(lake, clock)
+	provider := marketdata.NewReplayProvider(cache, clock)
 	runner := replay.New(scopedStore, expCfgMgr, clock, provider, replay.Config{
 		From:                  fromDate,
 		To:                    toEnd,

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"lazyoption/internal/broker/databento"
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -35,13 +37,13 @@ func setupTestAppService(t *testing.T) (*Service, store.Store, string) {
 
 func seedMinimalLake(t *testing.T, dataDir string) {
 	t.Helper()
-	lake, err := databento.OpenLake(filepath.Join(dataDir, "market"))
+	cache, err := parquet.Open(filepath.Join(dataDir, "market"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	loc := nyLocation()
 	ts := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
-	if err := lake.WriteUnderlyingBars("SPY", "2026-05-04", []databento.UnderlyingBarRow{
+	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-04", []marketdata.UnderlyingBar{
 		{Symbol: "SPY", TsNs: ts.UnixNano(), Open: 510, High: 510, Low: 510, Close: 510, Volume: 1000},
 	}); err != nil {
 		t.Fatal(err)
@@ -202,11 +204,13 @@ func TestMarketDataService_StatusDownloadAndClear(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		switch schema {
 		case "ohlcv-1m":
-			_, _ = w.Write([]byte(`{"hd":{"ts_event":"` + ts.UTC().Format(time.RFC3339Nano) + `"},"symbol":"SPY","open":510,"high":511,"low":509,"close":510.5,"volume":100}` + "\n"))
+			_, _ = w.Write([]byte(`{"hd":{"ts_event":"` + fmt.Sprintf("%d", ts.UnixNano()) + `"},"symbol":"SPY","open":510,"high":511,"low":509,"close":510.5,"volume":100}` + "\n"))
+		case "definition":
+			_, _ = w.Write([]byte(`{"raw_symbol":"SPY   260515P00500000"}` + "\n"))
 		case "cbbo-1m":
-			_, _ = w.Write([]byte(`{"hd":{"ts_event":"` + ts.UTC().Format(time.RFC3339Nano) + `"},"symbol":"SPY   260515P00500000","levels":[{"bid_px":2.4,"ask_px":2.6}],"price":2.5,"size":10}` + "\n"))
+			_, _ = w.Write([]byte(`{"hd":{"ts_event":"` + fmt.Sprintf("%d", ts.UnixNano()) + `"},"symbol":"SPY   260515P00500000","levels":[{"bid_px":2.4,"ask_px":2.6}],"price":2.5,"size":10}` + "\n"))
 		case "statistics":
-			_, _ = w.Write([]byte(`{"hd":{"ts_event":"` + ts.UTC().Format(time.RFC3339Nano) + `"},"symbol":"SPY   260515P00500000","stat_type":9,"quantity":500}` + "\n"))
+			_, _ = w.Write([]byte(`{"hd":{"ts_event":"` + fmt.Sprintf("%d", ts.UnixNano()) + `"},"symbol":"SPY   260515P00500000","stat_type":9,"quantity":500}` + "\n"))
 		}
 	}))
 	defer tsSrv.Close()

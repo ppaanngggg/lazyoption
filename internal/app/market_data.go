@@ -3,82 +3,156 @@ package app
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
-	"lazyoption/internal/broker/databento"
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/store"
 )
 
-// DownloadMarketDataInput describes parameters for downloading historical market data from Databento.
+// DownloadMarketDataInput configures a synchronous market data download request.
 type DownloadMarketDataInput struct {
-	APIKey   string   `json:"api_key,omitempty"`
+	Provider string   `json:"provider,omitempty"`
+	APIKey   string   `json:"api_key"`
 	Symbols  []string `json:"symbols"`
 	FromDate string   `json:"from_date"`
 	ToDate   string   `json:"to_date"`
-	Force    bool     `json:"force,omitempty"`
+	MinDTE   int      `json:"min_dte,omitempty"`
+	MaxDTE   *int     `json:"max_dte,omitempty"`
+	Force    bool     `json:"force"`
 }
 
-// DownloadMarketDataResult pairs the download summary with updated lake stats.
+// DownloadSummary reports what was downloaded vs. reused from the local cache.
+type DownloadSummary struct {
+	DownloadedFiles int   `json:"DownloadedFiles"`
+	SkippedFiles    int   `json:"SkippedFiles"`
+	BytesWritten    int64 `json:"BytesWritten"`
+}
+
+// DownloadMarketDataResult summarizes a market data download and the updated cache status.
 type DownloadMarketDataResult struct {
-	Summary databento.DownloadSummary `json:"summary"`
-	Status  databento.LakeStats       `json:"status"`
+	Summary DownloadSummary  `json:"summary"`
+	Status  marketdata.Stats `json:"status"`
 }
 
-// GetMarketDataStatus returns stats for the local offline Parquet market data lake.
-func (s *Service) GetMarketDataStatus() (databento.LakeStats, error) {
-	lake, err := databento.OpenLake(s.marketLakeDir())
+// GetMarketDataStatus returns summary statistics for the local historical market data cache.
+func (s *Service) GetMarketDataStatus() (marketdata.Stats, error) {
+	cache, err := s.openCacheStore()
 	if err != nil {
-		return databento.LakeStats{}, err
+		return marketdata.Stats{}, err
 	}
-	return lake.Stats()
+	return cache.Stats()
 }
 
-// DownloadMarketData downloads historical Databento data into the local lake.
+// DownloadMarketData downloads historical market data synchronously via MarketDataManager.
 func (s *Service) DownloadMarketData(ctx context.Context, req DownloadMarketDataInput) (DownloadMarketDataResult, error) {
-	if len(req.Symbols) == 0 {
-		return DownloadMarketDataResult{}, invalidInput("symbols is required")
+	maxDTE := -1
+	if req.MaxDTE != nil {
+		maxDTE = *req.MaxDTE
 	}
-	loc := nyLocation()
-	fromDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(req.FromDate), loc)
-	if err != nil {
-		return DownloadMarketDataResult{}, invalidInput("invalid from_date (expected YYYY-MM-DD)")
-	}
-	toDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(req.ToDate), loc)
-	if err != nil {
-		return DownloadMarketDataResult{}, invalidInput("invalid to_date (expected YYYY-MM-DD)")
-	}
-	toEnd := time.Date(toDate.Year(), toDate.Month(), toDate.Day(), 23, 59, 59, 0, loc)
-
-	lake, err := databento.OpenLake(s.marketLakeDir())
-	if err != nil {
-		return DownloadMarketDataResult{}, err
-	}
-
-	apiKey := s.settings.Get().ResolveDatabentoAPIKey(req.APIKey)
-	dl := databento.NewDownloader(databento.DownloadConfig{
-		APIKey:  apiKey,
-		BaseURL: s.databentoBaseURL,
-		Force:   req.Force,
+	job, err := s.mdManager.EnsureRangeBlocking(ctx, CreateMarketDataJobInput{
+		Provider:    req.Provider,
+		APIKey:      req.APIKey,
+		Symbols:     req.Symbols,
+		FromDate:    req.FromDate,
+		ToDate:      req.ToDate,
+		MinDTE:      req.MinDTE,
+		MaxDTE:      maxDTE,
+		Force:       req.Force,
+		Concurrency: 4,
+		Source:      "manual",
 	})
-	summary, err := dl.EnsureRange(ctx, lake, req.Symbols, fromDate, toEnd)
 	if err != nil {
 		return DownloadMarketDataResult{}, invalidInput(err.Error())
 	}
-	stats, err := lake.Stats()
+	stats, err := s.GetMarketDataStatus()
 	if err != nil {
 		return DownloadMarketDataResult{}, err
 	}
-	s.publish(TopicMarketData, "downloaded", 0, fmt.Sprintf("Downloaded market data (%d files)", summary.DownloadedFiles))
 	return DownloadMarketDataResult{
-		Summary: summary,
-		Status:  stats,
+		Summary: DownloadSummary{
+			DownloadedFiles: job.CompletedUnits,
+			SkippedFiles:    job.SkippedUnits,
+			BytesWritten:    job.BytesWritten,
+		},
+		Status: stats,
 	}, nil
 }
 
-// ClearMarketData removes the entire local offline market data lake directory.
+// GetMarketDataInventory returns a detailed gap-aware inventory of cached partitions.
+func (s *Service) GetMarketDataInventory() (marketdata.Inventory, error) {
+	cache, err := s.openCacheStore()
+	if err != nil {
+		return marketdata.Inventory{}, err
+	}
+	return cache.Inventory()
+}
+
+// ListMarketDataJobs returns persisted market data download jobs ordered newest first.
+func (s *Service) ListMarketDataJobs(limit int) ([]store.MarketDataJobRecord, error) {
+	return s.store.ListMarketDataJobs(limit)
+}
+
+// CreateMarketDataJob enqueues an asynchronous concurrent market data download job.
+func (s *Service) CreateMarketDataJob(req CreateMarketDataJobInput) (store.MarketDataJobRecord, error) {
+	return s.mdManager.StartJob(req)
+}
+
+// CancelMarketDataJob cancels an active or queued market data download job.
+func (s *Service) CancelMarketDataJob(id int64) (store.MarketDataJobRecord, error) {
+	return s.mdManager.CancelJob(id)
+}
+
+// DeleteMarketDataPartitions deletes cached partitions matching symbol (optional) and [from_date, to_date] (optional),
+// refusing deletion if an active download job or running experiment overlaps.
+func (s *Service) DeleteMarketDataPartitions(req DeleteMarketDataInput) (marketdata.DeleteResult, error) {
+	sym := strings.ToUpper(strings.TrimSpace(req.Symbol))
+	fromDate := strings.TrimSpace(req.FromDate)
+	toDate := strings.TrimSpace(req.ToDate)
+	if fromDate != "" {
+		if _, err := time.Parse("2006-01-02", fromDate); err != nil {
+			return marketdata.DeleteResult{}, invalidInput("invalid from_date (expected YYYY-MM-DD)")
+		}
+	}
+	if toDate != "" {
+		if _, err := time.Parse("2006-01-02", toDate); err != nil {
+			return marketdata.DeleteResult{}, invalidInput("invalid to_date (expected YYYY-MM-DD)")
+		}
+	}
+	if fromDate != "" && toDate != "" && toDate < fromDate {
+		return marketdata.DeleteResult{}, invalidInput("to_date must be >= from_date")
+	}
+
+	if err := s.mdManager.CheckDeleteSafe(sym, fromDate, toDate); err != nil {
+		return marketdata.DeleteResult{}, err
+	}
+
+	cache, err := s.openCacheStore()
+	if err != nil {
+		return marketdata.DeleteResult{}, err
+	}
+	res, err := cache.DeletePartitions(sym, fromDate, toDate)
+	if err != nil {
+		return marketdata.DeleteResult{}, err
+	}
+	label := sym
+	if label == "" {
+		label = "all symbols"
+	}
+	s.publish(TopicMarketData, "partitions_deleted", 0, fmt.Sprintf("Deleted %d cached file(s) for %s", res.FilesDeleted, label))
+	return res, nil
+}
+
+// ClearMarketData removes all cached historical market data (guarded against active jobs).
 func (s *Service) ClearMarketData() error {
-	if err := os.RemoveAll(s.marketLakeDir()); err != nil {
+	if err := s.mdManager.CheckDeleteSafe("", "", ""); err != nil {
+		return err
+	}
+	cache, err := s.openCacheStore()
+	if err != nil {
+		return err
+	}
+	if err := cache.Clear(); err != nil {
 		return err
 	}
 	s.publish(TopicMarketData, "cleared", 0, "Cleared local market data")
