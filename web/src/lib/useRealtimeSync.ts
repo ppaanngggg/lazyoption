@@ -11,6 +11,7 @@ export interface RealtimeEvent {
 }
 
 const TOAST_TTL_MS = 4000
+const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000]
 
 export function useRealtimeSync() {
   const queryClient = useQueryClient()
@@ -30,7 +31,19 @@ export function useRealtimeSync() {
       return
     }
 
-    const es = new EventSource('/api/events')
+    let disposed = false
+    let es: EventSource | null = null
+    let reconnectTimer: number | null = null
+    let retryAttempt = 0
+    let hasConnectedOnce = false
+    let needsSyncOnOpen = false
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+    }
 
     const handleChange = (msg: MessageEvent<string>) => {
       let evt: RealtimeEvent
@@ -73,6 +86,8 @@ export function useRealtimeSync() {
           break
         case 'market_data':
           queryClient.invalidateQueries({ queryKey: queryKeys.marketDataStatus })
+          queryClient.invalidateQueries({ queryKey: queryKeys.marketDataInventory })
+          queryClient.invalidateQueries({ queryKey: queryKeys.marketDataJobs })
           break
         case 'settings':
           queryClient.invalidateQueries({ queryKey: queryKeys.settings })
@@ -94,11 +109,82 @@ export function useRealtimeSync() {
       }
     }
 
-    es.addEventListener('change', handleChange as EventListener)
+    const closeCurrent = () => {
+      if (es) {
+        es.removeEventListener('change', handleChange as EventListener)
+        es.onopen = null
+        es.onerror = null
+        es.close()
+        es = null
+      }
+    }
+
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimer !== null) {
+        return
+      }
+      const delay = RECONNECT_DELAYS_MS[Math.min(retryAttempt, RECONNECT_DELAYS_MS.length - 1)]
+      retryAttempt += 1
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null
+        connect()
+      }, delay)
+    }
+
+    const connect = () => {
+      if (disposed) {
+        return
+      }
+      clearReconnectTimer()
+      closeCurrent()
+
+      const next = new EventSource('/api/events')
+      es = next
+
+      next.onopen = () => {
+        if (disposed || es !== next) {
+          return
+        }
+        retryAttempt = 0
+        if (hasConnectedOnce || needsSyncOnOpen) {
+          void queryClient.invalidateQueries()
+        }
+        hasConnectedOnce = true
+        needsSyncOnOpen = false
+      }
+
+      next.onerror = () => {
+        if (disposed || es !== next) {
+          return
+        }
+        needsSyncOnOpen = true
+        if (next.readyState === EventSource.CLOSED) {
+          closeCurrent()
+          scheduleReconnect()
+        }
+      }
+
+      next.addEventListener('change', handleChange as EventListener)
+    }
+
+    const handleOnline = () => {
+      if (disposed) {
+        return
+      }
+      if (!es || es.readyState === EventSource.CLOSED) {
+        retryAttempt = 0
+        connect()
+      }
+    }
+
+    window.addEventListener('online', handleOnline)
+    connect()
 
     return () => {
-      es.removeEventListener('change', handleChange as EventListener)
-      es.close()
+      disposed = true
+      window.removeEventListener('online', handleOnline)
+      clearReconnectTimer()
+      closeCurrent()
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current)
         timerRef.current = null
