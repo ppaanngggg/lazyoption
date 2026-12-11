@@ -2705,12 +2705,13 @@ type marketDataJobConfigPayload struct {
 }
 
 type marketDataJobProgressPayload struct {
-	TotalUnits     int    `json:"total_units"`
-	CompletedUnits int    `json:"completed_units"`
-	SkippedUnits   int    `json:"skipped_units"`
-	FailedUnits    int    `json:"failed_units"`
-	BytesWritten   int64  `json:"bytes_written"`
-	CurrentItem    string `json:"current_item"`
+	TotalUnits     int     `json:"total_units"`
+	CompletedUnits int     `json:"completed_units"`
+	SkippedUnits   int     `json:"skipped_units"`
+	FailedUnits    int     `json:"failed_units"`
+	BytesWritten   int64   `json:"bytes_written"`
+	CostUSD        float64 `json:"cost_usd"`
+	CurrentItem    string  `json:"current_item"`
 }
 
 const marketDataJobSelectCols = `id, source, experiment_id, status, config_json, progress_json, error_msg, created_at, started_at, finished_at`
@@ -2769,6 +2770,7 @@ func scanMarketDataJob(sc rowScanner) (MarketDataJobRecord, error) {
 		rec.SkippedUnits = prog.SkippedUnits
 		rec.FailedUnits = prog.FailedUnits
 		rec.BytesWritten = prog.BytesWritten
+		rec.CostUSD = prog.CostUSD
 		rec.CurrentItem = prog.CurrentItem
 	}
 	return rec, nil
@@ -2797,6 +2799,7 @@ func marshalMarketDataJobPayloads(j MarketDataJobRecord) (string, string, error)
 		SkippedUnits:   j.SkippedUnits,
 		FailedUnits:    j.FailedUnits,
 		BytesWritten:   j.BytesWritten,
+		CostUSD:        j.CostUSD,
 		CurrentItem:    j.CurrentItem,
 	})
 	if err != nil {

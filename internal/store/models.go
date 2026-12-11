@@ -325,6 +325,7 @@ type MarketDataJobRecord struct {
 	SkippedUnits   int      `json:"skipped_units"`
 	FailedUnits    int      `json:"failed_units"`
 	BytesWritten   int64    `json:"bytes_written"`
+	CostUSD        float64  `json:"cost_usd"`
 	CurrentItem    string   `json:"current_item"`
 	ErrorMsg       string   `json:"error_msg"`
 	CreatedAt      string   `json:"created_at"`

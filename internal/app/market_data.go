@@ -24,9 +24,10 @@ type DownloadMarketDataInput struct {
 
 // DownloadSummary reports what was downloaded vs. reused from the local cache.
 type DownloadSummary struct {
-	DownloadedFiles int   `json:"DownloadedFiles"`
-	SkippedFiles    int   `json:"SkippedFiles"`
-	BytesWritten    int64 `json:"BytesWritten"`
+	DownloadedFiles int     `json:"DownloadedFiles"`
+	SkippedFiles    int     `json:"SkippedFiles"`
+	BytesWritten    int64   `json:"BytesWritten"`
+	CostUSD         float64 `json:"CostUSD"`
 }
 
 // DownloadMarketDataResult summarizes a market data download and the updated cache status.
@@ -74,6 +75,7 @@ func (s *Service) DownloadMarketData(ctx context.Context, req DownloadMarketData
 			DownloadedFiles: job.CompletedUnits,
 			SkippedFiles:    job.SkippedUnits,
 			BytesWritten:    job.BytesWritten,
+			CostUSD:         job.CostUSD,
 		},
 		Status: stats,
 	}, nil

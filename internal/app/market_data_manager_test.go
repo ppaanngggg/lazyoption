@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,6 +46,19 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		schema := r.FormValue("schema")
+		if strings.HasSuffix(r.URL.Path, "/v0/metadata.get_cost") {
+			switch schema {
+			case "ohlcv-1m":
+				_, _ = w.Write([]byte("0.0005"))
+			case "definition":
+				_, _ = w.Write([]byte("0.0200"))
+			case "cbbo-1m":
+				_, _ = w.Write([]byte("0.0100"))
+			default:
+				http.Error(w, "unexpected cost schema "+schema, http.StatusBadRequest)
+			}
+			return
+		}
 		switch schema {
 		case "ohlcv-1m":
 			ohlcvHits.Add(1)
@@ -125,6 +139,11 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 	if ohlcvHits.Load() != 1 || defHits.Load() != 1 || cbboHits.Load() != 1 {
 		t.Fatalf("expected exactly 1 singleflight call per schema, got ohlcv=%d def=%d cbbo=%d",
 			ohlcvHits.Load(), defHits.Load(), cbboHits.Load())
+	}
+	// Combined cost across both singleflight jobs must equal exactly 1x (0.0005 + 0.0200 + 0.0100 = 0.0305).
+	totalCost := job1.CostUSD + job2.CostUSD
+	if totalCost < 0.0304 || totalCost > 0.0306 {
+		t.Fatalf("expected combined singleflight CostUSD ~0.0305, got job1=%f job2=%f total=%f", job1.CostUSD, job2.CostUSD, totalCost)
 	}
 
 	// Verify inventory shows 1 complete 0DTE day and did NOT download the 46DTE expiration.

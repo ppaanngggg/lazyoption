@@ -38,7 +38,10 @@ type Source struct {
 	cfg Config
 }
 
-var _ marketdata.HistoricalSource = (*Source)(nil)
+var (
+	_ marketdata.HistoricalSource = (*Source)(nil)
+	_ marketdata.CostEstimator    = (*Source)(nil)
+)
 
 // New constructs a Databento HistoricalSource with sensible defaults.
 func New(cfg Config) *Source {
@@ -136,6 +139,118 @@ func (s *Source) postGetRange(ctx context.Context, form url.Values, parseLine fu
 		return nil
 	}
 	return lastErr
+}
+
+func (s *Source) postGetCost(ctx context.Context, form url.Values) (float64, error) {
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		s.cfg.BaseURL+"/v0/metadata.get_cost",
+		strings.NewReader(form.Encode()),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("build cost request: %w", err)
+	}
+	req.SetBasicAuth(strings.TrimSpace(s.cfg.APIKey), "")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := s.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("cost request failed: %w", err)
+	}
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return 0, fmt.Errorf("read cost response: %w", readErr)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("HTTP %d from Databento get_cost: %s", resp.StatusCode, extractDatabentoError(bodyBytes))
+	}
+	var cost float64
+	if err := json.Unmarshal(bytesTrimSpace(bodyBytes), &cost); err != nil {
+		return 0, fmt.Errorf("decode get_cost response: %w", err)
+	}
+	if cost < 0 {
+		return 0, nil
+	}
+	return cost, nil
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
+}
+
+// EstimateUnderlyingDayCost returns the USD cost of fetching 1-minute equity OHLCV bars for (sym, dateStr).
+func (s *Source) EstimateUnderlyingDayCost(ctx context.Context, sym, dateStr string) (float64, error) {
+	if err := s.requireAPIKey(); err != nil {
+		return 0, err
+	}
+	startISO, endISO, err := marketdata.DayBoundsISO(dateStr)
+	if err != nil {
+		return 0, err
+	}
+	return s.postGetCost(ctx, url.Values{
+		"dataset":  {s.cfg.EquityDataset},
+		"schema":   {"ohlcv-1m"},
+		"stype_in": {"raw_symbol"},
+		"symbols":  {marketdata.NormalizeSymbol(sym)},
+		"start":    {startISO},
+		"end":      {endISO},
+	})
+}
+
+// EstimateOptionDefinitionsDayCost returns the USD cost of fetching OPRA definitions for (sym, dateStr).
+func (s *Source) EstimateOptionDefinitionsDayCost(ctx context.Context, sym, dateStr string) (float64, error) {
+	if err := s.requireAPIKey(); err != nil {
+		return 0, err
+	}
+	startISO, endISO, err := marketdata.DayBoundsISO(dateStr)
+	if err != nil {
+		return 0, err
+	}
+	return s.postGetCost(ctx, url.Values{
+		"dataset":  {s.cfg.OptionDataset},
+		"schema":   {"definition"},
+		"stype_in": {"parent"},
+		"symbols":  {marketdata.NormalizeSymbol(sym) + ".OPT"},
+		"start":    {startISO},
+		"end":      {endISO},
+	})
+}
+
+// EstimateOptionQuotesCost returns the USD cost of fetching 1-minute OPRA cbbo-1m quotes for rawSymbols.
+func (s *Source) EstimateOptionQuotesCost(ctx context.Context, sym, dateStr string, rawSymbols []string) (float64, error) {
+	if err := s.requireAPIKey(); err != nil {
+		return 0, err
+	}
+	if len(rawSymbols) == 0 {
+		return 0, nil
+	}
+	startISO, endISO, err := marketdata.DayBoundsISO(dateStr)
+	if err != nil {
+		return 0, err
+	}
+	const maxChunk = 1500
+	var total float64
+	for i := 0; i < len(rawSymbols); i += maxChunk {
+		end := i + maxChunk
+		if end > len(rawSymbols) {
+			end = len(rawSymbols)
+		}
+		c, err := s.postGetCost(ctx, url.Values{
+			"dataset":  {s.cfg.OptionDataset},
+			"schema":   {"cbbo-1m"},
+			"stype_in": {"raw_symbol"},
+			"symbols":  {strings.Join(rawSymbols[i:end], ",")},
+			"start":    {startISO},
+			"end":      {endISO},
+		})
+		if err != nil {
+			return total, err
+		}
+		total += c
+	}
+	return total, nil
 }
 
 // FetchUnderlyingDay downloads 1-minute equity OHLCV bars for (sym, dateStr).

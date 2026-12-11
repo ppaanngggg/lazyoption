@@ -953,13 +953,14 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 		job.TotalUnits = 20
 		job.CompletedUnits = 5
 		job.BytesWritten = 123456
+		job.CostUSD = 0.0312
 		job.CurrentItem = "SPY · 2026-11-06 · exp=2026-11-06"
 		if err := st.UpdateMarketDataJob(job); err != nil {
 			t.Fatalf("UpdateMarketDataJob: %v", err)
 		}
 
 		got, err := st.GetMarketDataJob(job.ID)
-		if err != nil || got == nil || got.Status != "running" || got.CompletedUnits != 5 || got.BytesWritten != 123456 {
+		if err != nil || got == nil || got.Status != "running" || got.CompletedUnits != 5 || got.BytesWritten != 123456 || got.CostUSD != 0.0312 {
 			t.Fatalf("GetMarketDataJob = %+v (err=%v)", got, err)
 		}
 

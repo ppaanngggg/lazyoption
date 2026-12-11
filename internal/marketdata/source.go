@@ -11,6 +11,14 @@ type HistoricalSource interface {
 	FetchOptionQuotesForExpiration(ctx context.Context, symbol, date, expiration string, rawSymbols []string) ([]OptionQuote, error)
 }
 
+// CostEstimator is an optional interface implemented by usage-billed HistoricalSources
+// (such as Databento via metadata.get_cost) to report exact USD cost per upstream query.
+type CostEstimator interface {
+	EstimateUnderlyingDayCost(ctx context.Context, symbol, date string) (float64, error)
+	EstimateOptionDefinitionsDayCost(ctx context.Context, symbol, date string) (float64, error)
+	EstimateOptionQuotesCost(ctx context.Context, symbol, date string, rawSymbols []string) (float64, error)
+}
+
 // SourceConfig carries credentials and optional endpoint overrides for constructing a HistoricalSource.
 type SourceConfig struct {
 	Provider string // e.g. "databento" (default when empty)

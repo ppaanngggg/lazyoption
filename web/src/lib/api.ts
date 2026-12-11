@@ -472,6 +472,7 @@ export interface MarketDataJob {
   skipped_units: number
   failed_units: number
   bytes_written: number
+  cost_usd: number
   current_item: string
   error_msg: string
   created_at: string

@@ -19,6 +19,19 @@ func TestSource_FetchAllSchemas(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		if strings.HasSuffix(r.URL.Path, "/v0/metadata.get_cost") {
+			switch r.FormValue("schema") {
+			case "ohlcv-1m":
+				_, _ = w.Write([]byte("0.0005"))
+			case "definition":
+				_, _ = w.Write([]byte("0.0202"))
+			case "cbbo-1m":
+				_, _ = w.Write([]byte("0.0110"))
+			default:
+				http.Error(w, "unknown schema", http.StatusBadRequest)
+			}
+			return
+		}
 		switch r.FormValue("schema") {
 		case "ohlcv-1m":
 			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"580","high":"581","low":"579","close":"580.5","volume":"100"}`+"\n", ts1000)
@@ -51,6 +64,18 @@ func TestSource_FetchAllSchemas(t *testing.T) {
 	if err != nil || len(quotes) != 1 || quotes[0].Bid != 1.10 || quotes[0].Ask != 1.20 {
 		t.Fatalf("FetchOptionQuotesForExpiration = (%+v, %v)", quotes, err)
 	}
+	c1, err := src.EstimateUnderlyingDayCost(ctx, "SPY", "2026-11-02")
+	if err != nil || c1 != 0.0005 {
+		t.Fatalf("EstimateUnderlyingDayCost = (%v, %v)", c1, err)
+	}
+	c2, err := src.EstimateOptionDefinitionsDayCost(ctx, "SPY", "2026-11-02")
+	if err != nil || c2 != 0.0202 {
+		t.Fatalf("EstimateOptionDefinitionsDayCost = (%v, %v)", c2, err)
+	}
+	c3, err := src.EstimateOptionQuotesCost(ctx, "SPY", "2026-11-02", defs["2026-11-02"])
+	if err != nil || c3 != 0.0110 {
+		t.Fatalf("EstimateOptionQuotesCost = (%v, %v)", c3, err)
+	}
 }
 
 func TestSource_HTTPError(t *testing.T) {
@@ -82,6 +107,19 @@ func TestSource_RetryOn429AndChunking(t *testing.T) {
 	var cbboChunks atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		if strings.HasSuffix(r.URL.Path, "/v0/metadata.get_cost") {
+			switch r.FormValue("schema") {
+			case "ohlcv-1m":
+				_, _ = w.Write([]byte("0.0005"))
+			case "definition":
+				_, _ = w.Write([]byte("0.0202"))
+			case "cbbo-1m":
+				_, _ = w.Write([]byte("0.0110"))
+			default:
+				http.Error(w, "unknown schema", http.StatusBadRequest)
+			}
+			return
+		}
 		switch r.FormValue("schema") {
 		case "ohlcv-1m":
 			if ohlcvAttempts.Add(1) == 1 {

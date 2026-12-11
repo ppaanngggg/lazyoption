@@ -26,6 +26,12 @@ function formatBytes(bytes: number): string {
   return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(2)} ${units[idx]}`
 }
 
+function formatUSD(cost: number): string {
+  if (!cost || cost <= 0) return '$0.00'
+  if (cost < 1) return `$${cost.toFixed(4)}`
+  return `$${cost.toFixed(2)}`
+}
+
 function formatDteScope(minDte: number, maxDte: number): string {
   if (maxDte < 0) return minDte > 0 ? `${minDte}+ DTE` : 'Full Chain'
   if (minDte === 0 && maxDte === 0) return '0DTE Only'
@@ -242,6 +248,9 @@ export function MarketDataView() {
                       <span className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-mono-num text-(--e-secondary)">
                         {formatDteScope(job.min_dte, job.max_dte)}
                       </span>
+                      <span className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-mono-num text-(--e-ink)">
+                        {formatUSD(job.cost_usd)}
+                      </span>
                       <span className="text-sm font-mono-num text-(--e-ink)">
                         {job.symbols.join(', ')} · {job.from_date} → {job.to_date}
                       </span>
@@ -291,7 +300,7 @@ export function MarketDataView() {
                       <span>
                         {done} / {job.total_units} files ({pct}%) · {job.completed_units} downloaded
                         · {job.skipped_units} cached · {formatBytes(job.bytes_written)} ·{' '}
-                        {job.concurrency} workers
+                        {formatUSD(job.cost_usd)} · {job.concurrency} workers
                       </span>
                       {job.current_item && (
                         <span className="text-(--e-secondary) truncate">{job.current_item}</span>

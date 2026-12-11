@@ -17,6 +17,7 @@ import (
 type inflightPartition struct {
 	done  chan struct{}
 	bytes int64
+	cost  float64
 	defs  map[string][]string
 	err   error
 }
@@ -299,23 +300,25 @@ func (m *MarketDataManager) CheckDeleteSafe(symbol, fromDate, toDate string) err
 	return nil
 }
 
-func (m *MarketDataManager) doSingleflight(ctx context.Context, key string, fn func() (int64, map[string][]string, error)) (int64, map[string][]string, error) {
+func (m *MarketDataManager) doSingleflight(ctx context.Context, key string, fn func() (int64, float64, map[string][]string, error)) (int64, float64, map[string][]string, error) {
 	m.mu.Lock()
 	if call, ok := m.inFlight[key]; ok {
 		m.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return 0, nil, ctx.Err()
+			return 0, 0, nil, ctx.Err()
 		case <-call.done:
-			return call.bytes, call.defs, call.err
+			// Follower shares the leader's in-flight request; do not double-count billed cost.
+			return call.bytes, 0, call.defs, call.err
 		}
 	}
 	call := &inflightPartition{done: make(chan struct{})}
 	m.inFlight[key] = call
 	m.mu.Unlock()
 
-	bytes, defs, err := fn()
+	bytes, cost, defs, err := fn()
 	call.bytes = bytes
+	call.cost = cost
 	call.defs = defs
 	call.err = err
 
@@ -324,7 +327,7 @@ func (m *MarketDataManager) doSingleflight(ctx context.Context, key string, fn f
 	m.mu.Unlock()
 	close(call.done)
 
-	return bytes, defs, err
+	return bytes, cost, defs, err
 }
 
 func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketDataJobRecord, fromDate, toDate time.Time, provider, apiKey string) {
@@ -356,6 +359,7 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 		finish("failed", err.Error(), fmt.Sprintf("Download #%d failed", job.ID))
 		return
 	}
+	estimator, _ := src.(marketdata.CostEstimator)
 
 	dates := marketdata.WeekdaysInRange(fromDate, toDate)
 	type dayTask struct {
@@ -391,12 +395,13 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 		progMu.Unlock()
 	}
 
-	recordProgress := func(completedDelta, skippedDelta, failedDelta int, bytesDelta int64, item string) {
+	recordProgress := func(completedDelta, skippedDelta, failedDelta int, bytesDelta int64, costDelta float64, item string) {
 		progMu.Lock()
 		job.CompletedUnits += completedDelta
 		job.SkippedUnits += skippedDelta
 		job.FailedUnits += failedDelta
 		job.BytesWritten += bytesDelta
+		job.CostUSD += costDelta
 		if item != "" {
 			job.CurrentItem = item
 		}
@@ -429,28 +434,37 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 					if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
 						hasUndData = true
 					}
-					recordProgress(0, 1, 0, 0, fmt.Sprintf("%s · %s · ohlcv-1m (cached)", dt.sym, dt.date))
+					recordProgress(0, 1, 0, 0, 0, fmt.Sprintf("%s · %s · ohlcv-1m (cached)", dt.sym, dt.date))
 				} else {
 					key := fmt.Sprintf("ohlcv-1m|%s|%s|", dt.sym, dt.date)
-					sz, _, fErr := m.doSingleflight(ctx, key, func() (int64, map[string][]string, error) {
+					sz, cost, _, fErr := m.doSingleflight(ctx, key, func() (int64, float64, map[string][]string, error) {
 						rows, err := src.FetchUnderlyingDay(ctx, dt.sym, dt.date)
 						if err != nil {
-							return 0, nil, fmt.Errorf("ohlcv-1m %s %s: %w", dt.sym, dt.date, err)
+							return 0, 0, nil, fmt.Errorf("ohlcv-1m %s %s: %w", dt.sym, dt.date, err)
 						}
 						written, err := cache.WriteUnderlyingBars(dt.sym, dt.date, rows)
-						return written, nil, err
+						if err != nil {
+							return 0, 0, nil, err
+						}
+						var est float64
+						if estimator != nil {
+							if c, cErr := estimator.EstimateUnderlyingDayCost(ctx, dt.sym, dt.date); cErr == nil {
+								est = c
+							}
+						}
+						return written, est, nil, nil
 					})
 					if fErr != nil {
 						if !errors.Is(fErr, context.Canceled) {
 							setErr(fErr)
 						}
-						recordProgress(0, 0, 1, 0, "")
+						recordProgress(0, 0, 1, 0, 0, "")
 						return
 					}
 					if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
 						hasUndData = true
 					}
-					recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · ohlcv-1m", dt.sym, dt.date))
+					recordProgress(1, 0, 0, sz, cost, fmt.Sprintf("%s · %s · ohlcv-1m", dt.sym, dt.date))
 				}
 
 				if ctx.Err() != nil || !hasUndData {
@@ -478,27 +492,36 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 				}
 				if defs == nil {
 					defKey := fmt.Sprintf("definition|%s|%s|", dt.sym, dt.date)
-					_, fetchedDefs, dErr := m.doSingleflight(ctx, defKey, func() (int64, map[string][]string, error) {
+					defSz, defCost, fetchedDefs, dErr := m.doSingleflight(ctx, defKey, func() (int64, float64, map[string][]string, error) {
 						if !job.Force && cache.HasOptionDefinitions(dt.sym, dt.date) {
 							if cachedDefs, rErr := cache.ReadOptionDefinitions(dt.sym, dt.date); rErr == nil {
-								return 0, cachedDefs, nil
+								return 0, 0, cachedDefs, nil
 							}
 						}
 						mDefs, err := src.FetchOptionDefinitionsDay(ctx, dt.sym, dt.date)
 						if err != nil {
-							return 0, nil, fmt.Errorf("definition %s %s: %w", dt.sym, dt.date, err)
+							return 0, 0, nil, fmt.Errorf("definition %s %s: %w", dt.sym, dt.date, err)
 						}
 						written, wErr := cache.WriteOptionDefinitions(dt.sym, dt.date, mDefs)
 						if wErr != nil {
-							return 0, nil, wErr
+							return 0, 0, nil, wErr
 						}
-						return written, mDefs, nil
+						var est float64
+						if estimator != nil {
+							if c, cErr := estimator.EstimateOptionDefinitionsDayCost(ctx, dt.sym, dt.date); cErr == nil {
+								est = c
+							}
+						}
+						return written, est, mDefs, nil
 					})
 					if dErr != nil {
 						if !errors.Is(dErr, context.Canceled) {
 							setErr(dErr)
 						}
 						return
+					}
+					if defSz > 0 || defCost > 0 {
+						recordProgress(0, 0, 0, defSz, defCost, fmt.Sprintf("%s · %s · definitions", dt.sym, dt.date))
 					}
 					defs = fetchedDefs
 				}
@@ -568,22 +591,31 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 					return
 				}
 				key := fmt.Sprintf("cbbo-1m|%s|%s|%s", u.sym, u.date, u.exp)
-				sz, _, fErr := m.doSingleflight(ctx, key, func() (int64, map[string][]string, error) {
+				sz, cost, _, fErr := m.doSingleflight(ctx, key, func() (int64, float64, map[string][]string, error) {
 					rows, err := src.FetchOptionQuotesForExpiration(ctx, u.sym, u.date, u.exp, u.rawSymbols)
 					if err != nil {
-						return 0, nil, fmt.Errorf("cbbo-1m %s %s exp=%s: %w", u.sym, u.date, u.exp, err)
+						return 0, 0, nil, fmt.Errorf("cbbo-1m %s %s exp=%s: %w", u.sym, u.date, u.exp, err)
 					}
 					written, err := cache.WriteOptionExpirationQuotes(u.sym, u.date, u.exp, rows)
-					return written, nil, err
+					if err != nil {
+						return 0, 0, nil, err
+					}
+					var est float64
+					if estimator != nil {
+						if c, cErr := estimator.EstimateOptionQuotesCost(ctx, u.sym, u.date, u.rawSymbols); cErr == nil {
+							est = c
+						}
+					}
+					return written, est, nil, nil
 				})
 				if fErr != nil {
 					if !errors.Is(fErr, context.Canceled) {
 						setErr(fErr)
 					}
-					recordProgress(0, 0, 1, 0, "")
+					recordProgress(0, 0, 1, 0, 0, "")
 					return
 				}
-				recordProgress(1, 0, 0, sz, fmt.Sprintf("%s · %s · exp=%s", u.sym, u.date, u.exp))
+				recordProgress(1, 0, 0, sz, cost, fmt.Sprintf("%s · %s · exp=%s", u.sym, u.date, u.exp))
 			}
 		}()
 	}
