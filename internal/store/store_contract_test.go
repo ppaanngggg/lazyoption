@@ -341,6 +341,33 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || byID == nil || byID.Symbol != "QQQ" {
 			t.Fatalf("GetSignalByID = %+v (err=%v)", byID, err)
 		}
+
+		// Cross-run and strategy_id filtering + limit.
+		if err := st.SaveScanSignals(r2.ID, []SignalRecord{
+			{
+				StrategyID:   &strat.ID,
+				Symbol:       "IWM",
+				Structure:    "csp",
+				Expiration:   "2026-12-18",
+				DTE:          30,
+				Strike:       220,
+				Premium:      2.00,
+				NetCredit:    2.00,
+				AnnualReturn: 0.22,
+				SufficientBP: true,
+				Legs:         []SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 220, ContractSymbol: "IWM261218P00220000", Quantity: 1}},
+			},
+		}); err != nil {
+			t.Fatalf("SaveScanSignals(r2): %v", err)
+		}
+		stratSigs, err := st.ListSignals(SignalFilter{StrategyID: &strat.ID})
+		if err != nil || len(stratSigs) != 3 || stratSigs[0].RunID != r2.ID || stratSigs[0].Symbol != "IWM" {
+			t.Fatalf("ListSignals(StrategyID across runs) = %+v (err=%v)", stratSigs, err)
+		}
+		limited, err := st.ListSignals(SignalFilter{StrategyID: &strat.ID, Limit: 2})
+		if err != nil || len(limited) != 2 {
+			t.Fatalf("ListSignals(Limit=2) = %+v (err=%v)", limited, err)
+		}
 	})
 
 	t.Run("TradeOrdersAndPerformance", func(t *testing.T) {

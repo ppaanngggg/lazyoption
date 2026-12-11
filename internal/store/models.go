@@ -135,9 +135,11 @@ type SignalRecord struct {
 // SignalFilter filters persisted signals when querying.
 type SignalFilter struct {
 	RunID          *int64
+	StrategyID     *int64
 	Structure      string
 	Symbol         string
 	OnlyAffordable bool
+	Limit          int
 }
 
 // TradeOrderRecord represents a persisted broker order placed manually or automatically by a strategy.

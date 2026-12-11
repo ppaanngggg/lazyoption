@@ -1433,6 +1433,10 @@ func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 		clauses = append(clauses, "run_id = ?")
 		args = append(args, *f.RunID)
 	}
+	if f.StrategyID != nil {
+		clauses = append(clauses, "strategy_id = ?")
+		args = append(args, *f.StrategyID)
+	}
 	if st := strings.TrimSpace(f.Structure); st != "" && !strings.EqualFold(st, "all") {
 		clauses = append(clauses, "structure = ?")
 		args = append(args, st)
@@ -1449,7 +1453,15 @@ func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 	if len(clauses) > 0 {
 		query += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
-	query += ` ORDER BY id ASC`
+	if f.RunID != nil {
+		query += ` ORDER BY id ASC`
+	} else {
+		query += ` ORDER BY run_id DESC, id ASC`
+	}
+	if f.Limit > 0 {
+		query += ` LIMIT ?`
+		args = append(args, f.Limit)
+	}
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {

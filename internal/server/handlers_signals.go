@@ -43,8 +43,15 @@ func (s *Server) handleListSignals(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	runIDParam := strings.TrimSpace(q.Get("run_id"))
 
-	var runID *int64
-	if runIDParam != "" && !strings.EqualFold(runIDParam, "latest") {
+	var (
+		runID      *int64
+		strategyID *int64
+		allRuns    bool
+		limit      int
+	)
+	if strings.EqualFold(runIDParam, "all") {
+		allRuns = true
+	} else if runIDParam != "" && !strings.EqualFold(runIDParam, "latest") {
 		parsed, err := strconv.ParseInt(runIDParam, 10, 64)
 		if err != nil || parsed <= 0 {
 			writeError(w, http.StatusBadRequest, "invalid run_id")
@@ -53,11 +60,32 @@ func (s *Server) handleListSignals(w http.ResponseWriter, r *http.Request) {
 		runID = &parsed
 	}
 
+	if stratParam := strings.TrimSpace(q.Get("strategy_id")); stratParam != "" {
+		parsed, err := strconv.ParseInt(stratParam, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid strategy_id")
+			return
+		}
+		strategyID = &parsed
+	}
+
+	if limitParam := strings.TrimSpace(q.Get("limit")); limitParam != "" {
+		parsed, err := strconv.Atoi(limitParam)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid limit")
+			return
+		}
+		limit = parsed
+	}
+
 	res, err := s.svc.ListSignals(app.ListSignalsInput{
 		RunID:          runID,
+		StrategyID:     strategyID,
+		AllRuns:        allRuns,
 		Structure:      strings.TrimSpace(q.Get("structure")),
 		Symbol:         strings.TrimSpace(q.Get("symbol")),
 		OnlyAffordable: strings.EqualFold(q.Get("only_affordable"), "true") || q.Get("only_affordable") == "1",
+		Limit:          limit,
 	})
 	if err != nil {
 		writeAppError(w, err, "scan run not found")

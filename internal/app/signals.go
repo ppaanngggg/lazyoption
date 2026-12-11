@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"lazyoption/internal/engine"
@@ -36,9 +37,12 @@ type SignalPayoff struct {
 // ListSignalsInput filters persisted signals.
 type ListSignalsInput struct {
 	RunID          *int64
+	StrategyID     *int64
+	AllRuns        bool
 	Structure      string
 	Symbol         string
 	OnlyAffordable bool
+	Limit          int
 }
 
 // RunScan executes a manual scan (optionally scoped to a single strategy) and runs auto-execution.
@@ -77,6 +81,7 @@ func (s *Service) runScanAndExecute(ctx context.Context, triggerType string, str
 		StrategyAccounts: execAccounts,
 	})
 
+	finalRun := outcome.Run
 	if orderCount > 0 || len(execWarnings) > 0 {
 		allErrors := append(append([]string{}, outcome.ScanErrors...), execWarnings...)
 		errMsg := strings.Join(allErrors, "; ")
@@ -84,13 +89,20 @@ func (s *Service) runScanAndExecute(ctx context.Context, triggerType string, str
 			return store.ScanRunRecord{}, err
 		}
 		if updated, gErr := s.store.GetScanRun(outcome.Run.ID); gErr == nil && updated != nil {
-			return *updated, nil
+			finalRun = *updated
+		} else {
+			finalRun.OrderCount = orderCount
+			finalRun.ErrorMsg = errMsg
 		}
-		outcome.Run.OrderCount = orderCount
-		outcome.Run.ErrorMsg = errMsg
 	}
 
-	return outcome.Run, nil
+	s.publish(TopicSignals, "scan_completed", finalRun.ID, fmt.Sprintf("Scan completed (%d signals)", finalRun.SignalCount))
+	if orderCount > 0 {
+		s.publish(TopicOrders, "created", finalRun.ID, fmt.Sprintf("Placed %d auto-executed order(s)", orderCount))
+		s.publish(TopicTradeGroups, "updated", finalRun.ID, "Updated trade groups from scan execution")
+	}
+
+	return finalRun, nil
 }
 
 // ListScanRuns returns the most recent scan runs.
@@ -101,28 +113,22 @@ func (s *Service) ListScanRuns(limit int) ([]store.ScanRunRecord, error) {
 	return s.store.ListScanRuns(limit)
 }
 
-// ListSignals returns signals for a specific scan run (or the latest completed run when RunID is nil).
+// ListSignals returns signals for a specific scan run, across all runs (when AllRuns is true),
+// or for the latest completed run when RunID is nil and AllRuns is false.
 func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
+	if input.StrategyID != nil && *input.StrategyID <= 0 {
+		return SignalsResult{}, invalidInput("invalid strategy_id")
+	}
+
 	var (
 		run   *store.ScanRunRecord
 		runID *int64
+		limit int
 		err   error
 	)
 
-	if input.RunID == nil {
-		run, err = s.store.GetLatestCompletedScanRun()
-		if err != nil {
-			return SignalsResult{}, err
-		}
-		if run == nil {
-			return SignalsResult{
-				Run:     nil,
-				Signals: []store.SignalRecord{},
-			}, nil
-		}
-		id := run.ID
-		runID = &id
-	} else {
+	switch {
+	case input.RunID != nil:
 		if *input.RunID <= 0 {
 			return SignalsResult{}, invalidInput("invalid run_id")
 		}
@@ -135,13 +141,41 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 		}
 		id := *input.RunID
 		runID = &id
+		if input.Limit > 0 {
+			limit = min(input.Limit, 500)
+		}
+	case input.AllRuns:
+		limit = input.Limit
+		if limit <= 0 {
+			limit = 200
+		} else if limit > 500 {
+			limit = 500
+		}
+	default:
+		run, err = s.store.GetLatestCompletedScanRun()
+		if err != nil {
+			return SignalsResult{}, err
+		}
+		if run == nil {
+			return SignalsResult{
+				Run:     nil,
+				Signals: []store.SignalRecord{},
+			}, nil
+		}
+		id := run.ID
+		runID = &id
+		if input.Limit > 0 {
+			limit = min(input.Limit, 500)
+		}
 	}
 
 	signals, err := s.store.ListSignals(store.SignalFilter{
 		RunID:          runID,
+		StrategyID:     input.StrategyID,
 		Structure:      strings.TrimSpace(input.Structure),
 		Symbol:         strings.TrimSpace(input.Symbol),
 		OnlyAffordable: input.OnlyAffordable,
+		Limit:          limit,
 	})
 	if err != nil {
 		return SignalsResult{}, err

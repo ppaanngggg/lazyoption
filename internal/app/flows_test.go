@@ -87,6 +87,18 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 	if err != nil || len(bpsSigs.Signals) == 0 {
 		t.Fatalf("ListSignals(bps filtered): got %+v err=%v", bpsSigs, err)
 	}
+	byStrategyAllRuns, err := svc.ListSignals(app.ListSignalsInput{
+		StrategyID: &cspStrat.ID,
+		AllRuns:    true,
+	})
+	if err != nil || byStrategyAllRuns.Run != nil || len(byStrategyAllRuns.Signals) == 0 {
+		t.Fatalf("ListSignals(strategy + all_runs): got %+v err=%v", byStrategyAllRuns, err)
+	}
+	for _, sig := range byStrategyAllRuns.Signals {
+		if sig.StrategyID == nil || *sig.StrategyID != cspStrat.ID {
+			t.Fatalf("unexpected strategy_id in filtered signals: %+v", sig)
+		}
+	}
 
 	cspPayoff, err := svc.GetSignalPayoff(cspSigs.Signals[0].ID)
 	if err != nil || len(cspPayoff.Series) == 0 || cspPayoff.MaxProfit <= 0 {
