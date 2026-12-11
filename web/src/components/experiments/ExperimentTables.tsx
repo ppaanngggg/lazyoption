@@ -166,7 +166,6 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
         max_delta: st.max_delta,
         min_annual_return: st.min_annual_return,
         pricing_mode: st.pricing_mode,
-        min_open_interest: st.min_open_interest,
         max_spread_pct: st.max_spread_pct,
         wing_mode: st.wing_mode,
         wing_width: st.wing_width,

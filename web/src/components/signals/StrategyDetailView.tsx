@@ -692,8 +692,8 @@ export function StrategyDetailView() {
             <div>
               <p className="text-xs text-(--e-muted)">Liquidity &amp; Pricing</p>
               <p className="font-mono-num text-(--e-ink) mt-0.5">
-                OI ≥ {strategy.min_open_interest} · Spread ≤ {formatPct(strategy.max_spread_pct, 0)}{' '}
-                · <span className="capitalize">{strategy.pricing_mode}</span>
+                Spread ≤ {formatPct(strategy.max_spread_pct, 0)} ·{' '}
+                <span className="capitalize">{strategy.pricing_mode}</span>
               </p>
             </div>
             <div>

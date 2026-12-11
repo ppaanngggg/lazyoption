@@ -22,7 +22,6 @@ export function strategyToPayload(
     max_delta: strat.max_delta,
     min_annual_return: strat.min_annual_return,
     pricing_mode: strat.pricing_mode,
-    min_open_interest: strat.min_open_interest,
     max_spread_pct: strat.max_spread_pct,
     wing_mode: strat.wing_mode,
     wing_width: strat.wing_width,

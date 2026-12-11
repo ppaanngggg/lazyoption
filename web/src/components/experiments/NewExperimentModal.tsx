@@ -43,7 +43,6 @@ function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strate
     max_delta: payload.max_delta,
     min_annual_return: payload.min_annual_return,
     pricing_mode: payload.pricing_mode,
-    min_open_interest: payload.min_open_interest,
     max_spread_pct: payload.max_spread_pct,
     wing_mode: payload.wing_mode,
     wing_width: payload.wing_width,
@@ -476,19 +475,19 @@ export function NewExperimentModal({
             </label>
             {autoDownload &&
               (() => {
-                const hasSavedKey = Boolean(
-                  settingsQuery.data?.databento_api_key_set ||
-                    settingsQuery.data?.databento_env_set,
+                const dbSrc = settingsQuery.data?.market_data?.sources?.find(
+                  (s) => s.provider === 'databento',
                 )
+                const hasSavedKey = Boolean(dbSrc?.configured)
                 if (hasSavedKey && !useCustomKey) {
                   return (
                     <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) px-3 py-2 flex items-center justify-between gap-3 text-xs">
                       <span className="inline-flex items-center gap-1.5 text-(--e-ink) min-w-0">
                         <CheckCircle2 className="w-3.5 h-3.5 text-(--e-profit) shrink-0" />
                         <span className="truncate">
-                          {settingsQuery.data?.databento_api_key_set
-                            ? 'Using Databento API key from Settings'
-                            : 'Using DATABENTO_API_KEY from environment'}
+                          {dbSrc?.key_set
+                            ? `Using ${dbSrc.label} API key from Settings`
+                            : `Using ${dbSrc?.env_var ?? 'DATABENTO_API_KEY'} from environment`}
                         </span>
                       </span>
                       <button

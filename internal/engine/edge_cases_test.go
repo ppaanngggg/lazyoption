@@ -12,36 +12,29 @@ func TestSortCandidates_TieBreakers(t *testing.T) {
 	}
 
 	// All candidates tie on AnnualizedReturn (0.20) so tie-breakers govern exact order:
-	// 1) tighter avg spread -> 2) higher min leg OI -> 3) earlier expiration -> 4) lower strike
+	// 1) tighter avg spread -> 2) earlier expiration -> 3) lower strike
 	cands := []SignalCandidate{
 		{
 			Symbol: "C_LATER_EXP", AnnualizedReturn: 0.20, POP: 0.70, Expiration: "2026-06-26",
-			Legs: []Leg{{Strike: 100, Bid: 1.95, Ask: 2.05, Mid: 2.00, OpenInterest: 500}},
-		},
-		{
-			Symbol: "C_LOW_OI", AnnualizedReturn: 0.20, POP: 0.70, Expiration: "2026-06-19",
-			Legs: []Leg{
-				{Strike: 100, Bid: 1.95, Ask: 2.05, Mid: 2.00, OpenInterest: 1000},
-				{Strike: 95, Bid: 0.975, Ask: 1.025, Mid: 1.00, OpenInterest: 100}, // min OI = 100
-			},
+			Legs: []Leg{{Strike: 100, Bid: 1.95, Ask: 2.05, Mid: 2.00}},
 		},
 		{
 			Symbol: "C_WIDE_SPREAD", AnnualizedReturn: 0.20, POP: 0.70, Expiration: "2026-06-19",
-			Legs: []Leg{{Strike: 100, Bid: 1.80, Ask: 2.20, Mid: 2.00, OpenInterest: 2000}}, // 20% spread
+			Legs: []Leg{{Strike: 100, Bid: 1.80, Ask: 2.20, Mid: 2.00}}, // 20% spread
 		},
 		{
 			Symbol: "C_HIGH_STRIKE", AnnualizedReturn: 0.20, POP: 0.70, Expiration: "2026-06-19",
-			Legs: []Leg{{Strike: 105, Bid: 1.95, Ask: 2.05, Mid: 2.00, OpenInterest: 500}},
+			Legs: []Leg{{Strike: 105, Bid: 1.95, Ask: 2.05, Mid: 2.00}},
 		},
 		{
 			Symbol: "C_BEST", AnnualizedReturn: 0.20, POP: 0.70, Expiration: "2026-06-19",
-			Legs: []Leg{{Strike: 100, Bid: 1.95, Ask: 2.05, Mid: 2.00, OpenInterest: 500}},
+			Legs: []Leg{{Strike: 100, Bid: 1.95, Ask: 2.05, Mid: 2.00}},
 		},
 	}
 
 	sortCandidates(cands, cfg)
 
-	want := []string{"C_BEST", "C_HIGH_STRIKE", "C_LATER_EXP", "C_LOW_OI", "C_WIDE_SPREAD"}
+	want := []string{"C_BEST", "C_HIGH_STRIKE", "C_LATER_EXP", "C_WIDE_SPREAD"}
 	for i, w := range want {
 		if cands[i].Symbol != w {
 			got := make([]string, len(cands))

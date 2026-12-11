@@ -76,6 +76,30 @@ export interface YieldCurve {
   points: YieldPoint[]
 }
 
+export interface MarketDataSource {
+  provider: string
+  label: string
+  description: string
+  configured: boolean
+  key_set: boolean
+  env_set: boolean
+  env_var: string
+}
+
+export interface MarketDataSettings {
+  sources: MarketDataSource[]
+}
+
+export interface MarketDataSourceUpdate {
+  provider: string
+  api_key?: string
+  clear_key?: boolean
+}
+
+export interface MarketDataSettingsUpdate {
+  sources?: MarketDataSourceUpdate[]
+}
+
 export interface SettingsResponse {
   tradier_env: 'sandbox' | 'production'
   tradier_account_id: string
@@ -83,8 +107,7 @@ export interface SettingsResponse {
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
   treasury_curve: YieldCurve | null
-  databento_api_key_set: boolean
-  databento_env_set: boolean
+  market_data: MarketDataSettings
 }
 
 export interface UpdateSettingsPayload {
@@ -93,8 +116,7 @@ export interface UpdateSettingsPayload {
   tradier_token?: string
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
-  databento_api_key?: string
-  clear_databento_api_key?: boolean
+  market_data?: MarketDataSettingsUpdate
 }
 
 export type StrategyType = 'csp' | 'cc' | 'bull_put_spread' | 'bear_call_spread' | 'iron_condor'
@@ -119,7 +141,6 @@ export interface Strategy {
   max_delta: number
   min_annual_return: number
   pricing_mode: PricingMode
-  min_open_interest: number
   max_spread_pct: number
   wing_mode: WingMode
   wing_width: number
@@ -392,7 +413,6 @@ export interface MarketDataStatus {
   max_date: string
   underlying_files: number
   option_quote_files: number
-  oi_files: number
   total_bytes?: number
 }
 
@@ -410,7 +430,6 @@ export interface MonthInventory {
   complete_days: number
   zero_dte_days: number
   underlying_files: number
-  oi_files: number
   option_exp_files: number
   bytes: number
 }
@@ -422,7 +441,6 @@ export interface SymbolInventory {
   complete_days: number
   zero_dte_days: number
   underlying_files: number
-  oi_files: number
   option_exp_files: number
   coverage_ranges: DateRange[]
   months: MonthInventory[]
@@ -462,6 +480,7 @@ export interface MarketDataJob {
 }
 
 export interface CreateMarketDataJobPayload {
+  provider?: string
   api_key?: string
   symbols: string[]
   from_date: string
@@ -484,6 +503,7 @@ export interface DeleteMarketDataResult {
 }
 
 export interface DownloadMarketDataPayload {
+  provider?: string
   api_key?: string
   symbols: string[]
   from_date: string

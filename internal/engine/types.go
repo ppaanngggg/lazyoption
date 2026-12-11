@@ -82,7 +82,6 @@ type StrategyConfig struct {
 	WingWidth       float64      `json:"wing_width,omitempty"`
 	PricingMode     PricingMode  `json:"pricing_mode,omitempty"`
 	MinAnnualReturn float64      `json:"min_annual_return"`
-	MinOpenInterest int64        `json:"min_open_interest"`
 	MaxSpreadPct    float64      `json:"max_spread_pct"`
 	FilterByBP      bool         `json:"filter_by_bp"`
 	RankBy          RankBy       `json:"rank_by,omitempty"`

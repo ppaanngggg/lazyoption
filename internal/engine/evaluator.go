@@ -125,16 +125,11 @@ func sortCandidates(results []SignalCandidate, cfg StrategyConfig) {
 			}
 		}
 
-		// Tie-breakers: tighter average bid-ask spread -> higher min open interest -> higher AR -> earlier exp -> lower strike
+		// Tie-breakers: tighter average bid-ask spread -> higher AR -> earlier exp -> lower strike
 		spreadA := avgLegSpreadPct(a.Legs)
 		spreadB := avgLegSpreadPct(b.Legs)
 		if math.Abs(spreadA-spreadB) > eps {
 			return spreadA < spreadB
-		}
-		oiA := minLegOpenInterest(a.Legs)
-		oiB := minLegOpenInterest(b.Legs)
-		if oiA != oiB {
-			return oiA > oiB
 		}
 		if math.Abs(a.AnnualizedReturn-b.AnnualizedReturn) > eps {
 			return a.AnnualizedReturn > b.AnnualizedReturn
@@ -191,24 +186,8 @@ func avgLegSpreadPct(legs []Leg) float64 {
 	return sum / float64(len(legs))
 }
 
-func minLegOpenInterest(legs []Leg) int64 {
-	if len(legs) == 0 {
-		return 0
-	}
-	minOI := legs[0].OpenInterest
-	for _, l := range legs[1:] {
-		if l.OpenInterest < minOI {
-			minOI = l.OpenInterest
-		}
-	}
-	return minOI
-}
-
 func passesLiquidity(c broker.OptionContract, cfg StrategyConfig) bool {
 	if c.Bid <= 0 || c.Ask <= 0 || c.Ask < c.Bid {
-		return false
-	}
-	if c.OpenInterest < cfg.MinOpenInterest {
 		return false
 	}
 	mid := (c.Bid + c.Ask) / 2.0

@@ -127,7 +127,6 @@ func TestEvaluateStrategy_Strategies(t *testing.T) {
 				MinDelta:        0.20,
 				MaxDelta:        0.35,
 				PricingMode:     PricingMid,
-				MinOpenInterest: 100,
 				MaxSpreadPct:    0.20,
 			},
 			ctx:         MarketContext{UnderlyingPrice: 190, OptionBP: 20000, HasAccountBP: true, Now: now},
@@ -149,7 +148,6 @@ func TestEvaluateStrategy_Strategies(t *testing.T) {
 				MinDelta:        0.25,
 				MaxDelta:        0.35,
 				PricingMode:     PricingNatural,
-				MinOpenInterest: 100,
 				MaxSpreadPct:    0.20,
 			},
 			ctx:         MarketContext{UnderlyingPrice: 190, CostBasis: 0, Now: now},
@@ -173,7 +171,6 @@ func TestEvaluateStrategy_Strategies(t *testing.T) {
 				WingMode:        WingWidth,
 				WingWidth:       5,
 				PricingMode:     PricingMid,
-				MinOpenInterest: 100,
 				MaxSpreadPct:    0.20,
 			},
 			ctx:         MarketContext{UnderlyingPrice: 190, OptionBP: 500, HasAccountBP: true, Now: now},
@@ -198,7 +195,6 @@ func TestEvaluateStrategy_Strategies(t *testing.T) {
 				LongMinDelta:    0.08,
 				LongMaxDelta:    0.15,
 				PricingMode:     PricingNatural,
-				MinOpenInterest: 100,
 				MaxSpreadPct:    0.20,
 			},
 			ctx:         MarketContext{UnderlyingPrice: 190, OptionBP: 500, HasAccountBP: true, Now: now},
@@ -222,7 +218,6 @@ func TestEvaluateStrategy_Strategies(t *testing.T) {
 				WingMode:        WingWidth,
 				WingWidth:       5,
 				PricingMode:     PricingMid,
-				MinOpenInterest: 100,
 				MaxSpreadPct:    0.20,
 			},
 			ctx:         MarketContext{UnderlyingPrice: 190, OptionBP: 1000, HasAccountBP: true, Now: now},
@@ -294,7 +289,6 @@ func TestEvaluateStrategy_FilteringAndSorting(t *testing.T) {
 		MinDelta:        0.15,
 		MaxDelta:        0.30,
 		PricingMode:     PricingMid,
-		MinOpenInterest: 100,
 		MaxSpreadPct:    0.20,
 		FilterByBP:      true,
 	}
@@ -358,11 +352,9 @@ func TestEvaluateStrategy_LiquidityAndInvalidQuotes(t *testing.T) {
 			{Symbol: "P_ZERO_ASK", Underlying: "AAPL", OptionType: "put", Strike: 180, ExpirationDate: exp, Bid: 2.00, Ask: 0, OpenInterest: 500, Greeks: broker.Greeks{Delta: -0.25}},
 			// Crossed market (Ask < Bid)
 			{Symbol: "P_CROSSED", Underlying: "AAPL", OptionType: "put", Strike: 180, ExpirationDate: exp, Bid: 2.60, Ask: 2.40, OpenInterest: 500, Greeks: broker.Greeks{Delta: -0.25}},
-			// Low OI (99 < 100)
-			{Symbol: "P_LOW_OI", Underlying: "AAPL", OptionType: "put", Strike: 180, ExpirationDate: exp, Bid: 2.40, Ask: 2.60, OpenInterest: 99, Greeks: broker.Greeks{Delta: -0.25}},
 			// Wide spread: mid=2.50, spread=0.60 => 24% > 20%
 			{Symbol: "P_WIDE", Underlying: "AAPL", OptionType: "put", Strike: 180, ExpirationDate: exp, Bid: 2.20, Ask: 2.80, OpenInterest: 500, Greeks: broker.Greeks{Delta: -0.25}},
-			// Exact boundary: OI=100, spread=0.50/2.50=20%
+			// Exact boundary: spread=0.50/2.50=20%
 			{Symbol: "P_VALID", Underlying: "AAPL", OptionType: "put", Strike: 175, ExpirationDate: exp, Bid: 2.25, Ask: 2.75, OpenInterest: 100, Greeks: broker.Greeks{Delta: -0.22}},
 		},
 	}
@@ -375,7 +367,6 @@ func TestEvaluateStrategy_LiquidityAndInvalidQuotes(t *testing.T) {
 		MinDelta:        0.15,
 		MaxDelta:        0.35,
 		PricingMode:     PricingMid,
-		MinOpenInterest: 100,
 		MaxSpreadPct:    0.20,
 	}
 	got, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: 190, Now: now}, chains)
@@ -409,7 +400,6 @@ func TestEvaluateStrategy_WingMatchingAndEdgeCases(t *testing.T) {
 			WingMode:        WingWidth,
 			WingWidth:       5.0, // target 175, tol 1.75; 170 is 5 away -> no match
 			PricingMode:     PricingMid,
-			MinOpenInterest: 100,
 			MaxSpreadPct:    0.20,
 		}
 		got, err := EvaluateStrategy(cfg, ctx, chains)
@@ -436,7 +426,6 @@ func TestEvaluateStrategy_WingMatchingAndEdgeCases(t *testing.T) {
 			WingMode:        WingWidth,
 			WingWidth:       5.0,
 			PricingMode:     PricingMid,
-			MinOpenInterest: 100,
 			MaxSpreadPct:    0.20,
 		}
 		got, err := EvaluateStrategy(cfg, ctx, chains)
@@ -464,7 +453,6 @@ func TestEvaluateStrategy_WingMatchingAndEdgeCases(t *testing.T) {
 				LongMinDelta:    0.08,
 				LongMaxDelta:    0.15,
 				PricingMode:     PricingMid,
-				MinOpenInterest: 100,
 				MaxSpreadPct:    0.20,
 			}
 			got, err := EvaluateStrategy(cfg, ctx, chains)
@@ -496,7 +484,6 @@ func TestEvaluateStrategy_WingMatchingAndEdgeCases(t *testing.T) {
 			LongMinDelta:    0.05,
 			LongMaxDelta:    0.12,
 			PricingMode:     PricingMid,
-			MinOpenInterest: 100,
 			MaxSpreadPct:    0.25,
 		}
 		got, err := EvaluateStrategy(cfg, ctx, chains)
@@ -533,7 +520,6 @@ func TestEvaluateStrategy_WingMatchingAndEdgeCases(t *testing.T) {
 			WingMode:        WingWidth,
 			WingWidth:       5.0,
 			PricingMode:     PricingNatural,
-			MinOpenInterest: 100,
 			MaxSpreadPct:    0.20,
 		}
 		got, err := EvaluateStrategy(cfg, ctx, chains)
@@ -588,7 +574,6 @@ func TestTimeAndDTE_TimezoneAndMixedRange(t *testing.T) {
 		MinDelta:        0.20,
 		MaxDelta:        0.30,
 		PricingMode:     PricingMid,
-		MinOpenInterest: 100,
 		MaxSpreadPct:    0.20,
 	}
 	got, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: 190, Now: nowShanghai}, chains)
@@ -662,7 +647,6 @@ func TestEvaluateStrategy_RankingModes(t *testing.T) {
 		MinDelta:        0.15,
 		MaxDelta:        0.35,
 		PricingMode:     PricingMid,
-		MinOpenInterest: 100,
 		MaxSpreadPct:    0.20,
 	}
 	ctx := MarketContext{UnderlyingPrice: 190, Now: now}

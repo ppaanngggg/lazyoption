@@ -133,7 +133,6 @@ func TestEvaluateStrategy_RawZeroGreeks(t *testing.T) {
 			WingWidth:       5,
 			PricingMode:     PricingMid,
 			MinAnnualReturn: 0.05,
-			MinOpenInterest: 100,
 			MaxSpreadPct:    0.20,
 		}
 		cands, err := EvaluateStrategy(cfg, ctx, chains)
@@ -228,7 +227,6 @@ func TestEvaluateStrategy_0DTE_Intraday(t *testing.T) {
 		WingWidth:       5,
 		PricingMode:     PricingMid,
 		MinAnnualReturn: 0.05,
-		MinOpenInterest: 100,
 		MaxSpreadPct:    0.30,
 	}
 

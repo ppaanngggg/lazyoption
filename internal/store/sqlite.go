@@ -871,7 +871,6 @@ type strategyConfigPayload struct {
 	MaxDelta              float64  `json:"max_delta"`
 	MinAnnualReturn       float64  `json:"min_annual_return"`
 	PricingMode           string   `json:"pricing_mode"`
-	MinOpenInterest       int      `json:"min_open_interest"`
 	MaxSpreadPct          float64  `json:"max_spread_pct"`
 	WingMode              string   `json:"wing_mode"`
 	WingWidth             float64  `json:"wing_width"`
@@ -917,7 +916,6 @@ func marshalStrategyConfig(r StrategyRecord) (string, error) {
 		MaxDelta:              r.MaxDelta,
 		MinAnnualReturn:       r.MinAnnualReturn,
 		PricingMode:           r.PricingMode,
-		MinOpenInterest:       r.MinOpenInterest,
 		MaxSpreadPct:          r.MaxSpreadPct,
 		WingMode:              r.WingMode,
 		WingWidth:             r.WingWidth,
@@ -975,7 +973,6 @@ func applyStrategyConfigJSON(r *StrategyRecord, raw string) error {
 	r.MaxDelta = p.MaxDelta
 	r.MinAnnualReturn = p.MinAnnualReturn
 	r.PricingMode = p.PricingMode
-	r.MinOpenInterest = p.MinOpenInterest
 	r.MaxSpreadPct = p.MaxSpreadPct
 	r.WingMode = p.WingMode
 	r.WingWidth = p.WingWidth

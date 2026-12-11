@@ -45,7 +45,6 @@ interface StrategyFormState {
   max_delta: string
   min_annual_return_pct: string
   pricing_mode: PricingMode
-  min_open_interest: string
   max_spread_pct: string
   wing_mode: WingMode
   wing_width: string
@@ -99,7 +98,6 @@ function buildInitialState(
       max_delta: '0.35',
       min_annual_return_pct: '12',
       pricing_mode: 'mid',
-      min_open_interest: '50',
       max_spread_pct: '15',
       wing_mode: 'width',
       wing_width: '5',
@@ -148,7 +146,6 @@ function buildInitialState(
     max_delta: String(strategy.max_delta),
     min_annual_return_pct: String(Number((strategy.min_annual_return * 100).toFixed(2))),
     pricing_mode: strategy.pricing_mode,
-    min_open_interest: String(strategy.min_open_interest),
     max_spread_pct: String(Number((strategy.max_spread_pct * 100).toFixed(2))),
     wing_mode: strategy.wing_mode || 'width',
     wing_width: String(strategy.wing_width || 5),
@@ -244,7 +241,6 @@ export function StrategyDrawer({
     const minDelta = Number(form.min_delta)
     const maxDelta = Number(form.max_delta)
     const minAnnualPct = Number(form.min_annual_return_pct)
-    const minOi = Number(form.min_open_interest)
     const maxSpreadPct = Number(form.max_spread_pct)
     const wingWidth = Number(form.wing_width)
     const longMinDelta = Number(form.long_min_delta)
@@ -322,7 +318,6 @@ export function StrategyDrawer({
       max_delta: maxDelta,
       min_annual_return: Number.isNaN(minAnnualPct) ? 0 : minAnnualPct / 100,
       pricing_mode: form.pricing_mode,
-      min_open_interest: Number.isNaN(minOi) ? 0 : minOi,
       max_spread_pct: Number.isNaN(maxSpreadPct) ? 0.15 : maxSpreadPct / 100,
       wing_mode: form.wing_mode,
       wing_width: Number.isNaN(wingWidth) ? 5 : wingWidth,
@@ -602,7 +597,7 @@ export function StrategyDrawer({
           </div>
 
           {/* Return & Liquidity */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">Min Annual Return (%)</span>
               <input
@@ -614,17 +609,6 @@ export function StrategyDrawer({
                 className={`${inputClass} font-mono-num`}
               />
               <span className="text-xs text-(--e-muted) mt-1 block">e.g. 12 = 12% annualized</span>
-            </label>
-
-            <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Min Open Interest</span>
-              <input
-                type="number"
-                min={0}
-                value={form.min_open_interest}
-                onChange={(e) => setForm((f) => ({ ...f, min_open_interest: e.target.value }))}
-                className={`${inputClass} font-mono-num`}
-              />
             </label>
 
             <label className="block text-sm">

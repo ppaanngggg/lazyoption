@@ -191,7 +191,6 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 		MaxDelta:        0.45,
 		MinAnnualReturn: 0.01,
 		PricingMode:     "mid",
-		MinOpenInterest: 50,
 		MaxSpreadPct:    0.30,
 		FilterByBP:      true,
 		Enabled:         true,
@@ -212,7 +211,6 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 		MaxDelta:        0.45,
 		MinAnnualReturn: 0.01,
 		PricingMode:     "mid",
-		MinOpenInterest: 50,
 		MaxSpreadPct:    0.30,
 		Enabled:         true,
 	})
@@ -324,7 +322,6 @@ func TestScanner_Scan_ORBFilterIntegration(t *testing.T) {
 		MaxDelta:        0.45,
 		MinAnnualReturn: 0.01,
 		PricingMode:     "mid",
-		MinOpenInterest: 50,
 		MaxSpreadPct:    0.30,
 		ORBFilter:       "breakout_up",
 		ORBWindowMin:    30,

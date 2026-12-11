@@ -449,7 +449,6 @@ func (sc *Scanner) evaluateStrategy(
 			WingWidth:       strat.WingWidth,
 			PricingMode:     engine.PricingMode(strat.PricingMode),
 			MinAnnualReturn: strat.MinAnnualReturn,
-			MinOpenInterest: int64(strat.MinOpenInterest),
 			MaxSpreadPct:    strat.MaxSpreadPct,
 			FilterByBP:      strat.FilterByBP,
 			RankBy:          engine.RankBy(strat.RankBy),

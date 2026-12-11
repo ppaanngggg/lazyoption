@@ -34,7 +34,6 @@ type createStrategyInput struct {
 	MaxDelta              float64  `json:"max_delta,omitempty" jsonschema:"Maximum short leg absolute delta (0..1)"`
 	MinAnnualReturn       float64  `json:"min_annual_return,omitempty" jsonschema:"Minimum annualized return as decimal (e.g. 0.12 for 12%)"`
 	PricingMode           string   `json:"pricing_mode,omitempty" jsonschema:"Pricing mode: mid or natural"`
-	MinOpenInterest       int      `json:"min_open_interest,omitempty" jsonschema:"Minimum option open interest"`
 	MaxSpreadPct          float64  `json:"max_spread_pct,omitempty" jsonschema:"Maximum bid-ask spread percentage as decimal (e.g. 0.10 for 10%)"`
 	WingMode              string   `json:"wing_mode,omitempty" jsonschema:"Wing selection mode for spreads/condors: width (uses wing_width) or delta (uses long_min_delta/long_max_delta)"`
 	WingWidth             float64  `json:"wing_width,omitempty" jsonschema:"Strike width in USD between short and long legs when wing_mode=width (e.g. 5.0)"`
@@ -141,7 +140,6 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 			MaxDelta:              in.MaxDelta,
 			MinAnnualReturn:       in.MinAnnualReturn,
 			PricingMode:           in.PricingMode,
-			MinOpenInterest:       in.MinOpenInterest,
 			MaxSpreadPct:          in.MaxSpreadPct,
 			WingMode:              in.WingMode,
 			WingWidth:             in.WingWidth,

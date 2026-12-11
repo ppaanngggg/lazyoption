@@ -71,7 +71,6 @@ func TestStrategiesCRUD(t *testing.T) {
 		MaxDelta:         0.30,
 		MinAnnualReturn:  0.15,
 		PricingMode:      "natural",
-		MinOpenInterest:  200,
 		MaxSpreadPct:     0.12,
 		WingMode:         "width",
 		WingWidth:        5.0,
