@@ -308,6 +308,19 @@ CREATE TABLE IF NOT EXISTS treasury_yield_curves (
 	source TEXT NOT NULL DEFAULT 'us_treasury',
 	points_json TEXT NOT NULL,
 	fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS market_data_jobs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	source TEXT NOT NULL DEFAULT 'manual',
+	experiment_id INTEGER,
+	status TEXT NOT NULL DEFAULT 'queued',
+	config_json TEXT NOT NULL DEFAULT '{}',
+	progress_json TEXT NOT NULL DEFAULT '{}',
+	error_msg TEXT NOT NULL DEFAULT '',
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+	started_at DATETIME,
+	finished_at DATETIME
 );`
 
 	_, err := s.db.Exec(schema)
@@ -2680,4 +2693,240 @@ func (s *SQLiteStore) ListTreasuryCurves(fromDate, toDate string, limit int) ([]
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+// --- Market Data Jobs CRUD ---
+
+type marketDataJobConfigPayload struct {
+	Symbols     []string `json:"symbols"`
+	FromDate    string   `json:"from_date"`
+	ToDate      string   `json:"to_date"`
+	MinDTE      int      `json:"min_dte"`
+	MaxDTE      int      `json:"max_dte"`
+	Force       bool     `json:"force"`
+	Concurrency int      `json:"concurrency"`
+}
+
+type marketDataJobProgressPayload struct {
+	TotalUnits     int    `json:"total_units"`
+	CompletedUnits int    `json:"completed_units"`
+	SkippedUnits   int    `json:"skipped_units"`
+	FailedUnits    int    `json:"failed_units"`
+	BytesWritten   int64  `json:"bytes_written"`
+	CurrentItem    string `json:"current_item"`
+}
+
+const marketDataJobSelectCols = `id, source, experiment_id, status, config_json, progress_json, error_msg, created_at, started_at, finished_at`
+
+func scanMarketDataJob(sc rowScanner) (MarketDataJobRecord, error) {
+	var (
+		rec          MarketDataJobRecord
+		experimentID sql.NullInt64
+		configJSON   string
+		progressJSON string
+		startedAt    sql.NullString
+		finishedAt   sql.NullString
+	)
+	err := sc.Scan(
+		&rec.ID, &rec.Source, &experimentID, &rec.Status, &configJSON, &progressJSON,
+		&rec.ErrorMsg, &rec.CreatedAt, &startedAt, &finishedAt,
+	)
+	if err != nil {
+		return MarketDataJobRecord{}, err
+	}
+	if experimentID.Valid {
+		v := experimentID.Int64
+		rec.ExperimentID = &v
+	}
+	if startedAt.Valid {
+		v := startedAt.String
+		rec.StartedAt = &v
+	}
+	if finishedAt.Valid {
+		v := finishedAt.String
+		rec.FinishedAt = &v
+	}
+	if strings.TrimSpace(configJSON) != "" {
+		var cfg marketDataJobConfigPayload
+		if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+			return MarketDataJobRecord{}, fmt.Errorf("unmarshal market_data_job %d config_json: %w", rec.ID, err)
+		}
+		rec.Symbols = cfg.Symbols
+		rec.FromDate = cfg.FromDate
+		rec.ToDate = cfg.ToDate
+		rec.MinDTE = cfg.MinDTE
+		rec.MaxDTE = cfg.MaxDTE
+		rec.Force = cfg.Force
+		rec.Concurrency = cfg.Concurrency
+	}
+	if rec.Symbols == nil {
+		rec.Symbols = []string{}
+	}
+	if strings.TrimSpace(progressJSON) != "" {
+		var prog marketDataJobProgressPayload
+		if err := json.Unmarshal([]byte(progressJSON), &prog); err != nil {
+			return MarketDataJobRecord{}, fmt.Errorf("unmarshal market_data_job %d progress_json: %w", rec.ID, err)
+		}
+		rec.TotalUnits = prog.TotalUnits
+		rec.CompletedUnits = prog.CompletedUnits
+		rec.SkippedUnits = prog.SkippedUnits
+		rec.FailedUnits = prog.FailedUnits
+		rec.BytesWritten = prog.BytesWritten
+		rec.CurrentItem = prog.CurrentItem
+	}
+	return rec, nil
+}
+
+func marshalMarketDataJobPayloads(j MarketDataJobRecord) (string, string, error) {
+	syms := j.Symbols
+	if syms == nil {
+		syms = []string{}
+	}
+	cfgBytes, err := json.Marshal(marketDataJobConfigPayload{
+		Symbols:     syms,
+		FromDate:    j.FromDate,
+		ToDate:      j.ToDate,
+		MinDTE:      j.MinDTE,
+		MaxDTE:      j.MaxDTE,
+		Force:       j.Force,
+		Concurrency: j.Concurrency,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	progBytes, err := json.Marshal(marketDataJobProgressPayload{
+		TotalUnits:     j.TotalUnits,
+		CompletedUnits: j.CompletedUnits,
+		SkippedUnits:   j.SkippedUnits,
+		FailedUnits:    j.FailedUnits,
+		BytesWritten:   j.BytesWritten,
+		CurrentItem:    j.CurrentItem,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return string(cfgBytes), string(progBytes), nil
+}
+
+// CreateMarketDataJob inserts a new market data download job and returns the persisted record.
+func (s *SQLiteStore) CreateMarketDataJob(j MarketDataJobRecord) (MarketDataJobRecord, error) {
+	if strings.TrimSpace(j.Source) == "" {
+		j.Source = "manual"
+	}
+	if strings.TrimSpace(j.Status) == "" {
+		j.Status = "queued"
+	}
+	if j.Concurrency <= 0 {
+		j.Concurrency = 4
+	}
+	j.Symbols = splitSymbols(normalizeSymbols(j.Symbols))
+	cfgJSON, progJSON, err := marshalMarketDataJobPayloads(j)
+	if err != nil {
+		return MarketDataJobRecord{}, err
+	}
+	var expArg any
+	if j.ExperimentID != nil {
+		expArg = *j.ExperimentID
+	}
+	res, err := s.db.Exec(
+		`INSERT INTO market_data_jobs (
+			source, experiment_id, status, config_json, progress_json, error_msg, created_at, started_at, finished_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		j.Source, expArg, j.Status, cfgJSON, progJSON, j.ErrorMsg, s.nowUTC(), j.StartedAt, j.FinishedAt,
+	)
+	if err != nil {
+		return MarketDataJobRecord{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return MarketDataJobRecord{}, err
+	}
+	created, err := s.GetMarketDataJob(id)
+	if err != nil {
+		return MarketDataJobRecord{}, err
+	}
+	if created == nil {
+		return MarketDataJobRecord{}, fmt.Errorf("created market data job %d not found", id)
+	}
+	return *created, nil
+}
+
+// UpdateMarketDataJob updates a job's status, progress, timestamps, and error message.
+func (s *SQLiteStore) UpdateMarketDataJob(j MarketDataJobRecord) error {
+	_, progJSON, err := marshalMarketDataJobPayloads(j)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(
+		`UPDATE market_data_jobs SET
+			status = ?, progress_json = ?, error_msg = ?, started_at = ?, finished_at = ?
+		WHERE id = ?`,
+		j.Status, progJSON, j.ErrorMsg, j.StartedAt, j.FinishedAt, j.ID,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// GetMarketDataJob returns a market data job by ID, or nil if not found.
+func (s *SQLiteStore) GetMarketDataJob(id int64) (*MarketDataJobRecord, error) {
+	row := s.db.QueryRow(`SELECT `+marketDataJobSelectCols+` FROM market_data_jobs WHERE id = ?`, id)
+	rec, err := scanMarketDataJob(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// ListMarketDataJobs returns persisted market data jobs ordered newest first.
+func (s *SQLiteStore) ListMarketDataJobs(limit int) ([]MarketDataJobRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT `+marketDataJobSelectCols+` FROM market_data_jobs ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []MarketDataJobRecord{}
+	for rows.Next() {
+		rec, err := scanMarketDataJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// DeleteMarketDataJob deletes a market data job record by ID.
+func (s *SQLiteStore) DeleteMarketDataJob(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM market_data_jobs WHERE id = ?`, id)
+	return err
+}
+
+// CancelInterruptedMarketDataJobs marks any queued/running jobs left over from a prior process as canceled.
+func (s *SQLiteStore) CancelInterruptedMarketDataJobs() (int64, error) {
+	res, err := s.db.Exec(
+		`UPDATE market_data_jobs
+		SET status = 'canceled', error_msg = 'interrupted by server restart', finished_at = ?
+		WHERE status IN ('queued', 'running')`,
+		s.nowUTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

@@ -89,4 +89,12 @@ type Store interface {
 	GetLatestTreasuryCurve() (*TreasuryCurveRecord, error)
 	GetTreasuryCurveOnOrBefore(asOf string) (*TreasuryCurveRecord, error)
 	ListTreasuryCurves(fromDate, toDate string, limit int) ([]TreasuryCurveRecord, error)
+
+	// Market data download jobs
+	CreateMarketDataJob(j MarketDataJobRecord) (MarketDataJobRecord, error)
+	UpdateMarketDataJob(j MarketDataJobRecord) error
+	GetMarketDataJob(id int64) (*MarketDataJobRecord, error)
+	ListMarketDataJobs(limit int) ([]MarketDataJobRecord, error)
+	DeleteMarketDataJob(id int64) error
+	CancelInterruptedMarketDataJobs() (int64, error)
 }

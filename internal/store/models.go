@@ -308,6 +308,31 @@ type EquityPointRecord struct {
 	RealizedPL   float64 `json:"realized_pl"`
 }
 
+// MarketDataJobRecord persists an asynchronous historical market data download job.
+type MarketDataJobRecord struct {
+	ID             int64    `json:"id"`
+	Source         string   `json:"source"` // "manual", "experiment", "mcp"
+	ExperimentID   *int64   `json:"experiment_id,omitempty"`
+	Status         string   `json:"status"` // "queued", "running", "completed", "canceled", "failed"
+	Symbols        []string `json:"symbols"`
+	FromDate       string   `json:"from_date"`
+	ToDate         string   `json:"to_date"`
+	MinDTE         int      `json:"min_dte"`
+	MaxDTE         int      `json:"max_dte"` // <0 means all expirations (full chain)
+	Force          bool     `json:"force"`
+	Concurrency    int      `json:"concurrency"`
+	TotalUnits     int      `json:"total_units"`
+	CompletedUnits int      `json:"completed_units"`
+	SkippedUnits   int      `json:"skipped_units"`
+	FailedUnits    int      `json:"failed_units"`
+	BytesWritten   int64    `json:"bytes_written"`
+	CurrentItem    string   `json:"current_item"`
+	ErrorMsg       string   `json:"error_msg"`
+	CreatedAt      string   `json:"created_at"`
+	StartedAt      *string  `json:"started_at"`
+	FinishedAt     *string  `json:"finished_at"`
+}
+
 // TreasuryCurveRecord persists a single daily US Treasury Par Yield Curve snapshot.
 type TreasuryCurveRecord struct {
 	AsOf       string `json:"as_of"`

@@ -931,4 +931,57 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 	if liveRuns, err := st.ListScanRuns(10); err != nil || len(liveRuns) != 1 {
 		t.Fatalf("expected live run intact after DeleteExperiment, got %+v (err=%v)", liveRuns, err)
 	}
+
+	// Market data download jobs contract
+	t.Run("MarketDataJobs", func(t *testing.T) {
+		job, err := st.CreateMarketDataJob(MarketDataJobRecord{
+			Source:      "manual",
+			Symbols:     []string{"spy", "SPY"},
+			FromDate:    "2026-11-01",
+			ToDate:      "2026-11-30",
+			MinDTE:      0,
+			MaxDTE:      0,
+			Concurrency: 4,
+		})
+		if err != nil || job.ID == 0 || job.Status != "queued" || len(job.Symbols) != 1 || job.Symbols[0] != "SPY" {
+			t.Fatalf("CreateMarketDataJob = %+v (err=%v)", job, err)
+		}
+
+		started := "2026-11-01T10:00:00Z"
+		job.Status = "running"
+		job.StartedAt = &started
+		job.TotalUnits = 20
+		job.CompletedUnits = 5
+		job.BytesWritten = 123456
+		job.CurrentItem = "SPY · 2026-11-06 · exp=2026-11-06"
+		if err := st.UpdateMarketDataJob(job); err != nil {
+			t.Fatalf("UpdateMarketDataJob: %v", err)
+		}
+
+		got, err := st.GetMarketDataJob(job.ID)
+		if err != nil || got == nil || got.Status != "running" || got.CompletedUnits != 5 || got.BytesWritten != 123456 {
+			t.Fatalf("GetMarketDataJob = %+v (err=%v)", got, err)
+		}
+
+		list, err := st.ListMarketDataJobs(10)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("ListMarketDataJobs = %+v (err=%v)", list, err)
+		}
+
+		nCanceled, err := st.CancelInterruptedMarketDataJobs()
+		if err != nil || nCanceled != 1 {
+			t.Fatalf("CancelInterruptedMarketDataJobs = (%d, %v), want (1, nil)", nCanceled, err)
+		}
+		gotAfter, _ := st.GetMarketDataJob(job.ID)
+		if gotAfter == nil || gotAfter.Status != "canceled" || gotAfter.FinishedAt == nil {
+			t.Fatalf("expected canceled job after restart recovery, got %+v", gotAfter)
+		}
+
+		if err := st.DeleteMarketDataJob(job.ID); err != nil {
+			t.Fatalf("DeleteMarketDataJob: %v", err)
+		}
+		if missing, err := st.GetMarketDataJob(job.ID); err != nil || missing != nil {
+			t.Fatalf("expected nil after delete, got (%+v, %v)", missing, err)
+		}
+	})
 }
