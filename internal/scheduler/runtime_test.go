@@ -2,12 +2,83 @@ package scheduler
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"lazyoption/internal/store"
 )
+
+// fakeClock is a thread-safe controllable clock for deterministic Runtime tests.
+type fakeClock struct {
+	mu  sync.RWMutex
+	now time.Time
+}
+
+func newFakeClock(t time.Time) *fakeClock {
+	return &fakeClock{now: t}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.now
+}
+
+func (c *fakeClock) Set(t time.Time) {
+	c.mu.Lock()
+	c.now = t
+	c.mu.Unlock()
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal(msg)
+}
+
+func TestRuntimeNilAndLifecycleIdempotency(t *testing.T) {
+	// Nil receiver should be completely safe.
+	var nilRT *Runtime
+	nilRT.Start(context.Background())
+	nilRT.Reconcile()
+	nilRT.Stop()
+	if s, p := nilRT.Stats(); s != 0 || p != 0 {
+		t.Fatalf("nil Stats() = (%d, %d), want (0, 0)", s, p)
+	}
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	rt := NewRuntime(RuntimeConfig{
+		Store:                st,
+		StrategyTickInterval: 20 * time.Millisecond,
+		PositionTickInterval: 20 * time.Millisecond,
+		ReconcileInterval:    500 * time.Millisecond,
+	})
+
+	// Reconcile before Start is a no-op.
+	rt.Reconcile()
+	if s, p := rt.Stats(); s != 0 || p != 0 {
+		t.Fatalf("before Start Stats() = (%d, %d), want (0, 0)", s, p)
+	}
+
+	// Start twice and Stop twice should be idempotent.
+	rt.Start(context.Background())
+	rt.Start(context.Background())
+	rt.Stop()
+	rt.Stop()
+}
 
 func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 	st, err := store.Open(t.TempDir())
@@ -90,33 +161,15 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 		t.Fatalf("expected 1 active strategy worker (manual skipped), got %d", stratWorkers)
 	}
 
-	// Wait for strategy scan and position group monitor ticks.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if scanCount.Load() >= 1 && monitorCount.Load() >= 2 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if scanCount.Load() < 1 {
-		t.Fatalf("expected strategy worker to trigger scan at least once")
-	}
-	if monitorCount.Load() < 2 {
-		t.Fatalf("expected position worker to monitor at least twice, got %d", monitorCount.Load())
-	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return scanCount.Load() >= 1 && monitorCount.Load() >= 2
+	}, "expected strategy scan and position monitor ticks")
 
 	// Position worker should have self-terminated once OnMonitorTradeGroup returned false.
-	deadline = time.Now().Add(500 * time.Millisecond)
-	for time.Now().Before(deadline) {
+	waitUntil(t, 500*time.Millisecond, func() bool {
 		_, posWorkers := rt.Stats()
-		if posWorkers == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, posWorkers := rt.Stats(); posWorkers != 0 {
-		t.Fatalf("expected closed position worker to self-terminate, still %d", posWorkers)
-	}
+		return posWorkers == 0
+	}, "expected closed position worker to self-terminate")
 
 	// Disabling the strategy should stop its worker on Reconcile().
 	sInterval.Enabled = false
@@ -126,5 +179,324 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 	rt.Reconcile()
 	if stratWorkers, _ := rt.Stats(); stratWorkers != 0 {
 		t.Fatalf("expected 0 strategy workers after disabling, got %d", stratWorkers)
+	}
+}
+
+func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Create a default broker account with 15m quote delay (e.g. Tradier Sandbox).
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:          "Sandbox",
+		Provider:      "tradier",
+		Env:           "sandbox",
+		QuoteDelayMin: 15,
+		IsDefault:     true,
+	})
+	if err != nil {
+		t.Fatalf("create broker account: %v", err)
+	}
+
+	// Empty fixed_times should be skipped (no worker).
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name:               "Empty Fixed",
+		Structure:          "csp",
+		Symbols:            []string{"SPY"},
+		Enabled:            true,
+		ScheduleMode:       "fixed_times",
+		ScheduleFixedTimes: []string{},
+	}); err != nil {
+		t.Fatalf("create empty fixed strategy: %v", err)
+	}
+
+	sFixed, err := st.CreateStrategy(store.StrategyRecord{
+		Name:               "Fixed 10:00",
+		Structure:          "csp",
+		Symbols:            []string{"SPY"},
+		BrokerAccountID:    &acc.ID,
+		Enabled:            true,
+		ScheduleMode:       "fixed_times",
+		ScheduleFixedTimes: []string{"10:00"},
+	})
+	if err != nil {
+		t.Fatalf("create fixed strategy: %v", err)
+	}
+
+	loc := NYLocation()
+	// Start at 10:00 ET wall time -> with 15m delay, effective time is 09:45 ET (not 10:00).
+	clk := newFakeClock(time.Date(2026, 7, 7, 10, 0, 0, 0, loc))
+
+	var scans atomic.Int32
+	rt := NewRuntime(RuntimeConfig{
+		Store: st,
+		Clock: clk.Now,
+		OnStrategyScan: func(ctx context.Context, strategyID int64) {
+			if strategyID == sFixed.ID {
+				scans.Add(1)
+			}
+		},
+		StrategyTickInterval: 10 * time.Millisecond,
+		PositionTickInterval: 50 * time.Millisecond,
+		ReconcileInterval:    500 * time.Millisecond,
+	})
+
+	rt.Start(context.Background())
+	defer rt.Stop()
+
+	if sw, _ := rt.Stats(); sw != 1 {
+		t.Fatalf("expected 1 strategy worker (empty fixed_times skipped), got %d", sw)
+	}
+
+	// Should NOT fire at 10:00 wall (effective 09:45).
+	time.Sleep(40 * time.Millisecond)
+	if got := scans.Load(); got != 0 {
+		t.Fatalf("expected 0 scans at effective 09:45 ET, got %d", got)
+	}
+
+	// Advance to 10:15 ET wall -> effective 10:00 ET -> fires ONCE even across multiple ticks.
+	clk.Set(time.Date(2026, 7, 7, 10, 15, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return scans.Load() == 1 }, "expected fixed_times scan at effective 10:00 ET")
+	time.Sleep(40 * time.Millisecond)
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("expected deduplicated 1 scan in same 10:00 slot, got %d", got)
+	}
+
+	// Advance to next trading day 10:15 ET wall -> effective 10:00 ET -> prunes old slot and fires 2nd time.
+	clk.Set(time.Date(2026, 7, 8, 10, 15, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return scans.Load() == 2 }, "expected fixed_times scan on next day")
+}
+
+func TestRuntimeIntervalGatingAndClockAdvance(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Realtime account (delay=0).
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:          "Live",
+		Provider:      "alpaca",
+		Env:           "paper",
+		QuoteDelayMin: 0,
+		IsDefault:     true,
+	})
+	if err != nil {
+		t.Fatalf("create broker account: %v", err)
+	}
+
+	// ScheduleIntervalMin=0 should fall back to default 15 minutes.
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:                 "Default Interval",
+		Structure:            "csp",
+		Symbols:              []string{"SPY"},
+		BrokerAccountID:      &acc.ID,
+		Enabled:              true,
+		ScheduleMode:         "interval",
+		ScheduleIntervalMin:  0,
+		MarketOpenOffsetMin:  15,
+		MarketCloseOffsetMin: 15,
+	})
+	if err != nil {
+		t.Fatalf("create strategy: %v", err)
+	}
+
+	loc := NYLocation()
+	// Start outside window: 09:40 ET (< 09:45 open+15m).
+	clk := newFakeClock(time.Date(2026, 7, 7, 9, 40, 0, 0, loc))
+
+	var scans atomic.Int32
+	rt := NewRuntime(RuntimeConfig{
+		Store: st,
+		Clock: clk.Now,
+		OnStrategyScan: func(ctx context.Context, strategyID int64) {
+			if strategyID == strat.ID {
+				scans.Add(1)
+			}
+		},
+		StrategyTickInterval: 10 * time.Millisecond,
+		ReconcileInterval:    500 * time.Millisecond,
+	})
+
+	rt.Start(context.Background())
+	defer rt.Stop()
+
+	// Outside strategy window -> 0 scans.
+	time.Sleep(40 * time.Millisecond)
+	if got := scans.Load(); got != 0 {
+		t.Fatalf("expected 0 scans outside strategy window, got %d", got)
+	}
+
+	// Enter window at 09:45 ET -> fires immediately (1st scan).
+	clk.Set(time.Date(2026, 7, 7, 9, 45, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return scans.Load() == 1 }, "expected 1st scan upon entering window")
+
+	// Advance 10 min (09:55 ET) -> still < 15m fallback interval -> stays 1.
+	clk.Set(time.Date(2026, 7, 7, 9, 55, 0, 0, loc))
+	time.Sleep(40 * time.Millisecond)
+	if got := scans.Load(); got != 1 {
+		t.Fatalf("expected still 1 scan before 15m interval elapsed, got %d", got)
+	}
+
+	// Advance to 10:00 ET (15m elapsed) -> fires 2nd scan.
+	clk.Set(time.Date(2026, 7, 7, 10, 0, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return scans.Load() == 2 }, "expected 2nd scan after 15m fallback interval")
+}
+
+func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:          "Paper",
+		Provider:      "alpaca",
+		Env:           "paper",
+		QuoteDelayMin: 0,
+		IsDefault:     true,
+	})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	// Strategy with ExitEnabled=true but NO exit thresholds -> should NOT spawn position worker.
+	stratNoThresholds, err := st.CreateStrategy(store.StrategyRecord{
+		Name:        "No Thresholds",
+		Structure:   "csp",
+		Symbols:     []string{"SPY"},
+		Enabled:     true,
+		ExitEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create strategy: %v", err)
+	}
+
+	// Strategy with ExitEnabled=true and only ExitTimeET set -> SHOULD spawn position worker.
+	stratExitTime, err := st.CreateStrategy(store.StrategyRecord{
+		Name:                "0DTE ExitTime",
+		Structure:           "bull_put_spread",
+		Symbols:             []string{"SPY"},
+		BrokerAccountID:     &acc.ID,
+		Enabled:             true,
+		ScheduleMode:        "interval",
+		ScheduleIntervalMin: 30,
+		ExitEnabled:         true,
+		ExitTimeET:          "15:45",
+	})
+	if err != nil {
+		t.Fatalf("create exit-time strategy: %v", err)
+	}
+
+	// 1) TradeGroup without StrategyID -> skipped.
+	if _, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-08-21",
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		Status:            "open",
+	}); err != nil {
+		t.Fatalf("create orphan trade group: %v", err)
+	}
+	// 2) TradeGroup tied to stratNoThresholds -> skipped.
+	if _, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &stratNoThresholds.ID,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-08-21",
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		Status:            "open",
+	}); err != nil {
+		t.Fatalf("create no-threshold trade group: %v", err)
+	}
+	// 3) TradeGroup with RemainingQuantity=0 -> skipped.
+	if _, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &stratExitTime.ID,
+		Symbol:            "SPY",
+		Structure:         "bull_put_spread",
+		Expiration:        "2026-07-07",
+		OpenQuantity:      1,
+		RemainingQuantity: 0,
+		Status:            "open",
+	}); err != nil {
+		t.Fatalf("create zero-qty trade group: %v", err)
+	}
+	// 4) Valid open TradeGroup tied to stratExitTime -> MUST spawn worker.
+	tgValid, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &stratExitTime.ID,
+		BrokerAccountID:   &acc.ID,
+		Symbol:            "SPY",
+		Structure:         "bull_put_spread",
+		Expiration:        "2026-07-07",
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		Status:            "open",
+	})
+	if err != nil {
+		t.Fatalf("create valid trade group: %v", err)
+	}
+
+	loc := NYLocation()
+	// Start on a Saturday (market closed) -> position worker spawns, but callback is NOT invoked.
+	clk := newFakeClock(time.Date(2026, 7, 11, 11, 0, 0, 0, loc))
+
+	var monitored atomic.Int32
+	rt := NewRuntime(RuntimeConfig{
+		Store: st,
+		Clock: clk.Now,
+		OnMonitorTradeGroup: func(ctx context.Context, groupID int64) bool {
+			if groupID == tgValid.ID {
+				monitored.Add(1)
+			}
+			return true
+		},
+		StrategyTickInterval: 10 * time.Millisecond,
+		PositionTickInterval: 10 * time.Millisecond,
+		ReconcileInterval:    500 * time.Millisecond,
+	})
+
+	rt.Start(context.Background())
+	defer rt.Stop()
+
+	sw, pw := rt.Stats()
+	if sw != 1 || pw != 1 {
+		t.Fatalf("expected (1 strategy worker, 1 position worker), got (%d, %d)", sw, pw)
+	}
+
+	// Weekend: market closed -> position monitor should not fire.
+	time.Sleep(40 * time.Millisecond)
+	if got := monitored.Load(); got != 0 {
+		t.Fatalf("expected 0 monitor calls on weekend, got %d", got)
+	}
+
+	// Move clock to regular market hours (Tuesday 11:00 ET) -> monitor fires.
+	clk.Set(time.Date(2026, 7, 7, 11, 0, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return monitored.Load() >= 1 }, "expected monitor call during regular market hours")
+
+	// Change strategy schedule spec (interval 30 -> 5) and Reconcile -> worker restarts cleanly.
+	stratExitTime.ScheduleIntervalMin = 5
+	if _, err := st.UpdateStrategy(stratExitTime); err != nil {
+		t.Fatalf("update strategy interval: %v", err)
+	}
+	rt.Reconcile()
+	if sw, pw := rt.Stats(); sw != 1 || pw != 1 {
+		t.Fatalf("after spec change expected (1, 1), got (%d, %d)", sw, pw)
+	}
+
+	// Disable ExitEnabled on strategy and Reconcile -> position worker stops.
+	stratExitTime.ExitEnabled = false
+	if _, err := st.UpdateStrategy(stratExitTime); err != nil {
+		t.Fatalf("disable exit rules: %v", err)
+	}
+	rt.Reconcile()
+	if sw, pw := rt.Stats(); sw != 1 || pw != 0 {
+		t.Fatalf("after disabling ExitEnabled expected (1, 0), got (%d, %d)", sw, pw)
 	}
 }
