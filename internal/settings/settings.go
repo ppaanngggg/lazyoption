@@ -15,8 +15,7 @@ import (
 )
 
 const (
-	DefaultScanScheduleCron = "0 10 * * 1-5"
-	DefaultRiskFreeRate     = 0.045
+	DefaultRiskFreeRate = 0.045
 )
 
 // ErrInvalidInput is returned when a settings update fails validation.
@@ -24,28 +23,25 @@ var ErrInvalidInput = errors.New("invalid settings")
 
 // Config holds the typed, resolved application settings snapshot.
 type Config struct {
-	TradierEnv          string
-	TradierAccountID    string
-	TradierToken        string
-	ScanScheduleEnabled bool
-	ScanScheduleCron    string
-	RiskFreeRateMode    string
-	RiskFreeRateManual  float64
-	TreasuryCurve       *rates.YieldCurve
-	DatabentoAPIKey     string
+	TradierEnv         string
+	TradierAccountID   string
+	TradierToken       string
+	RiskFreeRateMode   string
+	RiskFreeRateManual float64
+	TreasuryCurve      *rates.YieldCurve
+	DatabentoAPIKey    string
 }
 
 // PublicConfig is the JSON-safe representation of Config (omitting raw secret tokens).
 type PublicConfig struct {
-	TradierEnv          string            `json:"tradier_env"`
-	TradierAccountID    string            `json:"tradier_account_id"`
-	TradierTokenSet     bool              `json:"tradier_token_set"`
-	ScanScheduleEnabled bool              `json:"scan_schedule_enabled"`
-	ScanScheduleCron    string            `json:"scan_schedule_cron"`
-	RiskFreeRateMode    string            `json:"risk_free_rate_mode"`
-	RiskFreeRateManual  float64           `json:"risk_free_rate_manual"`
-	TreasuryCurve       *rates.YieldCurve `json:"treasury_curve"`
-	DatabentoAPIKeySet  bool              `json:"databento_api_key_set"`
+	TradierEnv         string            `json:"tradier_env"`
+	TradierAccountID   string            `json:"tradier_account_id"`
+	TradierTokenSet    bool              `json:"tradier_token_set"`
+	RiskFreeRateMode   string            `json:"risk_free_rate_mode"`
+	RiskFreeRateManual float64           `json:"risk_free_rate_manual"`
+	TreasuryCurve      *rates.YieldCurve `json:"treasury_curve"`
+	DatabentoAPIKeySet bool              `json:"databento_api_key_set"`
+	DatabentoEnvSet    bool              `json:"databento_env_set"`
 }
 
 // TradierConfigured reports whether both token and account ID are set.
@@ -92,28 +88,26 @@ func (c Config) ResolveDatabentoAPIKey(override string) string {
 // Public returns a JSON-safe DTO without raw secret tokens.
 func (c Config) Public() PublicConfig {
 	return PublicConfig{
-		TradierEnv:          c.TradierEnv,
-		TradierAccountID:    c.TradierAccountID,
-		TradierTokenSet:     strings.TrimSpace(c.TradierToken) != "",
-		ScanScheduleEnabled: c.ScanScheduleEnabled,
-		ScanScheduleCron:    c.ScanScheduleCron,
-		RiskFreeRateMode:    c.RiskFreeRateMode,
-		RiskFreeRateManual:  c.RiskFreeRateManual,
-		TreasuryCurve:       cloneCurve(c.TreasuryCurve),
-		DatabentoAPIKeySet:  strings.TrimSpace(c.DatabentoAPIKey) != "",
+		TradierEnv:         c.TradierEnv,
+		TradierAccountID:   c.TradierAccountID,
+		TradierTokenSet:    strings.TrimSpace(c.TradierToken) != "",
+		RiskFreeRateMode:   c.RiskFreeRateMode,
+		RiskFreeRateManual: c.RiskFreeRateManual,
+		TreasuryCurve:      cloneCurve(c.TreasuryCurve),
+		DatabentoAPIKeySet: strings.TrimSpace(c.DatabentoAPIKey) != "",
+		DatabentoEnvSet:    strings.TrimSpace(os.Getenv("DATABENTO_API_KEY")) != "",
 	}
 }
 
 // UpdateInput holds fields submitted to update settings.
 type UpdateInput struct {
-	TradierEnv          string   `json:"tradier_env"`
-	TradierAccountID    string   `json:"tradier_account_id"`
-	TradierToken        string   `json:"tradier_token"`
-	ScanScheduleEnabled bool     `json:"scan_schedule_enabled"`
-	ScanScheduleCron    string   `json:"scan_schedule_cron"`
-	RiskFreeRateMode    string   `json:"risk_free_rate_mode"`
-	RiskFreeRateManual  *float64 `json:"risk_free_rate_manual"`
-	DatabentoAPIKey     string   `json:"databento_api_key"`
+	TradierEnv           string   `json:"tradier_env"`
+	TradierAccountID     string   `json:"tradier_account_id"`
+	TradierToken         string   `json:"tradier_token"`
+	RiskFreeRateMode     string   `json:"risk_free_rate_mode"`
+	RiskFreeRateManual   *float64 `json:"risk_free_rate_manual"`
+	DatabentoAPIKey      string   `json:"databento_api_key"`
+	ClearDatabentoAPIKey bool     `json:"clear_databento_api_key,omitempty"`
 }
 
 // Manager maintains a single thread-safe, write-through in-memory Config backed by store.Store.
@@ -164,19 +158,9 @@ func (m *Manager) Get() Config {
 
 // Update validates, persists to store, and atomically updates the in-memory Config.
 func (m *Manager) Update(in UpdateInput) (Config, error) {
-	cronSpec := strings.TrimSpace(in.ScanScheduleCron)
-	if cronSpec == "" {
-		cronSpec = DefaultScanScheduleCron
-	}
-
 	env := "sandbox"
 	if strings.EqualFold(strings.TrimSpace(in.TradierEnv), "production") {
 		env = "production"
-	}
-
-	schedEnabledStr := "false"
-	if in.ScanScheduleEnabled {
-		schedEnabledStr = "true"
 	}
 
 	m.mu.Lock()
@@ -185,14 +169,10 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 	next := m.cfg
 	next.TradierEnv = env
 	next.TradierAccountID = strings.TrimSpace(in.TradierAccountID)
-	next.ScanScheduleEnabled = in.ScanScheduleEnabled
-	next.ScanScheduleCron = cronSpec
 
 	updates := map[string]string{
-		store.KeyTradierEnv:          env,
-		store.KeyTradierAccountID:    next.TradierAccountID,
-		store.KeyScanScheduleEnabled: schedEnabledStr,
-		store.KeyScanScheduleCron:    cronSpec,
+		store.KeyTradierEnv:       env,
+		store.KeyTradierAccountID: next.TradierAccountID,
 	}
 
 	if mode := strings.ToLower(strings.TrimSpace(in.RiskFreeRateMode)); mode != "" {
@@ -214,6 +194,11 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 	if tok := strings.TrimSpace(in.TradierToken); tok != "" {
 		next.TradierToken = tok
 		updates[store.KeyTradierToken] = tok
+	}
+
+	if in.ClearDatabentoAPIKey {
+		next.DatabentoAPIKey = ""
+		updates[store.KeyDatabentoAPIKey] = ""
 	}
 
 	if dbKey := strings.TrimSpace(in.DatabentoAPIKey); dbKey != "" {
@@ -290,10 +275,6 @@ func parseRawSettings(all map[string]string) Config {
 	if env != "production" {
 		env = "sandbox"
 	}
-	cronSpec := strings.TrimSpace(all[store.KeyScanScheduleCron])
-	if cronSpec == "" {
-		cronSpec = DefaultScanScheduleCron
-	}
 	rateMode := strings.ToLower(strings.TrimSpace(all[store.KeyRiskFreeRateMode]))
 	if rateMode != "manual" {
 		rateMode = "auto"
@@ -305,14 +286,12 @@ func parseRawSettings(all map[string]string) Config {
 		}
 	}
 	return Config{
-		TradierEnv:          env,
-		TradierAccountID:    strings.TrimSpace(all[store.KeyTradierAccountID]),
-		TradierToken:        strings.TrimSpace(all[store.KeyTradierToken]),
-		ScanScheduleEnabled: strings.EqualFold(all[store.KeyScanScheduleEnabled], "true"),
-		ScanScheduleCron:    cronSpec,
-		RiskFreeRateMode:    rateMode,
-		RiskFreeRateManual:  manualRate,
-		DatabentoAPIKey:     strings.TrimSpace(all[store.KeyDatabentoAPIKey]),
+		TradierEnv:         env,
+		TradierAccountID:   strings.TrimSpace(all[store.KeyTradierAccountID]),
+		TradierToken:       strings.TrimSpace(all[store.KeyTradierToken]),
+		RiskFreeRateMode:   rateMode,
+		RiskFreeRateManual: manualRate,
+		DatabentoAPIKey:    strings.TrimSpace(all[store.KeyDatabentoAPIKey]),
 	}
 }
 

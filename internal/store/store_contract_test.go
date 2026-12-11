@@ -60,13 +60,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 
 		// First account is auto-marked default.
 		acc1, err := st.CreateBrokerAccount(BrokerAccountRecord{
-			Name:      "Tradier Paper",
-			Provider:  "tradier",
-			Env:       "sandbox",
-			AccountID: "VA100",
-			Token:     "tok-1",
+			Name:          "Tradier Paper",
+			Provider:      "tradier",
+			Env:           "sandbox",
+			AccountID:     "VA100",
+			Token:         "tok-1",
+			QuoteDelayMin: 15,
 		})
-		if err != nil || !acc1.IsDefault || !acc1.TokenSet {
+		if err != nil || !acc1.IsDefault || !acc1.TokenSet || acc1.QuoteDelayMin != 15 {
 			t.Fatalf("CreateBrokerAccount acc1 = %+v (err=%v)", acc1, err)
 		}
 
@@ -103,14 +104,15 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 
 		// Update acc2 with blank token preserves existing token.
 		upd2, err := st.UpdateBrokerAccount(BrokerAccountRecord{
-			ID:        acc2.ID,
-			Name:      "Alpaca Updated",
-			Provider:  "alpaca",
-			Env:       "sandbox",
-			AccountID: "PK200-NEW",
-			Token:     "",
+			ID:            acc2.ID,
+			Name:          "Alpaca Updated",
+			Provider:      "alpaca",
+			Env:           "sandbox",
+			AccountID:     "PK200-NEW",
+			Token:         "",
+			QuoteDelayMin: 10,
 		})
-		if err != nil || upd2.Token != "sec-2" || upd2.Name != "Alpaca Updated" {
+		if err != nil || upd2.Token != "sec-2" || upd2.Name != "Alpaca Updated" || upd2.QuoteDelayMin != 10 {
 			t.Fatalf("UpdateBrokerAccount = %+v (err=%v)", upd2, err)
 		}
 		if _, err := st.UpdateBrokerAccount(BrokerAccountRecord{ID: 9999, Name: "X", AccountID: "X"}); !errors.Is(err, ErrNotFound) {
@@ -170,10 +172,21 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			TakeProfitPct:         1.5, // clamped to 1.0
 			StopLossPct:           -0.2, // clamped to 0
 			ExitDTE:               -5,   // clamped to 0
+			ExitTimeET:            "bad-time", // sanitized to ""
 			ExitOrderType:         "unknown",
+			ORBFilter:             "unknown", // sanitized to ""
+			ORBWindowMin:          -10,       // defaulted to 30
+			ScheduleMode:          "invalid", // defaulted to "manual"
+			ScheduleIntervalMin:   -5,        // defaulted to 15
+			ScheduleFixedTimes:    []string{"14:30", "9:45", "14:30", "bad"},
+			MarketOpenOffsetMin:   -1,  // clamped to 0
+			MarketCloseOffsetMin:  999, // clamped to 240
 		})
 		if err != nil || s1.ID == 0 || len(s1.Symbols) != 2 || s1.RankBy != "risk_adjusted" || s1.MaxPositionsPerSymbol != 2 ||
-			!s1.ExitEnabled || s1.TakeProfitPct != 1.0 || s1.StopLossPct != 0 || s1.ExitDTE != 0 || s1.ExitOrderType != "limit" {
+			!s1.ExitEnabled || s1.TakeProfitPct != 1.0 || s1.StopLossPct != 0 || s1.ExitDTE != 0 || s1.ExitTimeET != "" || s1.ExitOrderType != "limit" ||
+			s1.ORBFilter != "" || s1.ORBWindowMin != 30 ||
+			s1.ScheduleMode != "manual" || s1.ScheduleIntervalMin != 15 || len(s1.ScheduleFixedTimes) != 2 || s1.ScheduleFixedTimes[0] != "09:45" || s1.ScheduleFixedTimes[1] != "14:30" ||
+			s1.MarketOpenOffsetMin != 0 || s1.MarketCloseOffsetMin != 240 {
 			t.Fatalf("CreateStrategy = %+v (err=%v)", s1, err)
 		}
 
@@ -194,10 +207,19 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		s1.TakeProfitPct = 0.50
 		s1.StopLossPct = 1.00
 		s1.ExitDTE = 21
+		s1.ExitTimeET = "9:45"
 		s1.ExitOrderType = "MARKET"
+		s1.ORBFilter = "breakout_up"
+		s1.ORBWindowMin = 15
+		s1.ScheduleMode = "interval"
+		s1.ScheduleIntervalMin = 5
+		s1.MarketOpenOffsetMin = 15
+		s1.MarketCloseOffsetMin = 30
 		upd, err := st.UpdateStrategy(s1)
 		if err != nil || upd.Name != "SPY Wheel v2" || upd.MaxDTE != 40 ||
-			upd.TakeProfitPct != 0.50 || upd.StopLossPct != 1.00 || upd.ExitDTE != 21 || upd.ExitOrderType != "market" {
+			upd.TakeProfitPct != 0.50 || upd.StopLossPct != 1.00 || upd.ExitDTE != 21 || upd.ExitTimeET != "09:45" || upd.ExitOrderType != "market" ||
+			upd.ORBFilter != "breakout_up" || upd.ORBWindowMin != 15 ||
+			upd.ScheduleMode != "interval" || upd.ScheduleIntervalMin != 5 || upd.MarketOpenOffsetMin != 15 || upd.MarketCloseOffsetMin != 30 {
 			t.Fatalf("UpdateStrategy = %+v (err=%v)", upd, err)
 		}
 		if _, err := st.UpdateStrategy(StrategyRecord{ID: 9999, Name: "Ghost", Structure: "csp"}); !errors.Is(err, ErrNotFound) {

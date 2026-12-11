@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,6 +125,7 @@ CREATE TABLE IF NOT EXISTS broker_accounts (
 	account_id TEXT NOT NULL,
 	token TEXT NOT NULL,
 	is_default INTEGER NOT NULL DEFAULT 0,
+	quote_delay_min INTEGER NOT NULL DEFAULT 15,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -132,41 +135,8 @@ CREATE TABLE IF NOT EXISTS strategies (
 	name TEXT NOT NULL,
 	broker_account_id INTEGER,
 	structure TEXT NOT NULL,
-	symbols TEXT NOT NULL,
-	min_dte INTEGER NOT NULL DEFAULT 21,
-	max_dte INTEGER NOT NULL DEFAULT 45,
-	min_delta REAL NOT NULL DEFAULT 0.15,
-	max_delta REAL NOT NULL DEFAULT 0.30,
-	min_annual_return REAL NOT NULL DEFAULT 0.12,
-	pricing_mode TEXT NOT NULL DEFAULT 'mid',
-	min_open_interest INTEGER NOT NULL DEFAULT 100,
-	max_spread_pct REAL NOT NULL DEFAULT 0.15,
-	wing_mode TEXT NOT NULL DEFAULT 'width',
-	wing_width REAL NOT NULL DEFAULT 5.0,
-	long_min_delta REAL NOT NULL DEFAULT 0.05,
-	long_max_delta REAL NOT NULL DEFAULT 0.12,
-	auto_cc_positions INTEGER NOT NULL DEFAULT 1,
-	filter_by_bp INTEGER NOT NULL DEFAULT 0,
-	rank_by TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1,
-	auto_execute INTEGER NOT NULL DEFAULT 0,
-	order_quantity INTEGER NOT NULL DEFAULT 1,
-	max_open_positions INTEGER NOT NULL DEFAULT 1,
-	max_orders_per_run INTEGER NOT NULL DEFAULT 1,
-	max_positions_per_symbol INTEGER NOT NULL DEFAULT 0,
-	order_type TEXT NOT NULL DEFAULT 'limit',
-	order_duration TEXT NOT NULL DEFAULT 'day',
-	reprice_enabled INTEGER NOT NULL DEFAULT 0,
-	reprice_interval_sec INTEGER NOT NULL DEFAULT 30,
-	reprice_step REAL NOT NULL DEFAULT 0.01,
-	reprice_max_attempts INTEGER NOT NULL DEFAULT 3,
-	reprice_max_concession REAL NOT NULL DEFAULT 0.05,
-	cancel_after_min INTEGER NOT NULL DEFAULT 0,
-	exit_enabled INTEGER NOT NULL DEFAULT 0,
-	take_profit_pct REAL NOT NULL DEFAULT 0,
-	stop_loss_pct REAL NOT NULL DEFAULT 0,
-	exit_dte INTEGER NOT NULL DEFAULT 0,
-	exit_order_type TEXT NOT NULL DEFAULT 'limit',
+	config_json TEXT NOT NULL DEFAULT '{}',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -297,35 +267,8 @@ CREATE TABLE IF NOT EXISTS experiments (
 	name TEXT NOT NULL,
 	status TEXT NOT NULL DEFAULT 'running',
 	error_msg TEXT NOT NULL DEFAULT '',
-	from_date TEXT NOT NULL,
-	to_date TEXT NOT NULL,
-	cron_spec TEXT NOT NULL DEFAULT '0 10 * * 1-5',
-	initial_cash REAL NOT NULL DEFAULT 100000,
-	commission REAL NOT NULL DEFAULT 0.65,
-	slippage REAL NOT NULL DEFAULT 0.01,
-	fill_model TEXT NOT NULL DEFAULT 'mid',
-	risk_free_rate REAL NOT NULL DEFAULT 0.045,
-	step_mode TEXT NOT NULL DEFAULT 'auto',
-	strategy_ids_json TEXT NOT NULL DEFAULT '[]',
-	strategies_snapshot_json TEXT NOT NULL DEFAULT '[]',
-	elapsed_ms INTEGER NOT NULL DEFAULT 0,
-	scan_runs INTEGER NOT NULL DEFAULT 0,
-	total_signals INTEGER NOT NULL DEFAULT 0,
-	orders_placed INTEGER NOT NULL DEFAULT 0,
-	orders_filled INTEGER NOT NULL DEFAULT 0,
-	orders_expired INTEGER NOT NULL DEFAULT 0,
-	assignments INTEGER NOT NULL DEFAULT 0,
-	expirations INTEGER NOT NULL DEFAULT 0,
-	initial_equity REAL NOT NULL DEFAULT 0,
-	final_equity REAL NOT NULL DEFAULT 0,
-	total_return_pct REAL NOT NULL DEFAULT 0,
-	annualized_return_pct REAL NOT NULL DEFAULT 0,
-	max_drawdown_pct REAL NOT NULL DEFAULT 0,
-	realized_pl REAL NOT NULL DEFAULT 0,
-	unrealized_pl REAL NOT NULL DEFAULT 0,
-	total_commissions REAL NOT NULL DEFAULT 0,
-	final_positions_json TEXT NOT NULL DEFAULT '[]',
-	performance_json TEXT NOT NULL DEFAULT '[]',
+	config_json TEXT NOT NULL DEFAULT '{}',
+	summary_json TEXT NOT NULL DEFAULT '{}',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	finished_at DATETIME
 );
@@ -447,7 +390,7 @@ func (s *SQLiteStore) GetAllSettings() (map[string]string, error) {
 
 // --- Broker Accounts CRUD ---
 
-const brokerAccountSelectCols = `id, name, provider, env, account_id, token, is_default, created_at, updated_at`
+const brokerAccountSelectCols = `id, name, provider, env, account_id, token, is_default, quote_delay_min, created_at, updated_at`
 
 func scanBrokerAccount(sc rowScanner) (BrokerAccountRecord, error) {
 	var (
@@ -457,7 +400,7 @@ func scanBrokerAccount(sc rowScanner) (BrokerAccountRecord, error) {
 	)
 	err := sc.Scan(
 		&rec.ID, &rec.Name, &rec.Provider, &rec.Env, &rec.AccountID, &rec.Token,
-		&isDefault, &rec.CreatedAt, &updatedAt,
+		&isDefault, &rec.QuoteDelayMin, &rec.CreatedAt, &updatedAt,
 	)
 	if err != nil {
 		return BrokerAccountRecord{}, err
@@ -545,10 +488,15 @@ func (s *SQLiteStore) CreateBrokerAccount(a BrokerAccountRecord) (BrokerAccountR
 		env = "sandbox"
 	}
 
+	delayMin := a.QuoteDelayMin
+	if delayMin < 0 {
+		delayMin = 0
+	}
+
 	res, err := tx.Exec(
-		`INSERT INTO broker_accounts (name, provider, env, account_id, token, is_default, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), strings.TrimSpace(a.Token), boolToInt(isDefault),
+		`INSERT INTO broker_accounts (name, provider, env, account_id, token, is_default, quote_delay_min, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), strings.TrimSpace(a.Token), boolToInt(isDefault), delayMin,
 	)
 	if err != nil {
 		return BrokerAccountRecord{}, err
@@ -606,11 +554,16 @@ func (s *SQLiteStore) UpdateBrokerAccount(a BrokerAccountRecord) (BrokerAccountR
 		}
 	}
 
+	delayMin := a.QuoteDelayMin
+	if delayMin < 0 {
+		delayMin = 0
+	}
+
 	if _, err := tx.Exec(
 		`UPDATE broker_accounts SET
-			name = ?, provider = ?, env = ?, account_id = ?, token = ?, is_default = ?, updated_at = CURRENT_TIMESTAMP
+			name = ?, provider = ?, env = ?, account_id = ?, token = ?, is_default = ?, quote_delay_min = ?, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ?`,
-		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), tok, boolToInt(isDefault), a.ID,
+		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), tok, boolToInt(isDefault), delayMin, a.ID,
 	); err != nil {
 		return BrokerAccountRecord{}, err
 	}
@@ -729,6 +682,7 @@ type rowScanner interface {
 }
 
 func normalizeStrategyDefaults(r *StrategyRecord) {
+	r.Symbols = splitSymbols(normalizeSymbols(r.Symbols))
 	if r.PricingMode == "" {
 		r.PricingMode = "mid"
 	}
@@ -785,36 +739,270 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 	if r.ExitDTE < 0 {
 		r.ExitDTE = 0
 	}
+	r.ExitTimeET = NormalizeClockHHMM(r.ExitTimeET)
 	if strings.EqualFold(strings.TrimSpace(r.ExitOrderType), "market") {
 		r.ExitOrderType = "market"
 	} else {
 		r.ExitOrderType = "limit"
 	}
+	r.ORBFilter = NormalizeORBFilter(r.ORBFilter)
+	if r.ORBWindowMin <= 0 {
+		r.ORBWindowMin = 30
+	} else if r.ORBWindowMin > 390 {
+		r.ORBWindowMin = 390
+	}
+	r.ScheduleMode = NormalizeScheduleMode(r.ScheduleMode)
+	if r.ScheduleIntervalMin <= 0 {
+		r.ScheduleIntervalMin = 15
+	} else if r.ScheduleIntervalMin > 390 {
+		r.ScheduleIntervalMin = 390
+	}
+	r.ScheduleFixedTimes = NormalizeClockHHMMList(r.ScheduleFixedTimes)
+	if r.MarketOpenOffsetMin < 0 {
+		r.MarketOpenOffsetMin = 0
+	} else if r.MarketOpenOffsetMin > 240 {
+		r.MarketOpenOffsetMin = 240
+	}
+	if r.MarketCloseOffsetMin < 0 {
+		r.MarketCloseOffsetMin = 0
+	} else if r.MarketCloseOffsetMin > 240 {
+		r.MarketCloseOffsetMin = 240
+	}
+}
+
+// NormalizeScheduleMode normalizes a strategy schedule mode to "manual", "interval", or "fixed_times".
+func NormalizeScheduleMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "interval":
+		return "interval"
+	case "fixed_times":
+		return "fixed_times"
+	default:
+		return "manual"
+	}
+}
+
+// NormalizeClockHHMMList normalizes, deduplicates, and sorts a list of HH:MM clock strings.
+func NormalizeClockHHMMList(times []string) []string {
+	seen := make(map[string]struct{}, len(times))
+	out := make([]string, 0, len(times))
+	for _, raw := range times {
+		norm := NormalizeClockHHMM(raw)
+		if norm == "" {
+			continue
+		}
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseClockHHMM parses a 24-hour "HH:MM" clock string (00:00..23:59).
+func ParseClockHHMM(raw string) (hour int, minute int, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, 0, false
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) != 2 || len(parts[0]) == 0 || len(parts[0]) > 2 || len(parts[1]) != 2 {
+		return 0, 0, false
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, 0, false
+	}
+	return h, m, true
+}
+
+// NormalizeClockHHMM returns a zero-padded "HH:MM" string if valid, or "" otherwise.
+func NormalizeClockHHMM(raw string) string {
+	h, m, ok := ParseClockHHMM(raw)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("%02d:%02d", h, m)
+}
+
+// NormalizeORBFilter normalizes an ORB directional filter mode to "", "breakout_up", "breakout_down", or "inside_range".
+func NormalizeORBFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "breakout_up":
+		return "breakout_up"
+	case "breakout_down":
+		return "breakout_down"
+	case "inside_range":
+		return "inside_range"
+	default:
+		return ""
+	}
+}
+
+// strategyConfigPayload holds the extensible strategy configuration serialized into strategies.config_json.
+type strategyConfigPayload struct {
+	Symbols               []string `json:"symbols"`
+	MinDTE                int      `json:"min_dte"`
+	MaxDTE                int      `json:"max_dte"`
+	MinDelta              float64  `json:"min_delta"`
+	MaxDelta              float64  `json:"max_delta"`
+	MinAnnualReturn       float64  `json:"min_annual_return"`
+	PricingMode           string   `json:"pricing_mode"`
+	MinOpenInterest       int      `json:"min_open_interest"`
+	MaxSpreadPct          float64  `json:"max_spread_pct"`
+	WingMode              string   `json:"wing_mode"`
+	WingWidth             float64  `json:"wing_width"`
+	LongMinDelta          float64  `json:"long_min_delta"`
+	LongMaxDelta          float64  `json:"long_max_delta"`
+	AutoCCPositions       bool     `json:"auto_cc_positions"`
+	FilterByBP            bool     `json:"filter_by_bp"`
+	RankBy                string   `json:"rank_by"`
+	AutoExecute           bool     `json:"auto_execute"`
+	OrderQuantity         int      `json:"order_quantity"`
+	MaxOpenPositions      int      `json:"max_open_positions"`
+	MaxOrdersPerRun       int      `json:"max_orders_per_run"`
+	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol"`
+	OrderType             string   `json:"order_type"`
+	OrderDuration         string   `json:"order_duration"`
+	RepriceEnabled        bool     `json:"reprice_enabled"`
+	RepriceIntervalSec    int      `json:"reprice_interval_sec"`
+	RepriceStep           float64  `json:"reprice_step"`
+	RepriceMaxAttempts    int      `json:"reprice_max_attempts"`
+	RepriceMaxConcession  float64  `json:"reprice_max_concession"`
+	CancelAfterMin        int      `json:"cancel_after_min"`
+	ExitEnabled           bool     `json:"exit_enabled"`
+	TakeProfitPct         float64  `json:"take_profit_pct"`
+	StopLossPct           float64  `json:"stop_loss_pct"`
+	ExitDTE               int      `json:"exit_dte"`
+	ExitTimeET            string   `json:"exit_time_et"`
+	ExitOrderType         string   `json:"exit_order_type"`
+	ORBFilter             string   `json:"orb_filter"`
+	ORBWindowMin          int      `json:"orb_window_min"`
+	ScheduleMode          string   `json:"schedule_mode"`
+	ScheduleIntervalMin   int      `json:"schedule_interval_min"`
+	ScheduleFixedTimes    []string `json:"schedule_fixed_times"`
+	MarketOpenOffsetMin   int      `json:"market_open_offset_min"`
+	MarketCloseOffsetMin  int      `json:"market_close_offset_min"`
+}
+
+func marshalStrategyConfig(r StrategyRecord) (string, error) {
+	p := strategyConfigPayload{
+		Symbols:               r.Symbols,
+		MinDTE:                r.MinDTE,
+		MaxDTE:                r.MaxDTE,
+		MinDelta:              r.MinDelta,
+		MaxDelta:              r.MaxDelta,
+		MinAnnualReturn:       r.MinAnnualReturn,
+		PricingMode:           r.PricingMode,
+		MinOpenInterest:       r.MinOpenInterest,
+		MaxSpreadPct:          r.MaxSpreadPct,
+		WingMode:              r.WingMode,
+		WingWidth:             r.WingWidth,
+		LongMinDelta:          r.LongMinDelta,
+		LongMaxDelta:          r.LongMaxDelta,
+		AutoCCPositions:       r.AutoCCPositions,
+		FilterByBP:            r.FilterByBP,
+		RankBy:                r.RankBy,
+		AutoExecute:           r.AutoExecute,
+		OrderQuantity:         r.OrderQuantity,
+		MaxOpenPositions:      r.MaxOpenPositions,
+		MaxOrdersPerRun:       r.MaxOrdersPerRun,
+		MaxPositionsPerSymbol: r.MaxPositionsPerSymbol,
+		OrderType:             r.OrderType,
+		OrderDuration:         r.OrderDuration,
+		RepriceEnabled:        r.RepriceEnabled,
+		RepriceIntervalSec:    r.RepriceIntervalSec,
+		RepriceStep:           r.RepriceStep,
+		RepriceMaxAttempts:    r.RepriceMaxAttempts,
+		RepriceMaxConcession:  r.RepriceMaxConcession,
+		CancelAfterMin:        r.CancelAfterMin,
+		ExitEnabled:           r.ExitEnabled,
+		TakeProfitPct:         r.TakeProfitPct,
+		StopLossPct:           r.StopLossPct,
+		ExitDTE:               r.ExitDTE,
+		ExitTimeET:            r.ExitTimeET,
+		ExitOrderType:         r.ExitOrderType,
+		ORBFilter:             r.ORBFilter,
+		ORBWindowMin:          r.ORBWindowMin,
+		ScheduleMode:          r.ScheduleMode,
+		ScheduleIntervalMin:   r.ScheduleIntervalMin,
+		ScheduleFixedTimes:    r.ScheduleFixedTimes,
+		MarketOpenOffsetMin:   r.MarketOpenOffsetMin,
+		MarketCloseOffsetMin:  r.MarketCloseOffsetMin,
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func applyStrategyConfigJSON(r *StrategyRecord, raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var p strategyConfigPayload
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return err
+	}
+	r.Symbols = p.Symbols
+	r.MinDTE = p.MinDTE
+	r.MaxDTE = p.MaxDTE
+	r.MinDelta = p.MinDelta
+	r.MaxDelta = p.MaxDelta
+	r.MinAnnualReturn = p.MinAnnualReturn
+	r.PricingMode = p.PricingMode
+	r.MinOpenInterest = p.MinOpenInterest
+	r.MaxSpreadPct = p.MaxSpreadPct
+	r.WingMode = p.WingMode
+	r.WingWidth = p.WingWidth
+	r.LongMinDelta = p.LongMinDelta
+	r.LongMaxDelta = p.LongMaxDelta
+	r.AutoCCPositions = p.AutoCCPositions
+	r.FilterByBP = p.FilterByBP
+	r.RankBy = p.RankBy
+	r.AutoExecute = p.AutoExecute
+	r.OrderQuantity = p.OrderQuantity
+	r.MaxOpenPositions = p.MaxOpenPositions
+	r.MaxOrdersPerRun = p.MaxOrdersPerRun
+	r.MaxPositionsPerSymbol = p.MaxPositionsPerSymbol
+	r.OrderType = p.OrderType
+	r.OrderDuration = p.OrderDuration
+	r.RepriceEnabled = p.RepriceEnabled
+	r.RepriceIntervalSec = p.RepriceIntervalSec
+	r.RepriceStep = p.RepriceStep
+	r.RepriceMaxAttempts = p.RepriceMaxAttempts
+	r.RepriceMaxConcession = p.RepriceMaxConcession
+	r.CancelAfterMin = p.CancelAfterMin
+	r.ExitEnabled = p.ExitEnabled
+	r.TakeProfitPct = p.TakeProfitPct
+	r.StopLossPct = p.StopLossPct
+	r.ExitDTE = p.ExitDTE
+	r.ExitTimeET = p.ExitTimeET
+	r.ExitOrderType = p.ExitOrderType
+	r.ORBFilter = p.ORBFilter
+	r.ORBWindowMin = p.ORBWindowMin
+	r.ScheduleMode = p.ScheduleMode
+	r.ScheduleIntervalMin = p.ScheduleIntervalMin
+	r.ScheduleFixedTimes = p.ScheduleFixedTimes
+	r.MarketOpenOffsetMin = p.MarketOpenOffsetMin
+	r.MarketCloseOffsetMin = p.MarketCloseOffsetMin
+	return nil
 }
 
 func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 	var (
 		r               StrategyRecord
 		brokerAccountID sql.NullInt64
-		symbols         string
-		autoCC          int
-		filterBP        int
 		enabled         int
-		autoExecute     int
-		repriceEnabled  int
-		exitEnabled     int
+		configJSON      string
 		updatedAt       sql.NullString
 	)
 	err := sc.Scan(
-		&r.ID, &r.Name, &brokerAccountID, &r.Structure, &symbols,
-		&r.MinDTE, &r.MaxDTE, &r.MinDelta, &r.MaxDelta, &r.MinAnnualReturn,
-		&r.PricingMode, &r.MinOpenInterest, &r.MaxSpreadPct,
-		&r.WingMode, &r.WingWidth, &r.LongMinDelta, &r.LongMaxDelta,
-		&autoCC, &filterBP, &r.RankBy, &enabled,
-		&autoExecute, &r.OrderQuantity, &r.MaxOpenPositions, &r.MaxOrdersPerRun, &r.MaxPositionsPerSymbol,
-		&r.OrderType, &r.OrderDuration,
-		&repriceEnabled, &r.RepriceIntervalSec, &r.RepriceStep, &r.RepriceMaxAttempts, &r.RepriceMaxConcession, &r.CancelAfterMin,
-		&exitEnabled, &r.TakeProfitPct, &r.StopLossPct, &r.ExitDTE, &r.ExitOrderType,
+		&r.ID, &r.Name, &brokerAccountID, &r.Structure, &enabled, &configJSON,
 		&r.CreatedAt, &updatedAt,
 	)
 	if err != nil {
@@ -824,13 +1012,10 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 		v := brokerAccountID.Int64
 		r.BrokerAccountID = &v
 	}
-	r.Symbols = splitSymbols(symbols)
-	r.AutoCCPositions = autoCC != 0
-	r.FilterByBP = filterBP != 0
 	r.Enabled = enabled != 0
-	r.AutoExecute = autoExecute != 0
-	r.RepriceEnabled = repriceEnabled != 0
-	r.ExitEnabled = exitEnabled != 0
+	if err := applyStrategyConfigJSON(&r, configJSON); err != nil {
+		return StrategyRecord{}, fmt.Errorf("unmarshal strategy %d config_json: %w", r.ID, err)
+	}
 	normalizeStrategyDefaults(&r)
 	if updatedAt.Valid {
 		r.UpdatedAt = updatedAt.String
@@ -840,13 +1025,7 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 	return r, nil
 }
 
-const strategySelectCols = `id, name, broker_account_id, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
-	pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
-	auto_cc_positions, filter_by_bp, rank_by, enabled,
-	auto_execute, order_quantity, max_open_positions, max_orders_per_run, max_positions_per_symbol, order_type, order_duration,
-	reprice_enabled, reprice_interval_sec, reprice_step, reprice_max_attempts, reprice_max_concession, cancel_after_min,
-	exit_enabled, take_profit_pct, stop_loss_pct, exit_dte, exit_order_type,
-	created_at, updated_at`
+const strategySelectCols = `id, name, broker_account_id, structure, enabled, config_json, created_at, updated_at`
 
 // ListStrategies returns all configured strategies ordered by ID ascending.
 func (s *SQLiteStore) ListStrategies() ([]StrategyRecord, error) {
@@ -897,29 +1076,19 @@ func (s *SQLiteStore) GetStrategy(id int64) (*StrategyRecord, error) {
 // CreateStrategy inserts a new strategy and returns the persisted record.
 func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	normalizeStrategyDefaults(&r)
+	cfgJSON, err := marshalStrategyConfig(r)
+	if err != nil {
+		return StrategyRecord{}, err
+	}
 	var brokerAccArg any
 	if r.BrokerAccountID != nil {
 		brokerAccArg = *r.BrokerAccountID
 	}
 	res, err := s.db.Exec(
 		`INSERT INTO strategies (
-			name, broker_account_id, structure, symbols, min_dte, max_dte, min_delta, max_delta, min_annual_return,
-			pricing_mode, min_open_interest, max_spread_pct, wing_mode, wing_width, long_min_delta, long_max_delta,
-			auto_cc_positions, filter_by_bp, rank_by, enabled,
-			auto_execute, order_quantity, max_open_positions, max_orders_per_run, max_positions_per_symbol, order_type, order_duration,
-			reprice_enabled, reprice_interval_sec, reprice_step, reprice_max_attempts, reprice_max_concession, cancel_after_min,
-			exit_enabled, take_profit_pct, stop_loss_pct, exit_dte, exit_order_type,
-			updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		r.Name, brokerAccArg, r.Structure, normalizeSymbols(r.Symbols),
-		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
-		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
-		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
-		boolToInt(r.AutoCCPositions), boolToInt(r.FilterByBP), r.RankBy, boolToInt(r.Enabled),
-		boolToInt(r.AutoExecute), r.OrderQuantity, r.MaxOpenPositions, r.MaxOrdersPerRun, r.MaxPositionsPerSymbol,
-		r.OrderType, r.OrderDuration,
-		boolToInt(r.RepriceEnabled), r.RepriceIntervalSec, r.RepriceStep, r.RepriceMaxAttempts, r.RepriceMaxConcession, r.CancelAfterMin,
-		boolToInt(r.ExitEnabled), r.TakeProfitPct, r.StopLossPct, r.ExitDTE, r.ExitOrderType,
+			name, broker_account_id, structure, enabled, config_json, updated_at
+		) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+		r.Name, brokerAccArg, r.Structure, boolToInt(r.Enabled), cfgJSON,
 	)
 	if err != nil {
 		return StrategyRecord{}, err
@@ -941,32 +1110,20 @@ func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 // UpdateStrategy updates an existing strategy and returns the persisted record.
 func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	normalizeStrategyDefaults(&r)
+	cfgJSON, err := marshalStrategyConfig(r)
+	if err != nil {
+		return StrategyRecord{}, err
+	}
 	var brokerAccArg any
 	if r.BrokerAccountID != nil {
 		brokerAccArg = *r.BrokerAccountID
 	}
 	res, err := s.db.Exec(
 		`UPDATE strategies SET
-			name = ?, broker_account_id = ?, structure = ?, symbols = ?,
-			min_dte = ?, max_dte = ?, min_delta = ?, max_delta = ?, min_annual_return = ?,
-			pricing_mode = ?, min_open_interest = ?, max_spread_pct = ?,
-			wing_mode = ?, wing_width = ?, long_min_delta = ?, long_max_delta = ?,
-			auto_cc_positions = ?, filter_by_bp = ?, rank_by = ?, enabled = ?,
-			auto_execute = ?, order_quantity = ?, max_open_positions = ?, max_orders_per_run = ?, max_positions_per_symbol = ?,
-			order_type = ?, order_duration = ?,
-			reprice_enabled = ?, reprice_interval_sec = ?, reprice_step = ?, reprice_max_attempts = ?, reprice_max_concession = ?, cancel_after_min = ?,
-			exit_enabled = ?, take_profit_pct = ?, stop_loss_pct = ?, exit_dte = ?, exit_order_type = ?,
+			name = ?, broker_account_id = ?, structure = ?, enabled = ?, config_json = ?,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
-		r.Name, brokerAccArg, r.Structure, normalizeSymbols(r.Symbols),
-		r.MinDTE, r.MaxDTE, r.MinDelta, r.MaxDelta, r.MinAnnualReturn,
-		r.PricingMode, r.MinOpenInterest, r.MaxSpreadPct,
-		r.WingMode, r.WingWidth, r.LongMinDelta, r.LongMaxDelta,
-		boolToInt(r.AutoCCPositions), boolToInt(r.FilterByBP), r.RankBy, boolToInt(r.Enabled),
-		boolToInt(r.AutoExecute), r.OrderQuantity, r.MaxOpenPositions, r.MaxOrdersPerRun, r.MaxPositionsPerSymbol,
-		r.OrderType, r.OrderDuration,
-		boolToInt(r.RepriceEnabled), r.RepriceIntervalSec, r.RepriceStep, r.RepriceMaxAttempts, r.RepriceMaxConcession, r.CancelAfterMin,
-		boolToInt(r.ExitEnabled), r.TakeProfitPct, r.StopLossPct, r.ExitDTE, r.ExitOrderType,
+		r.Name, brokerAccArg, r.Structure, boolToInt(r.Enabled), cfgJSON,
 		r.ID,
 	)
 	if err != nil {
@@ -1962,29 +2119,115 @@ func (s *SQLiteStore) DeleteTradeGroup(id int64) error {
 
 // --- Experiments CRUD ---
 
-const experimentSelectCols = `id, name, status, error_msg, from_date, to_date, cron_spec,
-	initial_cash, commission, slippage, fill_model, risk_free_rate, step_mode,
-	strategy_ids_json, strategies_snapshot_json, elapsed_ms, scan_runs, total_signals,
-	orders_placed, orders_filled, orders_expired, assignments, expirations,
-	initial_equity, final_equity, total_return_pct, annualized_return_pct, max_drawdown_pct,
-	realized_pl, unrealized_pl, total_commissions,
-	final_positions_json, performance_json, created_at, finished_at`
+type experimentConfigPayload struct {
+	FromDate           string           `json:"from_date"`
+	ToDate             string           `json:"to_date"`
+	CronSpec           string           `json:"cron_spec"`
+	InitialCash        float64          `json:"initial_cash"`
+	Commission         float64          `json:"commission"`
+	Slippage           float64          `json:"slippage"`
+	FillModel          string           `json:"fill_model"`
+	RiskFreeRate       float64          `json:"risk_free_rate"`
+	StepMode           string           `json:"step_mode"`
+	StrategyIDs        []int64          `json:"strategy_ids"`
+	StrategiesSnapshot []StrategyRecord `json:"strategies_snapshot"`
+}
+
+type experimentSummaryPayload struct {
+	ElapsedMs           int64   `json:"elapsed_ms"`
+	ScanRuns            int     `json:"scan_runs"`
+	TotalSignals        int     `json:"total_signals"`
+	OrdersPlaced        int     `json:"orders_placed"`
+	OrdersFilled        int     `json:"orders_filled"`
+	OrdersExpired       int     `json:"orders_expired"`
+	Assignments         int     `json:"assignments"`
+	Expirations         int     `json:"expirations"`
+	InitialEquity       float64 `json:"initial_equity"`
+	FinalEquity         float64 `json:"final_equity"`
+	TotalReturnPct      float64 `json:"total_return_pct"`
+	AnnualizedReturnPct float64 `json:"annualized_return_pct"`
+	MaxDrawdownPct      float64 `json:"max_drawdown_pct"`
+	RealizedPL          float64 `json:"realized_pl"`
+	UnrealizedPL        float64 `json:"unrealized_pl"`
+	TotalCommissions    float64 `json:"total_commissions"`
+	FinalPositionsJSON  string  `json:"final_positions_json"`
+	PerformanceJSON     string  `json:"performance_json"`
+}
+
+func marshalExperimentConfig(e ExperimentRecord) (string, error) {
+	ids := e.StrategyIDs
+	if ids == nil {
+		ids = []int64{}
+	}
+	snap := e.StrategiesSnapshot
+	if snap == nil {
+		snap = []StrategyRecord{}
+	}
+	b, err := json.Marshal(experimentConfigPayload{
+		FromDate:           e.FromDate,
+		ToDate:             e.ToDate,
+		CronSpec:           e.CronSpec,
+		InitialCash:        e.InitialCash,
+		Commission:         e.Commission,
+		Slippage:           e.Slippage,
+		FillModel:          e.FillModel,
+		RiskFreeRate:       e.RiskFreeRate,
+		StepMode:           e.StepMode,
+		StrategyIDs:        ids,
+		StrategiesSnapshot: snap,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func marshalExperimentSummary(e ExperimentRecord) (string, error) {
+	posJSON := e.FinalPositionsJSON
+	if posJSON == "" {
+		posJSON = "[]"
+	}
+	perfJSON := e.PerformanceJSON
+	if perfJSON == "" {
+		perfJSON = "[]"
+	}
+	b, err := json.Marshal(experimentSummaryPayload{
+		ElapsedMs:           e.ElapsedMs,
+		ScanRuns:            e.ScanRuns,
+		TotalSignals:        e.TotalSignals,
+		OrdersPlaced:        e.OrdersPlaced,
+		OrdersFilled:        e.OrdersFilled,
+		OrdersExpired:       e.OrdersExpired,
+		Assignments:         e.Assignments,
+		Expirations:         e.Expirations,
+		InitialEquity:       e.InitialEquity,
+		FinalEquity:         e.FinalEquity,
+		TotalReturnPct:      e.TotalReturnPct,
+		AnnualizedReturnPct: e.AnnualizedReturnPct,
+		MaxDrawdownPct:      e.MaxDrawdownPct,
+		RealizedPL:          e.RealizedPL,
+		UnrealizedPL:        e.UnrealizedPL,
+		TotalCommissions:    e.TotalCommissions,
+		FinalPositionsJSON:  posJSON,
+		PerformanceJSON:     perfJSON,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+const experimentSelectCols = `id, name, status, error_msg, config_json, summary_json, created_at, finished_at`
 
 func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 	var (
-		rec             ExperimentRecord
-		stratIDsJSON    string
-		stratsSnapJSON  string
-		finishedAt      sql.NullString
+		rec         ExperimentRecord
+		configJSON  string
+		summaryJSON string
+		finishedAt  sql.NullString
 	)
 	err := sc.Scan(
-		&rec.ID, &rec.Name, &rec.Status, &rec.ErrorMsg, &rec.FromDate, &rec.ToDate, &rec.CronSpec,
-		&rec.InitialCash, &rec.Commission, &rec.Slippage, &rec.FillModel, &rec.RiskFreeRate, &rec.StepMode,
-		&stratIDsJSON, &stratsSnapJSON, &rec.ElapsedMs, &rec.ScanRuns, &rec.TotalSignals,
-		&rec.OrdersPlaced, &rec.OrdersFilled, &rec.OrdersExpired, &rec.Assignments, &rec.Expirations,
-		&rec.InitialEquity, &rec.FinalEquity, &rec.TotalReturnPct, &rec.AnnualizedReturnPct, &rec.MaxDrawdownPct,
-		&rec.RealizedPL, &rec.UnrealizedPL, &rec.TotalCommissions,
-		&rec.FinalPositionsJSON, &rec.PerformanceJSON,
+		&rec.ID, &rec.Name, &rec.Status, &rec.ErrorMsg, &configJSON, &summaryJSON,
 		&rec.CreatedAt, &finishedAt,
 	)
 	if err != nil {
@@ -1994,19 +2237,60 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		v := finishedAt.String
 		rec.FinishedAt = &v
 	}
-	rec.StrategyIDs = []int64{}
-	if strings.TrimSpace(stratIDsJSON) != "" {
-		_ = json.Unmarshal([]byte(stratIDsJSON), &rec.StrategyIDs)
+
+	if strings.TrimSpace(configJSON) != "" {
+		var cfg experimentConfigPayload
+		if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {
+			return ExperimentRecord{}, fmt.Errorf("unmarshal experiment %d config_json: %w", rec.ID, err)
+		}
+		rec.FromDate = cfg.FromDate
+		rec.ToDate = cfg.ToDate
+		rec.CronSpec = cfg.CronSpec
+		rec.InitialCash = cfg.InitialCash
+		rec.Commission = cfg.Commission
+		rec.Slippage = cfg.Slippage
+		rec.FillModel = cfg.FillModel
+		rec.RiskFreeRate = cfg.RiskFreeRate
+		rec.StepMode = cfg.StepMode
+		rec.StrategyIDs = cfg.StrategyIDs
+		rec.StrategiesSnapshot = cfg.StrategiesSnapshot
 	}
 	if rec.StrategyIDs == nil {
 		rec.StrategyIDs = []int64{}
 	}
-	rec.StrategiesSnapshot = []StrategyRecord{}
-	if strings.TrimSpace(stratsSnapJSON) != "" {
-		_ = json.Unmarshal([]byte(stratsSnapJSON), &rec.StrategiesSnapshot)
-	}
 	if rec.StrategiesSnapshot == nil {
 		rec.StrategiesSnapshot = []StrategyRecord{}
+	}
+
+	if strings.TrimSpace(summaryJSON) != "" {
+		var sum experimentSummaryPayload
+		if err := json.Unmarshal([]byte(summaryJSON), &sum); err != nil {
+			return ExperimentRecord{}, fmt.Errorf("unmarshal experiment %d summary_json: %w", rec.ID, err)
+		}
+		rec.ElapsedMs = sum.ElapsedMs
+		rec.ScanRuns = sum.ScanRuns
+		rec.TotalSignals = sum.TotalSignals
+		rec.OrdersPlaced = sum.OrdersPlaced
+		rec.OrdersFilled = sum.OrdersFilled
+		rec.OrdersExpired = sum.OrdersExpired
+		rec.Assignments = sum.Assignments
+		rec.Expirations = sum.Expirations
+		rec.InitialEquity = sum.InitialEquity
+		rec.FinalEquity = sum.FinalEquity
+		rec.TotalReturnPct = sum.TotalReturnPct
+		rec.AnnualizedReturnPct = sum.AnnualizedReturnPct
+		rec.MaxDrawdownPct = sum.MaxDrawdownPct
+		rec.RealizedPL = sum.RealizedPL
+		rec.UnrealizedPL = sum.UnrealizedPL
+		rec.TotalCommissions = sum.TotalCommissions
+		rec.FinalPositionsJSON = sum.FinalPositionsJSON
+		rec.PerformanceJSON = sum.PerformanceJSON
+	}
+	if rec.FinalPositionsJSON == "" {
+		rec.FinalPositionsJSON = "[]"
+	}
+	if rec.PerformanceJSON == "" {
+		rec.PerformanceJSON = "[]"
 	}
 	return rec, nil
 }
@@ -2022,39 +2306,20 @@ func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, er
 	if e.StepMode == "" {
 		e.StepMode = "auto"
 	}
-	if e.StrategyIDs == nil {
-		e.StrategyIDs = []int64{}
-	}
-	if e.StrategiesSnapshot == nil {
-		e.StrategiesSnapshot = []StrategyRecord{}
-	}
-	if e.FinalPositionsJSON == "" {
-		e.FinalPositionsJSON = "[]"
-	}
-	if e.PerformanceJSON == "" {
-		e.PerformanceJSON = "[]"
-	}
-
-	idsBytes, err := json.Marshal(e.StrategyIDs)
+	cfgJSON, err := marshalExperimentConfig(e)
 	if err != nil {
-		return ExperimentRecord{}, fmt.Errorf("marshal strategy_ids: %w", err)
+		return ExperimentRecord{}, fmt.Errorf("marshal experiment config: %w", err)
 	}
-	snapBytes, err := json.Marshal(e.StrategiesSnapshot)
+	sumJSON, err := marshalExperimentSummary(e)
 	if err != nil {
-		return ExperimentRecord{}, fmt.Errorf("marshal strategies_snapshot: %w", err)
+		return ExperimentRecord{}, fmt.Errorf("marshal experiment summary: %w", err)
 	}
 
 	res, err := s.db.Exec(
 		`INSERT INTO experiments (
-			name, status, error_msg, from_date, to_date, cron_spec,
-			initial_cash, commission, slippage, fill_model, risk_free_rate, step_mode,
-			strategy_ids_json, strategies_snapshot_json,
-			final_positions_json, performance_json, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.Name, e.Status, e.ErrorMsg, e.FromDate, e.ToDate, e.CronSpec,
-		e.InitialCash, e.Commission, e.Slippage, e.FillModel, e.RiskFreeRate, e.StepMode,
-		string(idsBytes), string(snapBytes),
-		e.FinalPositionsJSON, e.PerformanceJSON, s.nowUTC(),
+			name, status, error_msg, config_json, summary_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?)`,
+		e.Name, e.Status, e.ErrorMsg, cfgJSON, sumJSON, s.nowUTC(),
 	)
 	if err != nil {
 		return ExperimentRecord{}, err
@@ -2073,7 +2338,7 @@ func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, er
 	return *created, nil
 }
 
-// UpdateExperiment updates an experiment's status, metrics, data path, and result blobs.
+// UpdateExperiment updates an experiment's status, error message, summary metrics, and finished timestamp.
 func (s *SQLiteStore) UpdateExperiment(e ExperimentRecord) error {
 	var finishedArg any
 	if e.FinishedAt != nil {
@@ -2082,30 +2347,16 @@ func (s *SQLiteStore) UpdateExperiment(e ExperimentRecord) error {
 		finishedArg = s.nowUTC()
 	}
 
-	if e.FinalPositionsJSON == "" {
-		e.FinalPositionsJSON = "[]"
-	}
-	if e.PerformanceJSON == "" {
-		e.PerformanceJSON = "[]"
+	sumJSON, err := marshalExperimentSummary(e)
+	if err != nil {
+		return fmt.Errorf("marshal experiment summary: %w", err)
 	}
 
-	_, err := s.db.Exec(
+	_, err = s.db.Exec(
 		`UPDATE experiments SET
-			status = ?, error_msg = ?,
-			elapsed_ms = ?, scan_runs = ?, total_signals = ?,
-			orders_placed = ?, orders_filled = ?, orders_expired = ?, assignments = ?, expirations = ?,
-			initial_equity = ?, final_equity = ?, total_return_pct = ?, annualized_return_pct = ?, max_drawdown_pct = ?,
-			realized_pl = ?, unrealized_pl = ?, total_commissions = ?,
-			final_positions_json = ?, performance_json = ?,
-			finished_at = ?
+			status = ?, error_msg = ?, summary_json = ?, finished_at = ?
 		WHERE id = ?`,
-		e.Status, e.ErrorMsg,
-		e.ElapsedMs, e.ScanRuns, e.TotalSignals,
-		e.OrdersPlaced, e.OrdersFilled, e.OrdersExpired, e.Assignments, e.Expirations,
-		e.InitialEquity, e.FinalEquity, e.TotalReturnPct, e.AnnualizedReturnPct, e.MaxDrawdownPct,
-		e.RealizedPL, e.UnrealizedPL, e.TotalCommissions,
-		e.FinalPositionsJSON, e.PerformanceJSON,
-		finishedArg, e.ID,
+		e.Status, e.ErrorMsg, sumJSON, finishedArg, e.ID,
 	)
 	return err
 }

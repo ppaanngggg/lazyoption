@@ -4,14 +4,12 @@ import "errors"
 
 // Settings keys persisted in the settings table.
 const (
-	KeyTradierEnv          = "tradier_env"
-	KeyTradierAccountID    = "tradier_account_id"
-	KeyTradierToken        = "tradier_token"
-	KeyScanScheduleEnabled = "scan_schedule_enabled"
-	KeyScanScheduleCron    = "scan_schedule_cron"
-	KeyRiskFreeRateMode    = "risk_free_rate_mode"
-	KeyRiskFreeRateManual  = "risk_free_rate_manual"
-	KeyDatabentoAPIKey     = "databento_api_key"
+	KeyTradierEnv         = "tradier_env"
+	KeyTradierAccountID   = "tradier_account_id"
+	KeyTradierToken       = "tradier_token"
+	KeyRiskFreeRateMode   = "risk_free_rate_mode"
+	KeyRiskFreeRateManual = "risk_free_rate_manual"
+	KeyDatabentoAPIKey    = "databento_api_key"
 )
 
 // ErrNotFound is returned when a requested record does not exist.

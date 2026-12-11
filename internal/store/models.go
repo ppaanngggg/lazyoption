@@ -2,16 +2,17 @@ package store
 
 // BrokerAccountRecord represents a configured brokerage profile (provider + credentials).
 type BrokerAccountRecord struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Provider  string `json:"provider"`
-	Env       string `json:"env"`
-	AccountID string `json:"account_id"`
-	Token     string `json:"-"`
-	TokenSet  bool   `json:"token_set"`
-	IsDefault bool   `json:"is_default"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at"`
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+	Env           string `json:"env"`
+	AccountID     string `json:"account_id"`
+	Token         string `json:"-"`
+	TokenSet      bool   `json:"token_set"`
+	IsDefault     bool   `json:"is_default"`
+	QuoteDelayMin int    `json:"quote_delay_min"`
+	CreatedAt     string `json:"created_at"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 // StrategyRecord represents a persisted option-scanning and auto-execution strategy.
@@ -54,7 +55,15 @@ type StrategyRecord struct {
 	TakeProfitPct        float64  `json:"take_profit_pct"`
 	StopLossPct          float64  `json:"stop_loss_pct"`
 	ExitDTE              int      `json:"exit_dte"`
+	ExitTimeET           string   `json:"exit_time_et"`
 	ExitOrderType        string   `json:"exit_order_type"`
+	ORBFilter            string   `json:"orb_filter"`
+	ORBWindowMin         int      `json:"orb_window_min"`
+	ScheduleMode         string   `json:"schedule_mode"`
+	ScheduleIntervalMin  int      `json:"schedule_interval_min"`
+	ScheduleFixedTimes   []string `json:"schedule_fixed_times"`
+	MarketOpenOffsetMin  int      `json:"market_open_offset_min"`
+	MarketCloseOffsetMin int      `json:"market_close_offset_min"`
 	CreatedAt            string   `json:"created_at"`
 	UpdatedAt            string   `json:"updated_at"`
 }

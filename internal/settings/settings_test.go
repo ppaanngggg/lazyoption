@@ -23,7 +23,6 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 
 	def := mgr.Get()
 	if def.TradierEnv != "sandbox" || def.ModeLabel() != "unconfigured" ||
-		def.ScanScheduleCron != DefaultScanScheduleCron ||
 		def.RiskFreeRateMode != "auto" || def.RiskFreeRateManual != DefaultRiskFreeRate {
 		t.Fatalf("unexpected default config: %+v", def)
 	}
@@ -40,13 +39,11 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 	// Valid update with token
 	manualRate := 0.038
 	updated, err := mgr.Update(UpdateInput{
-		TradierEnv:          "sandbox",
-		TradierAccountID:    "VA999",
-		TradierToken:        "secret-tok",
-		ScanScheduleEnabled: true,
-		ScanScheduleCron:    "30 9 * * 1-5",
-		RiskFreeRateMode:    "manual",
-		RiskFreeRateManual:  &manualRate,
+		TradierEnv:         "sandbox",
+		TradierAccountID:   "VA999",
+		TradierToken:       "secret-tok",
+		RiskFreeRateMode:   "manual",
+		RiskFreeRateManual: &manualRate,
 	})
 	if err != nil {
 		t.Fatalf("update failed: %v", err)
@@ -106,5 +103,31 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 		reloaded.RiskFreeRateMode != "manual" || reloaded.TreasuryCurve == nil ||
 		reloaded.TreasuryCurve.AsOf != "2026-12-08" {
 		t.Fatalf("unexpected reloaded config: %+v", reloaded)
+	}
+
+	// Databento API key set, clear, and env detection
+	if _, err := mgr2.Update(UpdateInput{DatabentoAPIKey: "db-secret-123"}); err != nil {
+		t.Fatalf("set databento key: %v", err)
+	}
+	if !mgr2.Get().Public().DatabentoAPIKeySet {
+		t.Fatalf("expected DatabentoAPIKeySet=true after setting key")
+	}
+	if _, err := mgr2.Update(UpdateInput{ClearDatabentoAPIKey: true}); err != nil {
+		t.Fatalf("clear databento key: %v", err)
+	}
+	if mgr2.Get().Public().DatabentoAPIKeySet {
+		t.Fatalf("expected DatabentoAPIKeySet=false after clearing key")
+	}
+	mgr3, err := NewManager(st)
+	if err != nil {
+		t.Fatalf("reload manager after clear: %v", err)
+	}
+	if mgr3.Get().Public().DatabentoAPIKeySet {
+		t.Fatalf("expected cleared Databento key to persist across reload")
+	}
+
+	t.Setenv("DATABENTO_API_KEY", "db-env-key")
+	if !mgr3.Get().Public().DatabentoEnvSet {
+		t.Fatalf("expected DatabentoEnvSet=true when DATABENTO_API_KEY is set")
 	}
 }
