@@ -65,6 +65,7 @@ func main() {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	httpServer.RegisterOnShutdown(srv.CloseStreams)
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -105,6 +106,7 @@ func main() {
 	defer cancel()
 	if err := httpServer.Shutdown(ctx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
+		_ = httpServer.Close()
 	}
 }
 

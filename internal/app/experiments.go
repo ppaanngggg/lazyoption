@@ -261,6 +261,7 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		symbols = append(symbols, sym)
 	}
 
+	s.publish(TopicExperiments, "created", created.ID, fmt.Sprintf("Started experiment: %s", created.Name))
 	go s.executeExperimentAsync(created, fromDate, toEnd, symbols, apiKey, req.AutoDownload)
 
 	return s.toExperimentDetail(created), nil
@@ -278,6 +279,7 @@ func (s *Service) executeExperimentAsync(
 		rec.Status = "failed"
 		rec.ErrorMsg = err.Error()
 		_ = s.store.UpdateExperiment(rec)
+		s.publish(TopicExperiments, "failed", rec.ID, fmt.Sprintf("Experiment failed: %s", rec.Name))
 	}
 
 	sq, err := s.sqliteStore()
@@ -397,6 +399,7 @@ func (s *Service) executeExperimentAsync(
 	rec.PerformanceJSON = string(perfBytes)
 
 	_ = s.store.UpdateExperiment(rec)
+	s.publish(TopicExperiments, "completed", rec.ID, fmt.Sprintf("Experiment completed: %s", rec.Name))
 }
 
 // ListExperimentOrders returns simulated orders placed during an experiment.
@@ -480,5 +483,9 @@ func (s *Service) DeleteExperiment(id int64) error {
 	if rec == nil {
 		return ErrNotFound
 	}
-	return s.store.DeleteExperiment(id)
+	if err := s.store.DeleteExperiment(id); err != nil {
+		return err
+	}
+	s.publish(TopicExperiments, "deleted", id, fmt.Sprintf("Deleted experiment #%d", id))
+	return nil
 }

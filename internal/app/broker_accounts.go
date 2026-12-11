@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"lazyoption/internal/executor"
@@ -96,6 +97,7 @@ func (s *Service) CreateBrokerAccount(input BrokerAccountInput) (store.BrokerAcc
 		return store.BrokerAccountRecord{}, err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicBrokerAccounts, "created", created.ID, fmt.Sprintf("Added broker account: %s", created.Name))
 	return created, nil
 }
 
@@ -121,6 +123,7 @@ func (s *Service) UpdateBrokerAccount(id int64, input BrokerAccountInput) (store
 		return store.BrokerAccountRecord{}, err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicBrokerAccounts, "updated", updated.ID, fmt.Sprintf("Updated broker account: %s", updated.Name))
 	return updated, nil
 }
 
@@ -184,6 +187,7 @@ func (s *Service) DeleteBrokerAccount(id int64) error {
 		return err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicBrokerAccounts, "deleted", id, fmt.Sprintf("Deleted broker account #%d", id))
 	return nil
 }
 
@@ -195,6 +199,7 @@ func (s *Service) SetDefaultBrokerAccount(id int64) ([]store.BrokerAccountRecord
 	if err := s.store.SetDefaultBrokerAccount(id); err != nil {
 		return nil, err
 	}
+	s.publish(TopicBrokerAccounts, "default_changed", id, fmt.Sprintf("Set default broker account #%d", id))
 	return s.store.ListBrokerAccounts()
 }
 

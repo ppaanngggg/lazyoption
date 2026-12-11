@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -68,6 +69,7 @@ func (s *Service) DownloadMarketData(ctx context.Context, req DownloadMarketData
 	if err != nil {
 		return DownloadMarketDataResult{}, err
 	}
+	s.publish(TopicMarketData, "downloaded", 0, fmt.Sprintf("Downloaded market data (%d files)", summary.DownloadedFiles))
 	return DownloadMarketDataResult{
 		Summary: summary,
 		Status:  stats,
@@ -76,5 +78,9 @@ func (s *Service) DownloadMarketData(ctx context.Context, req DownloadMarketData
 
 // ClearMarketData removes the entire local offline market data lake directory.
 func (s *Service) ClearMarketData() error {
-	return os.RemoveAll(s.marketLakeDir())
+	if err := os.RemoveAll(s.marketLakeDir()); err != nil {
+		return err
+	}
+	s.publish(TopicMarketData, "cleared", 0, "Cleared local market data")
+	return nil
 }

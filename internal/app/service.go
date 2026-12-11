@@ -38,6 +38,7 @@ type Service struct {
 	scanner          *scanner.Scanner
 	executor         *executor.Executor
 	supervisor       *executor.OrderSupervisor
+	events           *EventBus
 	treasuryBaseURL  string
 	databentoBaseURL string
 	dataDir          string
@@ -57,6 +58,7 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 		scanner:         scanner.New(st, cfg),
 		executor:        exec,
 		supervisor:      executor.NewOrderSupervisor(exec, 15*time.Second),
+		events:          NewEventBus(),
 		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
 		dataDir:         dataDir,
 	}
@@ -71,9 +73,13 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 			svc.ReconcileRuntime()
 		},
 		OnMonitorTradeGroup: func(ctx context.Context, groupID int64) bool {
-			_, stillOpen, err := svc.executor.SuperviseTradeGroup(ctx, groupID)
+			res, stillOpen, err := svc.executor.SuperviseTradeGroup(ctx, groupID)
 			if err != nil {
 				log.Printf("trade group #%d exit monitor error: %v", groupID, err)
+			}
+			if res.ExitsTriggered > 0 {
+				svc.publish(TopicTradeGroups, "exit_triggered", groupID, fmt.Sprintf("Auto-exit triggered for trade group #%d", groupID))
+				svc.publish(TopicOrders, "created", groupID, fmt.Sprintf("Auto-exit order placed for trade group #%d", groupID))
 			}
 			return stillOpen
 		},
@@ -102,6 +108,30 @@ func (s *Service) StopSupervisor() {
 	if s.supervisor != nil {
 		s.supervisor.Stop()
 	}
+}
+
+// SubscribeEvents subscribes to real-time domain state-change events.
+func (s *Service) SubscribeEvents() (<-chan Event, func()) {
+	return s.events.Subscribe(32)
+}
+
+// CloseEvents closes the domain event bus so active SSE subscribers disconnect cleanly.
+func (s *Service) CloseEvents() {
+	if s.events != nil {
+		s.events.Close()
+	}
+}
+
+func (s *Service) publish(topic, action string, resourceID int64, summary string) {
+	if s.events == nil {
+		return
+	}
+	s.events.Publish(Event{
+		Topic:      topic,
+		Action:     action,
+		ResourceID: resourceID,
+		Summary:    summary,
+	})
 }
 
 // ReconcileRuntime synchronizes the background scheduler/monitor loops with persisted state.

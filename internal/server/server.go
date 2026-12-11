@@ -26,8 +26,10 @@ const Version = app.Version
 
 // Server serves the REST API, optional MCP HTTP endpoint, and embedded React SPA.
 type Server struct {
-	svc    *app.Service
-	router chi.Router
+	svc          *app.Service
+	router       chi.Router
+	streamCtx    context.Context
+	streamCancel context.CancelFunc
 }
 
 // New constructs a configured HTTP server backed by a new app.Service.
@@ -42,9 +44,12 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		return nil, err
 	}
 
+	streamCtx, streamCancel := context.WithCancel(context.Background())
 	s := &Server{
-		svc:    svc,
-		router: chi.NewRouter(),
+		svc:          svc,
+		router:       chi.NewRouter(),
+		streamCtx:    streamCtx,
+		streamCancel: streamCancel,
 	}
 
 	s.router.Use(middleware.RealIP)
@@ -53,6 +58,7 @@ func NewWithService(svc *app.Service) (*Server, error) {
 
 	s.router.Route("/api", func(r chi.Router) {
 		r.Get("/health", s.handleHealth)
+		r.Get("/events", s.handleEvents)
 		r.Get("/settings", s.handleGetSettings)
 		r.Put("/settings", s.handlePutSettings)
 		r.Post("/settings/rates/sync", s.handleSyncTreasuryRates)
@@ -112,7 +118,28 @@ func (s *Server) MountMCP(h http.Handler) {
 	if h == nil {
 		return
 	}
-	s.router.Handle("/mcp", h)
+	s.router.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			stop := context.AfterFunc(s.streamCtx, cancel)
+			defer stop()
+			r = r.WithContext(ctx)
+		}
+		h.ServeHTTP(w, r)
+	}))
+}
+
+// CloseStreams terminates long-lived streaming handlers (SSE /api/events and
+// MCP GET streams) so http.Server.Shutdown can complete promptly without
+// aborting normal in-flight REST requests.
+func (s *Server) CloseStreams() {
+	if s.streamCancel != nil {
+		s.streamCancel()
+	}
+	if s.svc != nil {
+		s.svc.CloseEvents()
+	}
 }
 
 // Service returns the underlying shared application service.

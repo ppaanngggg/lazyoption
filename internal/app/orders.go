@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"lazyoption/internal/executor"
@@ -13,7 +14,13 @@ func (s *Service) ExecuteSignal(ctx context.Context, signalID int64, opts execut
 	if signalID <= 0 {
 		return store.TradeOrderRecord{}, invalidInput("invalid signal id")
 	}
-	return s.executor.ExecuteSignal(ctx, signalID, opts)
+	ord, err := s.executor.ExecuteSignal(ctx, signalID, opts)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	s.publish(TopicOrders, "created", ord.ID, fmt.Sprintf("Placed order #%d (%s)", ord.ID, ord.Symbol))
+	s.publish(TopicTradeGroups, "updated", ord.ID, "")
+	return ord, nil
 }
 
 // ListOrders returns persisted trade orders matching the filter.
@@ -46,6 +53,8 @@ func (s *Service) SyncOrders(ctx context.Context, brokerAccountID *int64) ([]sto
 		return nil, err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicOrders, "synced", 0, "Synced broker orders")
+	s.publish(TopicTradeGroups, "updated", 0, "")
 	return orders, nil
 }
 
@@ -54,5 +63,10 @@ func (s *Service) CancelOrder(ctx context.Context, orderID int64) (*store.TradeO
 	if orderID <= 0 {
 		return nil, invalidInput("invalid order id")
 	}
-	return s.executor.CancelOrder(ctx, orderID)
+	ord, err := s.executor.CancelOrder(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	s.publish(TopicOrders, "canceled", orderID, fmt.Sprintf("Canceled order #%d", orderID))
+	return ord, nil
 }

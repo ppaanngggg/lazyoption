@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 
 	"lazyoption/internal/engine"
@@ -147,6 +148,7 @@ func (s *Service) CreateStrategy(body store.StrategyRecord) (store.StrategyRecor
 		return store.StrategyRecord{}, err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicStrategies, "created", created.ID, fmt.Sprintf("Created strategy: %s", created.Name))
 	return created, nil
 }
 
@@ -173,6 +175,7 @@ func (s *Service) UpdateStrategy(id int64, body store.StrategyRecord) (store.Str
 		return store.StrategyRecord{}, err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicStrategies, "updated", updated.ID, fmt.Sprintf("Updated strategy: %s", updated.Name))
 	return updated, nil
 }
 
@@ -337,6 +340,7 @@ func (s *Service) DeleteStrategy(id int64) error {
 		return err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicStrategies, "deleted", id, fmt.Sprintf("Deleted strategy #%d", id))
 	return nil
 }
 

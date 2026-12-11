@@ -1226,3 +1226,43 @@ func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 		t.Fatalf("expected expired group with realized_pl=150, got %+v", marked)
 	}
 }
+
+func TestSPAFallbackRouting(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	h := srv.Handler()
+
+	spaRoutes := []string{
+		"/",
+		"/signals",
+		"/signals?run=latest&structure=csp",
+		"/accounts",
+		"/accounts/42",
+		"/accounts/42?tab=reconciliation",
+		"/experiments",
+		"/experiments/7?tab=ledger",
+	}
+
+	for _, path := range spaRoutes {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d, want 200", path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+			t.Fatalf("GET %s Content-Type=%q, want text/html", path, ct)
+		}
+		if !strings.Contains(rec.Body.String(), "<div id=\"root\"></div>") {
+			t.Fatalf("GET %s did not return index.html", path)
+		}
+	}
+
+	// Unknown API endpoints must still return 404 rather than falling back to index.html.
+	req := httptest.NewRequest(http.MethodGet, "/api/does-not-exist", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/does-not-exist status=%d, want 404", rec.Code)
+	}
+}

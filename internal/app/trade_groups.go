@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"lazyoption/internal/executor"
@@ -30,6 +31,8 @@ func (s *Service) CloseTradeGroup(ctx context.Context, id int64, opts executor.C
 		return store.TradeOrderRecord{}, err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicTradeGroups, "closing", id, fmt.Sprintf("Closing trade group #%d", id))
+	s.publish(TopicOrders, "created", ord.ID, fmt.Sprintf("Placed close order #%d", ord.ID))
 	return ord, nil
 }
 
@@ -43,6 +46,7 @@ func (s *Service) MarkTradeGroup(id int64, input executor.MarkTradeGroupInput) (
 		return store.TradeGroupRecord{}, err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicTradeGroups, "marked", id, fmt.Sprintf("Marked trade group #%d (%s)", id, updated.Status))
 	return updated, nil
 }
 
@@ -55,6 +59,7 @@ func (s *Service) DeleteTradeGroup(id int64) error {
 		return err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicTradeGroups, "deleted", id, fmt.Sprintf("Deleted trade group #%d", id))
 	return nil
 }
 
@@ -76,5 +81,6 @@ func (s *Service) ClaimBrokerPosition(accountID int64, input executor.ClaimPosit
 		return store.TradeGroupRecord{}, err
 	}
 	s.ReconcileRuntime()
+	s.publish(TopicTradeGroups, "claimed", created.ID, fmt.Sprintf("Claimed position into trade group #%d", created.ID))
 	return created, nil
 }

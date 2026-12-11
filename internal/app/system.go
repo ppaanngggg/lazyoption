@@ -86,6 +86,7 @@ func (s *Service) UpdateSettings(input settings.UpdateInput) (settings.PublicCon
 		}
 		return settings.PublicConfig{}, fmt.Errorf("failed to save settings: %w", err)
 	}
+	s.publish(TopicSettings, "updated", 0, "Updated settings")
 	return updated.Public(), nil
 }
 
@@ -98,5 +99,6 @@ func (s *Service) SyncTreasuryRates(ctx context.Context) (rates.YieldCurve, erro
 	if err := s.settings.SaveTreasuryCurves(curves); err != nil {
 		return rates.YieldCurve{}, fmt.Errorf("failed to cache treasury curve: %w", err)
 	}
+	s.publish(TopicSettings, "rates_synced", 0, "Synced US Treasury yield curve")
 	return curves[0], nil
 }
