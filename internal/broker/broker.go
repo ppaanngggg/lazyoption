@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrNotConfigured is returned when no real brokerage credentials are configured.
@@ -101,6 +102,22 @@ type BrokerOrder struct {
 	Reason          string  `json:"reason"`
 	CreateDate      string  `json:"create_date"`
 	TransactionDate string  `json:"transaction_date"`
+}
+
+// UnderlyingBar represents a 1-minute OHLCV bar for an underlying symbol.
+type UnderlyingBar struct {
+	Timestamp time.Time `json:"timestamp"`
+	Open      float64   `json:"open"`
+	High      float64   `json:"high"`
+	Low       float64   `json:"low"`
+	Close     float64   `json:"close"`
+	Volume    int64     `json:"volume"`
+}
+
+// IntradayBarProvider is an optional MarketDataProvider extension that supplies
+// 1-minute intraday underlying bars in the half-open interval [from, to).
+type IntradayBarProvider interface {
+	GetIntradayBars(ctx context.Context, symbol string, from, to time.Time) ([]UnderlyingBar, error)
 }
 
 // MarketDataProvider defines the market data interface (quotes, expirations, raw option chains).

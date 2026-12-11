@@ -23,7 +23,10 @@ type Provider struct {
 	lastSpot       map[string]float64
 }
 
-var _ broker.MarketDataProvider = (*Provider)(nil)
+var (
+	_ broker.MarketDataProvider  = (*Provider)(nil)
+	_ broker.IntradayBarProvider = (*Provider)(nil)
+)
 
 // NewProvider constructs a Databento offline MarketDataProvider backed by ParquetLake.
 func NewProvider(lake *ParquetLake, clock *sim.Clock) *Provider {
@@ -139,6 +142,54 @@ func (p *Provider) GetQuotes(_ context.Context, symbols []string) (map[string]fl
 		} else if prev, ok := p.lastSpot[sym]; ok && prev > 0 {
 			out[sym] = prev
 		}
+	}
+	return out, nil
+}
+
+// GetIntradayBars returns 1-minute OHLCV bars for symbol in [from, min(to, clock.Now())).
+func (p *Provider) GetIntradayBars(_ context.Context, symbol string, from, to time.Time) ([]broker.UnderlyingBar, error) {
+	sym := normalizeSym(symbol)
+	if sym == "" {
+		return nil, nil
+	}
+
+	effectiveTo := to
+	if now := p.clock.Now(); now.Before(effectiveTo) {
+		effectiveTo = now
+	}
+	if !effectiveTo.After(from) {
+		return nil, nil
+	}
+
+	loc := nyLocation()
+	dateStr := from.In(loc).Format("2006-01-02")
+	if err := p.ensureDateLoaded(dateStr); err != nil {
+		return nil, err
+	}
+
+	fromNs := from.UnixNano()
+	toNs := effectiveTo.UnixNano()
+	bars := p.underlyingBars[sym]
+	if len(bars) == 0 {
+		return nil, nil
+	}
+
+	out := make([]broker.UnderlyingBar, 0, 32)
+	for _, b := range bars {
+		if b.TsNs < fromNs {
+			continue
+		}
+		if b.TsNs >= toNs {
+			break
+		}
+		out = append(out, broker.UnderlyingBar{
+			Timestamp: time.Unix(0, b.TsNs).In(loc),
+			Open:      b.Open,
+			High:      b.High,
+			Low:       b.Low,
+			Close:     b.Close,
+			Volume:    b.Volume,
+		})
 	}
 	return out, nil
 }

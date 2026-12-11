@@ -195,3 +195,51 @@ func TestDownloaderErrorLeavesNoCorruptFiles(t *testing.T) {
 		t.Fatalf("expected no files on failed download, found %v", files)
 	}
 }
+
+func TestProvider_GetIntradayBars_NoLookahead(t *testing.T) {
+	dir := t.TempDir()
+	lake, err := OpenLake(dir)
+	if err != nil {
+		t.Fatalf("OpenLake: %v", err)
+	}
+
+	loc := nyLocation()
+	t0930 := time.Date(2026, 5, 1, 9, 30, 0, 0, loc)
+	t0945 := time.Date(2026, 5, 1, 9, 45, 0, 0, loc)
+	t0959 := time.Date(2026, 5, 1, 9, 59, 0, 0, loc)
+	t1000 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+
+	if err := lake.WriteUnderlyingBars("SPY", "2026-05-01", []UnderlyingBarRow{
+		{TsNs: t0930.UnixNano(), Open: 500, High: 501, Low: 499, Close: 500.5, Volume: 100},
+		{TsNs: t0945.UnixNano(), Open: 500.5, High: 503, Low: 498, Close: 502, Volume: 200},
+		{TsNs: t0959.UnixNano(), Open: 502, High: 502.5, Low: 501, Close: 502, Volume: 150},
+		{TsNs: t1000.UnixNano(), Open: 502, High: 510, Low: 490, Close: 509, Volume: 300},
+	}); err != nil {
+		t.Fatalf("WriteUnderlyingBars: %v", err)
+	}
+
+	clock := sim.NewClock(t0945.Add(time.Minute))
+	prov := NewProvider(lake, clock)
+
+	// At 09:46 ET, querying [09:30, 10:00) must clamp to 09:46 (no lookahead into 09:59 or 10:00).
+	barsEarly, err := prov.GetIntradayBars(context.Background(), "SPY", t0930, t1000)
+	if err != nil {
+		t.Fatalf("GetIntradayBars early: %v", err)
+	}
+	if len(barsEarly) != 2 {
+		t.Fatalf("expected 2 bars at 09:46 ET, got %d", len(barsEarly))
+	}
+
+	// At 10:00 ET, querying [09:30, 10:00) returns the 3 bars in [09:30, 10:00) and excludes 10:00.
+	clock.Set(t1000)
+	barsFull, err := prov.GetIntradayBars(context.Background(), "SPY", t0930, t1000)
+	if err != nil {
+		t.Fatalf("GetIntradayBars full: %v", err)
+	}
+	if len(barsFull) != 3 {
+		t.Fatalf("expected 3 bars in [09:30, 10:00), got %d", len(barsFull))
+	}
+	if barsFull[1].High != 503 || barsFull[1].Low != 498 {
+		t.Fatalf("unexpected bar values: %+v", barsFull[1])
+	}
+}
