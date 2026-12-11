@@ -14,13 +14,12 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
-	"lazyoption/internal/scheduler"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
-func setupTestServer(t *testing.T) (*server.Server, store.Store, *scheduler.Scheduler) {
+func setupTestServer(t *testing.T) (*server.Server, store.Store) {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -33,11 +32,7 @@ func setupTestServer(t *testing.T) (*server.Server, store.Store, *scheduler.Sche
 		t.Fatalf("new settings manager: %v", err)
 	}
 
-	sched := scheduler.New()
-	sched.Start()
-	t.Cleanup(func() { sched.Stop() })
-
-	srv, err := server.New(st, cfgMgr, sched)
+	srv, err := server.New(st, cfgMgr)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -67,7 +62,7 @@ func setupTestServer(t *testing.T) (*server.Server, store.Store, *scheduler.Sche
 	t.Cleanup(mockTreasury.Close)
 	srv.SetTreasuryBaseURL(mockTreasury.URL)
 
-	return srv, st, sched
+	return srv, st
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
@@ -86,7 +81,7 @@ func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httpte
 }
 
 func TestStrategiesCRUD(t *testing.T) {
-	srv, _, _ := setupTestServer(t)
+	srv, _ := setupTestServer(t)
 	h := srv.Handler()
 
 	// Initially empty
@@ -290,7 +285,7 @@ func (b *stubBroker) GetOptionChain(_ context.Context, symbol, expiration string
 }
 
 func TestUnconfiguredBroker(t *testing.T) {
-	srv, _, _ := setupTestServer(t)
+	srv, _ := setupTestServer(t)
 	h := srv.Handler()
 
 	// Health must report unconfigured
@@ -317,7 +312,7 @@ func TestUnconfiguredBroker(t *testing.T) {
 }
 
 func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
-	srv, _, _ := setupTestServer(t)
+	srv, _ := setupTestServer(t)
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
 		return &stubBroker{exp: exp}, "sandbox", nil
@@ -491,7 +486,7 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 }
 
 func TestScheduleSettingsUpdate(t *testing.T) {
-	srv, _, _ := setupTestServer(t)
+	srv, _ := setupTestServer(t)
 	h := srv.Handler()
 
 	// Invalid schedule_mode on strategy -> 400
@@ -543,7 +538,7 @@ func TestScheduleSettingsUpdate(t *testing.T) {
 }
 
 func TestRiskFreeRateSettingsAndTreasurySync(t *testing.T) {
-	srv, st, _ := setupTestServer(t)
+	srv, st := setupTestServer(t)
 	h := srv.Handler()
 
 	// Check default risk-free rate settings
@@ -624,7 +619,7 @@ func TestRiskFreeRateSettingsAndTreasurySync(t *testing.T) {
 }
 
 func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
-	srv, _, _ := setupTestServer(t)
+	srv, _ := setupTestServer(t)
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	sb := &stubBroker{exp: exp}
 	mode := "sandbox"
@@ -830,7 +825,7 @@ func (t *tradingOnlyStub) ModifyOrder(ctx context.Context, accountID string, ord
 }
 
 func TestSplitMarketDataAndTradingBroker(t *testing.T) {
-	srv, _, _ := setupTestServer(t)
+	srv, _ := setupTestServer(t)
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	backing := &stubBroker{exp: exp}
 
@@ -878,7 +873,7 @@ func TestSplitMarketDataAndTradingBroker(t *testing.T) {
 }
 
 func TestAccountPortfolioAndAccountScopedOrders(t *testing.T) {
-	srv, st, _ := setupTestServer(t)
+	srv, st := setupTestServer(t)
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	backing := &stubBroker{exp: exp}
 	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
@@ -1006,7 +1001,7 @@ func (r *reconcileStubBroker) GetPositions(_ context.Context, _ string) ([]broke
 }
 
 func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
-	srv, st, _ := setupTestServer(t)
+	srv, st := setupTestServer(t)
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	backing := &reconcileStubBroker{
 		stubBroker: &stubBroker{exp: exp},

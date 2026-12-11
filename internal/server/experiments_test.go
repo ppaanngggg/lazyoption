@@ -14,7 +14,7 @@ import (
 )
 
 func TestMarketDataAndExperimentsAPI(t *testing.T) {
-	srv, st, _ := setupTestServer(t)
+	srv, st := setupTestServer(t)
 	h := srv.Handler()
 
 	dataDir := t.TempDir()

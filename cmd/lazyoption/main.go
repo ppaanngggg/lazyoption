@@ -17,7 +17,6 @@ import (
 
 	"lazyoption/internal/app"
 	mcpserver "lazyoption/internal/mcp"
-	"lazyoption/internal/scheduler"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -44,11 +43,7 @@ func main() {
 		log.Fatalf("init settings: %v", err)
 	}
 
-	sched := scheduler.New()
-	sched.Start()
-	defer sched.Stop()
-
-	svc := app.New(st, cfgMgr, sched)
+	svc := app.New(st, cfgMgr)
 	srv, err := server.NewWithService(svc)
 	if err != nil {
 		log.Fatalf("init server: %v", err)

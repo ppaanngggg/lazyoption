@@ -17,7 +17,6 @@ import (
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
 	"lazyoption/internal/executor"
-	"lazyoption/internal/scheduler"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 	"lazyoption/web"
@@ -32,8 +31,8 @@ type Server struct {
 }
 
 // New constructs a configured HTTP server backed by a new app.Service.
-func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) (*Server, error) {
-	return NewWithService(app.New(st, cfg, sched))
+func New(st store.Store, cfg *settings.Manager) (*Server, error) {
+	return NewWithService(app.New(st, cfg))
 }
 
 // NewWithService constructs a configured HTTP server backed by an existing app.Service.

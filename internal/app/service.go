@@ -34,7 +34,6 @@ var (
 type Service struct {
 	store            store.Store
 	settings         *settings.Manager
-	sched            *scheduler.Scheduler
 	runtime          *scheduler.Runtime
 	scanner          *scanner.Scanner
 	executor         *executor.Executor
@@ -45,7 +44,7 @@ type Service struct {
 }
 
 // New constructs a configured Service.
-func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) *Service {
+func New(st store.Store, cfg *settings.Manager) *Service {
 	dataDir := "./data"
 	if sq, ok := st.(*store.SQLiteStore); ok && strings.TrimSpace(sq.DataDir()) != "" {
 		dataDir = sq.DataDir()
@@ -55,7 +54,6 @@ func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) *Ser
 	svc := &Service{
 		store:           st,
 		settings:        cfg,
-		sched:           sched,
 		scanner:         scanner.New(st, cfg),
 		executor:        exec,
 		supervisor:      executor.NewOrderSupervisor(exec, 15*time.Second),

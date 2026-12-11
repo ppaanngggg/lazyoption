@@ -10,7 +10,6 @@ import (
 
 	"lazyoption/internal/app"
 	mcpserver "lazyoption/internal/mcp"
-	"lazyoption/internal/scheduler"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -29,11 +28,7 @@ func setupService(t *testing.T) *app.Service {
 		t.Fatalf("new settings manager: %v", err)
 	}
 
-	sched := scheduler.New()
-	sched.Start()
-	t.Cleanup(func() { sched.Stop() })
-
-	return app.New(st, cfgMgr, sched)
+	return app.New(st, cfgMgr)
 }
 
 func connectInMemory(t *testing.T, svc *app.Service, opts mcpserver.Options) *mcp.ClientSession {
