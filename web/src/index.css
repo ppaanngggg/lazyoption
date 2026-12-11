@@ -71,10 +71,13 @@
 }
 
 .font-serif-editorial {
-  font-family: ui-serif, Georgia, "New York", Cambria, serif;
+  font-family:
+    ui-serif, "New York", Charter, "Noto Serif", "Liberation Serif", Cambria, "Times New Roman",
+    serif;
+  font-variant-numeric: lining-nums;
 }
 
 .font-mono-num {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums slashed-zero;
 }
