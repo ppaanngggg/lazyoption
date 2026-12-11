@@ -105,29 +105,54 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 		t.Fatalf("unexpected reloaded config: %+v", reloaded)
 	}
 
-	// Databento API key set, clear, and env detection
-	if _, err := mgr2.Update(UpdateInput{DatabentoAPIKey: "db-secret-123"}); err != nil {
+	// Market data source (Databento) API key set, clear, and env detection
+	findSource := func(pub PublicConfig, provider string) *MarketDataSourcePublic {
+		for i := range pub.MarketData.Sources {
+			if pub.MarketData.Sources[i].Provider == provider {
+				return &pub.MarketData.Sources[i]
+			}
+		}
+		return nil
+	}
+
+	if _, err := mgr2.Update(UpdateInput{
+		MarketData: &MarketDataSettingsUpdate{
+			Sources: []MarketDataSourceUpdate{{Provider: "databento", APIKey: "db-secret-123"}},
+		},
+	}); err != nil {
 		t.Fatalf("set databento key: %v", err)
 	}
-	if !mgr2.Get().Public().DatabentoAPIKeySet {
-		t.Fatalf("expected DatabentoAPIKeySet=true after setting key")
+	if src := findSource(mgr2.Get().Public(), "databento"); src == nil || !src.KeySet || !src.Configured {
+		t.Fatalf("expected databento source configured after setting key, got %+v", src)
 	}
-	if _, err := mgr2.Update(UpdateInput{ClearDatabentoAPIKey: true}); err != nil {
+	if _, err := mgr2.Update(UpdateInput{
+		MarketData: &MarketDataSettingsUpdate{
+			Sources: []MarketDataSourceUpdate{{Provider: "databento", ClearKey: true}},
+		},
+	}); err != nil {
 		t.Fatalf("clear databento key: %v", err)
 	}
-	if mgr2.Get().Public().DatabentoAPIKeySet {
-		t.Fatalf("expected DatabentoAPIKeySet=false after clearing key")
+	if src := findSource(mgr2.Get().Public(), "databento"); src == nil || src.KeySet {
+		t.Fatalf("expected databento key_set=false after clearing key, got %+v", src)
 	}
 	mgr3, err := NewManager(st)
 	if err != nil {
 		t.Fatalf("reload manager after clear: %v", err)
 	}
-	if mgr3.Get().Public().DatabentoAPIKeySet {
-		t.Fatalf("expected cleared Databento key to persist across reload")
+	if src := findSource(mgr3.Get().Public(), "databento"); src == nil || src.KeySet {
+		t.Fatalf("expected cleared Databento key to persist across reload, got %+v", src)
 	}
 
 	t.Setenv("DATABENTO_API_KEY", "db-env-key")
-	if !mgr3.Get().Public().DatabentoEnvSet {
-		t.Fatalf("expected DatabentoEnvSet=true when DATABENTO_API_KEY is set")
+	if src := findSource(mgr3.Get().Public(), "databento"); src == nil || !src.EnvSet || !src.Configured {
+		t.Fatalf("expected databento env_set=true when DATABENTO_API_KEY is set, got %+v", src)
+	}
+
+	if _, err := mgr3.Update(UpdateInput{
+		MarketData: &MarketDataSettingsUpdate{
+			Sources: []MarketDataSourceUpdate{{Provider: "unknown_provider", APIKey: "abc"}},
+		},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for unsupported provider, got %v", err)
 	}
 }

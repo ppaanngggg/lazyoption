@@ -6,6 +6,7 @@ import {
   api,
   type CreateMarketDataJobPayload,
   type MarketDataJob,
+  type MarketDataSource,
   type MonthInventory,
 } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
@@ -118,9 +119,7 @@ export function MarketDataView() {
   const jobs = jobsQuery.data ?? []
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued')
   const recentJobs = jobs.filter((j) => j.status !== 'running' && j.status !== 'queued')
-  const hasSavedKey = Boolean(
-    settingsQuery.data?.databento_api_key_set || settingsQuery.data?.databento_env_set,
-  )
+  const marketDataSources = settingsQuery.data?.market_data?.sources ?? []
 
   return (
     <div className="space-y-6">
@@ -446,7 +445,7 @@ export function MarketDataView() {
 
       {downloadOpen && (
         <DownloadJobModal
-          hasSavedKey={hasSavedKey}
+          sources={marketDataSources}
           onClose={() => setDownloadOpen(false)}
           onCreated={() => {
             setDownloadOpen(false)
@@ -459,22 +458,27 @@ export function MarketDataView() {
 }
 
 function DownloadJobModal({
-  hasSavedKey,
+  sources,
   onClose,
   onCreated,
 }: {
-  hasSavedKey: boolean
+  sources: MarketDataSource[]
   onClose: () => void
   onCreated: () => void
 }) {
+  const configuredSources = sources.filter((s) => s.configured)
+  const [provider, setProvider] = useState(configuredSources[0]?.provider ?? '')
   const [symbolsText, setSymbolsText] = useState('SPY')
   const [fromDate, setFromDate] = useState('2026-11-01')
   const [toDate, setToDate] = useState('2026-11-30')
   const [preset, setPreset] = useState<DtePreset>('0dte')
   const [concurrency, setConcurrency] = useState('4')
   const [force, setForce] = useState(false)
-  const [apiKey, setApiKey] = useState('')
   const [error, setError] = useState<string | null>(null)
+
+  const effectiveProvider = configuredSources.some((s) => s.provider === provider)
+    ? provider
+    : (configuredSources[0]?.provider ?? '')
 
   const createMutation = useMutation({
     mutationFn: (payload: CreateMarketDataJobPayload) => api.createMarketDataJob(payload),
@@ -485,6 +489,12 @@ function DownloadJobModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    if (!effectiveProvider) {
+      setError(
+        'No market data source is configured. Configure one in Settings → Market Data first.',
+      )
+      return
+    }
     const symbols = symbolsText
       .split(/[\s,]+/)
       .map((s) => s.trim().toUpperCase())
@@ -509,7 +519,7 @@ function DownloadJobModal({
 
     const conc = Math.min(8, Math.max(1, Math.floor(Number(concurrency) || 4)))
     createMutation.mutate({
-      api_key: apiKey.trim() || undefined,
+      provider: effectiveProvider,
       symbols,
       from_date: fromDate,
       to_date: toDate,
@@ -540,6 +550,34 @@ function DownloadJobModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div className="space-y-1.5">
+            <label className="block text-sm">
+              <span className="text-(--e-secondary) font-medium">Data Source</span>
+              <select
+                value={effectiveProvider}
+                onChange={(e) => setProvider(e.target.value)}
+                disabled={configuredSources.length === 0}
+                className={`${INPUT_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`}
+              >
+                {configuredSources.length === 0 ? (
+                  <option value="">No market data source configured</option>
+                ) : (
+                  configuredSources.map((src) => (
+                    <option key={src.provider} value={src.provider}>
+                      {src.label} ({src.key_set ? 'SQLite' : src.env_var})
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
+            {configuredSources.length === 0 && (
+              <div className="rounded-(--r-sm) border border-(--e-caution)/40 bg-(--e-caution-fill) px-3.5 py-2.5 text-xs text-(--e-caution)">
+                No historical market data source is configured yet. Open{' '}
+                <strong>Settings → Market Data</strong> to add a data source before downloading.
+              </div>
+            )}
+          </div>
+
           <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Symbols (comma-separated)</span>
             <input
@@ -629,19 +667,6 @@ function DownloadJobModal({
             </label>
           </div>
 
-          {!hasSavedKey && (
-            <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Databento API Key</span>
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="db-..."
-                className={`${INPUT_CLASS} font-mono-num`}
-              />
-            </label>
-          )}
-
           {error && (
             <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">
               {error}
@@ -658,7 +683,7 @@ function DownloadJobModal({
             </button>
             <button
               type="submit"
-              disabled={createMutation.isPending}
+              disabled={createMutation.isPending || configuredSources.length === 0}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50"
             >
               {createMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}

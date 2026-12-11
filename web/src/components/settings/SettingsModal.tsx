@@ -57,9 +57,9 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
   const [resettingAccountToken, setResettingAccountToken] = useState(false)
   const [accError, setAccError] = useState<string | null>(null)
 
-  // Global settings state (Databento, Risk-Free Rate)
-  const [databentoApiKey, setDatabentoApiKey] = useState('')
-  const [overrideEnvKey, setOverrideEnvKey] = useState(false)
+  // Global settings state (Market Data sources, Risk-Free Rate)
+  const [editingSource, setEditingSource] = useState<string | null>(null)
+  const [sourceApiKey, setSourceApiKey] = useState('')
   const [riskFreeRateMode, setRiskFreeRateMode] = useState<'auto' | 'manual'>('auto')
   const [riskFreeRatePct, setRiskFreeRatePct] = useState('4.50')
   const [savedNotice, setSavedNotice] = useState(false)
@@ -110,20 +110,20 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.settings })
       queryClient.invalidateQueries({ queryKey: queryKeys.health })
-      setDatabentoApiKey('')
-      setOverrideEnvKey(false)
+      setSourceApiKey('')
+      setEditingSource(null)
       setSavedNotice(true)
       setTimeout(() => setSavedNotice(false), 3000)
     },
   })
 
-  const databentoKeyMutation = useMutation({
+  const marketDataSourceMutation = useMutation({
     mutationFn: (payload: UpdateSettingsPayload) => api.updateSettings(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.settings })
       queryClient.invalidateQueries({ queryKey: queryKeys.health })
-      setDatabentoApiKey('')
-      setOverrideEnvKey(false)
+      setSourceApiKey('')
+      setEditingSource(null)
     },
   })
 
@@ -200,22 +200,41 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
     }
   }
 
-  const handleSetDatabentoKey = () => {
-    const trimmed = databentoApiKey.trim()
+  const handleSetSourceKey = (provider: string) => {
+    const trimmed = sourceApiKey.trim()
     if (!trimmed) return
-    databentoKeyMutation.mutate(buildSettingsPayload({ databento_api_key: trimmed }))
+    marketDataSourceMutation.mutate(
+      buildSettingsPayload({
+        market_data: {
+          sources: [{ provider, api_key: trimmed }],
+        },
+      }),
+    )
   }
 
-  const handleResetDatabentoKey = () => {
-    databentoKeyMutation.mutate(buildSettingsPayload({ clear_databento_api_key: true }))
+  const handleResetSourceKey = (provider: string) => {
+    marketDataSourceMutation.mutate(
+      buildSettingsPayload({
+        market_data: {
+          sources: [{ provider, clear_key: true }],
+        },
+      }),
+    )
   }
 
   const handleSubmitSettings = (e: React.FormEvent) => {
     e.preventDefault()
+    const pendingKey = editingSource && sourceApiKey.trim()
     settingsMutation.mutate(
-      buildSettingsPayload({
-        databento_api_key: databentoApiKey.trim() || undefined,
-      }),
+      buildSettingsPayload(
+        pendingKey
+          ? {
+              market_data: {
+                sources: [{ provider: editingSource, api_key: pendingKey }],
+              },
+            }
+          : undefined,
+      ),
     )
   }
 
@@ -530,99 +549,124 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
 
         <hr className="border-(--e-hairline)" />
 
-        {/* Market Data (Databento) Section */}
+        {/* Market Data Section */}
         <div className="space-y-3">
           <div>
-            <h3 className="font-serif-editorial text-lg text-(--e-ink)">Market Data (Databento)</h3>
+            <h3 className="font-serif-editorial text-lg text-(--e-ink)">Market Data</h3>
             <p className="text-sm text-(--e-muted) mt-0.5">
-              Used for downloading 1-minute OPRA option quotes &amp; running offline replay
-              experiments.
+              Historical market data sources for offline replay and Parquet cache downloads.
             </p>
           </div>
 
-          {settingsQuery.data?.databento_api_key_set ? (
-            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm">
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-(--e-profit) shrink-0" />
-                <span className="text-(--e-ink) font-medium truncate">API key configured</span>
-                <span className="text-xs font-mono-num text-(--e-muted) shrink-0">SQLite</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleResetDatabentoKey}
-                disabled={databentoKeyMutation.isPending}
-                className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-medium text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/40 disabled:opacity-50 transition-colors shrink-0"
-              >
-                {databentoKeyMutation.isPending ? 'Resetting...' : 'Reset Key'}
-              </button>
-            </div>
-          ) : settingsQuery.data?.databento_env_set && !overrideEnvKey ? (
-            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm">
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-(--e-profit) shrink-0" />
-                <span className="text-(--e-ink) font-medium truncate">
-                  Configured via <code className="font-mono-num">DATABENTO_API_KEY</code>
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOverrideEnvKey(true)}
-                className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-medium text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors shrink-0"
-              >
-                Override
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-sm">
-                <span className="text-(--e-secondary) font-medium">Databento API Key</span>
-                {overrideEnvKey && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOverrideEnvKey(false)
-                      setDatabentoApiKey('')
-                    }}
-                    className="text-xs text-(--e-muted) hover:text-(--e-ink) transition-colors"
-                  >
-                    Use env var
-                  </button>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="password"
-                  value={databentoApiKey}
-                  onChange={(e) => setDatabentoApiKey(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && databentoApiKey.trim()) {
-                      e.preventDefault()
-                      handleSetDatabentoKey()
-                    }
-                  }}
-                  placeholder="Enter Databento API key (db-...)"
-                  className="flex-1 min-w-0 rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-3 py-2 text-sm text-(--e-ink) font-mono-num placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-hairline-strong)"
-                />
-                <button
-                  type="button"
-                  onClick={handleSetDatabentoKey}
-                  disabled={!databentoApiKey.trim() || databentoKeyMutation.isPending}
-                  className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) disabled:opacity-45 transition-colors shrink-0"
+          <div className="space-y-2">
+            {(settingsQuery.data?.market_data?.sources ?? []).map((src) => {
+              const isEditing = editingSource === src.provider
+              return (
+                <div
+                  key={src.provider}
+                  className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-3"
                 >
-                  {databentoKeyMutation.isPending ? 'Saving...' : 'Set Key'}
-                </button>
-              </div>
-              <p className="text-xs text-(--e-muted)">
-                Or set the{' '}
-                <code className="font-mono-num text-(--e-secondary)">DATABENTO_API_KEY</code>{' '}
-                environment variable before starting LazyOption.
-              </p>
-            </div>
-          )}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-(--e-ink)">{src.label}</span>
+                        {src.key_set ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-profit)/40 bg-(--e-profit-fill) text-xs font-mono-num text-(--e-profit)">
+                            <CheckCircle2 className="w-3 h-3" />
+                            SQLite
+                          </span>
+                        ) : src.env_set ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-profit)/40 bg-(--e-profit-fill) text-xs font-mono-num text-(--e-profit)">
+                            <CheckCircle2 className="w-3 h-3" />
+                            Env
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-muted)">
+                            Not configured
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-(--e-muted)">{src.description}</p>
+                    </div>
 
-          {databentoKeyMutation.isError && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {src.key_set && (
+                        <button
+                          type="button"
+                          onClick={() => handleResetSourceKey(src.provider)}
+                          disabled={marketDataSourceMutation.isPending}
+                          className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-medium text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/40 disabled:opacity-50 transition-colors"
+                        >
+                          {marketDataSourceMutation.isPending ? 'Resetting...' : 'Reset Key'}
+                        </button>
+                      )}
+                      {!isEditing && !src.key_set && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSource(src.provider)
+                            setSourceApiKey('')
+                          }}
+                          className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-medium text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+                        >
+                          {src.env_set ? 'Override' : 'Configure'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isEditing && (
+                    <div className="pt-2 border-t border-(--e-hairline) space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="password"
+                          value={sourceApiKey}
+                          onChange={(e) => setSourceApiKey(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && sourceApiKey.trim()) {
+                              e.preventDefault()
+                              handleSetSourceKey(src.provider)
+                            }
+                          }}
+                          placeholder={`Enter ${src.label} API key`}
+                          className="flex-1 min-w-0 rounded-(--r-sm) bg-(--e-surface) border border-(--e-hairline) px-3 py-2 text-sm text-(--e-ink) font-mono-num placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-hairline-strong)"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSetSourceKey(src.provider)}
+                          disabled={!sourceApiKey.trim() || marketDataSourceMutation.isPending}
+                          className="px-3.5 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-45 transition-opacity shrink-0"
+                        >
+                          {marketDataSourceMutation.isPending ? 'Saving...' : 'Set Key'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSource(null)
+                            setSourceApiKey('')
+                          }}
+                          className="px-3 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-secondary) hover:text-(--e-ink) transition-colors shrink-0"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                      {src.env_var && (
+                        <p className="text-xs text-(--e-muted)">
+                          Or set the{' '}
+                          <code className="font-mono-num text-(--e-secondary)">{src.env_var}</code>{' '}
+                          environment variable before starting LazyOption.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          {marketDataSourceMutation.isError && (
             <p className="text-sm text-(--e-loss)">
-              {(databentoKeyMutation.error as Error).message}
+              {(marketDataSourceMutation.error as Error).message}
             </p>
           )}
         </div>

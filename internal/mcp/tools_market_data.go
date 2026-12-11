@@ -11,7 +11,8 @@ import (
 )
 
 type downloadMarketDataInput struct {
-	APIKey   string   `json:"api_key,omitempty" jsonschema:"Optional Databento API key override (uses saved settings or DATABENTO_API_KEY if omitted)"`
+	Provider string   `json:"provider,omitempty" jsonschema:"Historical market data source provider (e.g. databento; defaults to the first configured source in Settings)"`
+	APIKey   string   `json:"api_key,omitempty" jsonschema:"Optional provider API key override (uses saved settings or provider env var if omitted)"`
 	Symbols  []string `json:"symbols" jsonschema:"Underlying ticker symbols to download (e.g. [\"SPY\", \"AAPL\"])"`
 	FromDate string   `json:"from_date" jsonschema:"Start date YYYY-MM-DD (US Eastern)"`
 	ToDate   string   `json:"to_date" jsonschema:"End date YYYY-MM-DD (US Eastern)"`
@@ -28,7 +29,8 @@ type marketDataJobListOutput struct {
 }
 
 type marketDataJobCreateInput struct {
-	APIKey      string   `json:"api_key,omitempty" jsonschema:"Optional Databento API key override"`
+	Provider    string   `json:"provider,omitempty" jsonschema:"Historical market data source provider (e.g. databento; defaults to the first configured source in Settings)"`
+	APIKey      string   `json:"api_key,omitempty" jsonschema:"Optional provider API key override"`
 	Symbols     []string `json:"symbols" jsonschema:"Underlying ticker symbols to download (e.g. [\"SPY\"])"`
 	FromDate    string   `json:"from_date" jsonschema:"Start date YYYY-MM-DD (US Eastern)"`
 	ToDate      string   `json:"to_date" jsonschema:"End date YYYY-MM-DD (US Eastern)"`
@@ -99,6 +101,7 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 			maxDTE = *in.MaxDTE
 		}
 		job, err := svc.CreateMarketDataJob(app.CreateMarketDataJobInput{
+			Provider:    in.Provider,
 			APIKey:      in.APIKey,
 			Symbols:     in.Symbols,
 			FromDate:    in.FromDate,
@@ -149,6 +152,7 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Annotations: writeAnn("Download Market Data", true, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in downloadMarketDataInput) (*mcp.CallToolResult, app.DownloadMarketDataResult, error) {
 		res, err := svc.DownloadMarketData(ctx, app.DownloadMarketDataInput{
+			Provider: in.Provider,
 			APIKey:   in.APIKey,
 			Symbols:  in.Symbols,
 			FromDate: in.FromDate,

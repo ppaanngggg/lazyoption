@@ -172,9 +172,14 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 	updatedSettings := callToolJSON[settings.PublicConfig](t, session, "settings_update", map[string]any{
 		"risk_free_rate_mode":   "manual",
 		"risk_free_rate_manual": 0.05,
-		"databento_api_key":     "db-secret-key",
+		"market_data": map[string]any{
+			"sources": []map[string]any{
+				{"provider": "databento", "api_key": "db-secret-key"},
+			},
+		},
 	})
-	if updatedSettings.RiskFreeRateMode != "manual" || updatedSettings.RiskFreeRateManual != 0.05 || !updatedSettings.DatabentoAPIKeySet {
+	if updatedSettings.RiskFreeRateMode != "manual" || updatedSettings.RiskFreeRateManual != 0.05 ||
+		len(updatedSettings.MarketData.Sources) == 0 || !updatedSettings.MarketData.Sources[0].KeySet {
 		t.Fatalf("unexpected settings after update: %+v", updatedSettings)
 	}
 

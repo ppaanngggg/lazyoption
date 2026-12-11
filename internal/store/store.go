@@ -7,9 +7,10 @@ const (
 	KeyTradierEnv         = "tradier_env"
 	KeyTradierAccountID   = "tradier_account_id"
 	KeyTradierToken       = "tradier_token"
-	KeyRiskFreeRateMode   = "risk_free_rate_mode"
-	KeyRiskFreeRateManual = "risk_free_rate_manual"
-	KeyDatabentoAPIKey    = "databento_api_key"
+	KeyRiskFreeRateMode          = "risk_free_rate_mode"
+	KeyRiskFreeRateManual        = "risk_free_rate_manual"
+	KeyDatabentoAPIKey           = "databento_api_key"
+	KeyMarketDataDatabentoAPIKey = "market_data.source.databento.api_key"
 )
 
 // ErrNotFound is returned when a requested record does not exist.

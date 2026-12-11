@@ -11,13 +11,12 @@ import (
 )
 
 type updateSettingsInput struct {
-	TradierEnv           string   `json:"tradier_env,omitempty" jsonschema:"Legacy Tradier environment: sandbox or production"`
-	TradierAccountID     string   `json:"tradier_account_id,omitempty" jsonschema:"Legacy Tradier account ID"`
-	TradierToken         string   `json:"tradier_token,omitempty" jsonschema:"Legacy Tradier API token (write-only, never echoed back)"`
-	RiskFreeRateMode     string   `json:"risk_free_rate_mode,omitempty" jsonschema:"Risk-free rate mode: auto (US Treasury curve) or manual"`
-	RiskFreeRateManual   *float64 `json:"risk_free_rate_manual,omitempty" jsonschema:"Manual risk-free rate as decimal (e.g. 0.045 for 4.5%)"`
-	DatabentoAPIKey      string   `json:"databento_api_key,omitempty" jsonschema:"Databento API key for offline historical market data (write-only)"`
-	ClearDatabentoAPIKey bool     `json:"clear_databento_api_key,omitempty" jsonschema:"Set true to clear the stored Databento API key"`
+	TradierEnv         string                             `json:"tradier_env,omitempty" jsonschema:"Legacy Tradier environment: sandbox or production"`
+	TradierAccountID   string                             `json:"tradier_account_id,omitempty" jsonschema:"Legacy Tradier account ID"`
+	TradierToken       string                             `json:"tradier_token,omitempty" jsonschema:"Legacy Tradier API token (write-only, never echoed back)"`
+	RiskFreeRateMode   string                             `json:"risk_free_rate_mode,omitempty" jsonschema:"Risk-free rate mode: auto (US Treasury curve) or manual"`
+	RiskFreeRateManual *float64                           `json:"risk_free_rate_manual,omitempty" jsonschema:"Manual risk-free rate as decimal (e.g. 0.045 for 4.5%)"`
+	MarketData         *settings.MarketDataSettingsUpdate `json:"market_data,omitempty" jsonschema:"Historical market data source credentials (e.g. {\"sources\":[{\"provider\":\"databento\",\"api_key\":\"...\"}]})"`
 }
 
 func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
@@ -61,13 +60,12 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 			manual = &v
 		}
 		updated, err := svc.UpdateSettings(settings.UpdateInput{
-			TradierEnv:           in.TradierEnv,
-			TradierAccountID:     in.TradierAccountID,
-			TradierToken:         in.TradierToken,
-			RiskFreeRateMode:     mode,
-			RiskFreeRateManual:   manual,
-			DatabentoAPIKey:      in.DatabentoAPIKey,
-			ClearDatabentoAPIKey: in.ClearDatabentoAPIKey,
+			TradierEnv:         in.TradierEnv,
+			TradierAccountID:   in.TradierAccountID,
+			TradierToken:       in.TradierToken,
+			RiskFreeRateMode:   mode,
+			RiskFreeRateManual: manual,
+			MarketData:         in.MarketData,
 		})
 		if err != nil {
 			return nil, settings.PublicConfig{}, wrapToolError("settings_update", err)

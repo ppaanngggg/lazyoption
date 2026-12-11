@@ -95,8 +95,8 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 		t.Fatalf("expected 201 for valid strategy, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Saving Databento API Key in settings sets databento_api_key_set=true and databento_configured=true.
-	settingsBody := `{"scan_schedule_enabled":false,"scan_schedule_cron":"0 10 * * 1-5","risk_free_rate_mode":"auto","risk_free_rate_manual":0.045,"databento_api_key":"db-test-key"}`
+	// Saving Databento API Key in settings sets market_data.sources[databento].key_set=true.
+	settingsBody := `{"risk_free_rate_mode":"auto","risk_free_rate_manual":0.045,"market_data":{"sources":[{"provider":"databento","api_key":"db-test-key"}]}}`
 	req = httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(settingsBody))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -107,8 +107,8 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &pub); err != nil {
 		t.Fatal(err)
 	}
-	if !pub.DatabentoAPIKeySet {
-		t.Fatalf("expected databento_api_key_set=true")
+	if len(pub.MarketData.Sources) == 0 || !pub.MarketData.Sources[0].KeySet || !pub.MarketData.Sources[0].Configured {
+		t.Fatalf("expected databento market_data source configured, got %+v", pub.MarketData)
 	}
 
 	// Create an Alpaca paper broker account.

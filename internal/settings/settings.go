@@ -21,6 +21,81 @@ const (
 // ErrInvalidInput is returned when a settings update fails validation.
 var ErrInvalidInput = errors.New("invalid settings")
 
+// MarketDataSourceSpec describes a supported historical market data provider.
+type MarketDataSourceSpec struct {
+	Provider    string
+	Label       string
+	Description string
+	EnvVar      string
+	SettingKey  string
+	LegacyKey   string
+}
+
+var supportedMarketDataSources = []MarketDataSourceSpec{
+	{
+		Provider:    "databento",
+		Label:       "Databento",
+		Description: "1-minute OPRA option quotes & US equity bars",
+		EnvVar:      "DATABENTO_API_KEY",
+		SettingKey:  store.KeyMarketDataDatabentoAPIKey,
+		LegacyKey:   store.KeyDatabentoAPIKey,
+	},
+}
+
+func findMarketDataSourceSpec(provider string) (MarketDataSourceSpec, bool) {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	for _, spec := range supportedMarketDataSources {
+		if spec.Provider == p {
+			return spec, true
+		}
+	}
+	return MarketDataSourceSpec{}, false
+}
+
+// IsSupportedMarketDataProvider reports whether provider is a registered historical data source.
+func IsSupportedMarketDataProvider(provider string) bool {
+	_, ok := findMarketDataSourceSpec(provider)
+	return ok
+}
+
+// MarketDataSourceCredentials holds secret credentials for one historical market data source.
+type MarketDataSourceCredentials struct {
+	APIKey string
+}
+
+// MarketDataConfig groups all configured historical market data source credentials.
+type MarketDataConfig struct {
+	Sources map[string]MarketDataSourceCredentials
+}
+
+// MarketDataSourcePublic is the JSON-safe public status for a single historical market data source.
+type MarketDataSourcePublic struct {
+	Provider    string `json:"provider"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+	Configured  bool   `json:"configured"`
+	KeySet      bool   `json:"key_set"`
+	EnvSet      bool   `json:"env_set"`
+	EnvVar      string `json:"env_var"`
+}
+
+// MarketDataSettingsPublic groups all historical market data sources in PublicConfig.
+type MarketDataSettingsPublic struct {
+	Sources []MarketDataSourcePublic `json:"sources"`
+}
+
+// MarketDataSourceUpdate updates credentials for a single historical market data source.
+type MarketDataSourceUpdate struct {
+	Provider string `json:"provider"`
+	APIKey   string `json:"api_key,omitempty"`
+	ClearKey bool   `json:"clear_key,omitempty"`
+}
+
+// MarketDataSettingsUpdate groups market data source updates in UpdateInput.
+type MarketDataSettingsUpdate struct {
+	Sources []MarketDataSourceUpdate `json:"sources,omitempty"`
+}
+
 // Config holds the typed, resolved application settings snapshot.
 type Config struct {
 	TradierEnv         string
@@ -29,19 +104,18 @@ type Config struct {
 	RiskFreeRateMode   string
 	RiskFreeRateManual float64
 	TreasuryCurve      *rates.YieldCurve
-	DatabentoAPIKey    string
+	MarketData         MarketDataConfig
 }
 
 // PublicConfig is the JSON-safe representation of Config (omitting raw secret tokens).
 type PublicConfig struct {
-	TradierEnv         string            `json:"tradier_env"`
-	TradierAccountID   string            `json:"tradier_account_id"`
-	TradierTokenSet    bool              `json:"tradier_token_set"`
-	RiskFreeRateMode   string            `json:"risk_free_rate_mode"`
-	RiskFreeRateManual float64           `json:"risk_free_rate_manual"`
-	TreasuryCurve      *rates.YieldCurve `json:"treasury_curve"`
-	DatabentoAPIKeySet bool              `json:"databento_api_key_set"`
-	DatabentoEnvSet    bool              `json:"databento_env_set"`
+	TradierEnv         string                   `json:"tradier_env"`
+	TradierAccountID   string                   `json:"tradier_account_id"`
+	TradierTokenSet    bool                     `json:"tradier_token_set"`
+	RiskFreeRateMode   string                   `json:"risk_free_rate_mode"`
+	RiskFreeRateManual float64                  `json:"risk_free_rate_manual"`
+	TreasuryCurve      *rates.YieldCurve        `json:"treasury_curve"`
+	MarketData         MarketDataSettingsPublic `json:"market_data"`
 }
 
 // TradierConfigured reports whether both token and account ID are set.
@@ -74,19 +148,66 @@ func (c Config) BrokerCredentials() broker.Credentials {
 	}
 }
 
-// ResolveDatabentoAPIKey returns the first non-empty key among override, saved settings, and DATABENTO_API_KEY env.
-func (c Config) ResolveDatabentoAPIKey(override string) string {
+// ResolveMarketDataAPIKey returns the first non-empty key among override, saved settings, and provider env var.
+func (c Config) ResolveMarketDataAPIKey(provider, override string) string {
 	if k := strings.TrimSpace(override); k != "" {
 		return k
 	}
-	if k := strings.TrimSpace(c.DatabentoAPIKey); k != "" {
-		return k
+	spec, ok := findMarketDataSourceSpec(provider)
+	if !ok {
+		return ""
 	}
-	return strings.TrimSpace(os.Getenv("DATABENTO_API_KEY"))
+	if cred, exists := c.MarketData.Sources[spec.Provider]; exists {
+		if k := strings.TrimSpace(cred.APIKey); k != "" {
+			return k
+		}
+	}
+	if spec.EnvVar != "" {
+		return strings.TrimSpace(os.Getenv(spec.EnvVar))
+	}
+	return ""
+}
+
+// ResolveDatabentoAPIKey returns the first non-empty key among override, saved settings, and DATABENTO_API_KEY env.
+func (c Config) ResolveDatabentoAPIKey(override string) string {
+	return c.ResolveMarketDataAPIKey("databento", override)
+}
+
+// ConfiguredMarketDataProviders returns provider IDs that currently have credentials configured (SQLite or env).
+func (c Config) ConfiguredMarketDataProviders() []string {
+	out := make([]string, 0, len(supportedMarketDataSources))
+	for _, spec := range supportedMarketDataSources {
+		if c.ResolveMarketDataAPIKey(spec.Provider, "") != "" {
+			out = append(out, spec.Provider)
+		}
+	}
+	return out
+}
+
+// HasConfiguredMarketDataSource reports whether at least one historical market data source is configured.
+func (c Config) HasConfiguredMarketDataSource() bool {
+	return len(c.ConfiguredMarketDataProviders()) > 0
 }
 
 // Public returns a JSON-safe DTO without raw secret tokens.
 func (c Config) Public() PublicConfig {
+	sources := make([]MarketDataSourcePublic, 0, len(supportedMarketDataSources))
+	for _, spec := range supportedMarketDataSources {
+		keySet := false
+		if cred, ok := c.MarketData.Sources[spec.Provider]; ok && strings.TrimSpace(cred.APIKey) != "" {
+			keySet = true
+		}
+		envSet := spec.EnvVar != "" && strings.TrimSpace(os.Getenv(spec.EnvVar)) != ""
+		sources = append(sources, MarketDataSourcePublic{
+			Provider:    spec.Provider,
+			Label:       spec.Label,
+			Description: spec.Description,
+			Configured:  keySet || envSet,
+			KeySet:      keySet,
+			EnvSet:      envSet,
+			EnvVar:      spec.EnvVar,
+		})
+	}
 	return PublicConfig{
 		TradierEnv:         c.TradierEnv,
 		TradierAccountID:   c.TradierAccountID,
@@ -94,20 +215,20 @@ func (c Config) Public() PublicConfig {
 		RiskFreeRateMode:   c.RiskFreeRateMode,
 		RiskFreeRateManual: c.RiskFreeRateManual,
 		TreasuryCurve:      cloneCurve(c.TreasuryCurve),
-		DatabentoAPIKeySet: strings.TrimSpace(c.DatabentoAPIKey) != "",
-		DatabentoEnvSet:    strings.TrimSpace(os.Getenv("DATABENTO_API_KEY")) != "",
+		MarketData: MarketDataSettingsPublic{
+			Sources: sources,
+		},
 	}
 }
 
 // UpdateInput holds fields submitted to update settings.
 type UpdateInput struct {
-	TradierEnv           string   `json:"tradier_env"`
-	TradierAccountID     string   `json:"tradier_account_id"`
-	TradierToken         string   `json:"tradier_token"`
-	RiskFreeRateMode     string   `json:"risk_free_rate_mode"`
-	RiskFreeRateManual   *float64 `json:"risk_free_rate_manual"`
-	DatabentoAPIKey      string   `json:"databento_api_key"`
-	ClearDatabentoAPIKey bool     `json:"clear_databento_api_key,omitempty"`
+	TradierEnv         string                    `json:"tradier_env"`
+	TradierAccountID   string                    `json:"tradier_account_id"`
+	TradierToken       string                    `json:"tradier_token"`
+	RiskFreeRateMode   string                    `json:"risk_free_rate_mode"`
+	RiskFreeRateManual *float64                  `json:"risk_free_rate_manual"`
+	MarketData         *MarketDataSettingsUpdate `json:"market_data,omitempty"`
 }
 
 // Manager maintains a single thread-safe, write-through in-memory Config backed by store.Store.
@@ -153,6 +274,7 @@ func (m *Manager) Get() Config {
 	defer m.mu.RUnlock()
 	out := m.cfg
 	out.TreasuryCurve = cloneCurve(m.cfg.TreasuryCurve)
+	out.MarketData = cloneMarketDataConfig(m.cfg.MarketData)
 	return out
 }
 
@@ -167,6 +289,7 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 	defer m.mu.Unlock()
 
 	next := m.cfg
+	next.MarketData = cloneMarketDataConfig(m.cfg.MarketData)
 	next.TradierEnv = env
 	next.TradierAccountID = strings.TrimSpace(in.TradierAccountID)
 
@@ -196,14 +319,24 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 		updates[store.KeyTradierToken] = tok
 	}
 
-	if in.ClearDatabentoAPIKey {
-		next.DatabentoAPIKey = ""
-		updates[store.KeyDatabentoAPIKey] = ""
-	}
-
-	if dbKey := strings.TrimSpace(in.DatabentoAPIKey); dbKey != "" {
-		next.DatabentoAPIKey = dbKey
-		updates[store.KeyDatabentoAPIKey] = dbKey
+	if in.MarketData != nil {
+		for _, src := range in.MarketData.Sources {
+			spec, ok := findMarketDataSourceSpec(src.Provider)
+			if !ok {
+				return Config{}, fmt.Errorf("%w: unsupported market data source %q", ErrInvalidInput, src.Provider)
+			}
+			if src.ClearKey {
+				delete(next.MarketData.Sources, spec.Provider)
+				updates[spec.SettingKey] = ""
+				if spec.LegacyKey != "" {
+					updates[spec.LegacyKey] = ""
+				}
+			}
+			if key := strings.TrimSpace(src.APIKey); key != "" {
+				next.MarketData.Sources[spec.Provider] = MarketDataSourceCredentials{APIKey: key}
+				updates[spec.SettingKey] = key
+			}
+		}
 	}
 
 	for k, v := range updates {
@@ -215,6 +348,7 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 	m.cfg = next
 	out := next
 	out.TreasuryCurve = cloneCurve(next.TreasuryCurve)
+	out.MarketData = cloneMarketDataConfig(next.MarketData)
 	return out, nil
 }
 
@@ -285,14 +419,36 @@ func parseRawSettings(all map[string]string) Config {
 			manualRate = parsed
 		}
 	}
+	mdSources := make(map[string]MarketDataSourceCredentials, len(supportedMarketDataSources))
+	for _, spec := range supportedMarketDataSources {
+		key := strings.TrimSpace(all[spec.SettingKey])
+		if key == "" && spec.LegacyKey != "" {
+			key = strings.TrimSpace(all[spec.LegacyKey])
+		}
+		if key != "" {
+			mdSources[spec.Provider] = MarketDataSourceCredentials{APIKey: key}
+		}
+	}
 	return Config{
 		TradierEnv:         env,
 		TradierAccountID:   strings.TrimSpace(all[store.KeyTradierAccountID]),
 		TradierToken:       strings.TrimSpace(all[store.KeyTradierToken]),
 		RiskFreeRateMode:   rateMode,
 		RiskFreeRateManual: manualRate,
-		DatabentoAPIKey:    strings.TrimSpace(all[store.KeyDatabentoAPIKey]),
+		MarketData: MarketDataConfig{
+			Sources: mdSources,
+		},
 	}
+}
+
+func cloneMarketDataConfig(src MarketDataConfig) MarketDataConfig {
+	out := MarketDataConfig{
+		Sources: make(map[string]MarketDataSourceCredentials, len(src.Sources)),
+	}
+	for k, v := range src.Sources {
+		out.Sources[k] = v
+	}
+	return out
 }
 
 func cloneCurve(src *rates.YieldCurve) *rates.YieldCurve {

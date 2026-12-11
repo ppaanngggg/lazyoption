@@ -106,16 +106,20 @@ func TestGuardrails_SettingsTreasurySyncAndRuntimeLifecycle(t *testing.T) {
 	svc := env.svc
 	ctx := context.Background()
 
-	// Update settings with manual risk-free rate and Databento API key.
+	// Update settings with manual risk-free rate and Databento market data source.
 	pub, err := svc.UpdateSettings(settings.UpdateInput{
 		RiskFreeRateMode:   "manual",
 		RiskFreeRateManual: floatPtr(0.0425),
-		DatabentoAPIKey:    "db-secret-key-1234",
+		MarketData: &settings.MarketDataSettingsUpdate{
+			Sources: []settings.MarketDataSourceUpdate{
+				{Provider: "databento", APIKey: "db-secret-key-1234"},
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings(manual): %v", err)
 	}
-	if pub.RiskFreeRateMode != "manual" || !pub.DatabentoAPIKeySet {
+	if pub.RiskFreeRateMode != "manual" || len(pub.MarketData.Sources) == 0 || !pub.MarketData.Sources[0].KeySet {
 		t.Fatalf("unexpected public config after UpdateSettings: %+v", pub)
 	}
 	if h := svc.Health(); !h.DatabentoConfigured {
