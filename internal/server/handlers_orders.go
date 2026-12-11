@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"lazyoption/internal/broker"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
@@ -32,24 +31,13 @@ func (s *Server) handleExecuteSignal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	created, err := s.executor.ExecuteSignal(r.Context(), id, executor.ExecuteOptions{
+	created, err := s.svc.ExecuteSignal(r.Context(), id, executor.ExecuteOptions{
 		Quantity:  body.Quantity,
 		OrderType: body.OrderType,
 		Duration:  body.Duration,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "signal not found")
-		case errors.Is(err, executor.ErrNoLegs),
-			errors.Is(err, executor.ErrSandboxOnly),
-			errors.Is(err, broker.ErrNotConfigured):
-			writeError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, executor.ErrBrokerRejected):
-			writeError(w, http.StatusBadGateway, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
+		writeAppError(w, err, "signal not found")
 		return
 	}
 	writeJSON(w, http.StatusCreated, created)
@@ -76,9 +64,9 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	filter.Status = strings.TrimSpace(q.Get("status"))
 
-	orders, err := s.store.ListTradeOrders(filter)
+	orders, err := s.svc.ListOrders(filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list orders")
+		writeAppError(w, err, "")
 		return
 	}
 	writeJSON(w, http.StatusOK, orders)
@@ -86,34 +74,21 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSyncOrders(w http.ResponseWriter, r *http.Request) {
 	rawAcc := strings.TrimSpace(r.URL.Query().Get("broker_account_id"))
-	var (
-		orders []store.TradeOrderRecord
-		err    error
-	)
+	var accID *int64
 	if rawAcc != "" {
-		parsed, parseErr := strconv.ParseInt(rawAcc, 10, 64)
-		if parseErr != nil || parsed <= 0 {
+		parsed, err := strconv.ParseInt(rawAcc, 10, 64)
+		if err != nil || parsed <= 0 {
 			writeError(w, http.StatusBadRequest, "invalid broker_account_id")
 			return
 		}
-		orders, err = s.executor.SyncAccountOrders(r.Context(), parsed)
-	} else {
-		orders, err = s.executor.SyncOrders(r.Context())
+		accID = &parsed
 	}
+
+	orders, err := s.svc.SyncOrders(r.Context(), accID)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "broker account not found")
-		case errors.Is(err, broker.ErrNotConfigured):
-			writeError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, executor.ErrBrokerRejected):
-			writeError(w, http.StatusBadGateway, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
+		writeAppError(w, err, "broker account not found")
 		return
 	}
-	s.reconcileRuntime()
 	writeJSON(w, http.StatusOK, orders)
 }
 
@@ -124,19 +99,9 @@ func (s *Server) handleCancelOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := s.executor.CancelOrder(r.Context(), id)
+	updated, err := s.svc.CancelOrder(r.Context(), id)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "order not found")
-		case errors.Is(err, executor.ErrNoBrokerOrderID),
-			errors.Is(err, broker.ErrNotConfigured):
-			writeError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, executor.ErrBrokerRejected):
-			writeError(w, http.StatusBadGateway, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
+		writeAppError(w, err, "order not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)

@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"lazyoption/internal/app"
+	mcpserver "lazyoption/internal/mcp"
 	"lazyoption/internal/scheduler"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
@@ -26,6 +28,9 @@ func main() {
 	port := flag.Int("port", 8080, "HTTP bind port")
 	dataDir := flag.String("data", "./data", "Directory for SQLite database")
 	headless := flag.Bool("headless", false, "Do not automatically open the browser")
+	mcpEnabled := flag.Bool("mcp", true, "Enable Streamable HTTP MCP endpoint at /mcp")
+	mcpReadOnly := flag.Bool("mcp-read-only", false, "Restrict MCP endpoint to read-only tools and resources")
+	mcpDisableTrading := flag.Bool("mcp-disable-trading", false, "Disable MCP broker trading tools (signal_execute, trade_group_close, order_cancel)")
 	flag.Parse()
 
 	st, err := store.Open(*dataDir)
@@ -43,10 +48,19 @@ func main() {
 	sched.Start()
 	defer sched.Stop()
 
-	srv, err := server.New(st, cfgMgr, sched)
+	svc := app.New(st, cfgMgr, sched)
+	srv, err := server.NewWithService(svc)
 	if err != nil {
 		log.Fatalf("init server: %v", err)
 	}
+
+	if *mcpEnabled {
+		srv.MountMCP(mcpserver.NewHTTPHandler(svc, mcpserver.Options{
+			ReadOnly:       *mcpReadOnly,
+			DisableTrading: *mcpDisableTrading,
+		}))
+	}
+
 	srv.StartSupervisor(context.Background())
 	defer srv.StopSupervisor()
 
@@ -64,6 +78,9 @@ func main() {
 
 	url := fmt.Sprintf("http://%s", addr)
 	log.Printf("LazyOption v%s listening on %s", server.Version, url)
+	if *mcpEnabled {
+		log.Printf("LazyOption MCP Streamable HTTP endpoint available at %s/mcp", url)
+	}
 
 	if !*headless {
 		go openBrowser(url)

@@ -3,68 +3,49 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"path"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
 	"lazyoption/internal/executor"
-	"lazyoption/internal/rates"
-	"lazyoption/internal/scanner"
 	"lazyoption/internal/scheduler"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 	"lazyoption/web"
 )
 
-const Version = "0.1.0"
+const Version = app.Version
 
-// Server serves the REST API and embedded React SPA.
+// Server serves the REST API, optional MCP HTTP endpoint, and embedded React SPA.
 type Server struct {
-	store            store.Store
-	settings         *settings.Manager
-	sched            *scheduler.Scheduler
-	runtime          *scheduler.Runtime
-	scanner          *scanner.Scanner
-	executor         *executor.Executor
-	supervisor       *executor.OrderSupervisor
-	router           chi.Router
-	treasuryBaseURL  string
-	databentoBaseURL string
-	dataDir          string
+	svc    *app.Service
+	router chi.Router
 }
 
-// New constructs a configured HTTP server.
+// New constructs a configured HTTP server backed by a new app.Service.
 func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) (*Server, error) {
+	return NewWithService(app.New(st, cfg, sched))
+}
+
+// NewWithService constructs a configured HTTP server backed by an existing app.Service.
+func NewWithService(svc *app.Service) (*Server, error) {
 	distFS, err := web.DistFS()
 	if err != nil {
 		return nil, err
 	}
 
-	dataDir := "./data"
-	if sq, ok := st.(*store.SQLiteStore); ok && strings.TrimSpace(sq.DataDir()) != "" {
-		dataDir = sq.DataDir()
-	}
-
-	exec := executor.New(st, cfg)
 	s := &Server{
-		store:           st,
-		settings:        cfg,
-		sched:           sched,
-		scanner:         scanner.New(st, cfg),
-		executor:        exec,
-		supervisor:      executor.NewOrderSupervisor(exec, 15*time.Second),
-		router:          chi.NewRouter(),
-		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
-		dataDir:         dataDir,
+		svc:    svc,
+		router: chi.NewRouter(),
 	}
 
 	s.router.Use(middleware.RealIP)
@@ -121,29 +102,23 @@ func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) (*Se
 		r.Delete("/experiments/{id}", s.handleDeleteExperiment)
 	})
 
-	s.runtime = scheduler.NewRuntime(scheduler.RuntimeConfig{
-		Store: st,
-		OnStrategyScan: func(ctx context.Context, strategyID int64) {
-			idCopy := strategyID
-			if _, err := s.runScanAndExecute(ctx, "scheduled", &idCopy); err != nil {
-				log.Printf("scheduled strategy #%d scan failed: %v", strategyID, err)
-			}
-			s.reconcileRuntime()
-		},
-		OnMonitorTradeGroup: func(ctx context.Context, groupID int64) bool {
-			_, stillOpen, err := s.executor.SuperviseTradeGroup(ctx, groupID)
-			if err != nil {
-				log.Printf("trade group #%d exit monitor error: %v", groupID, err)
-			}
-			return stillOpen
-		},
-	})
-	s.supervisor.SetExitRulesEnabled(false)
-	s.supervisor.SetOnReconcile(s.reconcileRuntime)
-
 	s.router.Handle("/*", spaHandler(distFS))
 
 	return s, nil
+}
+
+// MountMCP registers an HTTP handler at /mcp (before the SPA catch-all).
+// Callers may mount an MCP Streamable HTTP handler via this method.
+func (s *Server) MountMCP(h http.Handler) {
+	if h == nil {
+		return
+	}
+	s.router.Handle("/mcp", h)
+}
+
+// Service returns the underlying shared application service.
+func (s *Server) Service() *app.Service {
+	return s.svc
 }
 
 // Handler returns the root http.Handler.
@@ -153,125 +128,42 @@ func (s *Server) Handler() http.Handler {
 
 // StartSupervisor starts the background order supervisor and per-strategy/per-group runtimes.
 func (s *Server) StartSupervisor(ctx context.Context) {
-	if s.runtime != nil {
-		s.runtime.Start(ctx)
-	}
-	if s.supervisor != nil {
-		s.supervisor.Start(ctx)
-	}
+	s.svc.StartSupervisor(ctx)
 }
 
 // StopSupervisor stops the per-strategy/per-group runtimes and background order supervisor.
 func (s *Server) StopSupervisor() {
-	if s.runtime != nil {
-		s.runtime.Stop()
-	}
-	if s.supervisor != nil {
-		s.supervisor.Stop()
-	}
-}
-
-func (s *Server) reconcileRuntime() {
-	if s.runtime != nil {
-		s.runtime.Reconcile()
-	}
+	s.svc.StopSupervisor()
 }
 
 // SetBrokerFactory overrides both market data and trading broker factories (intended for tests).
 func (s *Server) SetBrokerFactory(fn broker.BrokerFactory) {
-	if s.scanner != nil {
-		s.scanner.SetBrokerFactory(fn)
-	}
-	if s.executor != nil {
-		s.executor.SetBrokerFactory(fn)
-	}
+	s.svc.SetBrokerFactory(fn)
 }
 
 // SetMarketDataFactory overrides the scanner and executor market data provider factory.
 func (s *Server) SetMarketDataFactory(fn broker.MarketDataFactory) {
-	if s.scanner != nil {
-		s.scanner.SetMarketDataFactory(fn)
-	}
-	if s.executor != nil {
-		s.executor.SetMarketDataFactory(fn)
-	}
+	s.svc.SetMarketDataFactory(fn)
 }
 
 // SetTradingBrokerFactory overrides the trading broker factory for both scanner and executor.
 func (s *Server) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
-	if s.scanner != nil {
-		s.scanner.SetTradingBrokerFactory(fn)
-	}
-	if s.executor != nil {
-		s.executor.SetTradingBrokerFactory(fn)
-	}
+	s.svc.SetTradingBrokerFactory(fn)
 }
 
 // SetTreasuryBaseURL overrides the Treasury XML feed base URL (intended for tests).
 func (s *Server) SetTreasuryBaseURL(url string) {
-	s.treasuryBaseURL = url
-	if s.scanner != nil {
-		s.scanner.SetTreasuryBaseURL(url)
-	}
+	s.svc.SetTreasuryBaseURL(url)
 }
 
 // SetDataDir overrides the root data directory used for market data and experiment isolation.
 func (s *Server) SetDataDir(dir string) {
-	if strings.TrimSpace(dir) != "" {
-		s.dataDir = dir
-	}
+	s.svc.SetDataDir(dir)
 }
 
 // SetDatabentoBaseURL overrides the Databento HTTP API base URL (intended for tests).
 func (s *Server) SetDatabentoBaseURL(url string) {
-	s.databentoBaseURL = url
-}
-
-func (s *Server) runScanAndExecute(ctx context.Context, triggerType string, strategyID *int64) (store.ScanRunRecord, error) {
-	outcome, err := s.scanner.Scan(ctx, triggerType, strategyID)
-	if err != nil {
-		return store.ScanRunRecord{}, err
-	}
-
-	execAccounts := make(map[int64]executor.AccountContext, len(outcome.StrategyAccounts))
-	for stratID, acc := range outcome.StrategyAccounts {
-		execAccounts[stratID] = executor.AccountContext{
-			BrokerAccountID:   acc.BrokerAccountID,
-			BrokerAccountName: acc.BrokerAccountName,
-			AccountID:         acc.AccountID,
-			Mode:              acc.Mode,
-			Credentials:       acc.Credentials,
-			Positions:         acc.Positions,
-			OptionBP:          acc.OptionBP,
-			HasAccountBP:      acc.HasAccountBP,
-		}
-	}
-
-	orderCount, execWarnings := s.executor.ExecuteAuto(ctx, executor.AutoExecuteInput{
-		RunID:            outcome.Run.ID,
-		Mode:             outcome.Mode,
-		AccountID:        outcome.AccountID,
-		Strategies:       outcome.Strategies,
-		Positions:        outcome.Positions,
-		OptionBP:         outcome.OptionBP,
-		HasAccountBP:     outcome.HasAccountBP,
-		StrategyAccounts: execAccounts,
-	})
-
-	if orderCount > 0 || len(execWarnings) > 0 {
-		allErrors := append(append([]string{}, outcome.ScanErrors...), execWarnings...)
-		errMsg := strings.Join(allErrors, "; ")
-		if err := s.store.FinishScanRun(outcome.Run.ID, outcome.Run.Status, outcome.Run.SignalCount, orderCount, errMsg); err != nil {
-			return store.ScanRunRecord{}, err
-		}
-		if updated, gErr := s.store.GetScanRun(outcome.Run.ID); gErr == nil && updated != nil {
-			return *updated, nil
-		}
-		outcome.Run.OrderCount = orderCount
-		outcome.Run.ErrorMsg = errMsg
-	}
-
-	return outcome.Run, nil
+	s.svc.SetDatabentoBaseURL(url)
 }
 
 func spaHandler(distFS fs.FS) http.Handler {
@@ -322,4 +214,35 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func writeAppError(w http.ResponseWriter, err error, notFoundMsg string) {
+	switch {
+	case errors.Is(err, app.ErrNotFound):
+		if notFoundMsg != "" {
+			writeError(w, http.StatusNotFound, notFoundMsg)
+		} else {
+			writeError(w, http.StatusNotFound, err.Error())
+		}
+	case errors.Is(err, app.ErrInvalidInput),
+		errors.Is(err, settings.ErrInvalidInput),
+		errors.Is(err, broker.ErrNotConfigured),
+		errors.Is(err, executor.ErrNoLegs),
+		errors.Is(err, executor.ErrSandboxOnly),
+		errors.Is(err, executor.ErrNoBrokerOrderID),
+		errors.Is(err, executor.ErrInvalidTradeGroupOp):
+		writeError(w, http.StatusBadRequest, cleanErrMsg(err))
+	case errors.Is(err, app.ErrUpstream),
+		errors.Is(err, executor.ErrBrokerRejected):
+		writeError(w, http.StatusBadGateway, cleanErrMsg(err))
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func cleanErrMsg(err error) string {
+	msg := err.Error()
+	msg = strings.TrimPrefix(msg, app.ErrInvalidInput.Error()+": ")
+	msg = strings.TrimPrefix(msg, app.ErrUpstream.Error()+": ")
+	return msg
 }

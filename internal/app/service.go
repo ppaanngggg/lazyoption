@@ -1,0 +1,188 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"lazyoption/internal/broker"
+	"lazyoption/internal/executor"
+	"lazyoption/internal/rates"
+	"lazyoption/internal/scanner"
+	"lazyoption/internal/scheduler"
+	"lazyoption/internal/settings"
+	"lazyoption/internal/store"
+)
+
+const Version = "0.1.0"
+
+var (
+	// ErrInvalidInput is returned when caller-supplied arguments fail domain validation.
+	ErrInvalidInput = errors.New("invalid input")
+	// ErrNotFound aliases store.ErrNotFound for uniform domain error handling.
+	ErrNotFound = store.ErrNotFound
+	// ErrUpstream is returned when an external service (e.g., Treasury XML feed) fails.
+	ErrUpstream = errors.New("upstream error")
+)
+
+// Service is the transport-agnostic application service shared by both the HTTP REST
+// server (internal/server) and the MCP server (internal/mcp).
+type Service struct {
+	store            store.Store
+	settings         *settings.Manager
+	sched            *scheduler.Scheduler
+	runtime          *scheduler.Runtime
+	scanner          *scanner.Scanner
+	executor         *executor.Executor
+	supervisor       *executor.OrderSupervisor
+	treasuryBaseURL  string
+	databentoBaseURL string
+	dataDir          string
+}
+
+// New constructs a configured Service.
+func New(st store.Store, cfg *settings.Manager, sched *scheduler.Scheduler) *Service {
+	dataDir := "./data"
+	if sq, ok := st.(*store.SQLiteStore); ok && strings.TrimSpace(sq.DataDir()) != "" {
+		dataDir = sq.DataDir()
+	}
+
+	exec := executor.New(st, cfg)
+	svc := &Service{
+		store:           st,
+		settings:        cfg,
+		sched:           sched,
+		scanner:         scanner.New(st, cfg),
+		executor:        exec,
+		supervisor:      executor.NewOrderSupervisor(exec, 15*time.Second),
+		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
+		dataDir:         dataDir,
+	}
+
+	svc.runtime = scheduler.NewRuntime(scheduler.RuntimeConfig{
+		Store: st,
+		OnStrategyScan: func(ctx context.Context, strategyID int64) {
+			idCopy := strategyID
+			if _, err := svc.runScanAndExecute(ctx, "scheduled", &idCopy); err != nil {
+				log.Printf("scheduled strategy #%d scan failed: %v", strategyID, err)
+			}
+			svc.ReconcileRuntime()
+		},
+		OnMonitorTradeGroup: func(ctx context.Context, groupID int64) bool {
+			_, stillOpen, err := svc.executor.SuperviseTradeGroup(ctx, groupID)
+			if err != nil {
+				log.Printf("trade group #%d exit monitor error: %v", groupID, err)
+			}
+			return stillOpen
+		},
+	})
+	svc.supervisor.SetExitRulesEnabled(false)
+	svc.supervisor.SetOnReconcile(svc.ReconcileRuntime)
+
+	return svc
+}
+
+// StartSupervisor starts the background order supervisor and per-strategy/per-group runtimes.
+func (s *Service) StartSupervisor(ctx context.Context) {
+	if s.runtime != nil {
+		s.runtime.Start(ctx)
+	}
+	if s.supervisor != nil {
+		s.supervisor.Start(ctx)
+	}
+}
+
+// StopSupervisor stops the per-strategy/per-group runtimes and background order supervisor.
+func (s *Service) StopSupervisor() {
+	if s.runtime != nil {
+		s.runtime.Stop()
+	}
+	if s.supervisor != nil {
+		s.supervisor.Stop()
+	}
+}
+
+// ReconcileRuntime synchronizes the background scheduler/monitor loops with persisted state.
+func (s *Service) ReconcileRuntime() {
+	if s.runtime != nil {
+		s.runtime.Reconcile()
+	}
+}
+
+// SetBrokerFactory overrides both market data and trading broker factories (intended for tests).
+func (s *Service) SetBrokerFactory(fn broker.BrokerFactory) {
+	if s.scanner != nil {
+		s.scanner.SetBrokerFactory(fn)
+	}
+	if s.executor != nil {
+		s.executor.SetBrokerFactory(fn)
+	}
+}
+
+// SetMarketDataFactory overrides the scanner and executor market data provider factory.
+func (s *Service) SetMarketDataFactory(fn broker.MarketDataFactory) {
+	if s.scanner != nil {
+		s.scanner.SetMarketDataFactory(fn)
+	}
+	if s.executor != nil {
+		s.executor.SetMarketDataFactory(fn)
+	}
+}
+
+// SetTradingBrokerFactory overrides the trading broker factory for both scanner and executor.
+func (s *Service) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
+	if s.scanner != nil {
+		s.scanner.SetTradingBrokerFactory(fn)
+	}
+	if s.executor != nil {
+		s.executor.SetTradingBrokerFactory(fn)
+	}
+}
+
+// SetTreasuryBaseURL overrides the Treasury XML feed base URL (intended for tests).
+func (s *Service) SetTreasuryBaseURL(url string) {
+	s.treasuryBaseURL = url
+	if s.scanner != nil {
+		s.scanner.SetTreasuryBaseURL(url)
+	}
+}
+
+// SetDataDir overrides the root data directory used for market data and experiment isolation.
+func (s *Service) SetDataDir(dir string) {
+	if strings.TrimSpace(dir) != "" {
+		s.dataDir = dir
+	}
+}
+
+// SetDatabentoBaseURL overrides the Databento HTTP API base URL (intended for tests).
+func (s *Service) SetDatabentoBaseURL(url string) {
+	s.databentoBaseURL = url
+}
+
+func (s *Service) marketLakeDir() string {
+	return filepath.Join(s.dataDir, "market")
+}
+
+func (s *Service) sqliteStore() (*store.SQLiteStore, error) {
+	sq, ok := s.store.(*store.SQLiteStore)
+	if !ok {
+		return nil, fmt.Errorf("experiments require SQLiteStore")
+	}
+	return sq, nil
+}
+
+func invalidInput(msg string) error {
+	return fmt.Errorf("%w: %s", ErrInvalidInput, msg)
+}
+
+func nyLocation() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.FixedZone("EST", -5*3600)
+	}
+	return loc
+}

@@ -5,10 +5,11 @@
 - **Straight to the Point**: Lead with the direct conclusion, keep answers concise, and cut filler.
 
 ## 2. Architecture Invariants
-- **Single Binary & Backend-Owned Execution**: LazyOption compiles to a single CGO-free Go binary with an embedded React SPA. All scanning, risk checks, scheduling, and order execution run in Go; the frontend is a pure REST API client.
+- **Single Binary, Single Entrypoint & Backend-Owned Execution**: LazyOption compiles to a single CGO-free Go binary with an embedded React SPA and **always has only one startup entrypoint** (`cmd/lazyoption`, serving Web UI, `/api/*`, and `/mcp` together in one process)—do not add extra subcommands, separate daemons, or split startup modes. All scanning, risk checks, scheduling, and order execution run in Go; the frontend is a pure REST API client.
 - **Market Data & Greeks Independence**: Market data adapters only supply raw quotes, expirations, and option chains (`bid`/`ask`/`last`/`volume`/`open_interest`). Never depend on broker/ORATS-supplied Greeks—all IV and Greeks are computed locally via Black-Scholes.
-- **Clean Boundaries**: Isolate external providers and persistence behind interfaces (`MarketDataProvider` vs. `TradingBroker`, `Store`), centralize runtime configuration in a single thread-safe manager, and keep the HTTP layer thin.
-- **Execution Safety**: Automated order execution is restricted to sandbox/paper mode by default.
+- **Clean Boundaries**: Isolate external providers and persistence behind interfaces (`MarketDataProvider` vs. `TradingBroker`, `Store`), centralize runtime configuration in a single thread-safe manager, and keep the HTTP layer (`internal/server`) and MCP layer (`internal/mcp`) thin adapters over the shared application service (`internal/app`).
+- **Web UI ↔ MCP Feature Parity**: Everything achievable via the Web UI / REST API MUST also be achievable via MCP. Whenever a new feature, endpoint, or capability is added to the Web UI or REST API, implement the core business logic in `internal/app` and expose the corresponding MCP tool/resource in `internal/mcp` in the same change.
+- **Execution Safety**: Automated order execution (including via MCP) is restricted to sandbox/paper mode by default.
 - **Clean v1 Schema (No Migrations)**: The SQLite database is currently a full v1 schema—define all tables and columns directly in `CREATE TABLE IF NOT EXISTS` statements. Do **not** design or add `ALTER TABLE` schema migrations or legacy data-migration logic unless the user explicitly requests migrations.
 - **API Documentation First**: Before implementing or modifying any external API integration, always consult the official API documentation (endpoints, auth headers, request/response schemas, pagination, sign conventions, and error codes)—never guess or fabricate API fields.
 

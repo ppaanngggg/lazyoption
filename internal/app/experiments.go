@@ -1,0 +1,453 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"lazyoption/internal/broker"
+	"lazyoption/internal/broker/databento"
+	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/replay"
+	"lazyoption/internal/settings"
+	"lazyoption/internal/store"
+)
+
+// ExperimentDetail is the hydrated view of an experiment with equity curve, positions, and performance.
+type ExperimentDetail struct {
+	store.ExperimentRecord
+	EquityCurve    []sim.EquityPoint           `json:"equity_curve"`
+	FinalPositions []broker.Position           `json:"final_positions"`
+	Performance    []store.StrategyPerformance `json:"performance"`
+}
+
+// CreateExperimentInput holds parameters for creating and starting a replay experiment.
+type CreateExperimentInput struct {
+	Name         string  `json:"name,omitempty"`
+	FromDate     string  `json:"from_date"`
+	ToDate       string  `json:"to_date"`
+	CronSpec     string  `json:"cron_spec,omitempty"`
+	InitialCash  float64 `json:"initial_cash,omitempty"`
+	Commission   float64 `json:"commission,omitempty"`
+	Slippage     float64 `json:"slippage,omitempty"`
+	FillModel    string  `json:"fill_model,omitempty"`
+	RiskFreeRate float64 `json:"risk_free_rate,omitempty"`
+	StepMode     string  `json:"step_mode,omitempty"`
+	StrategyIDs  []int64 `json:"strategy_ids,omitempty"`
+	APIKey       string  `json:"api_key,omitempty"`
+	AutoDownload bool    `json:"auto_download,omitempty"`
+}
+
+// ExperimentSignalsResult pairs an experiment's scan runs and signals.
+type ExperimentSignalsResult struct {
+	Runs    []store.ScanRunRecord `json:"runs"`
+	Signals []store.SignalRecord  `json:"signals"`
+}
+
+func (s *Service) toExperimentDetail(rec store.ExperimentRecord) ExperimentDetail {
+	dto := ExperimentDetail{
+		ExperimentRecord: rec,
+		EquityCurve:      []sim.EquityPoint{},
+		FinalPositions:   []broker.Position{},
+		Performance:      []store.StrategyPerformance{},
+	}
+
+	if pts, err := s.store.ListExperimentEquityPoints(rec.ID); err == nil && len(pts) > 0 {
+		dto.EquityCurve = make([]sim.EquityPoint, 0, len(pts))
+		for _, pt := range pts {
+			ts, _ := time.Parse(time.RFC3339, pt.Timestamp)
+			dto.EquityCurve = append(dto.EquityCurve, sim.EquityPoint{
+				Timestamp:    ts,
+				TotalEquity:  pt.TotalEquity,
+				TotalCash:    pt.TotalCash,
+				OptionBP:     pt.OptionBP,
+				UnrealizedPL: pt.UnrealizedPL,
+				RealizedPL:   pt.RealizedPL,
+			})
+		}
+	}
+
+	if strings.TrimSpace(rec.FinalPositionsJSON) != "" {
+		_ = json.Unmarshal([]byte(rec.FinalPositionsJSON), &dto.FinalPositions)
+	}
+	if strings.TrimSpace(rec.PerformanceJSON) != "" {
+		_ = json.Unmarshal([]byte(rec.PerformanceJSON), &dto.Performance)
+	}
+	if dto.EquityCurve == nil {
+		dto.EquityCurve = []sim.EquityPoint{}
+	}
+	if dto.FinalPositions == nil {
+		dto.FinalPositions = []broker.Position{}
+	}
+	if dto.Performance == nil {
+		dto.Performance = []store.StrategyPerformance{}
+	}
+	return dto
+}
+
+// ListExperiments returns recent experiments with full detail DTOs.
+func (s *Service) ListExperiments(limit int) ([]ExperimentDetail, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	list, err := s.store.ListExperiments(limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ExperimentDetail, 0, len(list))
+	for _, rec := range list {
+		out = append(out, s.toExperimentDetail(rec))
+	}
+	return out, nil
+}
+
+// GetExperiment returns a single experiment by ID.
+func (s *Service) GetExperiment(id int64) (ExperimentDetail, error) {
+	if id <= 0 {
+		return ExperimentDetail{}, invalidInput("invalid experiment id")
+	}
+	rec, err := s.store.GetExperiment(id)
+	if err != nil {
+		return ExperimentDetail{}, err
+	}
+	if rec == nil {
+		return ExperimentDetail{}, ErrNotFound
+	}
+	return s.toExperimentDetail(*rec), nil
+}
+
+// CreateExperiment validates inputs, creates an experiment record, and launches async replay execution.
+func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail, error) {
+	loc := nyLocation()
+	fromDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(req.FromDate), loc)
+	if err != nil {
+		return ExperimentDetail{}, invalidInput("invalid from_date (expected YYYY-MM-DD)")
+	}
+	toDate, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(req.ToDate), loc)
+	if err != nil {
+		return ExperimentDetail{}, invalidInput("invalid to_date (expected YYYY-MM-DD)")
+	}
+	if toDate.Before(fromDate) {
+		return ExperimentDetail{}, invalidInput("to_date must be >= from_date")
+	}
+	toEnd := time.Date(toDate.Year(), toDate.Month(), toDate.Day(), 23, 59, 59, 0, loc)
+
+	allStrats, err := s.store.ListStrategies()
+	if err != nil {
+		return ExperimentDetail{}, err
+	}
+	selectedSet := make(map[int64]bool, len(req.StrategyIDs))
+	for _, id := range req.StrategyIDs {
+		selectedSet[id] = true
+	}
+	var snapshots []store.StrategyRecord
+	var resolvedIDs []int64
+	symSet := make(map[string]struct{})
+	for _, st := range allStrats {
+		if len(req.StrategyIDs) > 0 {
+			if !selectedSet[st.ID] {
+				continue
+			}
+		} else if !st.Enabled {
+			continue
+		}
+		st.Enabled = true
+		snapshots = append(snapshots, st)
+		resolvedIDs = append(resolvedIDs, st.ID)
+		for _, sym := range st.Symbols {
+			if clean := strings.ToUpper(strings.TrimSpace(sym)); clean != "" {
+				symSet[clean] = struct{}{}
+			}
+		}
+	}
+	if len(snapshots) == 0 {
+		return ExperimentDetail{}, invalidInput("no enabled or selected strategies to replay")
+	}
+
+	lake, err := databento.OpenLake(s.marketLakeDir())
+	if err != nil {
+		return ExperimentDetail{}, err
+	}
+	stats, err := lake.Stats()
+	if err != nil {
+		return ExperimentDetail{}, err
+	}
+	apiKey := s.settings.Get().ResolveDatabentoAPIKey(req.APIKey)
+	if !stats.Exists && !(req.AutoDownload && apiKey != "") {
+		return ExperimentDetail{}, invalidInput("no offline market data available; download Databento data first or enable auto-download with an API key")
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = fmt.Sprintf("Replay %s → %s", req.FromDate, req.ToDate)
+	}
+	cronSpec := strings.TrimSpace(req.CronSpec)
+	if cronSpec == "" {
+		cronSpec = "0 10 * * 1-5"
+	}
+	if req.InitialCash <= 0 {
+		req.InitialCash = 100000
+	}
+	if req.Commission < 0 {
+		req.Commission = 0.65
+	}
+	if req.Slippage < 0 {
+		req.Slippage = 0.01
+	}
+	if req.FillModel != "natural" {
+		req.FillModel = "mid"
+	}
+	if req.RiskFreeRate <= 0 {
+		req.RiskFreeRate = settings.DefaultRiskFreeRate
+	}
+	if req.StepMode != "every_bar" {
+		req.StepMode = "auto"
+	}
+
+	created, err := s.store.CreateExperiment(store.ExperimentRecord{
+		Name:               name,
+		Status:             "running",
+		FromDate:           strings.TrimSpace(req.FromDate),
+		ToDate:             strings.TrimSpace(req.ToDate),
+		CronSpec:           cronSpec,
+		InitialCash:        req.InitialCash,
+		Commission:         req.Commission,
+		Slippage:           req.Slippage,
+		FillModel:          req.FillModel,
+		RiskFreeRate:       req.RiskFreeRate,
+		StepMode:           req.StepMode,
+		StrategyIDs:        resolvedIDs,
+		StrategiesSnapshot: snapshots,
+	})
+	if err != nil {
+		return ExperimentDetail{}, err
+	}
+
+	symbols := make([]string, 0, len(symSet))
+	for sym := range symSet {
+		symbols = append(symbols, sym)
+	}
+
+	go s.executeExperimentAsync(created, fromDate, toEnd, symbols, apiKey, req.AutoDownload)
+
+	return s.toExperimentDetail(created), nil
+}
+
+func (s *Service) executeExperimentAsync(
+	rec store.ExperimentRecord,
+	fromDate, toEnd time.Time,
+	symbols []string,
+	apiKey string,
+	autoDownload bool,
+) {
+	ctx := context.Background()
+	fail := func(err error) {
+		rec.Status = "failed"
+		rec.ErrorMsg = err.Error()
+		_ = s.store.UpdateExperiment(rec)
+	}
+
+	sq, err := s.sqliteStore()
+	if err != nil {
+		fail(err)
+		return
+	}
+
+	lake, err := databento.OpenLake(s.marketLakeDir())
+	if err != nil {
+		fail(err)
+		return
+	}
+
+	if autoDownload && apiKey != "" && len(symbols) > 0 {
+		dl := databento.NewDownloader(databento.DownloadConfig{
+			APIKey:  apiKey,
+			BaseURL: s.databentoBaseURL,
+		})
+		if _, err := dl.EnsureRange(ctx, lake, symbols, fromDate, toEnd); err != nil {
+			fail(fmt.Errorf("download market data: %w", err))
+			return
+		}
+	}
+
+	clock := sim.NewClock(fromDate)
+	scopedStore := sq.ForExperiment(rec.ID, clock.Now, rec.StrategiesSnapshot)
+	expCfgMgr, err := settings.NewManager(scopedStore)
+	if err != nil {
+		fail(fmt.Errorf("init experiment settings: %w", err))
+		return
+	}
+
+	provider := databento.NewProvider(lake, clock)
+	runner := replay.New(scopedStore, expCfgMgr, clock, provider, replay.Config{
+		From:                  fromDate,
+		To:                    toEnd,
+		CronSpec:              rec.CronSpec,
+		InitialCash:           rec.InitialCash,
+		CommissionPerContract: rec.Commission,
+		SlippagePerShare:      rec.Slippage,
+		FillModel:             rec.FillModel,
+		RiskFreeRate:          rec.RiskFreeRate,
+		StepMode:              rec.StepMode,
+	})
+
+	res, err := runner.Run(ctx)
+	if err != nil {
+		fail(err)
+		return
+	}
+
+	ledgerRows := make([]store.LedgerEventRecord, 0, len(res.Ledger))
+	for _, ev := range res.Ledger {
+		ledgerRows = append(ledgerRows, store.LedgerEventRecord{
+			ExperimentID:    rec.ID,
+			Timestamp:       ev.Timestamp.UTC().Format("2006-01-02 15:04:05"),
+			EventType:       ev.EventType,
+			Symbol:          ev.Symbol,
+			ContractSymbol:  ev.ContractSymbol,
+			UnderlyingPrice: ev.UnderlyingPrice,
+			Quantity:        ev.Quantity,
+			CashDelta:       ev.CashDelta,
+			RealizedPLDelta: ev.RealizedPLDelta,
+			CashAfter:       ev.CashAfter,
+			Note:            ev.Note,
+		})
+	}
+	if err := s.store.SaveExperimentLedger(rec.ID, ledgerRows); err != nil {
+		fail(fmt.Errorf("save experiment ledger: %w", err))
+		return
+	}
+
+	eqRows := make([]store.EquityPointRecord, 0, len(res.EquityCurve))
+	for _, pt := range res.EquityCurve {
+		eqRows = append(eqRows, store.EquityPointRecord{
+			ExperimentID: rec.ID,
+			Timestamp:    pt.Timestamp.Format(time.RFC3339),
+			TotalEquity:  pt.TotalEquity,
+			TotalCash:    pt.TotalCash,
+			OptionBP:     pt.OptionBP,
+			UnrealizedPL: pt.UnrealizedPL,
+			RealizedPL:   pt.RealizedPL,
+		})
+	}
+	if err := s.store.SaveExperimentEquityPoints(rec.ID, eqRows); err != nil {
+		fail(fmt.Errorf("save experiment equity points: %w", err))
+		return
+	}
+
+	perf, err := scopedStore.GetStrategyPerformance()
+	if err != nil || perf == nil {
+		perf = []store.StrategyPerformance{}
+	}
+
+	posBytes, _ := json.Marshal(res.FinalPositions)
+	perfBytes, _ := json.Marshal(perf)
+
+	rec.Status = "completed"
+	rec.ElapsedMs = res.ElapsedMs
+	rec.ScanRuns = res.ScanRuns
+	rec.TotalSignals = res.TotalSignals
+	rec.OrdersPlaced = res.OrdersPlaced
+	rec.OrdersFilled = res.OrdersFilled
+	rec.OrdersExpired = res.OrdersExpired
+	rec.Assignments = res.Assignments
+	rec.Expirations = res.Expirations
+	rec.InitialEquity = res.InitialEquity
+	rec.FinalEquity = res.FinalEquity
+	rec.TotalReturnPct = res.TotalReturnPct
+	rec.AnnualizedReturnPct = res.AnnualizedReturnPct
+	rec.MaxDrawdownPct = res.MaxDrawdownPct
+	rec.RealizedPL = res.RealizedPL
+	rec.UnrealizedPL = res.UnrealizedPL
+	rec.TotalCommissions = res.TotalCommissions
+	rec.FinalPositionsJSON = string(posBytes)
+	rec.PerformanceJSON = string(perfBytes)
+
+	_ = s.store.UpdateExperiment(rec)
+}
+
+// ListExperimentOrders returns simulated orders placed during an experiment.
+func (s *Service) ListExperimentOrders(id int64, limit int) ([]store.TradeOrderRecord, error) {
+	if id <= 0 {
+		return nil, invalidInput("invalid experiment id")
+	}
+	rec, err := s.store.GetExperiment(id)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, ErrNotFound
+	}
+	sq, err := s.sqliteStore()
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
+	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
+	return scoped.ListTradeOrders(store.TradeOrderFilter{Limit: limit})
+}
+
+// ListExperimentSignals returns scan runs and signals generated during an experiment.
+func (s *Service) ListExperimentSignals(id int64) (ExperimentSignalsResult, error) {
+	if id <= 0 {
+		return ExperimentSignalsResult{}, invalidInput("invalid experiment id")
+	}
+	rec, err := s.store.GetExperiment(id)
+	if err != nil {
+		return ExperimentSignalsResult{}, err
+	}
+	if rec == nil {
+		return ExperimentSignalsResult{}, ErrNotFound
+	}
+	sq, err := s.sqliteStore()
+	if err != nil {
+		return ExperimentSignalsResult{}, err
+	}
+	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
+	runs, err := scoped.ListScanRuns(500)
+	if err != nil {
+		return ExperimentSignalsResult{}, err
+	}
+	signals, err := scoped.ListSignals(store.SignalFilter{})
+	if err != nil {
+		return ExperimentSignalsResult{}, err
+	}
+	return ExperimentSignalsResult{
+		Runs:    runs,
+		Signals: signals,
+	}, nil
+}
+
+// ListExperimentLedger returns cash and PnL ledger events for an experiment.
+func (s *Service) ListExperimentLedger(id int64) ([]store.LedgerEventRecord, error) {
+	if id <= 0 {
+		return nil, invalidInput("invalid experiment id")
+	}
+	rec, err := s.store.GetExperiment(id)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, ErrNotFound
+	}
+	return s.store.ListExperimentLedger(id)
+}
+
+// DeleteExperiment removes an experiment and its scoped records.
+func (s *Service) DeleteExperiment(id int64) error {
+	if id <= 0 {
+		return invalidInput("invalid experiment id")
+	}
+	rec, err := s.store.GetExperiment(id)
+	if err != nil {
+		return err
+	}
+	if rec == nil {
+		return ErrNotFound
+	}
+	return s.store.DeleteExperiment(id)
+}

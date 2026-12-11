@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 
-	"lazyoption/internal/broker"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
@@ -34,9 +33,9 @@ func (s *Server) handleListTradeGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	filter.Status = strings.TrimSpace(q.Get("status"))
 
-	groups, err := s.store.ListTradeGroups(filter)
+	groups, err := s.svc.ListTradeGroups(filter)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list trade groups")
+		writeAppError(w, err, "")
 		return
 	}
 	writeJSON(w, http.StatusOK, groups)
@@ -57,24 +56,11 @@ func (s *Server) handleCloseTradeGroup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ord, err := s.executor.CloseTradeGroup(r.Context(), id, opts)
+	ord, err := s.svc.CloseTradeGroup(r.Context(), id, opts)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "trade group not found")
-		case errors.Is(err, executor.ErrInvalidTradeGroupOp),
-			errors.Is(err, executor.ErrNoLegs),
-			errors.Is(err, executor.ErrSandboxOnly),
-			errors.Is(err, broker.ErrNotConfigured):
-			writeError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, executor.ErrBrokerRejected):
-			writeError(w, http.StatusBadGateway, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
+		writeAppError(w, err, "trade group not found")
 		return
 	}
-	s.reconcileRuntime()
 	writeJSON(w, http.StatusCreated, ord)
 }
 
@@ -91,19 +77,11 @@ func (s *Server) handleMarkTradeGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := s.executor.MarkTradeGroup(id, input)
+	updated, err := s.svc.MarkTradeGroup(id, input)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "trade group not found")
-		case errors.Is(err, executor.ErrInvalidTradeGroupOp):
-			writeError(w, http.StatusBadRequest, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
+		writeAppError(w, err, "trade group not found")
 		return
 	}
-	s.reconcileRuntime()
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -114,16 +92,10 @@ func (s *Server) handleDeleteTradeGroup(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	err = s.store.DeleteTradeGroup(id)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "trade group not found")
+	if err := s.svc.DeleteTradeGroup(id); err != nil {
+		writeAppError(w, err, "trade group not found")
 		return
 	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete trade group")
-		return
-	}
-	s.reconcileRuntime()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -134,18 +106,9 @@ func (s *Server) handleReconcileBrokerAccount(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	rec, err := s.executor.ReconcileAccount(r.Context(), id)
+	rec, err := s.svc.ReconcileBrokerAccount(r.Context(), id)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, "broker account not found")
-		case errors.Is(err, broker.ErrNotConfigured):
-			writeError(w, http.StatusBadRequest, err.Error())
-		case errors.Is(err, executor.ErrBrokerRejected):
-			writeError(w, http.StatusBadGateway, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
+		writeAppError(w, err, "broker account not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
@@ -164,19 +127,10 @@ func (s *Server) handleClaimBrokerPosition(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	created, err := s.executor.ClaimBrokerPosition(id, input)
+	created, err := s.svc.ClaimBrokerPosition(id, input)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			writeError(w, http.StatusNotFound, err.Error())
-		case errors.Is(err, executor.ErrInvalidTradeGroupOp),
-			errors.Is(err, executor.ErrNoLegs):
-			writeError(w, http.StatusBadRequest, err.Error())
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
+		writeAppError(w, err, "")
 		return
 	}
-	s.reconcileRuntime()
 	writeJSON(w, http.StatusCreated, created)
 }

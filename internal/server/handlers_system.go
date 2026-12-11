@@ -2,58 +2,17 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
-	"strings"
-	"time"
 
-	"lazyoption/internal/rates"
 	"lazyoption/internal/settings"
 )
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	cfg := s.settings.Get()
-	accounts, _ := s.store.ListBrokerAccounts()
-
-	var defaultSummary map[string]any
-	tradierConfigured := cfg.TradierConfigured()
-	mode := cfg.ModeLabel()
-
-	if len(accounts) > 0 {
-		def := accounts[0]
-		for _, a := range accounts {
-			if a.IsDefault {
-				def = a
-				break
-			}
-		}
-		tradierConfigured = true
-		if strings.EqualFold(def.Env, "production") {
-			mode = "live"
-		} else {
-			mode = "sandbox"
-		}
-		defaultSummary = map[string]any{
-			"id":       def.ID,
-			"name":     def.Name,
-			"provider": def.Provider,
-			"env":      def.Env,
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                 "ok",
-		"version":                Version,
-		"tradier_configured":     tradierConfigured,
-		"mode":                   mode,
-		"broker_accounts_count":  len(accounts),
-		"default_broker_account": defaultSummary,
-		"databento_configured":   cfg.ResolveDatabentoAPIKey("") != "",
-	})
+	writeJSON(w, http.StatusOK, s.svc.Health())
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.settings.Get().Public())
+	writeJSON(w, http.StatusOK, s.svc.GetSettings())
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -63,28 +22,20 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := s.settings.Update(body)
+	updated, err := s.svc.UpdateSettings(body)
 	if err != nil {
-		if errors.Is(err, settings.ErrInvalidInput) {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to save settings")
+		writeAppError(w, err, "")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, updated.Public())
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleSyncTreasuryRates(w http.ResponseWriter, r *http.Request) {
-	curves, err := rates.FetchRecentTreasuryCurves(r.Context(), nil, s.treasuryBaseURL, time.Now())
+	curve, err := s.svc.SyncTreasuryRates(r.Context())
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "failed to sync US Treasury yield curve: "+err.Error())
+		writeAppError(w, err, "")
 		return
 	}
-	if err := s.settings.SaveTreasuryCurves(curves); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to cache treasury curve")
-		return
-	}
-	writeJSON(w, http.StatusOK, curves[0])
+	writeJSON(w, http.StatusOK, curve)
 }

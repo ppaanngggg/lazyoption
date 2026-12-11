@@ -1,0 +1,207 @@
+package app
+
+import (
+	"context"
+	"strings"
+
+	"lazyoption/internal/executor"
+	"lazyoption/internal/store"
+)
+
+// BrokerAccountInput holds fields for creating or fully updating a broker account.
+type BrokerAccountInput struct {
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+	Env           string `json:"env"`
+	AccountID     string `json:"account_id"`
+	Token         string `json:"token"`
+	IsDefault     bool   `json:"is_default"`
+	QuoteDelayMin *int   `json:"quote_delay_min"`
+}
+
+// BrokerAccountPatch holds optional fields for partially updating an existing broker account.
+type BrokerAccountPatch struct {
+	Name          *string `json:"name,omitempty"`
+	Provider      *string `json:"provider,omitempty"`
+	Env           *string `json:"env,omitempty"`
+	AccountID     *string `json:"account_id,omitempty"`
+	Token         *string `json:"token,omitempty"`
+	IsDefault     *bool   `json:"is_default,omitempty"`
+	QuoteDelayMin *int    `json:"quote_delay_min,omitempty"`
+}
+
+func resolveBrokerQuoteDelay(env string, explicit *int) int {
+	if explicit != nil {
+		if *explicit < 0 {
+			return 0
+		}
+		return *explicit
+	}
+	if strings.EqualFold(env, "production") {
+		return 0
+	}
+	return 15
+}
+
+func validateBrokerAccountInput(req *BrokerAccountInput, requireToken bool) string {
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		return "account name is required"
+	}
+	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
+	if req.Provider == "" {
+		req.Provider = "tradier"
+	}
+	if req.Provider != "tradier" && req.Provider != "alpaca" {
+		return "unsupported broker provider (supported: 'tradier', 'alpaca')"
+	}
+	req.Env = strings.ToLower(strings.TrimSpace(req.Env))
+	if req.Env == "" {
+		req.Env = "sandbox"
+	}
+	if req.Env != "sandbox" && req.Env != "production" {
+		return "env must be 'sandbox' or 'production'"
+	}
+	req.AccountID = strings.TrimSpace(req.AccountID)
+	if req.AccountID == "" {
+		return "account_id is required"
+	}
+	req.Token = strings.TrimSpace(req.Token)
+	if requireToken && req.Token == "" {
+		return "token is required"
+	}
+	return ""
+}
+
+// ListBrokerAccounts returns all configured broker accounts (tokens omitted).
+func (s *Service) ListBrokerAccounts() ([]store.BrokerAccountRecord, error) {
+	return s.store.ListBrokerAccounts()
+}
+
+// CreateBrokerAccount validates and creates a new broker account.
+func (s *Service) CreateBrokerAccount(input BrokerAccountInput) (store.BrokerAccountRecord, error) {
+	if msg := validateBrokerAccountInput(&input, true); msg != "" {
+		return store.BrokerAccountRecord{}, invalidInput(msg)
+	}
+	created, err := s.store.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:          input.Name,
+		Provider:      input.Provider,
+		Env:           input.Env,
+		AccountID:     input.AccountID,
+		Token:         input.Token,
+		IsDefault:     input.IsDefault,
+		QuoteDelayMin: resolveBrokerQuoteDelay(input.Env, input.QuoteDelayMin),
+	})
+	if err != nil {
+		return store.BrokerAccountRecord{}, err
+	}
+	s.ReconcileRuntime()
+	return created, nil
+}
+
+// UpdateBrokerAccount validates and replaces an existing broker account's fields.
+func (s *Service) UpdateBrokerAccount(id int64, input BrokerAccountInput) (store.BrokerAccountRecord, error) {
+	if id <= 0 {
+		return store.BrokerAccountRecord{}, invalidInput("invalid broker account id")
+	}
+	if msg := validateBrokerAccountInput(&input, false); msg != "" {
+		return store.BrokerAccountRecord{}, invalidInput(msg)
+	}
+	updated, err := s.store.UpdateBrokerAccount(store.BrokerAccountRecord{
+		ID:            id,
+		Name:          input.Name,
+		Provider:      input.Provider,
+		Env:           input.Env,
+		AccountID:     input.AccountID,
+		Token:         input.Token,
+		IsDefault:     input.IsDefault,
+		QuoteDelayMin: resolveBrokerQuoteDelay(input.Env, input.QuoteDelayMin),
+	})
+	if err != nil {
+		return store.BrokerAccountRecord{}, err
+	}
+	s.ReconcileRuntime()
+	return updated, nil
+}
+
+// PatchBrokerAccount merges non-nil patch fields onto an existing broker account and updates it.
+func (s *Service) PatchBrokerAccount(id int64, patch BrokerAccountPatch) (store.BrokerAccountRecord, error) {
+	if id <= 0 {
+		return store.BrokerAccountRecord{}, invalidInput("invalid broker account id")
+	}
+	existing, err := s.store.GetBrokerAccount(id)
+	if err != nil {
+		return store.BrokerAccountRecord{}, err
+	}
+	if existing == nil {
+		return store.BrokerAccountRecord{}, ErrNotFound
+	}
+
+	delay := existing.QuoteDelayMin
+	input := BrokerAccountInput{
+		Name:          existing.Name,
+		Provider:      existing.Provider,
+		Env:           existing.Env,
+		AccountID:     existing.AccountID,
+		Token:         "",
+		IsDefault:     existing.IsDefault,
+		QuoteDelayMin: &delay,
+	}
+	if patch.Name != nil {
+		input.Name = *patch.Name
+	}
+	if patch.Provider != nil {
+		input.Provider = *patch.Provider
+	}
+	if patch.Env != nil {
+		input.Env = *patch.Env
+		if patch.QuoteDelayMin == nil {
+			input.QuoteDelayMin = nil // recompute default for new env
+		}
+	}
+	if patch.AccountID != nil {
+		input.AccountID = *patch.AccountID
+	}
+	if patch.Token != nil {
+		input.Token = *patch.Token
+	}
+	if patch.IsDefault != nil {
+		input.IsDefault = *patch.IsDefault
+	}
+	if patch.QuoteDelayMin != nil {
+		input.QuoteDelayMin = patch.QuoteDelayMin
+	}
+
+	return s.UpdateBrokerAccount(id, input)
+}
+
+// DeleteBrokerAccount removes a broker account by ID.
+func (s *Service) DeleteBrokerAccount(id int64) error {
+	if id <= 0 {
+		return invalidInput("invalid broker account id")
+	}
+	if err := s.store.DeleteBrokerAccount(id); err != nil {
+		return err
+	}
+	s.ReconcileRuntime()
+	return nil
+}
+
+// SetDefaultBrokerAccount marks the given broker account as default and returns the updated list.
+func (s *Service) SetDefaultBrokerAccount(id int64) ([]store.BrokerAccountRecord, error) {
+	if id <= 0 {
+		return nil, invalidInput("invalid broker account id")
+	}
+	if err := s.store.SetDefaultBrokerAccount(id); err != nil {
+		return nil, err
+	}
+	return s.store.ListBrokerAccounts()
+}
+
+// GetBrokerAccountPortfolio fetches live balances and positions for a broker account.
+func (s *Service) GetBrokerAccountPortfolio(ctx context.Context, id int64) (executor.AccountPortfolio, error) {
+	if id <= 0 {
+		return executor.AccountPortfolio{}, invalidInput("invalid broker account id")
+	}
+	return s.executor.GetAccountPortfolio(ctx, id)
+}
