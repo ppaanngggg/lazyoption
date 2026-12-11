@@ -143,7 +143,15 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
         take_profit_pct: strat.take_profit_pct ?? 0,
         stop_loss_pct: strat.stop_loss_pct ?? 0,
         exit_dte: strat.exit_dte ?? 0,
+        exit_time_et: strat.exit_time_et ?? '',
         exit_order_type: strat.exit_order_type === 'market' ? 'market' : 'limit',
+        orb_filter: strat.orb_filter ?? '',
+        orb_window_min: strat.orb_window_min ?? 30,
+        schedule_mode: strat.schedule_mode ?? 'manual',
+        schedule_interval_min: strat.schedule_interval_min ?? 15,
+        schedule_fixed_times: strat.schedule_fixed_times ?? [],
+        market_open_offset_min: strat.market_open_offset_min ?? 15,
+        market_close_offset_min: strat.market_close_offset_min ?? 15,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
@@ -251,7 +259,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
           <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
             Signals
           </h2>
-          <p className="text-xs text-(--e-secondary) mt-1">
+          <p className="text-sm text-(--e-secondary) mt-1">
             Deterministic multi-leg options scanner with local Black-Scholes IV, Greeks, and payoff
             analysis.
           </p>
@@ -261,9 +269,9 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
           <button
             type="button"
             onClick={openCreateDrawer}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
           >
-            <Plus className="w-3.5 h-3.5 text-(--e-secondary)" />
+            <Plus className="w-4 h-4 text-(--e-secondary)" />
             New Strategy
           </button>
 
@@ -271,12 +279,12 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
             type="button"
             onClick={() => scanMutation.mutate(null)}
             disabled={scanMutation.isPending}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
             {scanMutation.isPending && scanningStrategyId === null ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
-              <ScanSearch className="w-3.5 h-3.5" />
+              <ScanSearch className="w-4 h-4" />
             )}
             Scan All
           </button>
@@ -286,7 +294,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
       {/* Scan Status Banner */}
       {scanBanner && (
         <div
-          className={`rounded-(--r-sm) border px-4 py-2.5 text-xs flex items-center justify-between ${
+          className={`rounded-(--r-sm) border px-4 py-2.5 text-sm flex items-center justify-between ${
             scanBanner.type === 'ok'
               ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
               : 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
@@ -316,12 +324,12 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
             ) : (
               <ChevronRight className="w-4 h-4 text-(--e-muted)" />
             )}
-            <span className="font-serif-editorial text-sm text-(--e-ink)">Strategies</span>
+            <span className="font-serif-editorial text-base text-(--e-ink)">Strategies</span>
             <span className="text-xs font-mono-num text-(--e-muted)">
               ({strategies.filter((r) => r.enabled).length} enabled / {strategies.length} total)
             </span>
           </div>
-          <span className="text-xs text-(--e-muted)">
+          <span className="text-sm text-(--e-muted)">
             {strategiesExpanded ? 'Collapse' : 'Expand'}
           </span>
         </button>
@@ -329,16 +337,16 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
         {strategiesExpanded && (
           <div className="p-4 pt-2 border-t border-(--e-hairline)">
             {strategiesQuery.isLoading ? (
-              <p className="text-xs text-(--e-muted) py-3">Loading strategies...</p>
+              <p className="text-sm text-(--e-muted) py-3">Loading strategies...</p>
             ) : strategies.length === 0 ? (
               <div className="py-6 text-center space-y-2.5">
-                <p className="text-xs text-(--e-secondary)">No strategies configured yet.</p>
+                <p className="text-sm text-(--e-secondary)">No strategies configured yet.</p>
                 <button
                   type="button"
                   onClick={openCreateDrawer}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 transition-opacity"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-4 h-4" />
                   Create First Strategy
                 </button>
               </div>
@@ -359,7 +367,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h4 className="text-xs font-semibold text-(--e-ink) truncate">
+                            <h4 className="text-sm font-semibold text-(--e-ink) truncate">
                               {strat.name}
                             </h4>
                             <span
@@ -368,7 +376,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                               {meta.shortLabel}
                             </span>
                             {strat.auto_execute && (
-                              <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-[11px] font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
+                              <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
                                 Auto · {strat.order_quantity}x · Max {strat.max_open_positions}
                               </span>
                             )}
@@ -385,7 +393,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                         <button
                           type="button"
                           onClick={() => toggleStrategyMutation.mutate(strat)}
-                          className={`shrink-0 px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
+                          className={`shrink-0 px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
                             strat.enabled
                               ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
                               : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
@@ -396,7 +404,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-(--e-muted)">
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm text-(--e-muted)">
                         <div>
                           DTE:{' '}
                           <span className="text-(--e-ink) font-mono-num">
@@ -419,10 +427,21 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                           Pricing:{' '}
                           <span className="text-(--e-ink) capitalize">{strat.pricing_mode}</span>
                         </div>
+                        <div className="col-span-2 truncate">
+                          Schedule:{' '}
+                          <span className="text-(--e-ink) font-mono-num">
+                            {strat.schedule_mode === 'interval'
+                              ? `Every ${strat.schedule_interval_min}m`
+                              : strat.schedule_mode === 'fixed_times'
+                                ? `${(strat.schedule_fixed_times ?? []).join(', ') || '—'} ET`
+                                : 'Manual'}
+                          </span>
+                        </div>
                         {strat.exit_enabled &&
                           (strat.take_profit_pct > 0 ||
                             strat.stop_loss_pct > 0 ||
-                            strat.exit_dte > 0) && (
+                            strat.exit_dte > 0 ||
+                            Boolean(strat.exit_time_et)) && (
                             <div className="col-span-2 truncate">
                               Exit:{' '}
                               <span className="text-(--e-ink) font-mono-num">
@@ -434,12 +453,26 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                                     ? `SL ${Math.round(strat.stop_loss_pct * 100)}%`
                                     : null,
                                   strat.exit_dte > 0 ? `≤${strat.exit_dte}d` : null,
+                                  strat.exit_time_et ? `${strat.exit_time_et} ET` : null,
                                 ]
                                   .filter(Boolean)
                                   .join(' · ')}
                               </span>
                             </div>
                           )}
+                        {strat.orb_filter && (
+                          <div className="col-span-2 truncate">
+                            ORB:{' '}
+                            <span className="text-(--e-ink) font-mono-num">
+                              {strat.orb_filter === 'breakout_up'
+                                ? 'Breakout Up'
+                                : strat.orb_filter === 'breakout_down'
+                                  ? 'Breakout Down'
+                                  : 'Inside Range'}{' '}
+                              ({strat.orb_window_min || 30}m)
+                            </span>
+                          </div>
+                        )}
                         <div className="col-span-2 truncate">
                           Account:{' '}
                           {onInspectAccount ? (
@@ -473,13 +506,13 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                           type="button"
                           onClick={() => scanMutation.mutate(strat.id)}
                           disabled={scanMutation.isPending}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-(--e-ink) text-xs font-medium disabled:opacity-50 transition-colors"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-(--e-ink) text-sm font-medium disabled:opacity-50 transition-colors"
                           title="Scan this strategy"
                         >
                           {isScanningThis ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
-                            <Play className="w-3 h-3" />
+                            <Play className="w-3.5 h-3.5" />
                           )}
                           Scan
                         </button>
@@ -489,7 +522,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                           className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
                           title="Edit strategy"
                         >
-                          <Pencil className="w-3.5 h-3.5" />
+                          <Pencil className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
@@ -501,7 +534,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                           className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
                           title="Delete strategy"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
                     </div>
@@ -522,7 +555,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
               <button
                 type="button"
                 onClick={() => setStructureFilter('')}
-                className={`pb-2.5 text-xs font-medium border-b-2 transition-colors ${
+                className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
                   structureFilter === ''
                     ? 'border-(--e-ink) text-(--e-ink)'
                     : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
@@ -537,7 +570,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                     key={structure}
                     type="button"
                     onClick={() => setStructureFilter(structure)}
-                    className={`pb-2.5 text-xs font-medium border-b-2 transition-colors ${
+                    className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
                       active
                         ? 'border-(--e-ink) text-(--e-ink)'
                         : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
@@ -550,7 +583,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pb-2.5">
-              <label className="inline-flex items-center gap-2 text-xs text-(--e-secondary) cursor-pointer select-none">
+              <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={onlyAffordable}
@@ -567,7 +600,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                     e.target.value as 'strategy' | 'risk_adjusted' | 'pop' | 'annual_return',
                   )
                 }
-                className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1 text-xs text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
+                className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1.5 text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
                 title="Sort signals table"
               >
                 <option value="strategy">Sort: Strategy Rank</option>
@@ -582,7 +615,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                   setSelectedRunId(e.target.value)
                   setSelectedSignalId(null)
                 }}
-                className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1 text-xs text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
+                className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1.5 text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
               >
                 <option value="latest">
                   Latest Scan
@@ -598,29 +631,29 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
           </div>
 
           {signalsQuery.isLoading ? (
-            <div className="p-10 text-center text-xs text-(--e-muted) flex items-center justify-center gap-2">
+            <div className="p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
               Loading signals...
             </div>
           ) : signalsQuery.isError ? (
-            <div className="p-8 text-center text-xs text-(--e-loss)">
+            <div className="p-8 text-center text-sm text-(--e-loss)">
               {(signalsQuery.error as Error).message}
             </div>
           ) : sortedSignals.length === 0 ? (
             <div className="p-10 text-center space-y-1.5">
-              <p className="font-serif-editorial text-base text-(--e-ink)">
+              <p className="font-serif-editorial text-lg text-(--e-ink)">
                 No signals match your filters
               </p>
-              <p className="text-xs text-(--e-muted) max-w-md mx-auto">
+              <p className="text-sm text-(--e-muted) max-w-md mx-auto">
                 Click <span className="text-(--e-secondary)">Scan All</span> to run your enabled
                 strategies or adjust your structure / affordability filters.
               </p>
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left border-collapse">
+              <table className="w-full text-sm text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+                  <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                     <th className="pl-4 pr-3 py-2.5 font-medium">Ticker</th>
                     <th className="px-3 py-2.5 font-medium">Strategy</th>
                     <th className="px-3 py-2.5 font-medium">Exp / DTE</th>
@@ -682,7 +715,7 @@ export function SignalsView({ onInspectAccount }: SignalsViewProps) {
                             {formatPct(sig.annual_return)}
                           </div>
                           {sig.dte === 0 && sig.collateral > 0 && (
-                            <div className="text-[11px] text-(--e-muted)">
+                            <div className="text-xs text-(--e-muted)">
                               ROC {formatPct((sig.net_credit * 100) / sig.collateral)}
                             </div>
                           )}

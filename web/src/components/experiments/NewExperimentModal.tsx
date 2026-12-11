@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Play } from 'lucide-react'
+import { CheckCircle2, Loader2, Play } from 'lucide-react'
 import { useState } from 'react'
 import {
   api,
@@ -57,6 +57,7 @@ export function NewExperimentModal({
   const [selectedIds, setSelectedIds] = useState<number[]>(initialExperiment?.strategy_ids ?? [])
   const [autoDownload, setAutoDownload] = useState(false)
   const [apiKey, setApiKey] = useState('')
+  const [useCustomKey, setUseCustomKey] = useState(false)
 
   const toggleStrategy = (id: number) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -100,7 +101,7 @@ export function NewExperimentModal({
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
-        <label className="block text-xs">
+        <label className="block text-sm">
           <span className="text-(--e-secondary) font-medium">Experiment Name</span>
           <input
             type="text"
@@ -112,7 +113,7 @@ export function NewExperimentModal({
         </label>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">From Date (NY)</span>
             <input
               type="date"
@@ -122,7 +123,7 @@ export function NewExperimentModal({
               required
             />
           </label>
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">To Date (NY)</span>
             <input
               type="date"
@@ -136,7 +137,7 @@ export function NewExperimentModal({
 
         {/* Strategy Selection */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between text-sm">
             <span className="text-(--e-secondary) font-medium">
               Strategies to Replay (leave unchecked to run all enabled strategies)
             </span>
@@ -144,7 +145,7 @@ export function NewExperimentModal({
               <button
                 type="button"
                 onClick={() => setSelectedIds([])}
-                className="text-[11px] text-(--e-muted) hover:text-(--e-ink)"
+                className="text-xs text-(--e-muted) hover:text-(--e-ink)"
               >
                 Reset to all enabled
               </button>
@@ -152,7 +153,7 @@ export function NewExperimentModal({
           </div>
           <div className="max-h-36 overflow-y-auto rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline)">
             {strategies.length === 0 ? (
-              <div className="px-3 py-2.5 text-xs text-(--e-muted)">
+              <div className="px-3 py-2.5 text-sm text-(--e-muted)">
                 No strategies configured yet.
               </div>
             ) : (
@@ -161,7 +162,7 @@ export function NewExperimentModal({
                 return (
                   <label
                     key={st.id}
-                    className="flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer hover:bg-(--e-row-active)"
+                    className="flex items-center justify-between gap-3 px-3 py-2 text-sm cursor-pointer hover:bg-(--e-row-active)"
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <input
@@ -171,11 +172,11 @@ export function NewExperimentModal({
                         className="accent-(--e-ink)"
                       />
                       <span className="text-(--e-ink) truncate">{st.name}</span>
-                      <span className="font-mono-num text-[11px] text-(--e-muted) uppercase">
+                      <span className="font-mono-num text-xs text-(--e-muted) uppercase">
                         {st.structure}
                       </span>
                     </span>
-                    <span className="font-mono-num text-[11px] text-(--e-secondary) shrink-0">
+                    <span className="font-mono-num text-xs text-(--e-secondary) shrink-0">
                       {st.symbols.join(', ') || 'Auto CC'}
                     </span>
                   </label>
@@ -187,7 +188,7 @@ export function NewExperimentModal({
 
         {/* Simulation Parameters */}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Initial Cash ($)</span>
             <input
               type="number"
@@ -198,7 +199,7 @@ export function NewExperimentModal({
               className={`${inputClass} font-mono-num`}
             />
           </label>
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Fill Model</span>
             <select
               value={fillModel}
@@ -209,7 +210,7 @@ export function NewExperimentModal({
               <option value="natural">Natural (Bid/Ask)</option>
             </select>
           </label>
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Risk-Free Rate (%)</span>
             <input
               type="number"
@@ -221,7 +222,7 @@ export function NewExperimentModal({
               className={`${inputClass} font-mono-num`}
             />
           </label>
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Commission ($/contract)</span>
             <input
               type="number"
@@ -232,7 +233,7 @@ export function NewExperimentModal({
               className={`${inputClass} font-mono-num`}
             />
           </label>
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Slippage ($/sh/leg)</span>
             <input
               type="number"
@@ -243,7 +244,7 @@ export function NewExperimentModal({
               className={`${inputClass} font-mono-num`}
             />
           </label>
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Clock Step Mode</span>
             <select
               value={stepMode}
@@ -256,7 +257,7 @@ export function NewExperimentModal({
           </label>
         </div>
 
-        <label className="block text-xs">
+        <label className="block text-sm">
           <span className="text-(--e-secondary) font-medium">Scan Cron (US Eastern)</span>
           <input
             type="text"
@@ -267,8 +268,8 @@ export function NewExperimentModal({
         </label>
 
         {/* Optional auto-download */}
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3 space-y-2.5">
-          <label className="flex items-center gap-2 text-xs text-(--e-ink) cursor-pointer">
+        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2.5">
+          <label className="flex items-center gap-2 text-sm text-(--e-ink) cursor-pointer">
             <input
               type="checkbox"
               checked={autoDownload}
@@ -277,30 +278,62 @@ export function NewExperimentModal({
             />
             <span>Auto-download missing Databento dates before running</span>
           </label>
-          {autoDownload && (
-            <div className="space-y-1">
-              {settingsQuery.data?.databento_api_key_set && (
-                <p className="text-[11px] text-(--e-profit)">
-                  Databento API Key saved in Settings (leave blank to use it).
-                </p>
-              )}
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={
-                  settingsQuery.data?.databento_api_key_set
-                    ? 'Using key saved in Settings (enter to override)'
-                    : 'Databento API Key (optional if DATABENTO_API_KEY env is set)'
-                }
-                className={`${inputClass} font-mono-num`}
-              />
-            </div>
-          )}
+          {autoDownload &&
+            (() => {
+              const hasSavedKey = Boolean(
+                settingsQuery.data?.databento_api_key_set || settingsQuery.data?.databento_env_set,
+              )
+              if (hasSavedKey && !useCustomKey) {
+                return (
+                  <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                    <span className="inline-flex items-center gap-1.5 text-(--e-ink) min-w-0">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-(--e-profit) shrink-0" />
+                      <span className="truncate">
+                        {settingsQuery.data?.databento_api_key_set
+                          ? 'Using Databento API key from Settings'
+                          : 'Using DATABENTO_API_KEY from environment'}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setUseCustomKey(true)}
+                      className="text-(--e-muted) hover:text-(--e-ink) transition-colors shrink-0"
+                    >
+                      Use another key
+                    </button>
+                  </div>
+                )
+              }
+              return (
+                <div className="space-y-1.5">
+                  {hasSavedKey && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUseCustomKey(false)
+                          setApiKey('')
+                        }}
+                        className="text-xs text-(--e-muted) hover:text-(--e-ink) transition-colors"
+                      >
+                        Use saved key
+                      </button>
+                    </div>
+                  )}
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="Enter Databento API key (db-...)"
+                    className={`${inputClass} mt-0 font-mono-num`}
+                  />
+                </div>
+              )
+            })()}
         </div>
 
         {createMutation.isError && (
-          <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
+          <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
             {(createMutation.error as Error).message}
           </div>
         )}
@@ -309,14 +342,14 @@ export function NewExperimentModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+            className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) text-sm text-(--e-secondary) hover:text-(--e-ink) transition-colors"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={createMutation.isPending}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
             {createMutation.isPending ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

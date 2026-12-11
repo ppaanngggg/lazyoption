@@ -3,9 +3,11 @@ import { X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import {
   api,
+  type ORBFilter,
   type OrderType,
   type PricingMode,
   type RankBy,
+  type ScheduleMode,
   type Strategy,
   type StrategyPayload,
   type StrategyType,
@@ -68,7 +70,15 @@ interface StrategyFormState {
   take_profit_pct: string
   stop_loss_pct: string
   exit_dte: string
+  exit_time_et: string
   exit_order_type: OrderType
+  orb_filter: ORBFilter
+  orb_window_min: string
+  schedule_mode: ScheduleMode
+  schedule_interval_min: string
+  schedule_fixed_times_text: string
+  market_open_offset_min: string
+  market_close_offset_min: string
 }
 
 function buildInitialState(strategy: Strategy | null): StrategyFormState {
@@ -110,7 +120,15 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
       take_profit_pct: '50',
       stop_loss_pct: '100',
       exit_dte: '21',
+      exit_time_et: '',
       exit_order_type: 'limit',
+      orb_filter: '',
+      orb_window_min: '30',
+      schedule_mode: 'manual',
+      schedule_interval_min: '15',
+      schedule_fixed_times_text: '10:00, 14:30',
+      market_open_offset_min: '15',
+      market_close_offset_min: '15',
     }
   }
 
@@ -151,7 +169,15 @@ function buildInitialState(strategy: Strategy | null): StrategyFormState {
     take_profit_pct: String(Number(((strategy.take_profit_pct ?? 0) * 100).toFixed(2))),
     stop_loss_pct: String(Number(((strategy.stop_loss_pct ?? 0) * 100).toFixed(2))),
     exit_dte: String(strategy.exit_dte ?? 0),
+    exit_time_et: strategy.exit_time_et ?? '',
     exit_order_type: strategy.exit_order_type === 'market' ? 'market' : 'limit',
+    orb_filter: strategy.orb_filter ?? '',
+    orb_window_min: String(strategy.orb_window_min || 30),
+    schedule_mode: strategy.schedule_mode || 'manual',
+    schedule_interval_min: String(strategy.schedule_interval_min || 15),
+    schedule_fixed_times_text: (strategy.schedule_fixed_times ?? []).join(', '),
+    market_open_offset_min: String(strategy.market_open_offset_min ?? 15),
+    market_close_offset_min: String(strategy.market_close_offset_min ?? 15),
   }
 }
 
@@ -236,6 +262,42 @@ export function StrategyDrawer({
       return
     }
 
+    const trimmedExitTime = form.exit_time_et.trim()
+    if (trimmedExitTime && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(trimmedExitTime)) {
+      setValidationError('Forced Close Time (ET) must be HH:MM in 24h format (e.g. 15:45).')
+      return
+    }
+
+    const orbWindowMin = Math.min(390, Math.max(1, Math.floor(Number(form.orb_window_min) || 30)))
+    const scheduleIntervalMin = Math.min(
+      390,
+      Math.max(1, Math.floor(Number(form.schedule_interval_min) || 15)),
+    )
+    const fixedTimes = form.schedule_fixed_times_text
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (form.schedule_mode === 'fixed_times') {
+      if (fixedTimes.length === 0) {
+        setValidationError('Enter at least one ET time (e.g. 10:00, 14:30) for Fixed Times mode.')
+        return
+      }
+      for (const t of fixedTimes) {
+        if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(t)) {
+          setValidationError(`Invalid fixed time "${t}" (expected HH:MM in 24h ET, e.g. 10:00).`)
+          return
+        }
+      }
+    }
+    const marketOpenOffsetMin = Math.min(
+      240,
+      Math.max(0, Math.floor(Number(form.market_open_offset_min) || 0)),
+    )
+    const marketCloseOffsetMin = Math.min(
+      240,
+      Math.max(0, Math.floor(Number(form.market_close_offset_min) || 0)),
+    )
+
     const parsedBrokerAccountId = form.broker_account_id ? Number(form.broker_account_id) : null
 
     const payload: StrategyPayload = {
@@ -279,7 +341,15 @@ export function StrategyDrawer({
       take_profit_pct: Math.min(1, Math.max(0, (Number(form.take_profit_pct) || 0) / 100)),
       stop_loss_pct: Math.max(0, (Number(form.stop_loss_pct) || 0) / 100),
       exit_dte: Math.max(0, Math.floor(Number(form.exit_dte) || 0)),
+      exit_time_et: trimmedExitTime,
       exit_order_type: form.exit_order_type,
+      orb_filter: form.orb_filter,
+      orb_window_min: orbWindowMin,
+      schedule_mode: form.schedule_mode,
+      schedule_interval_min: scheduleIntervalMin,
+      schedule_fixed_times: fixedTimes,
+      market_open_offset_min: marketOpenOffsetMin,
+      market_close_offset_min: marketCloseOffsetMin,
     }
 
     onSave(payload)
@@ -293,10 +363,10 @@ export function StrategyDrawer({
         {/* Header */}
         <div className="px-6 py-4 border-b border-(--e-hairline) flex items-center justify-between">
           <div>
-            <h3 className="font-serif-editorial text-xl font-normal text-(--e-ink)">
+            <h3 className="font-serif-editorial text-2xl font-normal text-(--e-ink)">
               {strategy ? 'Edit Strategy' : 'New Strategy'}
             </h3>
-            <p className="text-xs text-(--e-muted) mt-0.5">
+            <p className="text-sm text-(--e-muted) mt-0.5">
               Define deterministic option chain filters and optional Tradier Sandbox auto-execution.
             </p>
           </div>
@@ -312,7 +382,7 @@ export function StrategyDrawer({
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="block text-xs sm:col-span-2">
+            <label className="block text-sm sm:col-span-2">
               <span className="text-(--e-secondary) font-medium">Strategy Name</span>
               <input
                 type="text"
@@ -323,7 +393,7 @@ export function StrategyDrawer({
               />
             </label>
 
-            <label className="block text-xs sm:col-span-2">
+            <label className="block text-sm sm:col-span-2">
               <span className="text-(--e-secondary) font-medium">Broker Account</span>
               <select
                 value={form.broker_account_id}
@@ -344,7 +414,7 @@ export function StrategyDrawer({
               </select>
             </label>
 
-            <label className="block text-xs">
+            <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">Structure</span>
               <select
                 value={form.structure}
@@ -369,7 +439,7 @@ export function StrategyDrawer({
               </select>
             </label>
 
-            <label className="block text-xs">
+            <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">Pricing Mode</span>
               <select
                 value={form.pricing_mode}
@@ -383,7 +453,7 @@ export function StrategyDrawer({
               </select>
             </label>
 
-            <label className="block text-xs sm:col-span-2">
+            <label className="block text-sm sm:col-span-2">
               <span className="text-(--e-secondary) font-medium">Rank Signals By</span>
               <select
                 value={form.rank_by}
@@ -403,13 +473,13 @@ export function StrategyDrawer({
                   )
                 })}
               </select>
-              <span className="text-[11px] text-(--e-muted) mt-1 block">
+              <span className="text-xs text-(--e-muted) mt-1 block">
                 {RANK_BY_META[form.rank_by].description}
               </span>
             </label>
           </div>
 
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Symbols (comma-separated)</span>
             <input
               type="text"
@@ -429,7 +499,7 @@ export function StrategyDrawer({
                 className="mt-0.5 accent-(--e-ink)"
               />
               <div>
-                <span className="text-xs font-medium text-(--e-ink)">
+                <span className="text-sm font-medium text-(--e-ink)">
                   Auto-detect Covered Call positions
                 </span>
                 <p className="text-xs text-(--e-muted) mt-0.5">
@@ -442,13 +512,13 @@ export function StrategyDrawer({
           {/* DTE & Delta */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-(--e-secondary)">
+              <span className="text-sm font-medium text-(--e-secondary)">
                 Expiration &amp; Delta Bounds
               </span>
               <button
                 type="button"
                 onClick={() => setForm((f) => ({ ...f, min_dte: '0', max_dte: '0' }))}
-                className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-[11px] font-mono-num text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+                className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-mono-num text-(--e-secondary) hover:text-(--e-ink) transition-colors"
                 title="Set Min DTE = 0 and Max DTE = 0 for intraday 0DTE scanning"
               >
                 Preset: 0DTE
@@ -456,7 +526,7 @@ export function StrategyDrawer({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <label className="block text-xs">
+              <label className="block text-sm">
                 <span className="text-(--e-secondary) font-medium">Min DTE</span>
                 <input
                   type="number"
@@ -467,7 +537,7 @@ export function StrategyDrawer({
                 />
               </label>
 
-              <label className="block text-xs">
+              <label className="block text-sm">
                 <span className="text-(--e-secondary) font-medium">Max DTE</span>
                 <input
                   type="number"
@@ -478,7 +548,7 @@ export function StrategyDrawer({
                 />
               </label>
 
-              <label className="block text-xs">
+              <label className="block text-sm">
                 <span className="text-(--e-secondary) font-medium">Min Delta</span>
                 <input
                   type="number"
@@ -491,7 +561,7 @@ export function StrategyDrawer({
                 />
               </label>
 
-              <label className="block text-xs">
+              <label className="block text-sm">
                 <span className="text-(--e-secondary) font-medium">Max Delta</span>
                 <input
                   type="number"
@@ -515,7 +585,7 @@ export function StrategyDrawer({
 
           {/* Return & Liquidity */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <label className="block text-xs">
+            <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">Min Annual Return (%)</span>
               <input
                 type="number"
@@ -528,7 +598,7 @@ export function StrategyDrawer({
               <span className="text-xs text-(--e-muted) mt-1 block">e.g. 12 = 12% annualized</span>
             </label>
 
-            <label className="block text-xs">
+            <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">Min Open Interest</span>
               <input
                 type="number"
@@ -539,7 +609,7 @@ export function StrategyDrawer({
               />
             </label>
 
-            <label className="block text-xs">
+            <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">Max Spread (%)</span>
               <input
                 type="number"
@@ -557,10 +627,10 @@ export function StrategyDrawer({
           {showWings && (
             <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="font-serif-editorial text-sm text-(--e-ink)">
+                <span className="font-serif-editorial text-base text-(--e-ink)">
                   Long Wing Configuration
                 </span>
-                <div className="inline-flex rounded-(--r-sm) bg-(--e-surface) border border-(--e-hairline) p-0.5 text-xs">
+                <div className="inline-flex rounded-(--r-sm) bg-(--e-surface) border border-(--e-hairline) p-0.5 text-sm">
                   <button
                     type="button"
                     onClick={() => setForm((f) => ({ ...f, wing_mode: 'width' }))}
@@ -587,7 +657,7 @@ export function StrategyDrawer({
               </div>
 
               {form.wing_mode === 'width' ? (
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Wing Width ($)</span>
                   <input
                     type="number"
@@ -600,7 +670,7 @@ export function StrategyDrawer({
                 </label>
               ) : (
                 <div className="grid grid-cols-2 gap-3">
-                  <label className="block text-xs">
+                  <label className="block text-sm">
                     <span className="text-(--e-secondary) font-medium">Long Min Delta</span>
                     <input
                       type="number"
@@ -612,7 +682,7 @@ export function StrategyDrawer({
                       className={`${inputClass} font-mono-num`}
                     />
                   </label>
-                  <label className="block text-xs">
+                  <label className="block text-sm">
                     <span className="text-(--e-secondary) font-medium">Long Max Delta</span>
                     <input
                       type="number"
@@ -639,7 +709,7 @@ export function StrategyDrawer({
                 className="mt-0.5 accent-(--e-ink)"
               />
               <div>
-                <span className="text-xs font-medium text-(--e-ink)">
+                <span className="text-sm font-medium text-(--e-ink)">
                   Enable Auto-Execution on Sandbox
                 </span>
                 <p className="text-xs text-(--e-muted) mt-0.5">
@@ -651,7 +721,7 @@ export function StrategyDrawer({
 
             {form.auto_execute && (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-(--e-hairline)">
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Contracts / Order</span>
                   <input
                     type="number"
@@ -662,7 +732,7 @@ export function StrategyDrawer({
                   />
                 </label>
 
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Max Open Positions</span>
                   <input
                     type="number"
@@ -673,7 +743,7 @@ export function StrategyDrawer({
                   />
                 </label>
 
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Max Orders / Scan</span>
                   <input
                     type="number"
@@ -684,7 +754,7 @@ export function StrategyDrawer({
                   />
                 </label>
 
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Max / Symbol</span>
                   <input
                     type="number"
@@ -695,10 +765,10 @@ export function StrategyDrawer({
                     }
                     className={`${inputClass} font-mono-num`}
                   />
-                  <span className="text-[11px] text-(--e-muted) mt-1 block">0 = Unlimited</span>
+                  <span className="text-xs text-(--e-muted) mt-1 block">0 = Unlimited</span>
                 </label>
 
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Order Type</span>
                   <select
                     value={form.order_type}
@@ -712,7 +782,7 @@ export function StrategyDrawer({
                   </select>
                 </label>
 
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Cancel After (min)</span>
                   <input
                     type="number"
@@ -721,7 +791,7 @@ export function StrategyDrawer({
                     onChange={(e) => setForm((f) => ({ ...f, cancel_after_min: e.target.value }))}
                     className={`${inputClass} font-mono-num`}
                   />
-                  <span className="text-[11px] text-(--e-muted) mt-1 block">0 = End of Day</span>
+                  <span className="text-xs text-(--e-muted) mt-1 block">0 = End of Day</span>
                 </label>
 
                 {form.order_type === 'limit' && (
@@ -736,7 +806,7 @@ export function StrategyDrawer({
                         className="mt-0.5 accent-(--e-ink)"
                       />
                       <div>
-                        <span className="text-xs font-medium text-(--e-ink)">
+                        <span className="text-sm font-medium text-(--e-ink)">
                           Auto-Reprice Unfilled Limit Orders (Price Walk)
                         </span>
                         <p className="text-xs text-(--e-muted) mt-0.5">
@@ -748,7 +818,7 @@ export function StrategyDrawer({
 
                     {form.reprice_enabled && (
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        <label className="block text-xs">
+                        <label className="block text-sm">
                           <span className="text-(--e-secondary) font-medium">Interval (sec)</span>
                           <input
                             type="number"
@@ -761,7 +831,7 @@ export function StrategyDrawer({
                           />
                         </label>
 
-                        <label className="block text-xs">
+                        <label className="block text-sm">
                           <span className="text-(--e-secondary) font-medium">Step ($)</span>
                           <input
                             type="number"
@@ -775,7 +845,7 @@ export function StrategyDrawer({
                           />
                         </label>
 
-                        <label className="block text-xs">
+                        <label className="block text-sm">
                           <span className="text-(--e-secondary) font-medium">Max Attempts</span>
                           <input
                             type="number"
@@ -788,7 +858,7 @@ export function StrategyDrawer({
                           />
                         </label>
 
-                        <label className="block text-xs">
+                        <label className="block text-sm">
                           <span className="text-(--e-secondary) font-medium">
                             Max Concession ($)
                           </span>
@@ -821,19 +891,19 @@ export function StrategyDrawer({
                 className="mt-0.5 accent-(--e-ink)"
               />
               <div>
-                <span className="text-xs font-medium text-(--e-ink)">
+                <span className="text-sm font-medium text-(--e-ink)">
                   Enable Auto-Exit Rules (Sandbox / Replay)
                 </span>
                 <p className="text-xs text-(--e-muted) mt-0.5">
-                  Automatically close open Trade Groups when Take-Profit, Stop-Loss, or DTE
-                  thresholds are reached.
+                  Automatically close open Trade Groups when Take-Profit, Stop-Loss, DTE, or
+                  intraday forced-close time thresholds are reached.
                 </p>
               </div>
             </label>
 
             {form.exit_enabled && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-(--e-hairline)">
-                <label className="block text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-(--e-hairline)">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Take Profit (%)</span>
                   <input
                     type="number"
@@ -844,12 +914,12 @@ export function StrategyDrawer({
                     onChange={(e) => setForm((f) => ({ ...f, take_profit_pct: e.target.value }))}
                     className={`${inputClass} font-mono-num`}
                   />
-                  <span className="text-[11px] text-(--e-muted) mt-1 block">
+                  <span className="text-xs text-(--e-muted) mt-1 block">
                     0 = Off · e.g. 50 = +50%
                   </span>
                 </label>
 
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Stop Loss (%)</span>
                   <input
                     type="number"
@@ -859,12 +929,12 @@ export function StrategyDrawer({
                     onChange={(e) => setForm((f) => ({ ...f, stop_loss_pct: e.target.value }))}
                     className={`${inputClass} font-mono-num`}
                   />
-                  <span className="text-[11px] text-(--e-muted) mt-1 block">
+                  <span className="text-xs text-(--e-muted) mt-1 block">
                     0 = Off · 100 = 2x credit
                   </span>
                 </label>
 
-                <label className="block text-xs">
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Close at DTE (&le;)</span>
                   <input
                     type="number"
@@ -873,10 +943,24 @@ export function StrategyDrawer({
                     onChange={(e) => setForm((f) => ({ ...f, exit_dte: e.target.value }))}
                     className={`${inputClass} font-mono-num`}
                   />
-                  <span className="text-[11px] text-(--e-muted) mt-1 block">0 = Off</span>
+                  <span className="text-xs text-(--e-muted) mt-1 block">0 = Off</span>
                 </label>
 
-                <label className="block text-xs">
+                <label className="block text-sm">
+                  <span className="text-(--e-secondary) font-medium">Force Close (ET)</span>
+                  <input
+                    type="text"
+                    placeholder="15:45"
+                    value={form.exit_time_et}
+                    onChange={(e) => setForm((f) => ({ ...f, exit_time_et: e.target.value }))}
+                    className={`${inputClass} font-mono-num`}
+                  />
+                  <span className="text-xs text-(--e-muted) mt-1 block">
+                    Blank = Off · 24h HH:MM
+                  </span>
+                </label>
+
+                <label className="block text-sm">
                   <span className="text-(--e-secondary) font-medium">Exit Order Type</span>
                   <select
                     value={form.exit_order_type}
@@ -893,9 +977,187 @@ export function StrategyDrawer({
             )}
           </div>
 
+          {/* Intraday ORB Directional Filter (1m Bars) */}
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-4 space-y-3">
+            <div>
+              <span className="text-sm font-medium text-(--e-ink)">
+                Opening Range Breakout (ORB) Filter
+              </span>
+              <p className="text-xs text-(--e-muted) mt-0.5">
+                Gate entries using the opening range from 09:30 ET built from 1-minute underlying
+                bars.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block text-sm">
+                <span className="text-(--e-secondary) font-medium">Direction Gate</span>
+                <select
+                  value={form.orb_filter}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, orb_filter: e.target.value as ORBFilter }))
+                  }
+                  className={inputClass}
+                >
+                  <option value="">Off (No ORB Filter)</option>
+                  <option value="breakout_up">Breakout Up (&gt; ORB High)</option>
+                  <option value="breakout_down">Breakout Down (&lt; ORB Low)</option>
+                  <option value="inside_range">Inside Range (ORB Low–High)</option>
+                </select>
+              </label>
+
+              {form.orb_filter !== '' && (
+                <label className="block text-sm">
+                  <span className="text-(--e-secondary) font-medium">ORB Window (min)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={390}
+                    value={form.orb_window_min}
+                    onChange={(e) => setForm((f) => ({ ...f, orb_window_min: e.target.value }))}
+                    className={`${inputClass} font-mono-num`}
+                  />
+                  <span className="text-xs text-(--e-muted) mt-1 block">
+                    Minutes from 09:30 ET (e.g. 30 = 09:30–10:00)
+                  </span>
+                </label>
+              )}
+            </div>
+          </div>
+
+          {/* Schedule & Market Window (US Eastern) */}
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-serif-editorial text-base text-(--e-ink)">
+                  Schedule &amp; Market Window
+                </span>
+                <p className="text-xs text-(--e-muted) mt-0.5">
+                  Runs in its own worker goroutine anchored to US Eastern (NYSE) trading hours.
+                </p>
+              </div>
+              <div className="inline-flex rounded-(--r-sm) bg-(--e-surface) border border-(--e-hairline) p-0.5 text-sm">
+                {(
+                  [
+                    ['manual', 'Manual'],
+                    ['interval', 'Interval'],
+                    ['fixed_times', 'Fixed Times'],
+                  ] as [ScheduleMode, string][]
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setForm((f) => ({ ...f, schedule_mode: mode }))}
+                    className={`px-2.5 py-1 rounded-(--r-sm) font-medium transition-colors ${
+                      form.schedule_mode === mode
+                        ? 'bg-(--e-btn-bg) text-(--e-btn-text)'
+                        : 'text-(--e-muted) hover:text-(--e-ink)'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {form.schedule_mode !== 'manual' && (
+              <div className="space-y-3 pt-2 border-t border-(--e-hairline)">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {form.schedule_mode === 'interval' ? (
+                    <label className="block text-sm">
+                      <span className="text-(--e-secondary) font-medium">Interval (min)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={390}
+                        value={form.schedule_interval_min}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, schedule_interval_min: e.target.value }))
+                        }
+                        className={`${inputClass} font-mono-num`}
+                      />
+                    </label>
+                  ) : (
+                    <label className="block text-sm sm:col-span-3">
+                      <span className="text-(--e-secondary) font-medium">
+                        Fixed Times (ET, comma-separated)
+                      </span>
+                      <input
+                        type="text"
+                        value={form.schedule_fixed_times_text}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, schedule_fixed_times_text: e.target.value }))
+                        }
+                        placeholder="10:00, 14:30"
+                        className={`${inputClass} font-mono-num`}
+                      />
+                    </label>
+                  )}
+
+                  <label className="block text-sm">
+                    <span className="text-(--e-secondary) font-medium">Open Offset (min)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={240}
+                      value={form.market_open_offset_min}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, market_open_offset_min: e.target.value }))
+                      }
+                      className={`${inputClass} font-mono-num`}
+                    />
+                  </label>
+
+                  <label className="block text-sm">
+                    <span className="text-(--e-secondary) font-medium">Close Offset (min)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={240}
+                      value={form.market_close_offset_min}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, market_close_offset_min: e.target.value }))
+                      }
+                      className={`${inputClass} font-mono-num`}
+                    />
+                  </label>
+                </div>
+
+                {(() => {
+                  const boundAcc =
+                    (form.broker_account_id
+                      ? brokerAccounts.find((a) => String(a.id) === form.broker_account_id)
+                      : defaultAccount) ?? null
+                  const delayMin = boundAcc ? boundAcc.quote_delay_min : boundAcc === null ? 15 : 0
+                  const openOff = Math.max(0, Math.floor(Number(form.market_open_offset_min) || 0))
+                  const closeOff = Math.max(
+                    0,
+                    Math.floor(Number(form.market_close_offset_min) || 0),
+                  )
+                  const fmtMin = (total: number) => {
+                    const h = Math.floor(total / 60)
+                    const m = total % 60
+                    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+                  }
+                  const effStart = 9 * 60 + 30 + openOff
+                  const effEnd = 16 * 60 - closeOff
+                  const wallStart = effStart + delayMin
+                  const wallEnd = effEnd + delayMin
+                  return (
+                    <p className="text-xs text-(--e-muted) font-mono-num">
+                      Effective ET window: {fmtMin(effStart)}–{fmtMin(effEnd)}
+                      {delayMin > 0
+                        ? ` · ${delayMin}m quote delay → runs ${fmtMin(wallStart)}–${fmtMin(wallEnd)} ET wall time`
+                        : ' · Real-time feed'}
+                    </p>
+                  )
+                })()}
+              </div>
+            )}
+          </div>
+
           {/* Flags */}
           <div className="space-y-2.5 pt-1">
-            <label className="flex items-center gap-2.5 text-xs text-(--e-secondary) cursor-pointer">
+            <label className="flex items-center gap-2.5 text-sm text-(--e-secondary) cursor-pointer">
               <input
                 type="checkbox"
                 checked={form.filter_by_bp}
@@ -905,7 +1167,7 @@ export function StrategyDrawer({
               <span>Filter by Buying Power (exclude unaffordable trades)</span>
             </label>
 
-            <label className="flex items-center gap-2.5 text-xs text-(--e-secondary) cursor-pointer">
+            <label className="flex items-center gap-2.5 text-sm text-(--e-secondary) cursor-pointer">
               <input
                 type="checkbox"
                 checked={form.enabled}
@@ -917,7 +1179,7 @@ export function StrategyDrawer({
           </div>
 
           {(validationError || errorMessage) && (
-            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-xs text-(--e-loss)">
+            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">
               {validationError || errorMessage}
             </div>
           )}
@@ -927,14 +1189,14 @@ export function StrategyDrawer({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
+              className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSaving}
-              className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
               {isSaving ? 'Saving...' : strategy ? 'Save Changes' : 'Create Strategy'}
             </button>

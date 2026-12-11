@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, Loader2, Trash2 } from 'lucide-react'
+import { CheckCircle2, Download, Loader2, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { api, type MarketDataStatus } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
@@ -22,6 +22,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
   const [fromDate, setFromDate] = useState(status?.min_date || '2025-01-01')
   const [toDate, setToDate] = useState(status?.max_date || '2025-01-31')
   const [apiKey, setApiKey] = useState('')
+  const [useCustomKey, setUseCustomKey] = useState(false)
   const [force, setForce] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -66,7 +67,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
     >
       <div className="p-6 overflow-y-auto space-y-5">
         {/* Current Status */}
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2 text-xs">
+        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2 text-sm">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-(--e-ink)">Local Cache Status</span>
             {status?.exists && (
@@ -77,15 +78,15 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
                   clearMutation.mutate()
                 }}
                 disabled={clearMutation.isPending}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) text-[11px] text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
               >
-                <Trash2 className="w-3 h-3" />
+                <Trash2 className="w-3.5 h-3.5" />
                 Clear Cache
               </button>
             )}
           </div>
           {status?.exists ? (
-            <div className="grid grid-cols-2 gap-2 font-mono-num text-[11px] text-(--e-secondary)">
+            <div className="grid grid-cols-2 gap-2 font-mono-num text-xs text-(--e-secondary)">
               <div>Symbols: {status.symbols.join(', ') || '—'}</div>
               <div>
                 Window: {status.min_date} → {status.max_date}
@@ -111,7 +112,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
           }}
           className="space-y-4"
         >
-          <label className="block text-xs">
+          <label className="block text-sm">
             <span className="text-(--e-secondary) font-medium">Symbols (comma-separated)</span>
             <input
               type="text"
@@ -124,7 +125,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
           </label>
 
           <div className="grid grid-cols-2 gap-4">
-            <label className="block text-xs">
+            <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">From Date</span>
               <input
                 type="date"
@@ -134,7 +135,7 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
                 required
               />
             </label>
-            <label className="block text-xs">
+            <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">To Date</span>
               <input
                 type="date"
@@ -146,27 +147,60 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
             </label>
           </div>
 
-          <label className="block text-xs">
-            <span className="text-(--e-secondary) font-medium">
-              Databento API Key{' '}
-              {settingsQuery.data?.databento_api_key_set && (
-                <span className="text-(--e-profit) ml-1">(Saved in Settings)</span>
-              )}
-            </span>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder={
-                settingsQuery.data?.databento_api_key_set
-                  ? 'Using key saved in Settings (enter to override)'
-                  : 'db-... (optional if DATABENTO_API_KEY env is set)'
-              }
-              className={`${inputClass} font-mono-num`}
-            />
-          </label>
+          {(() => {
+            const hasSavedKey = Boolean(
+              settingsQuery.data?.databento_api_key_set || settingsQuery.data?.databento_env_set,
+            )
+            if (hasSavedKey && !useCustomKey) {
+              return (
+                <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm">
+                  <span className="inline-flex items-center gap-2 text-(--e-ink) min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-(--e-profit) shrink-0" />
+                    <span className="truncate">
+                      {settingsQuery.data?.databento_api_key_set
+                        ? 'Using Databento API key from Settings'
+                        : 'Using DATABENTO_API_KEY from environment'}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setUseCustomKey(true)}
+                    className="text-xs text-(--e-muted) hover:text-(--e-ink) transition-colors shrink-0"
+                  >
+                    Use another key
+                  </button>
+                </div>
+              )
+            }
+            return (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-(--e-secondary) font-medium">Databento API Key</span>
+                  {hasSavedKey && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseCustomKey(false)
+                        setApiKey('')
+                      }}
+                      className="text-xs text-(--e-muted) hover:text-(--e-ink) transition-colors"
+                    >
+                      Use saved key
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="Enter Databento API key (db-...)"
+                  className={`${inputClass} mt-0 font-mono-num`}
+                />
+              </div>
+            )
+          })()}
 
-          <label className="flex items-center gap-2 text-xs text-(--e-secondary) cursor-pointer">
+          <label className="flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer">
             <input
               type="checkbox"
               checked={force}
@@ -177,12 +211,12 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
           </label>
 
           {notice && (
-            <div className="rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) px-3 py-2 text-xs text-(--e-profit)">
+            <div className="rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) px-3 py-2 text-sm text-(--e-profit)">
               {notice}
             </div>
           )}
           {downloadMutation.isError && (
-            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-xs text-(--e-loss)">
+            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
               {(downloadMutation.error as Error).message}
             </div>
           )}
@@ -191,14 +225,14 @@ export function MarketDataModal({ status, onClose }: MarketDataModalProps) {
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+              className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) text-sm text-(--e-secondary) hover:text-(--e-ink) transition-colors"
             >
               Close
             </button>
             <button
               type="submit"
               disabled={downloadMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
               {downloadMutation.isPending ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

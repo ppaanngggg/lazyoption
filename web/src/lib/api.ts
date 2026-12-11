@@ -23,6 +23,7 @@ export interface BrokerAccount {
   account_id: string
   token_set: boolean
   is_default: boolean
+  quote_delay_min: number
   created_at: string
   updated_at: string
 }
@@ -34,6 +35,7 @@ export interface BrokerAccountPayload {
   account_id: string
   token?: string
   is_default?: boolean
+  quote_delay_min?: number
 }
 
 export interface BrokerBalance {
@@ -78,23 +80,21 @@ export interface SettingsResponse {
   tradier_env: 'sandbox' | 'production'
   tradier_account_id: string
   tradier_token_set: boolean
-  scan_schedule_enabled: boolean
-  scan_schedule_cron: string
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
   treasury_curve: YieldCurve | null
   databento_api_key_set: boolean
+  databento_env_set: boolean
 }
 
 export interface UpdateSettingsPayload {
   tradier_env?: 'sandbox' | 'production'
   tradier_account_id?: string
   tradier_token?: string
-  scan_schedule_enabled: boolean
-  scan_schedule_cron: string
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
   databento_api_key?: string
+  clear_databento_api_key?: boolean
 }
 
 export type StrategyType = 'csp' | 'cc' | 'bull_put_spread' | 'bear_call_spread' | 'iron_condor'
@@ -104,6 +104,8 @@ export type WingMode = 'width' | 'delta'
 export type RankBy = 'risk_adjusted' | 'target_fit' | 'pop' | 'annual_return'
 export type OrderType = 'limit' | 'market'
 export type OrderDuration = 'day' | 'gtc'
+export type ORBFilter = '' | 'breakout_up' | 'breakout_down' | 'inside_range'
+export type ScheduleMode = 'manual' | 'interval' | 'fixed_times'
 
 export interface Strategy {
   id: number
@@ -144,7 +146,15 @@ export interface Strategy {
   take_profit_pct: number
   stop_loss_pct: number
   exit_dte: number
+  exit_time_et: string
   exit_order_type: OrderType
+  orb_filter: ORBFilter
+  orb_window_min: number
+  schedule_mode: ScheduleMode
+  schedule_interval_min: number
+  schedule_fixed_times: string[]
+  market_open_offset_min: number
+  market_close_offset_min: number
   created_at: string
   updated_at: string
 }

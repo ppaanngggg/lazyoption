@@ -125,14 +125,14 @@ function AppShell() {
   const renderSidebarContent = (isMobile: boolean) => (
     <div className="flex flex-col h-full">
       {/* Sidebar Brand Header */}
-      <div className="h-12 px-4 border-b border-(--e-hairline) flex items-center justify-between gap-2 shrink-0">
+      <div className="h-14 px-4 border-b border-(--e-hairline) flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 select-none min-w-0">
           <img
             src="/favicon.png"
             alt="LazyOption"
-            className="w-5 h-5 rounded-(--r-sm) border border-(--e-hairline) shrink-0"
+            className="w-6 h-6 rounded-(--r-sm) border border-(--e-hairline) shrink-0"
           />
-          <span className="font-serif-editorial text-lg tracking-tight text-(--e-ink) leading-none truncate">
+          <span className="font-serif-editorial text-xl tracking-tight text-(--e-ink) leading-none truncate">
             LazyOption
           </span>
         </div>
@@ -167,7 +167,7 @@ function AppShell() {
               <button
                 type="button"
                 onClick={() => toggleGroup(group.id)}
-                className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-(--r-sm) text-[11px] font-medium uppercase tracking-wider text-(--e-muted) hover:text-(--e-ink) transition-colors"
+                className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-(--r-sm) text-xs font-medium uppercase tracking-wider text-(--e-muted) hover:text-(--e-ink) transition-colors"
               >
                 {expanded ? (
                   <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -190,14 +190,14 @@ function AppShell() {
                           setActiveTab(item.id)
                           if (isMobile) setMobileDrawerOpen(false)
                         }}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-(--r-sm) text-xs text-left transition-colors ${
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-(--r-sm) text-sm text-left transition-colors ${
                           active
                             ? 'bg-(--e-row-active) text-(--e-ink) font-medium shadow-[inset_2px_0_0_var(--e-ink)]'
                             : 'text-(--e-secondary) hover:text-(--e-ink) hover:bg-(--e-row-active)'
                         }`}
                       >
                         <Icon
-                          className={`w-3.5 h-3.5 shrink-0 ${
+                          className={`w-4 h-4 shrink-0 ${
                             active ? 'text-(--e-ink)' : 'text-(--e-muted)'
                           }`}
                         />
@@ -212,41 +212,19 @@ function AppShell() {
         })}
       </nav>
 
-      {/* Sidebar System Action + Footer */}
-      <div className="px-3 py-2 border-t border-(--e-hairline) shrink-0">
+      {/* Sidebar System Action */}
+      <div className="px-3 py-2.5 border-t border-(--e-hairline) shrink-0">
         <button
           type="button"
           onClick={() => {
             setSettingsOpen(true)
             if (isMobile) setMobileDrawerOpen(false)
           }}
-          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-(--r-sm) text-xs text-(--e-secondary) hover:text-(--e-ink) hover:bg-(--e-row-active) transition-colors"
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-(--r-sm) text-sm text-(--e-secondary) hover:text-(--e-ink) hover:bg-(--e-row-active) transition-colors"
         >
-          <Settings className="w-3.5 h-3.5 text-(--e-muted) shrink-0" />
+          <Settings className="w-4 h-4 text-(--e-muted) shrink-0" />
           <span>System Settings</span>
         </button>
-      </div>
-
-      <div className="px-4 py-3 border-t border-(--e-hairline) flex items-center justify-between gap-2 text-[11px] text-(--e-muted) shrink-0">
-        <button
-          type="button"
-          onClick={() => {
-            setSettingsOpen(true)
-            if (isMobile) setMobileDrawerOpen(false)
-          }}
-          className="inline-flex items-center gap-1.5 truncate hover:text-(--e-ink) transition-colors text-left"
-          title="Configure broker accounts"
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-              healthQuery.data?.tradier_configured ? 'bg-(--e-profit)' : 'bg-(--e-caution)'
-            }`}
-          />
-          <span className="truncate">{brokerStatusText}</span>
-        </button>
-        {healthQuery.data?.version && (
-          <span className="font-mono-num shrink-0">v{healthQuery.data.version}</span>
-        )}
       </div>
     </div>
   )
@@ -256,7 +234,7 @@ function AppShell() {
       {/* Desktop Collapsible Left Sidebar */}
       <aside
         className={`hidden lg:flex sticky top-0 h-screen shrink-0 bg-(--e-surface) flex-col transition-all duration-200 ${
-          sidebarOpen ? 'w-60 border-r border-(--e-hairline)' : 'w-0 overflow-hidden border-r-0'
+          sidebarOpen ? 'w-64 border-r border-(--e-hairline)' : 'w-0 overflow-hidden border-r-0'
         }`}
       >
         {sidebarOpen && renderSidebarContent(false)}
@@ -280,7 +258,7 @@ function AppShell() {
       {/* Right Content Column */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Compact Sticky Top Bar */}
-        <header className="sticky top-0 z-30 h-12 bg-(--e-surface) border-b border-(--e-hairline) px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-14 bg-(--e-surface) border-b border-(--e-hairline) px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             {/* Mobile drawer toggle */}
             <button
@@ -297,15 +275,15 @@ function AppShell() {
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
-                className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
                 title="Expand sidebar"
               >
-                <PanelLeftOpen className="w-3.5 h-3.5" />
-                <span className="font-serif-editorial text-sm text-(--e-ink)">LazyOption</span>
+                <PanelLeftOpen className="w-4 h-4" />
+                <span className="font-serif-editorial text-base text-(--e-ink)">LazyOption</span>
               </button>
             )}
 
-            <div className="flex items-center gap-1.5 text-xs text-(--e-muted) truncate">
+            <div className="flex items-center gap-1.5 text-sm text-(--e-muted) truncate">
               <span>{activeBreadcrumb.group}</span>
               <span>/</span>
               <span className="text-(--e-ink) font-medium truncate">{activeBreadcrumb.item}</span>
@@ -316,11 +294,11 @@ function AppShell() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="hidden sm:inline-flex items-center gap-2 text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+              className="hidden sm:inline-flex items-center gap-2 text-sm text-(--e-secondary) hover:text-(--e-ink) transition-colors"
               title="Configure broker accounts"
             >
               <span
-                className={`w-1.5 h-1.5 rounded-full ${
+                className={`w-2 h-2 rounded-full ${
                   healthQuery.data?.tradier_configured ? 'bg-(--e-profit)' : 'bg-(--e-caution)'
                 }`}
               />
@@ -330,19 +308,19 @@ function AppShell() {
             <button
               type="button"
               onClick={toggleTheme}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm font-medium text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
               title={
                 theme === 'dark' ? 'Switch to Warm Paper (Light)' : 'Switch to Obsidian Ink (Dark)'
               }
             >
               {theme === 'dark' ? (
                 <>
-                  <Sun className="w-3.5 h-3.5 text-(--e-secondary)" />
+                  <Sun className="w-4 h-4 text-(--e-secondary)" />
                   <span>Light</span>
                 </>
               ) : (
                 <>
-                  <Moon className="w-3.5 h-3.5 text-(--e-secondary)" />
+                  <Moon className="w-4 h-4 text-(--e-secondary)" />
                   <span>Dark</span>
                 </>
               )}
@@ -371,7 +349,9 @@ function AppShell() {
         </main>
       </div>
 
-      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <SettingsModal version={healthQuery.data?.version} onClose={() => setSettingsOpen(false)} />
+      )}
     </div>
   )
 }
