@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import {
+  Database,
   FlaskConical,
   Moon,
   PanelLeftClose,
@@ -14,6 +15,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router'
 import { AccountsView } from './components/accounts/AccountsView'
 import { ExperimentsView } from './components/experiments/ExperimentsView'
+import { MarketDataView } from './components/marketdata/MarketDataView'
 import { SettingsModal } from './components/settings/SettingsModal'
 import { StrategiesView } from './components/signals/StrategiesView'
 import { StrategyDetailView } from './components/signals/StrategyDetailView'
@@ -33,6 +35,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'strategies', to: '/strategies', label: 'Strategies', icon: ScanSearch },
   { id: 'accounts', to: '/accounts', label: 'Accounts', icon: Wallet },
   { id: 'experiments', to: '/experiments', label: 'Experiments', icon: FlaskConical },
+  { id: 'market-data', to: '/market-data', label: 'Market Data', icon: Database },
 ]
 
 const SIDEBAR_STORAGE_KEY = 'lazyoption-sidebar-open'
@@ -278,6 +281,7 @@ function AppShell() {
             />
             <Route path="/experiments" element={<ExperimentsView />} />
             <Route path="/experiments/:experimentId" element={<ExperimentsView />} />
+            <Route path="/market-data" element={<MarketDataView />} />
             <Route path="*" element={<Navigate to="/strategies" replace />} />
           </Routes>
         </main>

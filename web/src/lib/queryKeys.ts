@@ -22,6 +22,8 @@ export const queryKeys = {
     ['orders', accountId, strategyId, status ?? ''] as const,
   ordersAll: ['orders'] as const,
   marketDataStatus: ['market-data-status'] as const,
+  marketDataInventory: ['market-data-inventory'] as const,
+  marketDataJobs: ['market-data-jobs'] as const,
   experiments: ['experiments'] as const,
   experimentOrders: (id: number | undefined, status: string | undefined) =>
     ['experiment-orders', id, status] as const,

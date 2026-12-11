@@ -7,7 +7,6 @@ import { queryKeys } from '../../lib/queryKeys'
 import { parsePositiveInt } from '../../lib/routing'
 import { ExperimentDetail } from './ExperimentDetail'
 import { ExperimentList } from './ExperimentList'
-import { MarketDataModal } from './MarketDataModal'
 import { NewExperimentModal } from './NewExperimentModal'
 
 export function ExperimentsView() {
@@ -15,7 +14,6 @@ export function ExperimentsView() {
   const navigate = useNavigate()
   const { experimentId: experimentIdParam } = useParams<{ experimentId?: string }>()
   const selectedId = parsePositiveInt(experimentIdParam)
-  const [marketModalOpen, setMarketModalOpen] = useState(false)
   const [newExpOpen, setNewExpOpen] = useState(false)
   const [cloneSource, setCloneSource] = useState<Experiment | null>(null)
 
@@ -77,7 +75,7 @@ export function ExperimentsView() {
         <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={() => setMarketModalOpen(true)}
+            onClick={() => navigate('/market-data')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) transition-colors"
           >
             <Database className="w-4 h-4 text-(--e-secondary)" />
@@ -143,9 +141,6 @@ export function ExperimentsView() {
         />
       </div>
 
-      {marketModalOpen && (
-        <MarketDataModal status={mStatus} onClose={() => setMarketModalOpen(false)} />
-      )}
       {newExpOpen && (
         <NewExperimentModal
           marketStatus={mStatus}

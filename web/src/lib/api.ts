@@ -393,6 +393,94 @@ export interface MarketDataStatus {
   underlying_files: number
   option_quote_files: number
   oi_files: number
+  total_bytes?: number
+}
+
+export interface DateRange {
+  from_date: string
+  to_date: string
+  days: number
+}
+
+export interface MonthInventory {
+  month: string
+  min_date: string
+  max_date: string
+  total_days: number
+  complete_days: number
+  zero_dte_days: number
+  underlying_files: number
+  oi_files: number
+  option_exp_files: number
+  bytes: number
+}
+
+export interface SymbolInventory {
+  symbol: string
+  total_bytes: number
+  total_days: number
+  complete_days: number
+  zero_dte_days: number
+  underlying_files: number
+  oi_files: number
+  option_exp_files: number
+  coverage_ranges: DateRange[]
+  months: MonthInventory[]
+}
+
+export interface MarketDataInventory {
+  root_dir: string
+  total_bytes: number
+  total_symbols: number
+  total_complete_days: number
+  total_option_files: number
+  symbols: SymbolInventory[]
+}
+
+export interface MarketDataJob {
+  id: number
+  source: string
+  experiment_id?: number | null
+  status: 'queued' | 'running' | 'completed' | 'canceled' | 'failed'
+  symbols: string[]
+  from_date: string
+  to_date: string
+  min_dte: number
+  max_dte: number
+  force: boolean
+  concurrency: number
+  total_units: number
+  completed_units: number
+  skipped_units: number
+  failed_units: number
+  bytes_written: number
+  current_item: string
+  error_msg: string
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface CreateMarketDataJobPayload {
+  api_key?: string
+  symbols: string[]
+  from_date: string
+  to_date: string
+  min_dte?: number
+  max_dte?: number
+  force?: boolean
+  concurrency?: number
+}
+
+export interface DeleteMarketDataPayload {
+  symbol?: string
+  from_date?: string
+  to_date?: string
+}
+
+export interface DeleteMarketDataResult {
+  files_deleted: number
+  bytes_freed: number
 }
 
 export interface DownloadMarketDataPayload {
@@ -689,6 +777,22 @@ export const api = {
 
   // Offline Market Data & Experiments
   getMarketDataStatus: () => request<MarketDataStatus>('/api/market-data/status'),
+  getMarketDataInventory: () => request<MarketDataInventory>('/api/market-data/inventory'),
+  getMarketDataJobs: () => request<MarketDataJob[]>('/api/market-data/jobs'),
+  createMarketDataJob: (payload: CreateMarketDataJobPayload) =>
+    request<MarketDataJob>('/api/market-data/jobs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  cancelMarketDataJob: (id: number) =>
+    request<MarketDataJob>(`/api/market-data/jobs/${id}/cancel`, {
+      method: 'POST',
+    }),
+  deleteMarketDataPartitions: (payload: DeleteMarketDataPayload) =>
+    request<DeleteMarketDataResult>('/api/market-data/partitions', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    }),
   downloadMarketData: (payload: DownloadMarketDataPayload) =>
     request<DownloadMarketDataResponse>('/api/market-data/download', {
       method: 'POST',
