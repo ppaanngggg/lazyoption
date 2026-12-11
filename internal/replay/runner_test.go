@@ -269,8 +269,8 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		t.Fatalf("Runner.Run: %v", err)
 	}
 
-	if res.ScanRuns != 4 {
-		t.Fatalf("expected 4 scan runs across 4 trading dates, got %d", res.ScanRuns)
+	if res.ScanRuns != 8 {
+		t.Fatalf("expected 8 per-strategy scan runs across 4 trading dates (2 strategies × 4 days), got %d", res.ScanRuns)
 	}
 	if res.OrdersPlaced != 2 || res.OrdersFilled != 2 {
 		t.Fatalf("expected 2 placed & 2 filled orders (CSP + CC), got %+v", res)
@@ -295,8 +295,8 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	}
 
 	runs, err := st.ListScanRuns(10)
-	if err != nil || len(runs) != 4 {
-		t.Fatalf("expected 4 persisted scan runs, got %d err=%v", len(runs), err)
+	if err != nil || len(runs) != 8 {
+		t.Fatalf("expected 8 persisted scan runs, got %d err=%v", len(runs), err)
 	}
 	if runs[0].Mode != "replay" {
 		t.Fatalf("expected scan run mode 'replay', got %q", runs[0].Mode)
@@ -659,5 +659,87 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	// Initial AAPL equity position should still be present.
 	if len(res.FinalPositions) != 1 || res.FinalPositions[0].Symbol != "AAPL" {
 		t.Fatalf("expected initial AAPL position preserved, got %+v", res.FinalPositions)
+	}
+}
+
+func TestRunner_PerStrategySchedules(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("init settings: %v", err)
+	}
+
+	// 1. Fixed-times strategy: triggers at 09:45 and 14:30 ET only (2 scans on 1 trading day).
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name: "Fixed Times CSP", Structure: "csp", Symbols: []string{"SPY"},
+		MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45,
+		PricingMode: "mid", Enabled: true, AutoExecute: false,
+		ScheduleMode: "fixed_times", ScheduleFixedTimes: []string{"09:45", "14:30"},
+		MarketOpenOffsetMin: 0, MarketCloseOffsetMin: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Interval strategy: 120m interval within [10:00, 14:00] ET -> 10:00, 12:00, 14:00 (3 scans).
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name: "Interval CSP", Structure: "csp", Symbols: []string{"SPY"},
+		MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45,
+		PricingMode: "mid", Enabled: true, AutoExecute: false,
+		ScheduleMode: "interval", ScheduleIntervalMin: 120,
+		MarketOpenOffsetMin: 30, MarketCloseOffsetMin: 120,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Manual strategy with empty CronSpec -> falls back to 10:00 ET daily (1 scan).
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name: "Manual CSP", Structure: "csp", Symbols: []string{"SPY"},
+		MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45,
+		PricingMode: "mid", Enabled: true, AutoExecute: false,
+		ScheduleMode: "manual",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	day := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	clock := sim.NewClock(day)
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{
+				ts:     time.Date(2026, 5, 4, 9, 30, 0, 0, loc),
+				spot:   500.0,
+				chains: map[string][]broker.OptionContract{},
+			},
+			{
+				ts:     time.Date(2026, 5, 4, 16, 0, 0, 0, loc),
+				spot:   500.0,
+				chains: map[string][]broker.OptionContract{},
+			},
+		},
+	}
+
+	runner := New(st, cfgMgr, clock, md, Config{
+		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
+		To:           time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
+		InitialCash:  100000,
+		FillModel:    "mid",
+		RiskFreeRate: 0.045,
+	})
+
+	res, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+
+	// 2 (fixed_times) + 3 (interval) + 1 (manual fallback) = 6 scans total.
+	if res.ScanRuns != 6 {
+		t.Fatalf("expected 6 per-strategy scan runs (2 fixed + 3 interval + 1 manual), got %d", res.ScanRuns)
 	}
 }
