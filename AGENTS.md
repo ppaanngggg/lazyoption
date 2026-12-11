@@ -20,7 +20,7 @@
 - **Monochrome Actions & Semantic Color**: Primary CTAs use monochrome ink (`--e-btn-bg` / `--e-btn-text`). Reserve color strictly for financial semantics (`profit`, `loss`, `caution`) and order/strategy states.
 - **Tailwind CSS v4 Syntax**: Use `utility-(--token)` shorthand (e.g. `bg-(--e-canvas)`, `text-(--e-ink)`, `border-(--e-hairline)`, `rounded-(--r-sm)`, `border-(--e-profit)/35`) instead of v3 `utility-[var(--token)]` arbitrary brackets, and avoid deprecated v3 utility names.
 
-## 4. Verification & Build Rule
+## 4. Verification, Testing & Build Rule
 After **every** frontend change, run Biome lint + format (`cd web && npm run lint:fix`) before building. After **every** backend or frontend code change, verify and rebuild the single binary:
 
 ```bash
@@ -29,7 +29,10 @@ go test ./...
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyoption
 ```
 
+- **Unit Testing Principles**: Write deterministic, offline-reproducible tests (virtual clocks, `httptest.Server`, `t.TempDir()`, zero live network or wall-clock dependencies). Concentrate test depth on financial, pricing, risk, execution, and backtesting invariants (`engine`, `executor`, `broker/sim`, `replay`) plus shared `internal/app` domain logic; lock interfaces with contract suites and keep `internal/server` and `internal/mcp` tests thin on routing, binding, and error mapping—focus on failure/boundary paths rather than chasing meaningless 100% coverage.
+- **Sync Tests with Feature Changes**: Whenever adding or modifying a feature—or fixing a bug—add or update the corresponding unit tests in the same change (write a minimal failing regression test first when fixing bugs).
 - **Store Contract Test Coverage**: Every `store.Store` implementation must pass the full `Store` interface contract suite (`runStoreContractSuite` in `internal/store/store_contract_test.go`), ensuring 100% of `Store` methods have direct unit test coverage; any new `Store` method must be added to `runStoreContractSuite`.
 
-## 5. TODO Maintenance
-- After **every** feature or implementation change, check `TODO.md` and update its checkboxes (`- [x]` / `- [ ]`) or items whenever an existing task is completed, partially completed, or a new follow-up is deferred.
+## 5. TODO & Git Hygiene
+- **TODO Maintenance**: After **every** feature or implementation change, check `TODO.md` and update its checkboxes (`- [x]` / `- [ ]`) or items whenever an existing task is completed, partially completed, or a new follow-up is deferred.
+- **Feature-Grouped Commits**: Commit changes atomically by logical feature or cohesive concern using Conventional Commits (`<type>(<scope>): <summary>`), rather than bundling unrelated edits into a single catch-all commit.
