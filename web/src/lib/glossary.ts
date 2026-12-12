@@ -273,6 +273,11 @@ export const GLOSSARY = {
     description:
       'Market data feed delay in minutes (e.g., 15 for Tradier Sandbox). The scheduler and exit supervisor shift market hours accordingly so scans align with available quotes.',
   },
+  order_trigger: {
+    title: 'Order Trigger',
+    description:
+      'What initiated the order: Auto Entry (strategy scan), Take Profit, Stop Loss, DTE Exit, Time Exit (forced close before market close), or Manual.',
+  },
 } as const satisfies Record<string, GlossaryEntry>
 
 export type GlossaryKey = keyof typeof GLOSSARY
@@ -289,6 +294,26 @@ export function formatRankByLabel(raw: string): string {
       return 'Annualized Return'
     default:
       return raw || '—'
+  }
+}
+
+export function formatTriggerSourceLabel(raw: string): string {
+  switch ((raw || '').toLowerCase()) {
+    case 'auto':
+    case '':
+      return 'Auto Entry'
+    case 'auto_tp':
+      return 'Take Profit'
+    case 'auto_sl':
+      return 'Stop Loss'
+    case 'auto_dte':
+      return 'DTE Exit'
+    case 'auto_time':
+      return 'Time Exit'
+    case 'manual':
+      return 'Manual'
+    default:
+      return raw
   }
 }
 

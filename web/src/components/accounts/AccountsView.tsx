@@ -18,6 +18,7 @@ import {
   STRATEGY_META,
   statusBadgeClass,
 } from '../../lib/format'
+import { formatTriggerSourceLabel } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
 import { InfoTip } from '../ui/InfoTip'
@@ -1393,7 +1394,11 @@ function OrderHistorySection({
                 <th className="px-3 py-2.5 font-medium">Exp</th>
                 <th className="px-3 py-2.5 font-medium text-right">Qty</th>
                 <th className="px-3 py-2.5 font-medium text-right">Price / Fill</th>
-                <th className="px-3 py-2.5 font-medium">Source</th>
+                <th className="px-3 py-2.5 font-medium">
+                  <span className="inline-flex items-center gap-1">
+                    Trigger <InfoTip term="order_trigger" />
+                  </span>
+                </th>
                 <th className="px-3 py-2.5 font-medium">Status</th>
                 <th className="pl-3 pr-4 py-2.5 font-medium text-right">Action</th>
               </tr>
@@ -1465,7 +1470,9 @@ function OrderHistorySection({
                       )
                     })()}
                   </td>
-                  <td className="px-3 py-2.5 capitalize text-(--e-muted)">{ord.trigger_source}</td>
+                  <td className="px-3 py-2.5 text-(--e-muted) whitespace-nowrap">
+                    {formatTriggerSourceLabel(ord.trigger_source)}
+                  </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     <span
                       className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num uppercase border ${statusBadgeClass(

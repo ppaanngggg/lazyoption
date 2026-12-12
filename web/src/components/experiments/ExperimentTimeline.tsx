@@ -8,6 +8,7 @@ import {
   STRATEGY_META,
   statusBadgeClass,
 } from '../../lib/format'
+import { formatTriggerSourceLabel } from '../../lib/glossary'
 import { InfoTip } from '../ui/InfoTip'
 import { formatExitReason, formatHoldMinutes } from './ExperimentOverviewCharts'
 import { PositionLifecycleChart } from './PositionLifecycleChart'
@@ -527,7 +528,11 @@ export function ExperimentTimeline({
                               <tr className="border-b border-(--e-hairline) text-(--e-muted)">
                                 <th className="py-2 pl-3 pr-2 font-medium">Time (ET)</th>
                                 <th className="py-2 pr-2 font-medium">Intent</th>
-                                <th className="py-2 pr-2 font-medium">Trigger</th>
+                                <th className="py-2 pr-2 font-medium">
+                                  <span className="inline-flex items-center gap-1">
+                                    Trigger <InfoTip term="order_trigger" />
+                                  </span>
+                                </th>
                                 <th className="py-2 pr-2 font-medium">Order Type</th>
                                 <th className="py-2 pr-2 font-medium text-right">Limit</th>
                                 <th className="py-2 pr-2 font-medium text-right">Fill</th>
@@ -546,8 +551,8 @@ export function ExperimentTimeline({
                                   <td className="py-2 pr-2 uppercase text-(--e-ink)">
                                     {ord.order_intent || 'open'}
                                   </td>
-                                  <td className="py-2 pr-2 text-(--e-secondary)">
-                                    {ord.trigger_source || 'auto'}
+                                  <td className="py-2 pr-2 text-(--e-secondary) whitespace-nowrap">
+                                    {formatTriggerSourceLabel(ord.trigger_source)}
                                   </td>
                                   <td className="py-2 pr-2 text-(--e-secondary)">
                                     {ord.order_type} ({ord.quantity}x)
