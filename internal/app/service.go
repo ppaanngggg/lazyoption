@@ -7,6 +7,7 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"lazyoption/internal/broker"
@@ -48,6 +49,10 @@ type Service struct {
 	treasuryBaseURL  string
 	databentoBaseURL string
 	dataDir          string
+
+	expMu      sync.Mutex
+	expSem     chan struct{}
+	expCancels map[int64]context.CancelFunc
 }
 
 // New constructs a configured Service.
@@ -67,6 +72,8 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 		events:          NewEventBus(),
 		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
 		dataDir:         dataDir,
+		expSem:          make(chan struct{}, DefaultMaxConcurrentExperiments),
+		expCancels:      make(map[int64]context.CancelFunc),
 	}
 
 	svc.mdManager = newMarketDataManager(svc)

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, FlaskConical, Loader2, Plus, Search, Trash2 } from 'lucide-react'
+import { Clock, Copy, FlaskConical, Loader2, Plus, Search, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { api, type Experiment } from '../../lib/api'
@@ -8,7 +8,7 @@ import { queryKeys } from '../../lib/queryKeys'
 import { InfoTip } from '../ui/InfoTip'
 import { NewExperimentModal } from './NewExperimentModal'
 
-type StatusFilter = 'all' | 'completed' | 'running' | 'failed'
+type StatusFilter = 'all' | 'completed' | 'running' | 'queued' | 'failed'
 
 function formatDuration(ms: number): string {
   if (!ms || ms <= 0) return '—'
@@ -59,6 +59,7 @@ export function ExperimentsView() {
 
   const experiments = experimentsQuery.data ?? []
   const runningCount = experiments.filter((e) => e.status === 'running').length
+  const queuedCount = experiments.filter((e) => e.status === 'queued').length
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -87,6 +88,7 @@ export function ExperimentsView() {
           <p className="text-sm text-(--e-muted) mt-1 font-mono-num">
             {experiments.length} {experiments.length === 1 ? 'run' : 'runs'}
             {runningCount > 0 && ` · ${runningCount} running`}
+            {queuedCount > 0 && ` · ${queuedCount} queued`}
           </p>
         </div>
 
@@ -123,6 +125,7 @@ export function ExperimentsView() {
                 ['all', 'All'],
                 ['completed', 'Completed'],
                 ['running', 'Running'],
+                ['queued', 'Queued'],
                 ['failed', 'Failed'],
               ] as [StatusFilter, string][]
             ).map(([val, label]) => (
@@ -306,6 +309,7 @@ export function ExperimentsView() {
                           )}`}
                         >
                           {exp.status === 'running' && <Loader2 className="w-3 h-3 animate-spin" />}
+                          {exp.status === 'queued' && <Clock className="w-3 h-3" />}
                           {exp.status}
                         </span>
                       </td>

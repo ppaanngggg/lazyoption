@@ -15,6 +15,59 @@ import (
 	"lazyoption/internal/store"
 )
 
+// DefaultMaxConcurrentExperiments is the maximum number of replay experiments
+// allowed to execute simultaneously; additional experiments wait in "queued" state.
+const DefaultMaxConcurrentExperiments = 4
+
+// MaxConcurrentExperiments returns the current concurrency limit for replay experiments.
+func (s *Service) MaxConcurrentExperiments() int {
+	return cap(s.experimentSemaphore())
+}
+
+// SetMaxConcurrentExperiments overrides the experiment concurrency limit (must be >= 1; intended for tests).
+func (s *Service) SetMaxConcurrentExperiments(limit int) {
+	if limit < 1 {
+		limit = 1
+	}
+	s.expMu.Lock()
+	s.expSem = make(chan struct{}, limit)
+	s.expMu.Unlock()
+}
+
+func (s *Service) experimentSemaphore() chan struct{} {
+	s.expMu.Lock()
+	defer s.expMu.Unlock()
+	if s.expSem == nil {
+		s.expSem = make(chan struct{}, DefaultMaxConcurrentExperiments)
+	}
+	return s.expSem
+}
+
+func (s *Service) registerExperimentCancel(id int64, cancel context.CancelFunc) {
+	s.expMu.Lock()
+	if s.expCancels == nil {
+		s.expCancels = make(map[int64]context.CancelFunc)
+	}
+	s.expCancels[id] = cancel
+	s.expMu.Unlock()
+}
+
+func (s *Service) unregisterExperimentCancel(id int64) {
+	s.expMu.Lock()
+	delete(s.expCancels, id)
+	s.expMu.Unlock()
+}
+
+func (s *Service) cancelExperiment(id int64) {
+	s.expMu.Lock()
+	cancel, ok := s.expCancels[id]
+	delete(s.expCancels, id)
+	s.expMu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+	}
+}
+
 // ExperimentDetail is the hydrated view of an experiment with equity curve, positions, and performance.
 type ExperimentDetail struct {
 	store.ExperimentRecord
@@ -224,9 +277,22 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		req.RiskFreeRate = settings.DefaultRiskFreeRate
 	}
 
+	sem := s.experimentSemaphore()
+	acquired := false
+	select {
+	case sem <- struct{}{}:
+		acquired = true
+	default:
+	}
+
+	initialStatus := "queued"
+	if acquired {
+		initialStatus = "running"
+	}
+
 	created, err := s.store.CreateExperiment(store.ExperimentRecord{
 		Name:               name,
-		Status:             "running",
+		Status:             initialStatus,
 		FromDate:           strings.TrimSpace(req.FromDate),
 		ToDate:             strings.TrimSpace(req.ToDate),
 		InitialCash:        req.InitialCash,
@@ -236,6 +302,9 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		StrategiesSnapshot: snapshots,
 	})
 	if err != nil {
+		if acquired {
+			<-sem
+		}
 		return ExperimentDetail{}, err
 	}
 
@@ -244,8 +313,15 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		symbols = append(symbols, sym)
 	}
 
-	s.publish(TopicExperiments, "created", created.ID, fmt.Sprintf("Started experiment: %s", created.Name))
-	go s.executeExperimentAsync(created, fromDate, toEnd, symbols, apiKey, req.AutoDownload)
+	expCtx, cancel := context.WithCancel(context.Background())
+	s.registerExperimentCancel(created.ID, cancel)
+
+	if acquired {
+		s.publish(TopicExperiments, "created", created.ID, fmt.Sprintf("Started experiment: %s", created.Name))
+	} else {
+		s.publish(TopicExperiments, "created", created.ID, fmt.Sprintf("Queued experiment: %s", created.Name))
+	}
+	go s.executeExperimentAsync(expCtx, sem, acquired, created, fromDate, toEnd, symbols, apiKey, req.AutoDownload)
 
 	return s.toExperimentDetail(created), nil
 }
@@ -283,14 +359,47 @@ func resolveExperimentDTEBounds(strategies []store.StrategyRecord) (int, int) {
 }
 
 func (s *Service) executeExperimentAsync(
+	ctx context.Context,
+	sem chan struct{},
+	alreadyAcquired bool,
 	rec store.ExperimentRecord,
 	fromDate, toEnd time.Time,
 	symbols []string,
 	apiKey string,
 	autoDownload bool,
 ) {
-	ctx := context.Background()
+	defer s.unregisterExperimentCancel(rec.ID)
+
+	if alreadyAcquired {
+		defer func() { <-sem }()
+	} else {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		rec.Status = "running"
+		if err := s.store.UpdateExperiment(rec); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			rec.Status = "failed"
+			rec.ErrorMsg = fmt.Errorf("start queued experiment: %w", err).Error()
+			_ = s.store.UpdateExperiment(rec)
+			s.publish(TopicExperiments, "failed", rec.ID, fmt.Sprintf("Experiment failed: %s", rec.Name))
+			return
+		}
+		s.publish(TopicExperiments, "started", rec.ID, fmt.Sprintf("Started experiment: %s", rec.Name))
+	}
+
 	fail := func(err error) {
+		if ctx.Err() != nil {
+			return
+		}
 		rec.Status = "failed"
 		rec.ErrorMsg = err.Error()
 		_ = s.store.UpdateExperiment(rec)
@@ -417,6 +526,9 @@ func (s *Service) executeExperimentAsync(
 	rec.FinalPositionsJSON = string(posBytes)
 	rec.PerformanceJSON = string(perfBytes)
 
+	if ctx.Err() != nil {
+		return
+	}
 	_ = s.store.UpdateExperiment(rec)
 	s.publish(TopicExperiments, "completed", rec.ID, fmt.Sprintf("Experiment completed: %s", rec.Name))
 }
@@ -502,6 +614,7 @@ func (s *Service) DeleteExperiment(id int64) error {
 	if rec == nil {
 		return ErrNotFound
 	}
+	s.cancelExperiment(id)
 	if err := s.store.DeleteExperiment(id); err != nil {
 		return err
 	}

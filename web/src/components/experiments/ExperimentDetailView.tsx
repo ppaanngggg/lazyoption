@@ -195,6 +195,15 @@ export function ExperimentDetailView() {
       {/* Always-Visible Setup & Clickable Frozen Strategies */}
       <ExperimentConfigSnapshot exp={experiment} />
 
+      {experiment.status === 'queued' && (
+        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center text-sm text-(--e-secondary) flex items-center justify-center gap-2.5">
+          <span>
+            Replay is queued (up to 4 experiments run concurrently). It will start automatically
+            when a slot opens.
+          </span>
+        </div>
+      )}
+
       {experiment.status === 'running' && (
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center text-sm text-(--e-secondary) flex items-center justify-center gap-2.5">
           <Loader2 className="w-4 h-4 animate-spin text-(--e-ink)" />

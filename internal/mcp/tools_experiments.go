@@ -370,7 +370,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_create",
-		Description: "Create and run an asynchronous offline historical replay/backtest experiment (does NOT submit live/sandbox broker orders). At least one strategy must be provided via strategies_snapshot (including backtest-only strategies) or strategy_ids. Replay timing follows each strategy's own schedule_mode (fixed_times / interval; manual falls back to 10:00 ET daily). Set wait=true to poll until completion (up to wait_timeout_sec).",
+		Description: "Create and run an asynchronous offline historical replay/backtest experiment (does NOT submit live/sandbox broker orders). At least one strategy must be provided via strategies_snapshot (including backtest-only strategies) or strategy_ids. Up to 4 experiments run concurrently; additional experiments start in 'queued' status and execute automatically as slots open. Replay timing follows each strategy's own schedule_mode (fixed_times / interval; manual falls back to 10:00 ET daily). Set wait=true to poll until completion (up to wait_timeout_sec).",
 		Annotations: writeAnn("Create Experiment", false, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
 		var snapshots []store.StrategyRecord
@@ -408,7 +408,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
 
-			for created.Status == "running" {
+			for created.Status == "queued" || created.Status == "running" {
 				select {
 				case <-ctx.Done():
 					return nil, summarizeExperiment(created, false, false), nil

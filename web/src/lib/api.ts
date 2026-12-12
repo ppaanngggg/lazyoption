@@ -524,7 +524,7 @@ export interface PositionRecord {
 export interface Experiment {
   id: number
   name: string
-  status: 'running' | 'completed' | 'failed'
+  status: 'queued' | 'running' | 'completed' | 'failed'
   error_msg: string
   from_date: string
   to_date: string
