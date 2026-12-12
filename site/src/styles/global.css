@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --e-canvas: #11100e;
+  --e-surface: #171613;
+  --e-subtle: #211f1b;
+  --e-hairline: rgba(245, 240, 230, 0.1);
+  --e-hairline-strong: rgba(245, 240, 230, 0.2);
+  --e-ink: #f2efe9;
+  --e-secondary: #b5afa4;
+  --e-muted: #928b80;
+  --e-btn-bg: #f2efe9;
+  --e-btn-text: #11100e;
+  --e-profit: #34d399;
+  --e-profit-fill: rgba(52, 211, 153, 0.13);
+  --e-loss: #f87171;
+  --e-loss-fill: rgba(248, 113, 113, 0.13);
+  --e-caution: #fbbf24;
+  --e-caution-fill: rgba(251, 191, 36, 0.12);
+  --e-spot: #e7e2d8;
+  --e-row-active: rgba(245, 240, 230, 0.04);
+  --r-md: 4px;
+  --r-sm: 3px;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --e-canvas: #f7f5f0;
+  --e-surface: #fdfcfa;
+  --e-subtle: #efece4;
+  --e-hairline: rgba(28, 25, 23, 0.1);
+  --e-hairline-strong: rgba(28, 25, 23, 0.2);
+  --e-ink: #191715;
+  --e-secondary: #524c45;
+  --e-muted: #6e675d;
+  --e-btn-bg: #191715;
+  --e-btn-text: #fdfcfa;
+  --e-profit: #166534;
+  --e-profit-fill: rgba(22, 101, 52, 0.09);
+  --e-loss: #b91c1c;
+  --e-loss-fill: rgba(185, 28, 28, 0.09);
+  --e-caution: #a16207;
+  --e-caution-fill: rgba(161, 98, 7, 0.09);
+  --e-spot: #191715;
+  --e-row-active: rgba(28, 25, 23, 0.035);
+  --r-md: 4px;
+  --r-sm: 3px;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--e-canvas);
+    color: var(--e-ink);
+    font-family:
+      ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto,
+      sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    transition:
+      background-color 150ms ease,
+      color 150ms ease;
+  }
+
+  ::selection {
+    background-color: var(--e-hairline-strong);
+    color: var(--e-ink);
+  }
+}
+
+.font-serif-editorial {
+  font-family:
+    ui-serif, "New York", Charter, "Noto Serif", "Liberation Serif", Cambria, "Times New Roman",
+    serif;
+  font-variant-numeric: lining-nums;
+}
+
+.font-mono-num {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums slashed-zero;
+}

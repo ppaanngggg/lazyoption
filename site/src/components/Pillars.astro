@@ -1,0 +1,46 @@
+---
+const pillars = [
+  {
+    index: '01',
+    title: 'Single Go Binary',
+    description:
+      'One CGO-free executable serves the embedded React UI, REST API, SQLite database, scheduler, and /mcp server together — zero daemons or external services.',
+  },
+  {
+    index: '02',
+    title: 'Independent Black-Scholes',
+    description:
+      'Market data providers only supply raw quotes and chains. IV and Greeks (Δ, Γ, Θ, ν) are computed locally against live U.S. Treasury yield curves interpolated to exact DTE.',
+  },
+  {
+    index: '03',
+    title: 'Sandbox-First Execution',
+    description:
+      'Connects to Tradier and Alpaca for live or paper context. Automated order execution is locked to sandbox/paper mode by default, with explicit confirmation discipline.',
+  },
+  {
+    index: '04',
+    title: '100% Local & Private (BYOK)',
+    description:
+      'No cloud account, no subscription, and zero telemetry. Your broker API tokens, strategy rules, historical Parquet archives, and scan history stay on your own device.',
+  },
+]
+---
+
+<section class="border-b border-(--e-hairline) bg-(--e-surface)">
+  <div class="mx-auto max-w-6xl px-6 py-12">
+    <div
+      class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-(--e-hairline) border border-(--e-hairline) rounded-(--r-md) overflow-hidden"
+    >
+      {
+        pillars.map((item) => (
+          <div class="bg-(--e-canvas) p-5 space-y-2.5">
+            <div class="font-mono-num text-xs text-(--e-muted)">{item.index}</div>
+            <h2 class="text-base font-medium text-(--e-ink)">{item.title}</h2>
+            <p class="text-sm text-(--e-secondary) leading-relaxed">{item.description}</p>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+</section>

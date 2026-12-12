@@ -3,6 +3,9 @@ bin/
 web/dist/
 web/node_modules/
 web/.vite/
+site/dist/
+site/node_modules/
+site/.astro/
 *.tsbuildinfo
 *.test
 *.out

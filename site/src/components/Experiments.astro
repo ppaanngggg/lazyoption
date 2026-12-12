@@ -1,0 +1,159 @@
+---
+const lifecycleRows = [
+  {
+    time: '09:45 ET',
+    event: 'ORB Breakout Up',
+    action: 'Entry Limit (Credit)',
+    price: '$1.35',
+    quote: 'Bid 1.32 / Ask 1.38',
+    status: 'Filled',
+    tone: 'profit',
+  },
+  {
+    time: '13:18 ET',
+    event: 'Take-Profit 50%',
+    action: 'Close Limit (Debit)',
+    price: '$0.67',
+    quote: 'Bid 0.65 / Ask 0.69',
+    status: 'Filled',
+    tone: 'profit',
+  },
+  {
+    time: '15:45 ET',
+    event: 'NYSE Forced Close',
+    action: 'Time Exit Guard',
+    price: '—',
+    quote: '15m before 16:00 ET',
+    status: 'Standby',
+    tone: 'muted',
+  },
+]
+---
+
+<section id="experiments" class="border-b border-(--e-hairline) bg-(--e-surface)">
+  <div class="mx-auto max-w-6xl px-6 py-16 md:py-20">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+      <!-- Left Narrative -->
+      <div class="lg:col-span-5 space-y-5">
+        <div class="font-mono-num text-xs text-(--e-muted) uppercase tracking-wider">
+          Historical Replay &amp; Experiments
+        </div>
+        <h2 class="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink) tracking-tight">
+          Backtest on real OPRA quotes before risking a dollar.
+        </h2>
+        <p class="text-sm text-(--e-secondary) leading-relaxed">
+          Download DTE-filtered historical options data from Databento into local Zstd-compressed
+          Parquet partitions, then replay your exact strategy rules minute-by-minute without
+          phantom fills.
+        </p>
+
+        <ul class="space-y-3 text-sm text-(--e-secondary)">
+          <li class="flex items-start gap-2.5">
+            <span class="font-mono-num text-xs text-(--e-ink) mt-0.5">01</span>
+            <span>
+              <strong class="text-(--e-ink) font-medium">Realistic Quote-Book Matching</strong> —
+              Market orders fill at natural bid/ask; resting limit orders fill at their limit price
+              only when the live quote book supports it, with fill-time book snapshots recorded.
+            </span>
+          </li>
+          <li class="flex items-start gap-2.5">
+            <span class="font-mono-num text-xs text-(--e-ink) mt-0.5">02</span>
+            <span>
+              <strong class="text-(--e-ink) font-medium">NYSE Calendar-Aware Risk Exits</strong> —
+              Configure take-profit, stop-loss, and forced-close offsets before session close (e.g.,
+              15:45 ET regular / 12:45 ET early close).
+            </span>
+          </li>
+          <li class="flex items-start gap-2.5">
+            <span class="font-mono-num text-xs text-(--e-ink) mt-0.5">03</span>
+            <span>
+              <strong class="text-(--e-ink) font-medium">Compact Local Parquet Archive</strong> —
+              Partitioned by month, trade date, and expiration with lazy column projection for fast
+              repeated experiments.
+            </span>
+          </li>
+        </ul>
+      </div>
+
+      <!-- Right Editorial Experiment Card -->
+      <div class="lg:col-span-7">
+        <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-canvas) overflow-hidden">
+          <div
+            class="px-4 py-2.5 border-b border-(--e-hairline) bg-(--e-subtle) flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num"
+          >
+            <span class="text-(--e-ink)">EXPERIMENT · SPY 0DTE BULL PUT (ORB UP)</span>
+            <span class="text-(--e-muted)">Databento OPRA · Parquet Zstd</span>
+          </div>
+
+          <!-- Experiment KPIs -->
+          <div
+            class="grid grid-cols-2 sm:grid-cols-4 gap-px bg-(--e-hairline) border-b border-(--e-hairline)"
+          >
+            <div class="bg-(--e-canvas) p-4">
+              <div class="text-xs text-(--e-muted)">Realized P&amp;L</div>
+              <div class="mt-1 font-mono-num text-lg text-(--e-profit)">+$2,418</div>
+            </div>
+            <div class="bg-(--e-canvas) p-4">
+              <div class="text-xs text-(--e-muted)">Win Rate</div>
+              <div class="mt-1 font-mono-num text-lg text-(--e-ink)">74.2%</div>
+            </div>
+            <div class="bg-(--e-canvas) p-4">
+              <div class="text-xs text-(--e-muted)">Profit Factor</div>
+              <div class="mt-1 font-mono-num text-lg text-(--e-ink)">2.14</div>
+            </div>
+            <div class="bg-(--e-canvas) p-4">
+              <div class="text-xs text-(--e-muted)">Max Drawdown</div>
+              <div class="mt-1 font-mono-num text-lg text-(--e-loss)">-4.8%</div>
+            </div>
+          </div>
+
+          <!-- Lifecycle Timeline Preview -->
+          <div class="p-4 space-y-3">
+            <div class="flex items-center justify-between text-xs text-(--e-muted)">
+              <span>Order Lifecycle &amp; Fill-Time Quote Snapshot</span>
+              <span class="font-mono-num">Trade Group #14</span>
+            </div>
+
+            <div class="rounded-(--r-sm) border border-(--e-hairline) overflow-x-auto">
+              <table class="w-full text-left border-collapse min-w-[480px]">
+                <thead>
+                  <tr class="border-b border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-muted)">
+                    <th class="py-2 px-3 font-medium">Time</th>
+                    <th class="py-2 px-3 font-medium">Trigger</th>
+                    <th class="py-2 px-3 font-medium">Order</th>
+                    <th class="py-2 px-3 font-medium">Fill</th>
+                    <th class="py-2 px-3 font-medium">Quote Book</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-(--e-hairline) text-xs font-mono-num">
+                  {
+                    lifecycleRows.map((row) => (
+                      <tr>
+                        <td class="py-2.5 px-3 text-(--e-secondary)">{row.time}</td>
+                        <td class="py-2.5 px-3 font-sans text-(--e-ink)">{row.event}</td>
+                        <td class="py-2.5 px-3 font-sans text-(--e-secondary)">{row.action}</td>
+                        <td
+                          class={`py-2.5 px-3 ${
+                            row.tone === 'profit' ? 'text-(--e-profit)' : 'text-(--e-muted)'
+                          }`}
+                        >
+                          {row.price}
+                        </td>
+                        <td class="py-2.5 px-3 text-(--e-muted)">{row.quote}</td>
+                      </tr>
+                    ))
+                  }
+                </tbody>
+              </table>
+            </div>
+
+            <div class="text-xs font-mono-num text-(--e-muted) flex flex-wrap justify-between gap-2">
+              <span>Partition: 2026-03/2026-03-18/exp=2026-03-18.parquet</span>
+              <span>Illustrative backtest output</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

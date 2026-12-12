@@ -1,0 +1,90 @@
+---
+const mcpTools = [
+  { name: 'strategy_list / strategy_create', desc: 'Inspect or configure strategy rules, DTE, delta, and ORB filters.' },
+  { name: 'scan_run / signal_payoff', desc: 'Scan live chains and inspect exact breakevens, collateral, and max loss.' },
+  { name: 'broker_account_portfolio', desc: 'Check sandbox vs. production mode, balances, and option buying power.' },
+  { name: 'signal_execute / trade_group_close', desc: 'Submit sandbox/confirmed limit orders and reconcile open positions.' },
+  { name: 'experiment_create / experiment_timeline', desc: 'Run Databento replays and inspect order lifecycle & P&L tracks.' },
+  { name: 'market_data_download / market_data_inventory', desc: 'Manage local OPRA Parquet archives directly from your agent.' },
+]
+
+const mcpConfig = `{
+  "mcpServers": {
+    "lazyoption": {
+      "url": "http://127.0.0.1:8080/mcp"
+    }
+  }
+}`
+---
+
+<section id="mcp" class="border-b border-(--e-hairline)">
+  <div class="mx-auto max-w-6xl px-6 py-16 md:py-20">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+      <!-- Left MCP Code & Session View -->
+      <div class="lg:col-span-6 space-y-4 order-2 lg:order-1">
+        <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
+          <div
+            class="px-4 py-2.5 border-b border-(--e-hairline) bg-(--e-subtle) flex items-center justify-between text-xs font-mono-num"
+          >
+            <span class="text-(--e-ink)">MCP ENDPOINT · HTTP STREAMABLE</span>
+            <span class="text-(--e-profit)">● SSE Live Sync</span>
+          </div>
+          <pre
+            class="p-4 text-xs font-mono-num text-(--e-ink) bg-(--e-canvas) overflow-x-auto leading-relaxed"><code>{mcpConfig}</code></pre>
+        </div>
+
+        <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) divide-y divide-(--e-hairline)">
+          <div class="px-4 py-2.5 bg-(--e-subtle) text-xs font-mono-num text-(--e-secondary)">
+            SELECTED MCP TOOLS (FULL WEB UI PARITY)
+          </div>
+          {
+            mcpTools.map((tool) => (
+              <div class="px-4 py-3 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
+                <code class="font-mono-num text-xs text-(--e-ink) shrink-0">{tool.name}</code>
+                <span class="text-xs text-(--e-secondary) sm:text-right">{tool.desc}</span>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+
+      <!-- Right Narrative -->
+      <div class="lg:col-span-6 space-y-5 order-1 lg:order-2">
+        <div class="font-mono-num text-xs text-(--e-muted) uppercase tracking-wider">
+          Human–AI Co-Pilot
+        </div>
+        <h2 class="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink) tracking-tight">
+          Full Web UI ↔ MCP parity with live browser sync.
+        </h2>
+        <p class="text-sm text-(--e-secondary) leading-relaxed">
+          Everything you can click in the LazyOption Web UI is exposed as a typed MCP tool at
+          <code class="font-mono-num text-xs px-1.5 py-0.5 rounded-(--r-sm) bg-(--e-subtle) text-(--e-ink)">
+            /mcp
+          </code>
+          . Connect Claude Desktop, Cursor, Antigravity, or any MCP-compatible agent to design
+          strategies, audit risk, and run historical experiments alongside you.
+        </p>
+
+        <div class="space-y-3">
+          <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4 space-y-1">
+            <h3 class="text-sm font-medium text-(--e-ink)">Real-Time SSE Co-Pilot View</h3>
+            <p class="text-sm text-(--e-secondary)">
+              Every mutation publishes a domain event over <code class="font-mono-num text-xs text-(--e-ink)">GET /api/events</code>.
+              When your AI agent creates a strategy, runs a scan, or launches a backtest, your open
+              browser tab updates immediately without manual reload.
+            </p>
+          </div>
+
+          <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4 space-y-1">
+            <h3 class="text-sm font-medium text-(--e-ink)">Financial Unit &amp; Schema Discipline</h3>
+            <p class="text-sm text-(--e-secondary)">
+              Strict JSON Schema enums, explicit per-share vs. total-USD unit conventions, and
+              actionable error hints prevent LLM hallucination when inspecting strikes, credits, and
+              order parameters.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

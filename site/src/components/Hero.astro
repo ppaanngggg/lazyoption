@@ -1,0 +1,387 @@
+---
+const githubUrl = 'https://github.com/ppaanngggg/lazyoption'
+---
+
+<section class="border-b border-(--e-hairline)">
+  <div class="mx-auto max-w-6xl px-6 py-16 md:py-24">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+      <!-- Left Editorial Pitch -->
+      <div class="lg:col-span-6 space-y-6">
+        <div
+          class="inline-flex items-center gap-2 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-mono-num text-(--e-secondary)"
+        >
+          <span class="w-1.5 h-1.5 rounded-full bg-(--e-profit)"></span>
+          <span>SELF-HOSTED · SINGLE GO BINARY · MCP-NATIVE</span>
+        </div>
+
+        <h1
+          class="font-serif-editorial text-3xl sm:text-4xl lg:text-5xl tracking-tight text-(--e-ink) leading-[1.12]"
+        >
+          The calm, AI-native options copilot.
+        </h1>
+
+        <p class="text-base text-(--e-secondary) leading-relaxed max-w-xl">
+          Stop digging through noisy option chains every morning. Define your income strategies
+          once, scan the market on schedule with independent Black-Scholes Greeks, backtest against
+          historical OPRA data, and review ranked setups with your AI agent over MCP — running
+          privately on your own machine.
+        </p>
+
+        <div class="flex flex-wrap items-center gap-3 pt-2">
+          <a
+            href="#quickstart"
+            class="h-10 px-5 inline-flex items-center justify-center rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
+          >
+            Get Started in 3 Minutes
+          </a>
+          <a
+            href={githubUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="h-10 px-5 inline-flex items-center justify-center rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) text-(--e-ink) text-sm font-medium hover:bg-(--e-subtle) transition-colors"
+          >
+            Inspect Source on GitHub
+          </a>
+        </div>
+
+        <div class="pt-4 border-t border-(--e-hairline) grid grid-cols-3 gap-4 max-w-md">
+          <div>
+            <div class="font-mono-num text-lg text-(--e-ink)">5</div>
+            <div class="text-xs text-(--e-muted)">Income structures</div>
+          </div>
+          <div>
+            <div class="font-mono-num text-lg text-(--e-ink)">40+</div>
+            <div class="text-xs text-(--e-muted)">MCP tools at /mcp</div>
+          </div>
+          <div>
+            <div class="font-mono-num text-lg text-(--e-ink)">100%</div>
+            <div class="text-xs text-(--e-muted)">Local · Zero cloud</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Interactive Decision Brief Preview -->
+      <div class="lg:col-span-6">
+        <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
+          <!-- Window Bar -->
+          <div
+            class="px-4 py-2.5 border-b border-(--e-hairline) bg-(--e-subtle) flex items-center justify-between gap-2"
+          >
+            <div class="flex items-center gap-2 text-xs font-mono-num text-(--e-secondary)">
+              <span>DECISION BRIEF</span>
+              <span class="text-(--e-muted)">·</span>
+              <span id="brief-rank" class="text-(--e-ink)">#1 Ranked</span>
+            </div>
+            <div class="flex items-center gap-1" role="tablist" aria-label="Sample option setups">
+              <button
+                type="button"
+                role="tab"
+                aria-selected="true"
+                data-setup="bps"
+                class="setup-tab px-2 py-1 rounded-(--r-sm) text-xs font-medium bg-(--e-btn-bg) text-(--e-btn-text) cursor-pointer transition-colors"
+              >
+                Bull Put
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                data-setup="ic"
+                class="setup-tab px-2 py-1 rounded-(--r-sm) text-xs font-medium text-(--e-secondary) hover:text-(--e-ink) cursor-pointer transition-colors"
+              >
+                Iron Condor
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected="false"
+                data-setup="csp"
+                class="setup-tab px-2 py-1 rounded-(--r-sm) text-xs font-medium text-(--e-secondary) hover:text-(--e-ink) cursor-pointer transition-colors"
+              >
+                CSP
+              </button>
+            </div>
+          </div>
+
+          <div class="p-5 space-y-5">
+            <!-- Header Row -->
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <div class="flex items-center gap-2">
+                  <span id="brief-symbol" class="font-serif-editorial text-xl text-(--e-ink)">
+                    SPY
+                  </span>
+                  <span
+                    id="brief-structure"
+                    class="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-subtle) text-xs text-(--e-secondary)"
+                  >
+                    Bull Put Spread
+                  </span>
+                </div>
+                <p id="brief-legs" class="mt-1 font-mono-num text-xs text-(--e-muted)">
+                  STO 585P / BTO 580P · Exp 2026-06-19 (31 DTE) · Spot $602.40
+                </p>
+              </div>
+              <div class="text-right">
+                <div id="brief-yield" class="font-mono-num text-xl text-(--e-profit)">34.8%</div>
+                <div class="text-xs text-(--e-muted)">Ann. Return</div>
+              </div>
+            </div>
+
+            <!-- KPI Strip -->
+            <div
+              class="grid grid-cols-2 sm:grid-cols-4 gap-px bg-(--e-hairline) border border-(--e-hairline) rounded-(--r-sm) overflow-hidden"
+            >
+              <div class="bg-(--e-canvas) p-3">
+                <div class="text-xs text-(--e-muted)">Net Credit</div>
+                <div id="brief-credit" class="mt-0.5 font-mono-num text-sm text-(--e-profit)">
+                  $1.12 / sh
+                </div>
+              </div>
+              <div class="bg-(--e-canvas) p-3">
+                <div class="text-xs text-(--e-muted)">Max Profit</div>
+                <div id="brief-max-profit" class="mt-0.5 font-mono-num text-sm text-(--e-profit)">
+                  +$112
+                </div>
+              </div>
+              <div class="bg-(--e-canvas) p-3">
+                <div class="text-xs text-(--e-muted)">Max Loss</div>
+                <div id="brief-max-loss" class="mt-0.5 font-mono-num text-sm text-(--e-loss)">
+                  -$388
+                </div>
+              </div>
+              <div class="bg-(--e-canvas) p-3">
+                <div class="text-xs text-(--e-muted)">Breakeven</div>
+                <div id="brief-be" class="mt-0.5 font-mono-num text-sm text-(--e-ink)">
+                  $583.88
+                </div>
+              </div>
+            </div>
+
+            <!-- Expiration Payoff Curve (Dual-Zone Editorial SVG) -->
+            <div class="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5">
+              <div class="flex items-center justify-between text-xs text-(--e-muted) mb-2">
+                <span>Expiration Payoff Curve</span>
+                <span id="brief-spot-label" class="font-mono-num text-(--e-secondary)">
+                  Spot $602.40
+                </span>
+              </div>
+              <svg
+                id="payoff-svg"
+                viewBox="0 0 440 130"
+                class="w-full h-32 block"
+                role="img"
+                aria-label="Expiration payoff curve showing profit and loss zones"
+              >
+                <!-- Zero baseline -->
+                <line
+                  x1="12"
+                  y1="65"
+                  x2="428"
+                  y2="65"
+                  stroke="var(--e-hairline-strong)"
+                  stroke-dasharray="3 3"
+                  stroke-width="1"
+                ></line>
+                <!-- Profit fill -->
+                <path id="payoff-profit-fill" fill="var(--e-profit-fill)" d=""></path>
+                <!-- Loss fill -->
+                <path id="payoff-loss-fill" fill="var(--e-loss-fill)" d=""></path>
+                <!-- Profit stroke -->
+                <path
+                  id="payoff-profit-line"
+                  fill="none"
+                  stroke="var(--e-profit)"
+                  stroke-width="1.75"
+                  d=""
+                ></path>
+                <!-- Loss stroke -->
+                <path
+                  id="payoff-loss-line"
+                  fill="none"
+                  stroke="var(--e-loss)"
+                  stroke-width="1.75"
+                  d=""
+                ></path>
+                <!-- Spot marker -->
+                <line
+                  id="payoff-spot-line"
+                  x1="320"
+                  y1="14"
+                  x2="320"
+                  y2="116"
+                  stroke="var(--e-spot)"
+                  stroke-dasharray="2 3"
+                  stroke-width="1"
+                  opacity="0.7"
+                ></line>
+                <circle id="payoff-spot-dot" cx="320" cy="28" r="3" fill="var(--e-spot)"></circle>
+              </svg>
+            </div>
+
+            <!-- Local Black-Scholes Greeks Row -->
+            <div
+              class="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs font-mono-num text-(--e-secondary)"
+            >
+              <div class="flex items-center gap-4">
+                <span>Δ <strong id="brief-delta" class="text-(--e-ink) font-normal">+0.14</strong></span>
+                <span>Θ <strong id="brief-theta" class="text-(--e-profit) font-normal">+$3.40/d</strong></span>
+                <span>IV <strong id="brief-iv" class="text-(--e-ink) font-normal">16.4%</strong></span>
+                <span>r <strong id="brief-rate" class="text-(--e-ink) font-normal">4.28%</strong></span>
+              </div>
+              <span class="text-(--e-muted)">Local Black-Scholes · Treasury Curve</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  type SetupKey = 'bps' | 'ic' | 'csp'
+
+  interface SetupData {
+    rank: string
+    symbol: string
+    structure: string
+    legs: string
+    yield: string
+    credit: string
+    maxProfit: string
+    maxLoss: string
+    be: string
+    spotLabel: string
+    delta: string
+    theta: string
+    iv: string
+    rate: string
+    profitFill: string
+    lossFill: string
+    profitLine: string
+    lossLine: string
+    spotX: number
+    spotY: number
+  }
+
+  const SETUPS: Record<SetupKey, SetupData> = {
+    bps: {
+      rank: '#1 Ranked',
+      symbol: 'SPY',
+      structure: 'Bull Put Spread',
+      legs: 'STO 585P / BTO 580P · Exp 2026-06-19 (31 DTE) · Spot $602.40',
+      yield: '34.8%',
+      credit: '$1.12 / sh',
+      maxProfit: '+$112',
+      maxLoss: '-$388',
+      be: '$583.88',
+      spotLabel: 'Spot $602.40',
+      delta: '+0.14',
+      theta: '+$3.40/d',
+      iv: '16.4%',
+      rate: '4.28%',
+      lossFill: 'M 12 65 L 12 108 L 155 108 L 210 65 Z',
+      profitFill: 'M 210 65 L 235 28 L 428 28 L 428 65 Z',
+      lossLine: 'M 12 108 L 155 108 L 210 65',
+      profitLine: 'M 210 65 L 235 28 L 428 28',
+      spotX: 336,
+      spotY: 28,
+    },
+    ic: {
+      rank: '#2 Ranked',
+      symbol: 'QQQ',
+      structure: 'Iron Condor',
+      legs: '500/495P · 540/545C · Exp 2026-06-19 (31 DTE) · Spot $520.15',
+      yield: '42.6%',
+      credit: '$1.48 / sh',
+      maxProfit: '+$148',
+      maxLoss: '-$352',
+      be: '$498.52 / $541.48',
+      spotLabel: 'Spot $520.15',
+      delta: '-0.02',
+      theta: '+$4.85/d',
+      iv: '19.8%',
+      rate: '4.28%',
+      lossFill: 'M 12 65 L 12 106 L 85 106 L 120 65 Z M 320 65 L 355 106 L 428 106 L 428 65 Z',
+      profitFill: 'M 120 65 L 145 28 L 295 28 L 320 65 Z',
+      lossLine: 'M 12 106 L 85 106 L 120 65 M 320 65 L 355 106 L 428 106',
+      profitLine: 'M 120 65 L 145 28 L 295 28 L 320 65',
+      spotX: 220,
+      spotY: 28,
+    },
+    csp: {
+      rank: '#3 Ranked',
+      symbol: 'AAPL',
+      structure: 'Cash-Secured Put',
+      legs: 'STO 210P · Exp 2026-06-19 (31 DTE) · Collateral $21,000',
+      yield: '18.2%',
+      credit: '$3.25 / sh',
+      maxProfit: '+$325',
+      maxLoss: '-$20,675',
+      be: '$206.75',
+      spotLabel: 'Spot $224.80',
+      delta: '+0.22',
+      theta: '+$6.10/d',
+      iv: '24.1%',
+      rate: '4.28%',
+      lossFill: 'M 12 65 L 12 114 L 195 65 Z',
+      profitFill: 'M 195 65 L 245 30 L 428 30 L 428 65 Z',
+      lossLine: 'M 12 114 L 195 65',
+      profitLine: 'M 195 65 L 245 30 L 428 30',
+      spotX: 345,
+      spotY: 30,
+    },
+  }
+
+  function renderSetup(key: SetupKey) {
+    const s = SETUPS[key]
+    const setText = (id: string, val: string) => {
+      const el = document.getElementById(id)
+      if (el) el.textContent = val
+    }
+    setText('brief-rank', s.rank)
+    setText('brief-symbol', s.symbol)
+    setText('brief-structure', s.structure)
+    setText('brief-legs', s.legs)
+    setText('brief-yield', s.yield)
+    setText('brief-credit', s.credit)
+    setText('brief-max-profit', s.maxProfit)
+    setText('brief-max-loss', s.maxLoss)
+    setText('brief-be', s.be)
+    setText('brief-spot-label', s.spotLabel)
+    setText('brief-delta', s.delta)
+    setText('brief-theta', s.theta)
+    setText('brief-iv', s.iv)
+    setText('brief-rate', s.rate)
+
+    document.getElementById('payoff-profit-fill')?.setAttribute('d', s.profitFill)
+    document.getElementById('payoff-loss-fill')?.setAttribute('d', s.lossFill)
+    document.getElementById('payoff-profit-line')?.setAttribute('d', s.profitLine)
+    document.getElementById('payoff-loss-line')?.setAttribute('d', s.lossLine)
+
+    const spotLine = document.getElementById('payoff-spot-line')
+    spotLine?.setAttribute('x1', String(s.spotX))
+    spotLine?.setAttribute('x2', String(s.spotX))
+
+    const spotDot = document.getElementById('payoff-spot-dot')
+    spotDot?.setAttribute('cx', String(s.spotX))
+    spotDot?.setAttribute('cy', String(s.spotY))
+
+    document.querySelectorAll<HTMLButtonElement>('.setup-tab').forEach((btn) => {
+      const active = btn.dataset.setup === key
+      btn.setAttribute('aria-selected', String(active))
+      btn.classList.toggle('bg-(--e-btn-bg)', active)
+      btn.classList.toggle('text-(--e-btn-text)', active)
+      btn.classList.toggle('text-(--e-secondary)', !active)
+    })
+  }
+
+  renderSetup('bps')
+
+  document.querySelectorAll<HTMLButtonElement>('.setup-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.setup as SetupKey | undefined
+      if (key && key in SETUPS) renderSetup(key)
+    })
+  })
+</script>

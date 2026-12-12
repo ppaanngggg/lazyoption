@@ -1,0 +1,122 @@
+---
+const githubUrl = 'https://github.com/ppaanngggg/lazyoption'
+---
+
+<header
+  class="sticky top-0 z-40 border-b border-(--e-hairline) bg-(--e-canvas)/95 backdrop-blur-xs"
+>
+  <div class="mx-auto max-w-6xl px-6 h-14 flex items-center justify-between gap-4">
+    <a
+      href="#"
+      class="flex items-center gap-2.5 select-none hover:opacity-85 transition-opacity"
+    >
+      <img
+        src="/favicon.png"
+        alt="LazyOption"
+        width="24"
+        height="24"
+        class="w-6 h-6 rounded-(--r-sm) border border-(--e-hairline)"
+      />
+      <span class="font-serif-editorial text-xl tracking-tight text-(--e-ink) leading-none">
+        LazyOption
+      </span>
+    </a>
+
+    <nav class="hidden md:flex items-center gap-6 text-sm text-(--e-secondary)">
+      <a href="#strategies" class="hover:text-(--e-ink) transition-colors">Strategies</a>
+      <a href="#experiments" class="hover:text-(--e-ink) transition-colors">Backtesting</a>
+      <a href="#mcp" class="hover:text-(--e-ink) transition-colors">MCP Co-Pilot</a>
+      <a href="#quickstart" class="hover:text-(--e-ink) transition-colors">Quick Start</a>
+    </nav>
+
+    <div class="flex items-center gap-2.5">
+      <button
+        id="theme-toggle"
+        type="button"
+        aria-label="Toggle color theme"
+        title="Switch between Obsidian Ink (Dark) and Warm Paper (Light)"
+        class="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors cursor-pointer"
+      >
+        <svg
+          id="icon-sun"
+          class="w-3.5 h-3.5 hidden"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2"></path>
+          <path d="M12 20v2"></path>
+          <path d="m4.93 4.93 1.41 1.41"></path>
+          <path d="m17.66 17.66 1.41 1.41"></path>
+          <path d="M2 12h2"></path>
+          <path d="M20 12h2"></path>
+          <path d="m6.34 17.66-1.41 1.41"></path>
+          <path d="m19.07 4.93-1.41 1.41"></path>
+        </svg>
+        <svg
+          id="icon-moon"
+          class="w-3.5 h-3.5"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+        </svg>
+        <span id="theme-label" class="hidden sm:inline">Paper</span>
+      </button>
+
+      <a
+        href={githubUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="h-8 px-3 inline-flex items-center gap-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
+      >
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path
+            fill-rule="evenodd"
+            clip-rule="evenodd"
+            d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
+          ></path>
+        </svg>
+        <span>GitHub</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+<script>
+  const btn = document.getElementById('theme-toggle')
+  const iconSun = document.getElementById('icon-sun')
+  const iconMoon = document.getElementById('icon-moon')
+  const label = document.getElementById('theme-label')
+
+  function syncThemeUI() {
+    const isDark = document.documentElement.dataset.theme !== 'light'
+    iconSun?.classList.toggle('hidden', !isDark)
+    iconMoon?.classList.toggle('hidden', isDark)
+    if (label) label.textContent = isDark ? 'Paper' : 'Ink'
+  }
+
+  syncThemeUI()
+
+  btn?.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'
+    document.documentElement.dataset.theme = next
+    document.documentElement.classList.toggle('dark', next === 'dark')
+    try {
+      localStorage.setItem('lazyoption-theme', next)
+    } catch {
+      // ignore storage errors
+    }
+    syncThemeUI()
+  })
+</script>

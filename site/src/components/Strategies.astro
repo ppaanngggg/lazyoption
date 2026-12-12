@@ -1,0 +1,110 @@
+---
+const strategies = [
+  {
+    name: 'Cash-Secured Put',
+    code: 'CSP',
+    bias: 'Bullish / Neutral',
+    risk: 'Cash-Secured',
+    summary: 'Collect option premium while waiting to acquire shares at a lower target strike.',
+  },
+  {
+    name: 'Covered Call',
+    code: 'CC',
+    bias: 'Neutral / Bullish',
+    risk: 'Share-Backed',
+    summary: 'Generate recurring yield against underlying stock positions you already hold.',
+  },
+  {
+    name: 'Bull Put Spread',
+    code: 'BPS',
+    bias: 'Bullish / Neutral',
+    risk: 'Defined Risk',
+    summary: 'Sell a higher-strike put and buy a lower-strike wing to cap collateral and max loss.',
+  },
+  {
+    name: 'Bear Call Spread',
+    code: 'BCS',
+    bias: 'Bearish / Neutral',
+    risk: 'Defined Risk',
+    summary: 'Sell a lower-strike call and hedge above it when expecting overhead resistance.',
+  },
+  {
+    name: 'Iron Condor',
+    code: 'IC',
+    bias: 'Range-Bound',
+    risk: 'Defined Risk',
+    summary: 'Combine a bull put and bear call spread to harvest theta on both sides of spot.',
+  },
+]
+
+const filters = [
+  { label: 'DTE & 0DTE Windows', detail: 'Target exact expiration ranges from 0DTE intraday to 60+ DTE.' },
+  { label: 'Delta & Wing Rules', detail: 'Bound short and long legs by absolute delta or fixed strike width.' },
+  { label: 'Liquidity Guardrails', detail: 'Enforce minimum open interest, max bid-ask spread %, and mid/natural pricing.' },
+  { label: 'Buying Power Check', detail: 'Verify every candidate against your live or paper account collateral.' },
+  { label: '1-Min ORB Filter', detail: 'Gate entries by Opening Range Breakout direction (up, down, or inside range).' },
+  { label: 'US Eastern Scheduler', detail: 'Run scans automatically on NYSE market hours (America/New_York).' },
+]
+---
+
+<section id="strategies" class="border-b border-(--e-hairline)">
+  <div class="mx-auto max-w-6xl px-6 py-16 md:py-20 space-y-10">
+    <div class="max-w-2xl space-y-3">
+      <div class="font-mono-num text-xs text-(--e-muted) uppercase tracking-wider">
+        Strategy Engine
+      </div>
+      <h2 class="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink) tracking-tight">
+        Five income structures, filtered with zero guesswork.
+      </h2>
+      <p class="text-sm text-(--e-secondary) leading-relaxed">
+        Every qualifying candidate produces a complete decision brief: net credit, collateral check,
+        max profit and loss, breakevens, annualized yield, local Greeks, and an expiration payoff
+        curve.
+      </p>
+    </div>
+
+    <!-- Editorial Strategy Table -->
+    <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-x-auto">
+      <table class="w-full text-left border-collapse min-w-[640px]">
+        <thead>
+          <tr class="border-b border-(--e-hairline) bg-(--e-subtle) text-xs text-(--e-muted)">
+            <th class="py-3 px-4 font-medium">Structure</th>
+            <th class="py-3 px-4 font-medium">Code</th>
+            <th class="py-3 px-4 font-medium">Market Bias</th>
+            <th class="py-3 px-4 font-medium">Risk Profile</th>
+            <th class="py-3 px-4 font-medium">Best For</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-(--e-hairline) text-sm">
+          {
+            strategies.map((s) => (
+              <tr class="hover:bg-(--e-row-active) transition-colors">
+                <td class="py-3.5 px-4 font-medium text-(--e-ink)">{s.name}</td>
+                <td class="py-3.5 px-4">
+                  <span class="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary)">
+                    {s.code}
+                  </span>
+                </td>
+                <td class="py-3.5 px-4 text-(--e-secondary)">{s.bias}</td>
+                <td class="py-3.5 px-4 font-mono-num text-xs text-(--e-secondary)">{s.risk}</td>
+                <td class="py-3.5 px-4 text-(--e-secondary)">{s.summary}</td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Filter Controls Grid -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      {
+        filters.map((f) => (
+          <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4 space-y-1.5">
+            <h3 class="text-sm font-medium text-(--e-ink)">{f.label}</h3>
+            <p class="text-sm text-(--e-secondary) leading-relaxed">{f.detail}</p>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+</section>

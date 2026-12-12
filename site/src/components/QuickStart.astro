@@ -1,0 +1,154 @@
+---
+const dockerCmd = `git clone https://github.com/ppaanngggg/lazyoption.git
+cd lazyoption
+docker build -t lazyoption .
+docker run -d -p 8080:8080 -v lazyoption_data:/app/data lazyoption`
+
+const binaryCmd = `git clone https://github.com/ppaanngggg/lazyoption.git
+cd lazyoption
+cd web && npm install && npm run build && cd ..
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyoption
+./bin/lazyoption`
+
+const steps = [
+  {
+    num: '01',
+    title: 'Connect Broker (Sandbox or Live)',
+    desc: 'Open Accounts or Settings, choose Tradier or Alpaca (free paper/sandbox account supported), and save your credentials locally.',
+  },
+  {
+    num: '02',
+    title: 'Define a Strategy',
+    desc: 'Pick a ticker, income structure, DTE range, Delta bounds, minimum annualized return, and liquidity guardrails.',
+  },
+  {
+    num: '03',
+    title: 'Scan, Backtest & Review',
+    desc: 'Click Run Scan (or schedule weekday NYSE scans) and inspect ranked candidates, Greeks, payoff curves, or run a Databento replay.',
+  },
+]
+---
+
+<section id="quickstart" class="border-b border-(--e-hairline) bg-(--e-surface)">
+  <div class="mx-auto max-w-6xl px-6 py-16 md:py-20 space-y-10">
+    <div class="max-w-2xl space-y-3">
+      <div class="font-mono-num text-xs text-(--e-muted) uppercase tracking-wider">
+        Get Started in 3 Minutes
+      </div>
+      <h2 class="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink) tracking-tight">
+        Run privately on your laptop, home server, or NAS.
+      </h2>
+      <p class="text-sm text-(--e-secondary) leading-relaxed">
+        Start with Docker or build the single CGO-free Go binary directly. LazyOption stores its
+        SQLite database in <code class="font-mono-num text-xs text-(--e-ink)">./data</code> and
+        serves the Web UI, REST API, and <code class="font-mono-num text-xs text-(--e-ink)">/mcp</code> on port 8080.
+      </p>
+    </div>
+
+    <!-- Command Switcher Card -->
+    <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-canvas) overflow-hidden">
+      <div
+        class="px-4 py-2.5 border-b border-(--e-hairline) bg-(--e-subtle) flex items-center justify-between gap-2"
+      >
+        <div class="flex items-center gap-1" role="tablist" aria-label="Installation method">
+          <button
+            type="button"
+            role="tab"
+            aria-selected="true"
+            data-install="docker"
+            class="install-tab px-2.5 py-1 rounded-(--r-sm) text-xs font-medium bg-(--e-btn-bg) text-(--e-btn-text) cursor-pointer transition-colors"
+          >
+            Docker (Quickest)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected="false"
+            data-install="binary"
+            class="install-tab px-2.5 py-1 rounded-(--r-sm) text-xs font-medium text-(--e-secondary) hover:text-(--e-ink) cursor-pointer transition-colors"
+          >
+            Single Binary (Go 1.24+ &amp; Node 22+)
+          </button>
+        </div>
+
+        <button
+          id="copy-install-btn"
+          type="button"
+          class="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-mono-num text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors cursor-pointer"
+        >
+          Copy
+        </button>
+      </div>
+
+      <pre
+        id="install-code-docker"
+        class="p-5 text-xs sm:text-sm font-mono-num text-(--e-ink) overflow-x-auto leading-relaxed"><code>{dockerCmd}</code></pre>
+      <pre
+        id="install-code-binary"
+        class="p-5 text-xs sm:text-sm font-mono-num text-(--e-ink) overflow-x-auto leading-relaxed hidden"><code>{binaryCmd}</code></pre>
+
+      <div
+        class="px-5 py-3 border-t border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-muted) flex flex-wrap items-center justify-between gap-2"
+      >
+        <span>
+          Open <code class="font-mono-num text-(--e-ink)">http://127.0.0.1:8080</code> in your
+          browser once running.
+        </span>
+        <span class="font-mono-num">
+          Headless: ./bin/lazyoption --headless --host 0.0.0.0 --port 8080 --data ./data
+        </span>
+      </div>
+    </div>
+
+    <!-- 3-Step First Scan -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {
+        steps.map((step) => (
+          <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-canvas) p-5 space-y-2">
+            <div class="font-mono-num text-xs text-(--e-muted)">STEP {step.num}</div>
+            <h3 class="text-base font-medium text-(--e-ink)">{step.title}</h3>
+            <p class="text-sm text-(--e-secondary) leading-relaxed">{step.desc}</p>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+</section>
+
+<script>
+  let activeInstall: 'docker' | 'binary' = 'docker'
+  const dockerPre = document.getElementById('install-code-docker')
+  const binaryPre = document.getElementById('install-code-binary')
+  const copyBtn = document.getElementById('copy-install-btn')
+
+  document.querySelectorAll<HTMLButtonElement>('.install-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.install as 'docker' | 'binary' | undefined
+      if (!target) return
+      activeInstall = target
+      dockerPre?.classList.toggle('hidden', target !== 'docker')
+      binaryPre?.classList.toggle('hidden', target !== 'binary')
+
+      document.querySelectorAll<HTMLButtonElement>('.install-tab').forEach((t) => {
+        const isCurrent = t.dataset.install === target
+        t.setAttribute('aria-selected', String(isCurrent))
+        t.classList.toggle('bg-(--e-btn-bg)', isCurrent)
+        t.classList.toggle('text-(--e-btn-text)', isCurrent)
+        t.classList.toggle('text-(--e-secondary)', !isCurrent)
+      })
+    })
+  })
+
+  copyBtn?.addEventListener('click', async () => {
+    const code = (activeInstall === 'docker' ? dockerPre : binaryPre)?.textContent?.trim() ?? ''
+    try {
+      await navigator.clipboard.writeText(code)
+      copyBtn.textContent = 'Copied'
+      window.setTimeout(() => {
+        copyBtn.textContent = 'Copy'
+      }, 1500)
+    } catch {
+      copyBtn.textContent = 'Select & Copy'
+    }
+  })
+</script>
