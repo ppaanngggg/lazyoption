@@ -36,12 +36,6 @@ type StrategyPatch struct {
 	MaxOrdersPerRun       *int      `json:"max_orders_per_run,omitempty" jsonschema:"Maximum orders placed per scan run"`
 	MaxPositionsPerSymbol *int      `json:"max_positions_per_symbol,omitempty" jsonschema:"Maximum concurrent open positions per underlying symbol"`
 	OrderType             *string   `json:"order_type,omitempty" jsonschema:"Entry order type: limit or market"`
-	OrderDuration         *string   `json:"order_duration,omitempty" jsonschema:"Order duration: day or gtc"`
-	RepriceEnabled        *bool     `json:"reprice_enabled,omitempty" jsonschema:"Enable automatic limit order repricing for unfilled entry orders"`
-	RepriceIntervalSec    *int      `json:"reprice_interval_sec,omitempty" jsonschema:"Seconds between reprice attempts (when reprice_enabled=true)"`
-	RepriceStep           *float64  `json:"reprice_step,omitempty" jsonschema:"Price concession per reprice attempt in per-share USD (e.g. 0.05 = $5 per 100-share contract)"`
-	RepriceMaxAttempts    *int      `json:"reprice_max_attempts,omitempty" jsonschema:"Maximum reprice attempts (when reprice_enabled=true)"`
-	RepriceMaxConcession  *float64  `json:"reprice_max_concession,omitempty" jsonschema:"Maximum total price concession in per-share USD (e.g. 0.20 = $20 per 100-share contract)"`
 	CancelAfterMin        *int      `json:"cancel_after_min,omitempty" jsonschema:"Auto-cancel unfilled entry orders after N minutes (0 disables)"`
 	ExitEnabled           *bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit monitoring (take profit / stop loss / exit DTE / exit time)"`
 	TakeProfitPct         *float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = close at 50% max profit)"`
@@ -54,8 +48,6 @@ type StrategyPatch struct {
 	ScheduleMode          *string   `json:"schedule_mode,omitempty" jsonschema:"Schedule mode: manual, interval (uses schedule_interval_min), or fixed_times (uses schedule_fixed_times)"`
 	ScheduleIntervalMin   *int      `json:"schedule_interval_min,omitempty" jsonschema:"Scan interval in minutes when schedule_mode=interval"`
 	ScheduleFixedTimes    *[]string `json:"schedule_fixed_times,omitempty" jsonschema:"Fixed scan times in 24h US Eastern HH:MM when schedule_mode=fixed_times (e.g. [\"09:45\", \"14:30\"])"`
-	MarketOpenOffsetMin   *int      `json:"market_open_offset_min,omitempty" jsonschema:"Minutes after 09:30 ET before interval scans begin"`
-	MarketCloseOffsetMin  *int      `json:"market_close_offset_min,omitempty" jsonschema:"Minutes before 16:00 ET to stop interval scans"`
 }
 
 func isValidStructure(s string) bool {
@@ -261,24 +253,6 @@ func (s *Service) PatchStrategy(id int64, patch StrategyPatch) (store.StrategyRe
 	if patch.OrderType != nil {
 		existing.OrderType = *patch.OrderType
 	}
-	if patch.OrderDuration != nil {
-		existing.OrderDuration = *patch.OrderDuration
-	}
-	if patch.RepriceEnabled != nil {
-		existing.RepriceEnabled = *patch.RepriceEnabled
-	}
-	if patch.RepriceIntervalSec != nil {
-		existing.RepriceIntervalSec = *patch.RepriceIntervalSec
-	}
-	if patch.RepriceStep != nil {
-		existing.RepriceStep = *patch.RepriceStep
-	}
-	if patch.RepriceMaxAttempts != nil {
-		existing.RepriceMaxAttempts = *patch.RepriceMaxAttempts
-	}
-	if patch.RepriceMaxConcession != nil {
-		existing.RepriceMaxConcession = *patch.RepriceMaxConcession
-	}
 	if patch.CancelAfterMin != nil {
 		existing.CancelAfterMin = *patch.CancelAfterMin
 	}
@@ -314,12 +288,6 @@ func (s *Service) PatchStrategy(id int64, patch StrategyPatch) (store.StrategyRe
 	}
 	if patch.ScheduleFixedTimes != nil {
 		existing.ScheduleFixedTimes = *patch.ScheduleFixedTimes
-	}
-	if patch.MarketOpenOffsetMin != nil {
-		existing.MarketOpenOffsetMin = *patch.MarketOpenOffsetMin
-	}
-	if patch.MarketCloseOffsetMin != nil {
-		existing.MarketCloseOffsetMin = *patch.MarketCloseOffsetMin
 	}
 
 	return s.UpdateStrategy(id, existing)

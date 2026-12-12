@@ -4,9 +4,6 @@ import "errors"
 
 // Settings keys persisted in the settings table.
 const (
-	KeyTradierEnv         = "tradier_env"
-	KeyTradierAccountID   = "tradier_account_id"
-	KeyTradierToken       = "tradier_token"
 	KeyRiskFreeRateMode          = "risk_free_rate_mode"
 	KeyRiskFreeRateManual        = "risk_free_rate_manual"
 	KeyDatabentoAPIKey           = "databento_api_key"
@@ -59,7 +56,7 @@ type Store interface {
 	ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error)
 	UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error
 	UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error
-	UpdateTradeOrderReprice(id int64, brokerOrderID string, newLimitPrice float64, repriceCount int, repricedAt string) error
+	UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error
 	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
 	GetStrategyPerformance() ([]StrategyPerformance, error)

@@ -153,7 +153,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		MaxOpenPositions: 1,
 		MaxOrdersPerRun:  1,
 		OrderType:        "market",
-		OrderDuration:    "day",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +176,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		MaxOpenPositions: 1,
 		MaxOrdersPerRun:  1,
 		OrderType:        "market",
-		OrderDuration:    "day",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +252,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	runner := New(st, cfgMgr, clock, md, Config{
 		From:                  time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:                    time.Date(2026, 5, 29, 23, 59, 59, 0, loc),
-		CronSpec:              "0 10 * * 1-5",
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
 		SlippagePerShare:      0.01,
@@ -327,7 +324,6 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 		MaxOpenPositions: 1,
 		MaxOrdersPerRun:  1,
 		OrderType:        "market",
-		OrderDuration:    "day",
 		ExitEnabled:            true,
 		ExitMinutesBeforeClose: 15,
 		ExitOrderType:          "market",
@@ -381,13 +377,11 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 	runner := New(st, cfgMgr, clock, md, Config{
 		From:                  time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:                    time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
-		CronSpec:              "0 10 * * 1-5",
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
 		SlippagePerShare:      0.01,
 		FillModel:             "mid",
 		RiskFreeRate:          0.045,
-		StepMode:              "every_bar",
 	})
 
 	res, err := runner.Run(context.Background())
@@ -494,10 +488,6 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 	if _, err := New(st, cfgMgr, nil, md, Config{From: t2, To: t1}).Run(context.Background()); err == nil {
 		t.Fatalf("expected error when To < From")
 	}
-	// Invalid cron spec
-	if _, err := New(st, cfgMgr, nil, md, Config{From: t1, To: t2, CronSpec: "not a cron"}).Run(context.Background()); err == nil {
-		t.Fatalf("expected error for invalid cron spec")
-	}
 	// Empty trading dates -> succeeds with 0 scans
 	res, err := New(st, cfgMgr, nil, md, Config{From: t1, To: t2, InitialCash: 50000}).Run(context.Background())
 	if err != nil || res.ScanRuns != 0 || math.Abs(res.FinalEquity-50000) > 0.01 {
@@ -554,7 +544,6 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 		MaxOpenPositions: 1,
 		MaxOrdersPerRun:  1,
 		OrderType:        "market",
-		OrderDuration:    "day",
 		ExitEnabled:      true,
 		TakeProfitPct:    0.50,
 		ExitOrderType:    "market",
@@ -580,7 +569,6 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 		MaxOpenPositions: 1,
 		MaxOrdersPerRun:  1,
 		OrderType:        "market",
-		OrderDuration:    "day",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -630,13 +618,11 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	runner := New(st, cfgMgr, clock, md, Config{
 		From:             time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:               time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
-		CronSpec:         "0 10 * * 1-5",
 		InitialCash:      100000,
 		InitialPositions: []broker.Position{{Symbol: "AAPL", Quantity: 10, CostBasis: 2000}},
 		FillModel:        "mid",
 		RiskFreeRate:     0.045,
 		StrategyID:       &stratID,
-		StepMode:         "every_bar",
 	})
 
 	res, err := runner.Run(context.Background())
@@ -669,24 +655,22 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 		t.Fatalf("init settings: %v", err)
 	}
 
-	// 1. Fixed-times strategy: triggers at 09:45 and 14:30 ET only (2 scans on 1 trading day).
+	// 1. Fixed-times strategy: triggers at 09:45 and 14:30 ET (2 scans; offsets ignored in replay).
 	if _, err := st.CreateStrategy(store.StrategyRecord{
 		Name: "Fixed Times CSP", Structure: "csp", Symbols: []string{"SPY"},
 		MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45,
 		PricingMode: "mid", Enabled: true, AutoExecute: false,
 		ScheduleMode: "fixed_times", ScheduleFixedTimes: []string{"09:45", "14:30"},
-		MarketOpenOffsetMin: 0, MarketCloseOffsetMin: 0,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// 2. Interval strategy: 120m interval within [10:00, 14:00] ET -> 10:00, 12:00, 14:00 (3 scans).
+	// 2. Interval strategy: 120m interval across full [09:30, 16:00] ET -> 09:30, 11:30, 13:30, 15:30 (4 scans; offsets ignored in replay).
 	if _, err := st.CreateStrategy(store.StrategyRecord{
 		Name: "Interval CSP", Structure: "csp", Symbols: []string{"SPY"},
 		MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45,
 		PricingMode: "mid", Enabled: true, AutoExecute: false,
 		ScheduleMode: "interval", ScheduleIntervalMin: 120,
-		MarketOpenOffsetMin: 30, MarketCloseOffsetMin: 120,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -733,8 +717,96 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 		t.Fatalf("Runner.Run: %v", err)
 	}
 
-	// 2 (fixed_times) + 3 (interval) + 1 (manual fallback) = 6 scans total.
-	if res.ScanRuns != 6 {
-		t.Fatalf("expected 6 per-strategy scan runs (2 fixed + 3 interval + 1 manual), got %d", res.ScanRuns)
+	// 2 (fixed_times) + 4 (interval) + 1 (manual fallback) = 7 scans total.
+	if res.ScanRuns != 7 {
+		t.Fatalf("expected 7 per-strategy scan runs (2 fixed + 4 interval + 1 manual), got %d", res.ScanRuns)
+	}
+}
+
+func TestRunnerCancelAfterMin(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Strategy places a limit order at mid (~2.00) with CancelAfterMin=10.
+	// Using FillModel="natural" keeps the limit order unfilled until TTL cancels it at 10:10.
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name:             "TTL Cancel CSP",
+		Structure:        "csp",
+		Symbols:          []string{"SPY"},
+		MinDTE:           0,
+		MaxDTE:           0,
+		MinDelta:         0.05,
+		MaxDelta:         0.50,
+		PricingMode:      "mid",
+		MaxSpreadPct:     0.50,
+		Enabled:          true,
+		AutoExecute:      true,
+		OrderQuantity:    1,
+		MaxOpenPositions: 1,
+		MaxOrdersPerRun:  1,
+		OrderType:        "limit",
+		CancelAfterMin:   10,
+		ScheduleMode:     "fixed_times",
+		ScheduleFixedTimes: []string{"10:00"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	chain := map[string][]broker.OptionContract{
+		"2026-05-04": {
+			{
+				Symbol:         "SPY260504P00495000",
+				Underlying:     "SPY",
+				OptionType:     "put",
+				Strike:         495,
+				ExpirationDate: "2026-05-04",
+				Bid:            1.80,
+				Ask:            2.20,
+				Volume:         100,
+				OpenInterest:   500,
+			},
+		},
+	}
+
+	clock := sim.NewClock(time.Date(2026, 5, 4, 10, 0, 0, 0, loc))
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{ts: time.Date(2026, 5, 4, 10, 0, 0, 0, loc), spot: 500.0, chains: chain},
+			{ts: time.Date(2026, 5, 4, 10, 5, 0, 0, loc), spot: 500.0, chains: chain},
+			{ts: time.Date(2026, 5, 4, 10, 10, 0, 0, loc), spot: 500.0, chains: chain},
+			{ts: time.Date(2026, 5, 4, 16, 0, 0, 0, loc), spot: 500.0, chains: chain},
+		},
+	}
+
+	runner := New(st, cfgMgr, clock, md, Config{
+		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
+		To:           time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
+		InitialCash:  100000,
+		FillModel:    "natural",
+		RiskFreeRate: 0.045,
+	})
+
+	res, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if res.OrdersPlaced != 1 || res.OrdersFilled != 0 || res.OrdersExpired != 0 {
+		t.Fatalf("expected 1 placed, 0 filled, 0 expired (canceled by TTL), got placed=%d filled=%d expired=%d",
+			res.OrdersPlaced, res.OrdersFilled, res.OrdersExpired)
+	}
+
+	orders, err := st.ListTradeOrders(store.TradeOrderFilter{Limit: 10})
+	if err != nil || len(orders) != 1 || orders[0].Status != "canceled" {
+		t.Fatalf("expected 1 canceled order, got %+v (err=%v)", orders, err)
 	}
 }

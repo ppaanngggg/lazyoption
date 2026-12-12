@@ -84,7 +84,6 @@ func TestStrategiesCRUD(t *testing.T) {
 		MaxOpenPositions: 3,
 		MaxOrdersPerRun:  2,
 		OrderType:        "limit",
-		OrderDuration:    "gtc",
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
@@ -97,7 +96,7 @@ func TestStrategiesCRUD(t *testing.T) {
 	}
 	if !created.FilterByBP || created.AutoCCPositions || created.PricingMode != "natural" ||
 		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 ||
-		created.MaxOrdersPerRun != 2 || created.OrderType != "limit" || created.OrderDuration != "day" {
+		created.MaxOrdersPerRun != 2 || created.OrderType != "limit" {
 		t.Fatalf("unexpected strategy fields: %+v", created)
 	}
 

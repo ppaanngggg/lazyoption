@@ -323,18 +323,16 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 
-	// Leave Name/CronSpec/InitialCash/FillModel/StepMode blank to also verify default normalization.
+	// Leave Name/InitialCash/Commission/Slippage/FillModel blank to verify default normalization.
 	created, err := svc.CreateExperiment(app.CreateExperimentInput{
 		FromDate:    "2026-05-04",
 		ToDate:      "2026-05-15",
-		Commission:  -1, // normalized to 0.65
-		Slippage:    -1, // normalized to 0.01
 		StrategyIDs: []int64{stratRec.ID},
 	})
 	if err != nil {
 		t.Fatalf("CreateExperiment: %v", err)
 	}
-	if created.InitialCash != 100000 || created.FillModel != "mid" || created.StepMode != "auto" || created.CronSpec != "" {
+	if created.InitialCash != 100000 || created.Commission != 0.65 || created.Slippage != 0.01 || created.FillModel != "mid" {
 		t.Fatalf("unexpected normalized experiment defaults: %+v", created)
 	}
 
@@ -370,22 +368,6 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 	ledger, err := svc.ListExperimentLedger(done.ID)
 	if err != nil || len(ledger) == 0 {
 		t.Fatalf("ListExperimentLedger: len=%d err=%v", len(ledger), err)
-	}
-
-	// 4. Async failure path: invalid cron expression marks experiment "failed" with error message.
-	badExp, err := svc.CreateExperiment(app.CreateExperimentInput{
-		Name:        "Bad Cron Replay",
-		FromDate:    "2026-05-04",
-		ToDate:      "2026-05-15",
-		CronSpec:    "not a cron",
-		StrategyIDs: []int64{stratRec.ID},
-	})
-	if err != nil {
-		t.Fatalf("CreateExperiment(bad cron): %v", err)
-	}
-	failedExp := waitForExperimentTerminal(t, svc, badExp.ID)
-	if failedExp.Status != "failed" || failedExp.ErrorMsg == "" {
-		t.Fatalf("expected failed experiment with error message, got status=%s err=%q", failedExp.Status, failedExp.ErrorMsg)
 	}
 
 	// 5. DownloadMarketData against an erroring Databento endpoint returns ErrInvalidInput.

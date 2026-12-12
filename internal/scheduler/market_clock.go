@@ -68,28 +68,6 @@ func IsEffectiveRegularMarketHours(wallNow time.Time, quoteDelayMin int) bool {
 	return !eff.Before(openTime) && eff.Before(closeTime)
 }
 
-// IsWithinStrategyWindow reports whether the effective market time (wallNow - quoteDelayMin)
-// is on a US trading day and inside [open + openOffsetMin, close - closeOffsetMin].
-func IsWithinStrategyWindow(wallNow time.Time, quoteDelayMin, openOffsetMin, closeOffsetMin int) bool {
-	eff := EffectiveMarketTime(wallNow, quoteDelayMin)
-	openTime, closeTime, ok := SessionBounds(eff)
-	if !ok {
-		return false
-	}
-	if openOffsetMin < 0 {
-		openOffsetMin = 0
-	}
-	if closeOffsetMin < 0 {
-		closeOffsetMin = 0
-	}
-	start := openTime.Add(time.Duration(openOffsetMin) * time.Minute)
-	end := closeTime.Add(-time.Duration(closeOffsetMin) * time.Minute)
-	if end.Before(start) {
-		return false
-	}
-	return !eff.Before(start) && !eff.After(end)
-}
-
 // IsPastMinutesBeforeClose reports whether t (in US Eastern) is on or after
 // (sessionClose - minutesBeforeClose) for that trading day.
 // Uses NYSE SessionBounds (16:00 ET regular close, 13:00 ET early close).

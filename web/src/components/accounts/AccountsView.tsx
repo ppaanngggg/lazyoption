@@ -1425,14 +1425,6 @@ function OrderHistorySection({
                           <span className="text-(--e-secondary)">
                             {isMarket ? 'Market' : `$${ord.limit_price.toFixed(2)} ${cfTag}`}
                           </span>
-                          {(ord.reprice_count ?? 0) > 0 && (
-                            <span
-                              className="ml-1 text-xs text-(--e-muted)"
-                              title={`Initial $${(ord.initial_limit_price ?? ord.limit_price).toFixed(2)} → $${ord.limit_price.toFixed(2)} · repriced ${ord.reprice_count}x`}
-                            >
-                              ×{ord.reprice_count}
-                            </span>
-                          )}
                           {ord.avg_fill_price > 0 && (
                             <span className="text-(--e-profit) ml-1.5">
                               / ${ord.avg_fill_price.toFixed(2)} {cfTag}

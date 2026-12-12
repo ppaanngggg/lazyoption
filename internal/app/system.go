@@ -36,8 +36,8 @@ func (s *Service) Health() HealthStatus {
 	accounts, _ := s.store.ListBrokerAccounts()
 
 	var defaultSummary *BrokerAccountSummary
-	tradierConfigured := cfg.TradierConfigured()
-	mode := cfg.ModeLabel()
+	tradierConfigured := false
+	mode := "unconfigured"
 
 	if len(accounts) > 0 {
 		def := accounts[0]

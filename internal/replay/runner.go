@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/robfig/cron/v3"
-
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/sim"
 	"lazyoption/internal/executor"
@@ -30,7 +28,6 @@ type MarketDataSource interface {
 type Config struct {
 	From                  time.Time
 	To                    time.Time
-	CronSpec              string
 	InitialCash           float64
 	InitialPositions      []broker.Position
 	CommissionPerContract float64
@@ -38,7 +35,6 @@ type Config struct {
 	FillModel             string
 	RiskFreeRate          float64
 	StrategyID            *int64
-	StepMode              string // "auto" (default) or "every_bar"
 }
 
 // Result summarizes an executed historical replay.
@@ -101,25 +97,12 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	wallStart := time.Now()
 	loc := nyLocation()
 
-	var fallbackSched cron.Schedule
-	cronSpec := strings.TrimSpace(r.cfg.CronSpec)
-	if cronSpec != "" {
-		sched, err := cron.ParseStandard(cronSpec)
-		if err != nil {
-			return nil, fmt.Errorf("parse cron %q: %w", cronSpec, err)
-		}
-		fallbackSched = sched
-	}
-
 	// Force offline manual risk-free rate so Scanner never calls Treasury XML over HTTP.
 	rate := r.cfg.RiskFreeRate
 	if rate <= 0 {
 		rate = settings.DefaultRiskFreeRate
 	}
-	curCfg := r.cfgMgr.Get()
 	if _, err := r.cfgMgr.Update(settings.UpdateInput{
-		TradierEnv:         curCfg.TradierEnv,
-		TradierAccountID:   curCfg.TradierAccountID,
 		RiskFreeRateMode:   "manual",
 		RiskFreeRateManual: &rate,
 	}); err != nil {
@@ -181,14 +164,22 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		sq.SetClock(r.clock.Now)
 	}
 
-	tradingDates, err := r.md.TradingDates(r.cfg.From, r.cfg.To)
-	if err != nil {
-		return nil, fmt.Errorf("load trading dates: %w", err)
-	}
-
 	marketTS, err := r.md.Timestamps(r.cfg.From, r.cfg.To)
 	if err != nil {
 		return nil, fmt.Errorf("load market timestamps: %w", err)
+	}
+
+	var tradingDates map[string]bool
+	if len(marketTS) > 0 {
+		tradingDates = make(map[string]bool)
+		for _, t := range marketTS {
+			tradingDates[t.In(loc).Format("2006-01-02")] = true
+		}
+	} else {
+		tradingDates, err = r.md.TradingDates(r.cfg.From, r.cfg.To)
+		if err != nil {
+			return nil, fmt.Errorf("load trading dates: %w", err)
+		}
 	}
 
 	scheduledScans := make(map[int64][]int64)
@@ -228,14 +219,6 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 	for _, st := range activeStrategies {
 		mode := store.NormalizeScheduleMode(st.ScheduleMode)
-		openOff := st.MarketOpenOffsetMin
-		if openOff < 0 {
-			openOff = 0
-		}
-		closeOff := st.MarketCloseOffsetMin
-		if closeOff < 0 {
-			closeOff = 0
-		}
 
 		switch {
 		case mode == "fixed_times" && len(st.ScheduleFixedTimes) > 0:
@@ -245,18 +228,13 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 					continue
 				}
 				openT, closeT := sessionBoundsOrDefault(d, loc)
-				winStart := openT.Add(time.Duration(openOff) * time.Minute)
-				winEnd := closeT.Add(-time.Duration(closeOff) * time.Minute)
-				if winEnd.Before(winStart) {
-					continue
-				}
 				for _, hhmm := range st.ScheduleFixedTimes {
 					h, m, ok := store.ParseClockHHMM(hhmm)
 					if !ok {
 						continue
 					}
 					trigT := time.Date(d.Year(), d.Month(), d.Day(), h, m, 0, 0, loc)
-					if trigT.Before(winStart) || trigT.After(winEnd) {
+					if trigT.Before(openT) || trigT.After(closeT) {
 						continue
 					}
 					addScanTrigger(trigT, st.ID)
@@ -275,39 +253,19 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 					continue
 				}
 				openT, closeT := sessionBoundsOrDefault(d, loc)
-				winStart := openT.Add(time.Duration(openOff) * time.Minute)
-				winEnd := closeT.Add(-time.Duration(closeOff) * time.Minute)
-				if winEnd.Before(winStart) {
-					continue
-				}
-				for trigT := winStart; !trigT.After(winEnd); trigT = trigT.Add(step) {
+				for trigT := openT; !trigT.After(closeT); trigT = trigT.Add(step) {
 					addScanTrigger(trigT, st.ID)
 				}
 			}
 
 		default:
-			if fallbackSched != nil {
-				cursor := r.cfg.From.In(loc).Add(-time.Second)
-				for {
-					next := fallbackSched.Next(cursor)
-					if next.After(r.cfg.To) {
-						break
-					}
-					dateKey := next.In(loc).Format("2006-01-02")
-					if tradingDates[dateKey] {
-						addScanTrigger(next.In(loc), st.ID)
-					}
-					cursor = next
+			for _, dateStr := range sortedDates {
+				d, pErr := time.ParseInLocation("2006-01-02", dateStr, loc)
+				if pErr != nil {
+					continue
 				}
-			} else {
-				for _, dateStr := range sortedDates {
-					d, pErr := time.ParseInLocation("2006-01-02", dateStr, loc)
-					if pErr != nil {
-						continue
-					}
-					trigT := time.Date(d.Year(), d.Month(), d.Day(), 10, 0, 0, 0, loc)
-					addScanTrigger(trigT, st.ID)
-				}
+				trigT := time.Date(d.Year(), d.Month(), d.Day(), 10, 0, 0, 0, loc)
+				addScanTrigger(trigT, st.ID)
 			}
 		}
 	}
@@ -348,11 +306,6 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		return timeline[i].Before(timeline[j])
 	})
 
-	stepMode := strings.ToLower(strings.TrimSpace(r.cfg.StepMode))
-	if stepMode == "" {
-		stepMode = "auto"
-	}
-
 	scanRuns := 0
 	totalSignals := 0
 
@@ -366,9 +319,6 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		ns := t.UnixNano()
 		dueIDs := scheduledScans[ns]
 		hasScan := len(dueIDs) > 0
-		if stepMode == "auto" && !simBroker.HasOpenOrders() && !hasScan && !isClose[ns] && !isExitTime[ns] {
-			continue
-		}
 
 		r.clock.Set(t)
 
@@ -382,7 +332,13 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			}
 		}
 
-		if hasExitStrategies && (hasScan || isClose[ns] || isExitTime[ns] || stepMode == "every_bar") {
+		if simBroker.HasOpenOrders() {
+			if _, supErr := ex.SuperviseOpenOrders(ctx); supErr != nil {
+				return nil, fmt.Errorf("supervise open orders at %s: %w", t.Format(time.RFC3339), supErr)
+			}
+		}
+
+		if hasExitStrategies {
 			exitRes, exitErr := ex.SuperviseExitRules(ctx)
 			if exitErr != nil {
 				return nil, fmt.Errorf("supervise exits at %s: %w", t.Format(time.RFC3339), exitErr)

@@ -37,12 +37,6 @@ export function strategyToPayload(
     max_orders_per_run: strat.max_orders_per_run,
     max_positions_per_symbol: strat.max_positions_per_symbol ?? 0,
     order_type: strat.order_type,
-    order_duration: strat.order_duration || 'day',
-    reprice_enabled: Boolean(strat.reprice_enabled),
-    reprice_interval_sec: strat.reprice_interval_sec ?? 30,
-    reprice_step: strat.reprice_step ?? 0.01,
-    reprice_max_attempts: strat.reprice_max_attempts ?? 3,
-    reprice_max_concession: strat.reprice_max_concession ?? 0.05,
     cancel_after_min: strat.cancel_after_min ?? 0,
     exit_enabled: Boolean(strat.exit_enabled),
     take_profit_pct: strat.take_profit_pct ?? 0,
@@ -55,8 +49,6 @@ export function strategyToPayload(
     schedule_mode: strat.schedule_mode ?? 'manual',
     schedule_interval_min: strat.schedule_interval_min ?? 15,
     schedule_fixed_times: strat.schedule_fixed_times ?? [],
-    market_open_offset_min: strat.market_open_offset_min ?? 15,
-    market_close_offset_min: strat.market_close_offset_min ?? 15,
     ...overrides,
   }
 }

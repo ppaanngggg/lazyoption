@@ -49,12 +49,6 @@ type createStrategyInput struct {
 	MaxOrdersPerRun       int      `json:"max_orders_per_run,omitempty" jsonschema:"Maximum orders placed per scan run"`
 	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol,omitempty" jsonschema:"Maximum concurrent open positions per underlying symbol"`
 	OrderType             string   `json:"order_type,omitempty" jsonschema:"Entry order type: limit or market"`
-	OrderDuration         string   `json:"order_duration,omitempty" jsonschema:"Order duration: day or gtc"`
-	RepriceEnabled        bool     `json:"reprice_enabled,omitempty" jsonschema:"Enable automatic limit order repricing for unfilled entry orders"`
-	RepriceIntervalSec    int      `json:"reprice_interval_sec,omitempty" jsonschema:"Seconds between reprice attempts (when reprice_enabled=true)"`
-	RepriceStep           float64  `json:"reprice_step,omitempty" jsonschema:"Price concession per reprice attempt in per-share USD (e.g. 0.05 = $5 per 100-share contract)"`
-	RepriceMaxAttempts    int      `json:"reprice_max_attempts,omitempty" jsonschema:"Maximum reprice attempts (when reprice_enabled=true)"`
-	RepriceMaxConcession  float64  `json:"reprice_max_concession,omitempty" jsonschema:"Maximum total price concession in per-share USD (e.g. 0.20 = $20 per 100-share contract)"`
 	CancelAfterMin        int      `json:"cancel_after_min,omitempty" jsonschema:"Auto-cancel unfilled entry orders after N minutes (0 disables)"`
 	ExitEnabled           bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit rules (take profit / stop loss / exit DTE / exit time)"`
 	TakeProfitPct         float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = close at 50% max profit)"`
@@ -67,8 +61,6 @@ type createStrategyInput struct {
 	ScheduleMode          string   `json:"schedule_mode,omitempty" jsonschema:"Schedule mode: manual, interval (uses schedule_interval_min), or fixed_times (uses schedule_fixed_times)"`
 	ScheduleIntervalMin   int      `json:"schedule_interval_min,omitempty" jsonschema:"Scan interval in minutes when schedule_mode=interval"`
 	ScheduleFixedTimes    []string `json:"schedule_fixed_times,omitempty" jsonschema:"Fixed scan times in 24h US Eastern HH:MM when schedule_mode=fixed_times (e.g. [\"09:45\", \"14:30\"])"`
-	MarketOpenOffsetMin   int      `json:"market_open_offset_min,omitempty" jsonschema:"Minutes after 09:30 ET before interval scans begin"`
-	MarketCloseOffsetMin  int      `json:"market_close_offset_min,omitempty" jsonschema:"Minutes before 16:00 ET to stop interval scans"`
 }
 
 var strategyEnumConstraints = map[string][]any{
@@ -77,7 +69,6 @@ var strategyEnumConstraints = map[string][]any{
 	"wing_mode":       {"width", "delta"},
 	"rank_by":         {"risk_adjusted", "target_fit", "pop", "annual_return"},
 	"order_type":      {"limit", "market"},
-	"order_duration":  {"day", "gtc"},
 	"exit_order_type": {"limit", "market"},
 	"orb_filter":      {"none", "breakout_up", "breakout_down", "inside_range"},
 	"schedule_mode":   {"manual", "interval", "fixed_times"},
@@ -125,7 +116,7 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_create",
-		Description: "Create a new option scanning and execution strategy (csp, cc, bull_put_spread, bear_call_spread, or iron_condor). Percentages are decimals (0.12 = 12%), deltas are absolute (0..1), and reprice prices are per-share USD.",
+		Description: "Create a new option scanning and execution strategy (csp, cc, bull_put_spread, bear_call_spread, or iron_condor). Percentages are decimals (0.12 = 12%) and deltas are absolute (0..1).",
 		InputSchema: schemaWithEnums[createStrategyInput](strategyEnumConstraints),
 		Annotations: writeAnn("Create Strategy", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in createStrategyInput) (*mcp.CallToolResult, store.StrategyRecord, error) {
@@ -155,12 +146,6 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 			MaxOrdersPerRun:       in.MaxOrdersPerRun,
 			MaxPositionsPerSymbol: in.MaxPositionsPerSymbol,
 			OrderType:             in.OrderType,
-			OrderDuration:         in.OrderDuration,
-			RepriceEnabled:        in.RepriceEnabled,
-			RepriceIntervalSec:    in.RepriceIntervalSec,
-			RepriceStep:           in.RepriceStep,
-			RepriceMaxAttempts:    in.RepriceMaxAttempts,
-			RepriceMaxConcession:  in.RepriceMaxConcession,
 			CancelAfterMin:        in.CancelAfterMin,
 			ExitEnabled:           in.ExitEnabled,
 			TakeProfitPct:         in.TakeProfitPct,
@@ -173,8 +158,6 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 			ScheduleMode:          in.ScheduleMode,
 			ScheduleIntervalMin:   in.ScheduleIntervalMin,
 			ScheduleFixedTimes:    in.ScheduleFixedTimes,
-			MarketOpenOffsetMin:   in.MarketOpenOffsetMin,
-			MarketCloseOffsetMin:  in.MarketCloseOffsetMin,
 		})
 		if err != nil {
 			return nil, store.StrategyRecord{}, wrapToolError("strategy_create", err)
@@ -184,7 +167,7 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_update",
-		Description: "Partially update an existing strategy. Only provided fields are changed; omitted fields keep their existing values. Percentages are decimals (0.12 = 12%), deltas are absolute (0..1), and reprice prices are per-share USD.",
+		Description: "Partially update an existing strategy. Only provided fields are changed; omitted fields keep their existing values. Percentages are decimals (0.12 = 12%) and deltas are absolute (0..1).",
 		InputSchema: schemaWithEnums[updateStrategyInput](strategyEnumConstraints),
 		Annotations: writeAnn("Update Strategy", true, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in updateStrategyInput) (*mcp.CallToolResult, store.StrategyRecord, error) {

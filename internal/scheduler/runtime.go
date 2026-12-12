@@ -196,12 +196,10 @@ func resolveQuoteDelay(accID *int64, delayByAcc map[int64]int, defaultDelay int)
 }
 
 func strategySpecHash(st store.StrategyRecord, quoteDelayMin int) string {
-	return fmt.Sprintf("%s|%d|%s|%d|%d|%d",
+	return fmt.Sprintf("%s|%d|%s|%d",
 		st.ScheduleMode,
 		st.ScheduleIntervalMin,
 		strings.Join(st.ScheduleFixedTimes, ","),
-		st.MarketOpenOffsetMin,
-		st.MarketCloseOffsetMin,
 		quoteDelayMin,
 	)
 }
@@ -375,7 +373,7 @@ func (r *Runtime) runStrategyWorker(
 	evaluate := func() {
 		now := r.cfg.Clock()
 		if !r.cfg.DisableMarketHoursCheck &&
-			!IsWithinStrategyWindow(now, quoteDelayMin, strat.MarketOpenOffsetMin, strat.MarketCloseOffsetMin) {
+			!IsEffectiveRegularMarketHours(now, quoteDelayMin) {
 			return
 		}
 

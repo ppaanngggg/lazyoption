@@ -118,56 +118,6 @@ func TestIsEffectiveRegularMarketHours(t *testing.T) {
 	}
 }
 
-func TestStrategyWindowWithSandboxDelay(t *testing.T) {
-	loc := NYLocation()
-
-	// 09:50 ET wall time, open+15m / close-15m:
-	// - Realtime (delay=0): effective 09:50 -> inside [09:45, 15:45]
-	// - 15m delayed Sandbox (delay=15): effective 09:35 -> outside [09:45, 15:45]
-	wall0950 := time.Date(2026, 7, 7, 9, 50, 0, 0, loc)
-	if !IsWithinStrategyWindow(wall0950, 0, 15, 15) {
-		t.Fatalf("expected 09:50 ET realtime to be inside window")
-	}
-	if IsWithinStrategyWindow(wall0950, 15, 15, 15) {
-		t.Fatalf("expected 09:50 ET with 15m delay (effective 09:35) to be outside [09:45, 15:45]")
-	}
-
-	// 10:00 ET wall time with 15m delay -> effective 09:45 -> inside!
-	wall1000 := time.Date(2026, 7, 7, 10, 0, 0, 0, loc)
-	if !IsWithinStrategyWindow(wall1000, 15, 15, 15) {
-		t.Fatalf("expected 10:00 ET with 15m delay (effective 09:45) to be inside window")
-	}
-
-	// 16:00 ET wall time with 15m delay -> effective 15:45 -> still inside [09:45, 15:45]
-	wall1600 := time.Date(2026, 7, 7, 16, 0, 0, 0, loc)
-	if !IsWithinStrategyWindow(wall1600, 15, 15, 15) {
-		t.Fatalf("expected 16:00 ET with 15m delay (effective 15:45) to be inside window")
-	}
-	// 16:01 ET wall time with 15m delay -> effective 15:46 -> outside
-	wall1601 := time.Date(2026, 7, 7, 16, 1, 0, 0, loc)
-	if IsWithinStrategyWindow(wall1601, 15, 15, 15) {
-		t.Fatalf("expected 16:01 ET with 15m delay (effective 15:46) to be outside window")
-	}
-
-	// Negative offsets are clamped to 0 ([09:30, 16:00]).
-	wall0930 := time.Date(2026, 7, 7, 9, 30, 0, 0, loc)
-	if !IsWithinStrategyWindow(wall0930, 0, -10, -10) {
-		t.Fatalf("expected negative offsets to clamp to 0 and include 09:30 ET")
-	}
-
-	// Inverted window (offsets exceed session length on an early-close 210m day) -> false.
-	earlyMid := time.Date(2026, 11, 27, 11, 0, 0, 0, loc)
-	if IsWithinStrategyWindow(earlyMid, 0, 120, 120) {
-		t.Fatalf("expected inverted window (end < start) to return false")
-	}
-
-	// Non-trading day -> false.
-	holiday := time.Date(2026, 11, 26, 11, 0, 0, 0, loc)
-	if IsWithinStrategyWindow(holiday, 0, 0, 0) {
-		t.Fatalf("expected holiday to be outside strategy window")
-	}
-}
-
 func TestIsPastMinutesBeforeClose(t *testing.T) {
 	loc := NYLocation()
 	cases := []struct {

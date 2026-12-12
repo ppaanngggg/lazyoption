@@ -291,8 +291,8 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 
 	// Verify strategy_update has descriptions on all fields and real enum constraints
 	stratUpdateProps := getProps("strategy_update")
-	if len(stratUpdateProps) < 40 {
-		t.Fatalf("expected 40+ fields in strategy_update schema, got %d", len(stratUpdateProps))
+	if len(stratUpdateProps) < 35 {
+		t.Fatalf("expected 35+ fields in strategy_update schema, got %d", len(stratUpdateProps))
 	}
 	for field, prop := range stratUpdateProps {
 		desc, _ := prop["description"].(string)

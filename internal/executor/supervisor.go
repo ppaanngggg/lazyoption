@@ -17,14 +17,13 @@ import (
 // SuperviseResult summarizes a single pass of the order supervisor.
 type SuperviseResult struct {
 	Checked        int `json:"checked"`
-	Repriced       int `json:"repriced"`
 	Canceled       int `json:"canceled"`
 	ExitsTriggered int `json:"exits_triggered"`
 	Errors         int `json:"errors"`
 }
 
 // SuperviseOpenOrders inspects all open orders, syncs broker status first (double-fill guard),
-// cancels orders past their strategy TTL, and walks limit prices for unfilled auto-reprice orders.
+// and cancels unfilled orders past their strategy TTL (cancel_after_min).
 func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, error) {
 	var res SuperviseResult
 
@@ -83,16 +82,12 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 				return
 			}
 
-			// Double-fill guard: reconcile broker order statuses before any cancel or modify.
+			// Double-fill guard: reconcile broker order statuses before any cancel.
 			if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, accIDPtr, nowTS); err != nil {
 				res.Errors++
 				log.Printf("supervisor: pre-check order sync failed: %v", err)
 				return
 			}
-
-			var mdClient broker.MarketDataProvider
-			var mdResolved bool
-			chainCache := make(map[string][]broker.OptionContract)
 
 			for _, item := range orders {
 				if ctx.Err() != nil {
@@ -120,7 +115,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 
 				createdAt, hasCreatedAt := parseOrderTimestamp(ord.CreatedAt)
 
-				// 1. Order TTL auto-cancel check (async pending_cancel + immediate sync).
+				// Order TTL auto-cancel check (async pending_cancel + immediate sync).
 				if strat.CancelAfterMin > 0 && hasCreatedAt {
 					ttl := time.Duration(strat.CancelAfterMin) * time.Minute
 					if now.Sub(createdAt) >= ttl {
@@ -138,106 +133,8 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 							log.Printf("supervisor: post-TTL-cancel sync for order #%d failed (will retry): %v", ord.ID, sErr)
 						}
 						res.Canceled++
-						continue
 					}
 				}
-
-				// 2. Auto-reprice (price walk) for unfilled open limit entry orders only (never partially_filled).
-				if !isOpen || !strat.RepriceEnabled || strings.EqualFold(ord.OrderType, "market") || !strings.EqualFold(ord.OrderIntent, "open") {
-					continue
-				}
-				if e.marketHoursOnly && !scheduler.IsEffectiveRegularMarketHours(now, quoteDelayForAccount(e.store, accIDPtr, mode)) {
-					continue
-				}
-				if strat.RepriceMaxAttempts > 0 && ord.RepriceCount >= strat.RepriceMaxAttempts {
-					continue
-				}
-
-				intervalSec := strat.RepriceIntervalSec
-				if intervalSec <= 0 {
-					intervalSec = 30
-				}
-				lastRef := createdAt
-				hasRef := hasCreatedAt
-				if ord.LastRepricedAt != nil {
-					if parsed, ok := parseOrderTimestamp(*ord.LastRepricedAt); ok {
-						lastRef = parsed
-						hasRef = true
-					}
-				}
-				if !hasRef || now.Sub(lastRef) < time.Duration(intervalSec)*time.Second {
-					continue
-				}
-
-				initialPx := ord.InitialLimitPrice
-				if initialPx <= 0 {
-					initialPx = ord.LimitPrice
-				}
-				step := strat.RepriceStep
-				if step <= 0 {
-					step = 0.01
-				}
-				floorPx := math.Max(0.01, math.Round((initialPx-strat.RepriceMaxConcession)*100)/100)
-				nextPx := math.Round((ord.LimitPrice-step)*100) / 100
-				if nextPx < floorPx {
-					nextPx = floorPx
-				}
-
-				// Fresh quote guard: avoid walking below fair value (Mid) or current Natural fill price.
-				if ord.Symbol != "" && ord.Expiration != "" && len(ord.Legs) > 0 {
-					if !mdResolved {
-						mdClient, _ = e.ResolveMarketData(creds)
-						mdResolved = true
-					}
-					if mdClient != nil {
-						cacheKey := strings.ToUpper(ord.Symbol) + "|" + ord.Expiration
-						chain, cached := chainCache[cacheKey]
-						if !cached {
-							if fetched, cErr := mdClient.GetOptionChain(ctx, ord.Symbol, ord.Expiration); cErr == nil && len(fetched) > 0 {
-								chain = fetched
-								chainCache[cacheKey] = fetched
-							}
-						}
-						if len(chain) > 0 {
-							if liveMid, liveNat, ok := computeLivePackageCredit(*ord, chain); ok {
-								if liveMid > 0 && liveMid >= ord.LimitPrice+0.01 {
-									continue
-								}
-								if liveNat > 0 && nextPx < liveNat {
-									nextPx = math.Round(liveNat*100) / 100
-								}
-							}
-						}
-					}
-				}
-
-				if nextPx >= ord.LimitPrice-1e-9 {
-					continue
-				}
-
-				resp, err := client.ModifyOrder(ctx, creds.AccountID, ord.BrokerOrderID, broker.ModifyOrderRequest{
-					OrderType: ord.OrderType,
-					Duration:  "day",
-					Price:     nextPx,
-					Quantity:  ord.Quantity,
-					MultiLeg:  len(ord.Legs) > 1,
-				})
-				if err != nil {
-					res.Errors++
-					log.Printf("supervisor: modify order #%d (%s) to %.2f failed: %v", ord.ID, ord.BrokerOrderID, nextPx, err)
-					continue
-				}
-
-				newBrokerID := strings.TrimSpace(resp.ID)
-				if newBrokerID == "" {
-					newBrokerID = ord.BrokerOrderID
-				}
-				if err := e.store.UpdateTradeOrderReprice(ord.ID, newBrokerID, nextPx, ord.RepriceCount+1, nowTS); err != nil {
-					res.Errors++
-					log.Printf("supervisor: persist reprice for order #%d failed: %v", ord.ID, err)
-					continue
-				}
-				res.Repriced++
 			}
 		}()
 	}
@@ -884,7 +781,6 @@ func (s *OrderSupervisor) Step(ctx context.Context) (SuperviseResult, error) {
 
 	combined := SuperviseResult{
 		Checked:        openRes.Checked + exitRes.Checked,
-		Repriced:       openRes.Repriced + exitRes.Repriced,
 		Canceled:       openRes.Canceled + exitRes.Canceled,
 		ExitsTriggered: openRes.ExitsTriggered + exitRes.ExitsTriggered,
 		Errors:         openRes.Errors + exitRes.Errors,

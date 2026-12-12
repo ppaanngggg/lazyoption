@@ -151,7 +151,7 @@ func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccoun
 			Token:     acc.Token,
 		}, nil
 	}
-	return nil, cfg.BrokerCredentials(), nil
+	return nil, broker.Credentials{}, nil
 }
 
 // Scan executes option screening for a single strategy (when strategyID != nil) or all enabled strategies.

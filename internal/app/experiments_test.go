@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -102,20 +101,17 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for invalid strategies_snapshot entry, got %v", err)
 	}
 
-	// 7. Seed lake, then launch with invalid cron_spec -> async failure persisted as status="failed".
+	// 7. Seed lake, verify omitted Commission/Slippage default to 0.65/0.01, and explicit 0 stays 0.
 	seedMinimalLake(t, dir)
 	created, err := svc.CreateExperiment(CreateExperimentInput{
 		FromDate:    "2026-05-04",
 		ToDate:      "2026-05-04",
-		CronSpec:    "not-a-valid-cron",
-		Commission:  -1,
-		Slippage:    -1,
 		StrategyIDs: []int64{stratRec.ID},
 	})
 	if err != nil {
 		t.Fatalf("CreateExperiment: %v", err)
 	}
-	if created.InitialCash != 100000 || created.Commission != 0.65 || created.Slippage != 0.01 || created.FillModel != "mid" || created.StepMode != "auto" {
+	if created.InitialCash != 100000 || created.Commission != 0.65 || created.Slippage != 0.01 || created.FillModel != "mid" {
 		t.Fatalf("expected normalized defaults, got %+v", created)
 	}
 
@@ -131,9 +127,32 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if detail.Status != "failed" || !strings.Contains(detail.ErrorMsg, "parse cron") {
-		t.Fatalf("expected failed experiment with cron parse error, got status=%q err=%q", detail.Status, detail.ErrorMsg)
+	if detail.Status != "completed" {
+		t.Fatalf("expected completed experiment, got status=%q err=%q", detail.Status, detail.ErrorMsg)
 	}
+
+	zero := 0.0
+	zeroExp, err := svc.CreateExperiment(CreateExperimentInput{
+		FromDate:    "2026-05-04",
+		ToDate:      "2026-05-04",
+		Commission:  &zero,
+		Slippage:    &zero,
+		StrategyIDs: []int64{stratRec.ID},
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment(zero fees): %v", err)
+	}
+	if zeroExp.Commission != 0 || zeroExp.Slippage != 0 {
+		t.Fatalf("expected explicit 0 commission/slippage preserved, got comm=%v slip=%v", zeroExp.Commission, zeroExp.Slippage)
+	}
+	for time.Now().Before(time.Now().Add(5 * time.Second)) {
+		d, _ := svc.GetExperiment(zeroExp.ID)
+		if d.Status == "completed" || d.Status == "failed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	_ = svc.DeleteExperiment(zeroExp.ID)
 
 	// ListExperiments returns the created experiment.
 	list, err := svc.ListExperiments(0)

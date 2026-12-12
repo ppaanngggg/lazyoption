@@ -22,8 +22,7 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 	}
 
 	def := mgr.Get()
-	if def.TradierEnv != "sandbox" || def.ModeLabel() != "unconfigured" ||
-		def.RiskFreeRateMode != "auto" || def.RiskFreeRateManual != DefaultRiskFreeRate {
+	if def.RiskFreeRateMode != "auto" || def.RiskFreeRateManual != DefaultRiskFreeRate {
 		t.Fatalf("unexpected default config: %+v", def)
 	}
 
@@ -36,33 +35,17 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for invalid mode, got %v", err)
 	}
 
-	// Valid update with token
+	// Valid update
 	manualRate := 0.038
 	updated, err := mgr.Update(UpdateInput{
-		TradierEnv:         "sandbox",
-		TradierAccountID:   "VA999",
-		TradierToken:       "secret-tok",
 		RiskFreeRateMode:   "manual",
 		RiskFreeRateManual: &manualRate,
 	})
 	if err != nil {
 		t.Fatalf("update failed: %v", err)
 	}
-	if !updated.TradierConfigured() || updated.ModeLabel() != "sandbox" ||
-		updated.TradierToken != "secret-tok" || !updated.Public().TradierTokenSet {
+	if updated.RiskFreeRateMode != "manual" || updated.RiskFreeRateManual != 0.038 {
 		t.Fatalf("unexpected updated config: %+v", updated)
-	}
-
-	// Blank token preserves existing token
-	updated2, err := mgr.Update(UpdateInput{
-		TradierEnv:       "production",
-		TradierAccountID: "VA999",
-	})
-	if err != nil {
-		t.Fatalf("second update failed: %v", err)
-	}
-	if updated2.TradierToken != "secret-tok" || updated2.ModeLabel() != "live" {
-		t.Fatalf("expected preserved token & live mode, got %+v", updated2)
 	}
 
 	// Treasury curve batch save persists all dates in treasury_yield_curves (not in settings KV)
@@ -99,9 +82,8 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 		t.Fatalf("reload manager: %v", err)
 	}
 	reloaded := mgr2.Get()
-	if reloaded.TradierAccountID != "VA999" || reloaded.TradierToken != "secret-tok" ||
-		reloaded.RiskFreeRateMode != "manual" || reloaded.TreasuryCurve == nil ||
-		reloaded.TreasuryCurve.AsOf != "2026-12-08" {
+	if reloaded.RiskFreeRateMode != "manual" || reloaded.RiskFreeRateManual != 0.038 ||
+		reloaded.TreasuryCurve == nil || reloaded.TreasuryCurve.AsOf != "2026-12-08" {
 		t.Fatalf("unexpected reloaded config: %+v", reloaded)
 	}
 

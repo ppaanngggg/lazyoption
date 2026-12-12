@@ -28,13 +28,11 @@ type CreateExperimentInput struct {
 	Name               string                 `json:"name,omitempty"`
 	FromDate           string                 `json:"from_date"`
 	ToDate             string                 `json:"to_date"`
-	CronSpec           string                 `json:"cron_spec,omitempty"`
 	InitialCash        float64                `json:"initial_cash,omitempty"`
-	Commission         float64                `json:"commission,omitempty"`
-	Slippage           float64                `json:"slippage,omitempty"`
+	Commission         *float64               `json:"commission,omitempty"`
+	Slippage           *float64               `json:"slippage,omitempty"`
 	FillModel          string                 `json:"fill_model,omitempty"`
 	RiskFreeRate       float64                `json:"risk_free_rate,omitempty"`
-	StepMode           string                 `json:"step_mode,omitempty"`
 	StrategyIDs        []int64                `json:"strategy_ids,omitempty"`
 	StrategiesSnapshot []store.StrategyRecord `json:"strategies_snapshot,omitempty"`
 	APIKey             string                 `json:"api_key,omitempty"`
@@ -217,15 +215,16 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	if name == "" {
 		name = fmt.Sprintf("Replay %s → %s", req.FromDate, req.ToDate)
 	}
-	cronSpec := strings.TrimSpace(req.CronSpec)
 	if req.InitialCash <= 0 {
 		req.InitialCash = 100000
 	}
-	if req.Commission < 0 {
-		req.Commission = 0.65
+	commission := 0.65
+	if req.Commission != nil && *req.Commission >= 0 {
+		commission = *req.Commission
 	}
-	if req.Slippage < 0 {
-		req.Slippage = 0.01
+	slippage := 0.01
+	if req.Slippage != nil && *req.Slippage >= 0 {
+		slippage = *req.Slippage
 	}
 	if req.FillModel != "natural" {
 		req.FillModel = "mid"
@@ -233,22 +232,17 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	if req.RiskFreeRate <= 0 {
 		req.RiskFreeRate = settings.DefaultRiskFreeRate
 	}
-	if req.StepMode != "every_bar" {
-		req.StepMode = "auto"
-	}
 
 	created, err := s.store.CreateExperiment(store.ExperimentRecord{
 		Name:               name,
 		Status:             "running",
 		FromDate:           strings.TrimSpace(req.FromDate),
 		ToDate:             strings.TrimSpace(req.ToDate),
-		CronSpec:           cronSpec,
 		InitialCash:        req.InitialCash,
-		Commission:         req.Commission,
-		Slippage:           req.Slippage,
+		Commission:         commission,
+		Slippage:           slippage,
 		FillModel:          req.FillModel,
 		RiskFreeRate:       req.RiskFreeRate,
-		StepMode:           req.StepMode,
 		StrategyIDs:        resolvedIDs,
 		StrategiesSnapshot: snapshots,
 	})
@@ -357,13 +351,11 @@ func (s *Service) executeExperimentAsync(
 	runner := replay.New(scopedStore, expCfgMgr, clock, provider, replay.Config{
 		From:                  fromDate,
 		To:                    toEnd,
-		CronSpec:              rec.CronSpec,
 		InitialCash:           rec.InitialCash,
 		CommissionPerContract: rec.Commission,
 		SlippagePerShare:      rec.Slippage,
 		FillModel:             rec.FillModel,
 		RiskFreeRate:          rec.RiskFreeRate,
-		StepMode:              rec.StepMode,
 	})
 
 	res, err := runner.Run(ctx)

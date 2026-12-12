@@ -371,7 +371,6 @@ func validCSPStrategy(name string, brokerAccountID *int64) store.StrategyRecord 
 		MaxOrdersPerRun:       1,
 		MaxPositionsPerSymbol: 1,
 		OrderType:             "limit",
-		OrderDuration:         "day",
 	}
 }
 

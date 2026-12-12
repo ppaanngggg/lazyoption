@@ -1043,7 +1043,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			continue
 		}
 
-		execCredit := unitCredit - b.cfg.SlippagePerShare*float64(len(o.req.Legs))
+		execCredit := unitCredit - b.cfg.SlippagePerShare
 		isMarket := strings.EqualFold(o.req.OrderType, "market")
 		if !isMarket {
 			if isDebitOrder(o.req) {

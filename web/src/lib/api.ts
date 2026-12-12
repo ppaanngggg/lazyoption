@@ -101,9 +101,6 @@ export interface MarketDataSettingsUpdate {
 }
 
 export interface SettingsResponse {
-  tradier_env: 'sandbox' | 'production'
-  tradier_account_id: string
-  tradier_token_set: boolean
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
   treasury_curve: YieldCurve | null
@@ -111,9 +108,6 @@ export interface SettingsResponse {
 }
 
 export interface UpdateSettingsPayload {
-  tradier_env?: 'sandbox' | 'production'
-  tradier_account_id?: string
-  tradier_token?: string
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
   market_data?: MarketDataSettingsUpdate
@@ -156,12 +150,6 @@ export interface Strategy {
   max_orders_per_run: number
   max_positions_per_symbol: number
   order_type: OrderType
-  order_duration: OrderDuration
-  reprice_enabled: boolean
-  reprice_interval_sec: number
-  reprice_step: number
-  reprice_max_attempts: number
-  reprice_max_concession: number
   cancel_after_min: number
   exit_enabled: boolean
   take_profit_pct: number
@@ -174,8 +162,6 @@ export interface Strategy {
   schedule_mode: ScheduleMode
   schedule_interval_min: number
   schedule_fixed_times: string[]
-  market_open_offset_min: number
-  market_close_offset_min: number
   created_at: string
   updated_at: string
 }
@@ -289,8 +275,6 @@ export interface TradeOrder {
   duration: string
   limit_price: number
   initial_limit_price?: number
-  reprice_count?: number
-  last_repriced_at?: string | null
   avg_fill_price: number
   collateral: number
   max_profit: number
@@ -544,13 +528,11 @@ export interface Experiment {
   error_msg: string
   from_date: string
   to_date: string
-  cron_spec: string
   initial_cash: number
   commission: number
   slippage: number
   fill_model: 'mid' | 'natural'
   risk_free_rate: number
-  step_mode: 'auto' | 'every_bar'
   strategy_ids: number[]
   strategies_snapshot: Strategy[]
   elapsed_ms: number
@@ -581,13 +563,11 @@ export interface CreateExperimentPayload {
   name?: string
   from_date: string
   to_date: string
-  cron_spec?: string
   initial_cash?: number
   commission?: number
   slippage?: number
   fill_model?: 'mid' | 'natural'
   risk_free_rate?: number
-  step_mode?: 'auto' | 'every_bar'
   strategy_ids?: number[]
   strategies_snapshot?: (StrategyPayload & { id?: number })[]
   api_key?: string

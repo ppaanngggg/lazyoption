@@ -102,7 +102,6 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		MaxOpenPositions: 1,
 		MaxOrdersPerRun:  1,
 		OrderType:        "market",
-		OrderDuration:    "day",
 	})
 	if err != nil {
 		t.Fatal(err)

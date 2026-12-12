@@ -23,7 +23,7 @@ DOMAIN MODEL & TOOL BOUNDARIES:
 - WARNING: scan_run scans option chains AND automatically submits orders for any scanned strategy with auto_execute=true. Check strategy_list first if you only want a dry scan.
 
 UNITS & CONVENTIONS (CRITICAL — DO NOT CONFUSE PER-SHARE VS PER-CONTRACT):
-- Option prices (limit_price, entry_credit, close_price, reprice_step, reprice_max_concession, slippage) are ALWAYS per-share USD (1 standard contract = 100 shares; e.g. 1.25 = $125 per contract).
+- Option prices (limit_price, entry_credit, close_price, slippage) are ALWAYS per-share USD (1 standard contract = 100 shares; e.g. 1.25 = $125 per contract).
 - Dollar totals (collateral, max_profit, max_loss, realized_pl, initial_cash) and commission (per contract, e.g. 0.65) are total USD.
 - Rates/percentages (min_annual_return, max_spread_pct, take_profit_pct, stop_loss_pct, risk_free_rate) are decimals (e.g. 0.12 = 12%, 0.50 = 50%, 2.0 = 200%).
 - Deltas (min_delta, max_delta, long_min_delta, long_max_delta) are absolute values in 0..1.
@@ -105,11 +105,11 @@ func wrapToolError(toolName string, err error) error {
 		case "broker_position_claim":
 			hint = "check structure (csp|cc|bull_put_spread|bear_call_spread|iron_condor), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
 		case "strategy_create", "strategy_update":
-			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, order_duration, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
+			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
 		case "signal_execute":
 			hint = "check signal_id (from signal_list), quantity (>0), order_type (limit|market), and duration (day|gtc)"
 		case "experiment_create":
-			hint = "check from_date/to_date (YYYY-MM-DD), fill_model (mid|natural), step_mode (auto|every_bar), and strategy_ids (from strategy_list)"
+			hint = "check from_date/to_date (YYYY-MM-DD), fill_model (mid|natural), and strategy_ids (from strategy_list)"
 		default:
 			hint = "check the tool input schema for required fields, allowed enum values, and unit conventions"
 		}

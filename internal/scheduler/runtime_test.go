@@ -93,11 +93,9 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 		Structure:            "csp",
 		Symbols:              []string{"SPY"},
 		Enabled:              true,
-		ScheduleMode:         "interval",
-		ScheduleIntervalMin:  5,
-		MarketOpenOffsetMin:  15,
-		MarketCloseOffsetMin: 15,
-		ExitEnabled:          true,
+		ScheduleMode:        "interval",
+		ScheduleIntervalMin: 5,
+		ExitEnabled:         true,
 		TakeProfitPct:        0.5,
 	})
 	if err != nil {
@@ -296,18 +294,16 @@ func TestRuntimeIntervalGatingAndClockAdvance(t *testing.T) {
 		Symbols:              []string{"SPY"},
 		BrokerAccountID:      &acc.ID,
 		Enabled:              true,
-		ScheduleMode:         "interval",
-		ScheduleIntervalMin:  0,
-		MarketOpenOffsetMin:  15,
-		MarketCloseOffsetMin: 15,
+		ScheduleMode:        "interval",
+		ScheduleIntervalMin: 0,
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
 	}
 
 	loc := NYLocation()
-	// Start outside window: 09:40 ET (< 09:45 open+15m).
-	clk := newFakeClock(time.Date(2026, 7, 7, 9, 40, 0, 0, loc))
+	// Start outside regular market hours: 09:20 ET (< 09:30 open).
+	clk := newFakeClock(time.Date(2026, 7, 7, 9, 20, 0, 0, loc))
 
 	var scans atomic.Int32
 	rt := NewRuntime(RuntimeConfig{

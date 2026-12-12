@@ -19,13 +19,11 @@ type experimentSummary struct {
 	ErrorMsg              string                      `json:"error_msg,omitempty"`
 	FromDate              string                      `json:"from_date"`
 	ToDate                string                      `json:"to_date"`
-	CronSpec              string                      `json:"cron_spec"`
 	InitialCash           float64                     `json:"initial_cash"`
 	Commission            float64                     `json:"commission"`
 	Slippage              float64                     `json:"slippage"`
 	FillModel             string                      `json:"fill_model"`
 	RiskFreeRate          float64                     `json:"risk_free_rate"`
-	StepMode              string                      `json:"step_mode"`
 	StrategyIDs           []int64                     `json:"strategy_ids"`
 	ElapsedMs             int64                       `json:"elapsed_ms"`
 	ScanRuns              int                         `json:"scan_runs"`
@@ -60,13 +58,11 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 		ErrorMsg:            exp.ErrorMsg,
 		FromDate:            exp.FromDate,
 		ToDate:              exp.ToDate,
-		CronSpec:            exp.CronSpec,
 		InitialCash:         exp.InitialCash,
 		Commission:          exp.Commission,
 		Slippage:            exp.Slippage,
 		FillModel:           exp.FillModel,
 		RiskFreeRate:        exp.RiskFreeRate,
-		StepMode:            exp.StepMode,
 		StrategyIDs:         exp.StrategyIDs,
 		ElapsedMs:           exp.ElapsedMs,
 		ScanRuns:            exp.ScanRuns,
@@ -136,14 +132,8 @@ type strategySnapshotInput struct {
 	MaxOpenPositions      int      `json:"max_open_positions,omitempty" jsonschema:"Maximum concurrent open positions for this strategy"`
 	MaxOrdersPerRun       int      `json:"max_orders_per_run,omitempty" jsonschema:"Maximum orders placed per scan run"`
 	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol,omitempty" jsonschema:"Maximum concurrent open positions per underlying symbol"`
-	OrderType             string   `json:"order_type,omitempty" jsonschema:"Entry order type: limit or market"`
-	OrderDuration         string   `json:"order_duration,omitempty" jsonschema:"Order duration: day or gtc"`
-	RepriceEnabled        bool     `json:"reprice_enabled,omitempty" jsonschema:"Enable automatic limit order repricing for unfilled entry orders"`
-	RepriceIntervalSec    int      `json:"reprice_interval_sec,omitempty" jsonschema:"Seconds between reprice attempts"`
-	RepriceStep           float64  `json:"reprice_step,omitempty" jsonschema:"Price concession per reprice attempt in per-share USD"`
-	RepriceMaxAttempts    int      `json:"reprice_max_attempts,omitempty" jsonschema:"Maximum reprice attempts"`
-	RepriceMaxConcession  float64  `json:"reprice_max_concession,omitempty" jsonschema:"Maximum total price concession in per-share USD"`
-	CancelAfterMin        int      `json:"cancel_after_min,omitempty" jsonschema:"Auto-cancel unfilled entry orders after N minutes (0 disables)"`
+	OrderType              string   `json:"order_type,omitempty" jsonschema:"Entry order type: limit or market"`
+	CancelAfterMin         int      `json:"cancel_after_min,omitempty" jsonschema:"Auto-cancel unfilled entry orders after N minutes (0 disables)"`
 	ExitEnabled           bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit rules (take profit / stop loss / exit DTE / exit time)"`
 	TakeProfitPct         float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = 50%)"`
 	StopLossPct           float64  `json:"stop_loss_pct,omitempty" jsonschema:"Stop loss threshold as decimal multiple of entry credit (e.g. 2.0 = 200%)"`
@@ -152,11 +142,9 @@ type strategySnapshotInput struct {
 	ExitOrderType          string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
 	ORBFilter             string   `json:"orb_filter,omitempty" jsonschema:"Opening Range Breakout filter: none, breakout_up, breakout_down, or inside_range"`
 	ORBWindowMin          int      `json:"orb_window_min,omitempty" jsonschema:"ORB window in minutes"`
-	ScheduleMode          string   `json:"schedule_mode,omitempty" jsonschema:"Replay scan schedule mode: fixed_times, interval, or manual (manual falls back to 10:00 ET daily or cron_spec)"`
+	ScheduleMode          string   `json:"schedule_mode,omitempty" jsonschema:"Replay scan schedule mode: fixed_times, interval, or manual (manual falls back to 10:00 ET daily)"`
 	ScheduleIntervalMin   int      `json:"schedule_interval_min,omitempty" jsonschema:"Scan interval in minutes when schedule_mode=interval"`
 	ScheduleFixedTimes    []string `json:"schedule_fixed_times,omitempty" jsonschema:"Fixed scan times in 24h US Eastern HH:MM when schedule_mode=fixed_times (e.g. [\"10:00\"])"`
-	MarketOpenOffsetMin   int      `json:"market_open_offset_min,omitempty" jsonschema:"Minutes after 09:30 ET before scheduled scans begin"`
-	MarketCloseOffsetMin  int      `json:"market_close_offset_min,omitempty" jsonschema:"Minutes before 16:00 ET to stop scheduled scans"`
 }
 
 func (in strategySnapshotInput) toRecord() store.StrategyRecord {
@@ -189,14 +177,8 @@ func (in strategySnapshotInput) toRecord() store.StrategyRecord {
 		MaxOpenPositions:      in.MaxOpenPositions,
 		MaxOrdersPerRun:       in.MaxOrdersPerRun,
 		MaxPositionsPerSymbol: in.MaxPositionsPerSymbol,
-		OrderType:             in.OrderType,
-		OrderDuration:         in.OrderDuration,
-		RepriceEnabled:        in.RepriceEnabled,
-		RepriceIntervalSec:    in.RepriceIntervalSec,
-		RepriceStep:           in.RepriceStep,
-		RepriceMaxAttempts:    in.RepriceMaxAttempts,
-		RepriceMaxConcession:  in.RepriceMaxConcession,
-		CancelAfterMin:        in.CancelAfterMin,
+		OrderType:              in.OrderType,
+		CancelAfterMin:         in.CancelAfterMin,
 		ExitEnabled:           in.ExitEnabled,
 		TakeProfitPct:         in.TakeProfitPct,
 		StopLossPct:           in.StopLossPct,
@@ -208,8 +190,6 @@ func (in strategySnapshotInput) toRecord() store.StrategyRecord {
 		ScheduleMode:          in.ScheduleMode,
 		ScheduleIntervalMin:   in.ScheduleIntervalMin,
 		ScheduleFixedTimes:    in.ScheduleFixedTimes,
-		MarketOpenOffsetMin:   in.MarketOpenOffsetMin,
-		MarketCloseOffsetMin:  in.MarketCloseOffsetMin,
 	}
 }
 
@@ -217,13 +197,11 @@ type createExperimentInput struct {
 	Name               string                  `json:"name,omitempty" jsonschema:"Optional experiment name"`
 	FromDate           string                  `json:"from_date" jsonschema:"Backtest start date YYYY-MM-DD (US Eastern)"`
 	ToDate             string                  `json:"to_date" jsonschema:"Backtest end date YYYY-MM-DD (US Eastern)"`
-	CronSpec           string                  `json:"cron_spec,omitempty" jsonschema:"Optional fallback cron schedule for strategies in manual schedule_mode (strategies with fixed_times or interval always use their own schedule)"`
 	InitialCash        float64                 `json:"initial_cash,omitempty" jsonschema:"Starting cash balance in total USD (default 100000)"`
-	Commission         float64                 `json:"commission,omitempty" jsonschema:"Commission in USD per contract (default 0.65)"`
-	Slippage           float64                 `json:"slippage,omitempty" jsonschema:"Slippage in per-share USD (default 0.01 = $1 per 100-share contract)"`
+	Commission         *float64                `json:"commission,omitempty" jsonschema:"Commission in USD per contract (default 0.65)"`
+	Slippage           *float64                `json:"slippage,omitempty" jsonschema:"Slippage in per-share USD per order package (default 0.01 = $1 per 100-share contract)"`
 	FillModel          string                  `json:"fill_model,omitempty" jsonschema:"Fill price model: mid (default) or natural"`
 	RiskFreeRate       float64                 `json:"risk_free_rate,omitempty" jsonschema:"Risk-free rate as decimal (default 0.045 = 4.5%)"`
-	StepMode           string                  `json:"step_mode,omitempty" jsonschema:"Simulation step mode: auto (default) or every_bar"`
 	StrategyIDs        []int64                 `json:"strategy_ids,omitempty" jsonschema:"Persisted strategy IDs to snapshot and replay. Required unless strategies_snapshot is provided."`
 	StrategiesSnapshot []strategySnapshotInput `json:"strategies_snapshot,omitempty" jsonschema:"Strategy definitions to replay directly (can be backtest-only without saving to the global strategies table). Required unless strategy_ids is provided."`
 	APIKey             string                  `json:"api_key,omitempty" jsonschema:"Optional Databento API key for auto_download"`
@@ -372,7 +350,6 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Description: "Create and run an asynchronous offline historical replay/backtest experiment (does NOT submit live/sandbox broker orders). At least one strategy must be provided via strategies_snapshot (including backtest-only strategies) or strategy_ids. Replay timing follows each strategy's own schedule_mode (fixed_times / interval; manual falls back to 10:00 ET daily). Set wait=true to poll until completion (up to wait_timeout_sec).",
 		InputSchema: schemaWithEnums[createExperimentInput](map[string][]any{
 			"fill_model": {"mid", "natural"},
-			"step_mode":  {"auto", "every_bar"},
 		}),
 		Annotations: writeAnn("Create Experiment", false, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
@@ -387,13 +364,11 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Name:               in.Name,
 			FromDate:           in.FromDate,
 			ToDate:             in.ToDate,
-			CronSpec:           in.CronSpec,
 			InitialCash:        in.InitialCash,
 			Commission:         in.Commission,
 			Slippage:           in.Slippage,
 			FillModel:          in.FillModel,
 			RiskFreeRate:       in.RiskFreeRate,
-			StepMode:           in.StepMode,
 			StrategyIDs:        in.StrategyIDs,
 			StrategiesSnapshot: snapshots,
 			APIKey:             in.APIKey,

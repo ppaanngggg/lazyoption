@@ -179,14 +179,11 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			ScheduleMode:          "invalid", // defaulted to "manual"
 			ScheduleIntervalMin:   -5,        // defaulted to 15
 			ScheduleFixedTimes:    []string{"14:30", "9:45", "14:30", "bad"},
-			MarketOpenOffsetMin:   -1,  // clamped to 0
-			MarketCloseOffsetMin:  999, // clamped to 240
 		})
 		if err != nil || s1.ID == 0 || len(s1.Symbols) != 2 || s1.RankBy != "risk_adjusted" || s1.MaxPositionsPerSymbol != 2 ||
 			!s1.ExitEnabled || s1.TakeProfitPct != 1.0 || s1.StopLossPct != 0 || s1.ExitDTE != 0 || s1.ExitMinutesBeforeClose != 0 || s1.ExitOrderType != "limit" ||
 			s1.ORBFilter != "" || s1.ORBWindowMin != 30 ||
-			s1.ScheduleMode != "manual" || s1.ScheduleIntervalMin != 15 || len(s1.ScheduleFixedTimes) != 2 || s1.ScheduleFixedTimes[0] != "09:45" || s1.ScheduleFixedTimes[1] != "14:30" ||
-			s1.MarketOpenOffsetMin != 0 || s1.MarketCloseOffsetMin != 240 {
+			s1.ScheduleMode != "manual" || s1.ScheduleIntervalMin != 15 || len(s1.ScheduleFixedTimes) != 2 || s1.ScheduleFixedTimes[0] != "09:45" || s1.ScheduleFixedTimes[1] != "14:30" {
 			t.Fatalf("CreateStrategy = %+v (err=%v)", s1, err)
 		}
 
@@ -213,13 +210,11 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		s1.ORBWindowMin = 15
 		s1.ScheduleMode = "interval"
 		s1.ScheduleIntervalMin = 5
-		s1.MarketOpenOffsetMin = 15
-		s1.MarketCloseOffsetMin = 30
 		upd, err := st.UpdateStrategy(s1)
 		if err != nil || upd.Name != "SPY Wheel v2" || upd.MaxDTE != 40 ||
 			upd.TakeProfitPct != 0.50 || upd.StopLossPct != 1.00 || upd.ExitDTE != 21 || upd.ExitMinutesBeforeClose != 15 || upd.ExitOrderType != "market" ||
 			upd.ORBFilter != "breakout_up" || upd.ORBWindowMin != 15 ||
-			upd.ScheduleMode != "interval" || upd.ScheduleIntervalMin != 5 || upd.MarketOpenOffsetMin != 15 || upd.MarketCloseOffsetMin != 30 {
+			upd.ScheduleMode != "interval" || upd.ScheduleIntervalMin != 5 {
 			t.Fatalf("UpdateStrategy = %+v (err=%v)", upd, err)
 		}
 		if _, err := st.UpdateStrategy(StrategyRecord{ID: 9999, Name: "Ghost", Structure: "csp"}); !errors.Is(err, ErrNotFound) {
@@ -422,8 +417,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || ord.BrokerAccountID == nil || *ord.BrokerAccountID != acc.ID || ord.BrokerAccountName != acc.Name {
 			t.Fatalf("CreateTradeOrder = %+v (err=%v)", ord, err)
 		}
-		if ord.InitialLimitPrice != 2.40 || strat.OrderDuration != "day" || ord.ClientTag != "lo-test-1" || ord.Status != "submitting" {
-			t.Fatalf("unexpected order/strategy defaults: initial_limit=%v duration=%s tag=%s status=%s", ord.InitialLimitPrice, strat.OrderDuration, ord.ClientTag, ord.Status)
+		if ord.InitialLimitPrice != 2.40 || ord.ClientTag != "lo-test-1" || ord.Status != "submitting" {
+			t.Fatalf("unexpected order defaults: initial_limit=%v tag=%s status=%s", ord.InitialLimitPrice, ord.ClientTag, ord.Status)
 		}
 
 		activeBefore, err := st.ListTradeOrders(TradeOrderFilter{Status: "active"})
@@ -435,13 +430,13 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("UpdateTradeOrderSubmission: %v", err)
 		}
 
-		if err := st.UpdateTradeOrderReprice(ord.ID, "alp-2", 2.35, 1, "2026-12-09T15:00:00Z"); err != nil {
-			t.Fatalf("UpdateTradeOrderReprice: %v", err)
+		if err := st.UpdateTradeOrderReplacement(ord.ID, "alp-2", 2.35); err != nil {
+			t.Fatalf("UpdateTradeOrderReplacement: %v", err)
 		}
 
 		gotOrd, err := st.GetTradeOrder(ord.ID)
-		if err != nil || gotOrd == nil || gotOrd.BrokerOrderID != "alp-2" || gotOrd.LimitPrice != 2.35 || gotOrd.InitialLimitPrice != 2.40 || gotOrd.RepriceCount != 1 {
-			t.Fatalf("GetTradeOrder after reprice = %+v (err=%v)", gotOrd, err)
+		if err != nil || gotOrd == nil || gotOrd.BrokerOrderID != "alp-2" || gotOrd.LimitPrice != 2.35 || gotOrd.InitialLimitPrice != 2.40 {
+			t.Fatalf("GetTradeOrder after replacement = %+v (err=%v)", gotOrd, err)
 		}
 
 		cnt, err := st.CountActiveOrdersForStrategy(strat.ID, "2026-12-09")
@@ -669,16 +664,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		exp1, err := st.CreateExperiment(ExperimentRecord{
 			Name:        "Run 1",
 			Status:      "running",
-			FromDate:    "2026-11-01",
-			ToDate:      "2026-11-30",
-			CronSpec:    "0 10 * * 1-5",
-			InitialCash: 100000,
+			FromDate:     "2026-11-01",
+			ToDate:       "2026-11-30",
+			InitialCash:  100000,
 			Commission:  0.65,
 			Slippage:    0.01,
-			FillModel:   "mid",
+			FillModel:    "mid",
 			RiskFreeRate: 0.045,
-			StepMode:    "auto",
-			StrategyIDs: []int64{1},
+			StrategyIDs:  []int64{1},
 			StrategiesSnapshot: []StrategyRecord{
 				{ID: 1, Name: "SPY CSP", Structure: "csp", Symbols: []string{"SPY"}},
 			},

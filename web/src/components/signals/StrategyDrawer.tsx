@@ -60,11 +60,6 @@ interface StrategyFormState {
   max_orders_per_run: string
   max_positions_per_symbol: string
   order_type: OrderType
-  reprice_enabled: boolean
-  reprice_interval_sec: string
-  reprice_step: string
-  reprice_max_attempts: string
-  reprice_max_concession: string
   cancel_after_min: string
   exit_enabled: boolean
   take_profit_pct: string
@@ -77,8 +72,6 @@ interface StrategyFormState {
   schedule_mode: ScheduleMode
   schedule_interval_min: string
   schedule_fixed_times_text: string
-  market_open_offset_min: string
-  market_close_offset_min: string
 }
 
 function buildInitialState(
@@ -113,11 +106,6 @@ function buildInitialState(
       max_orders_per_run: '1',
       max_positions_per_symbol: '1',
       order_type: 'limit',
-      reprice_enabled: false,
-      reprice_interval_sec: '30',
-      reprice_step: '0.01',
-      reprice_max_attempts: '3',
-      reprice_max_concession: '0.05',
       cancel_after_min: '0',
       exit_enabled: false,
       take_profit_pct: '50',
@@ -130,8 +118,6 @@ function buildInitialState(
       schedule_mode: isBacktest ? 'fixed_times' : 'manual',
       schedule_interval_min: '15',
       schedule_fixed_times_text: isBacktest ? '10:00' : '10:00, 14:30',
-      market_open_offset_min: '15',
-      market_close_offset_min: '15',
     }
   }
 
@@ -161,11 +147,6 @@ function buildInitialState(
     max_orders_per_run: String(strategy.max_orders_per_run || 1),
     max_positions_per_symbol: String(strategy.max_positions_per_symbol ?? 0),
     order_type: strategy.order_type || 'limit',
-    reprice_enabled: Boolean(strategy.reprice_enabled),
-    reprice_interval_sec: String(strategy.reprice_interval_sec || 30),
-    reprice_step: String(strategy.reprice_step || 0.01),
-    reprice_max_attempts: String(strategy.reprice_max_attempts || 3),
-    reprice_max_concession: String(strategy.reprice_max_concession ?? 0.05),
     cancel_after_min: String(strategy.cancel_after_min || 0),
     exit_enabled: Boolean(strategy.exit_enabled),
     take_profit_pct: String(Number(((strategy.take_profit_pct ?? 0) * 100).toFixed(2))),
@@ -178,8 +159,6 @@ function buildInitialState(
     schedule_mode: strategy.schedule_mode || 'manual',
     schedule_interval_min: String(strategy.schedule_interval_min || 15),
     schedule_fixed_times_text: (strategy.schedule_fixed_times ?? []).join(', '),
-    market_open_offset_min: String(strategy.market_open_offset_min ?? 15),
-    market_close_offset_min: String(strategy.market_close_offset_min ?? 15),
   }
 }
 
@@ -250,10 +229,6 @@ export function StrategyDrawer({
     const maxOpenPos = Math.max(1, Math.floor(Number(form.max_open_positions) || 1))
     const maxOrdersRun = Math.max(1, Math.floor(Number(form.max_orders_per_run) || 1))
     const maxPosPerSym = Math.max(0, Math.floor(Number(form.max_positions_per_symbol) || 0))
-    const repriceIntervalSec = Math.max(5, Math.floor(Number(form.reprice_interval_sec) || 30))
-    const repriceStep = Math.max(0.01, Number(form.reprice_step) || 0.01)
-    const repriceMaxAttempts = Math.max(1, Math.floor(Number(form.reprice_max_attempts) || 3))
-    const repriceMaxConcession = Math.max(0, Number(form.reprice_max_concession) || 0)
     const cancelAfterMin = Math.max(0, Math.floor(Number(form.cancel_after_min) || 0))
 
     if (Number.isNaN(minDte) || Number.isNaN(maxDte) || minDte < 0 || maxDte < minDte) {
@@ -296,14 +271,6 @@ export function StrategyDrawer({
         }
       }
     }
-    const marketOpenOffsetMin = Math.min(
-      240,
-      Math.max(0, Math.floor(Number(form.market_open_offset_min) || 0)),
-    )
-    const marketCloseOffsetMin = Math.min(
-      240,
-      Math.max(0, Math.floor(Number(form.market_close_offset_min) || 0)),
-    )
 
     const parsedBrokerAccountId = form.broker_account_id ? Number(form.broker_account_id) : null
 
@@ -337,12 +304,6 @@ export function StrategyDrawer({
       max_orders_per_run: maxOrdersRun,
       max_positions_per_symbol: maxPosPerSym,
       order_type: form.order_type,
-      order_duration: 'day',
-      reprice_enabled: form.order_type === 'limit' ? form.reprice_enabled : false,
-      reprice_interval_sec: repriceIntervalSec,
-      reprice_step: repriceStep,
-      reprice_max_attempts: repriceMaxAttempts,
-      reprice_max_concession: repriceMaxConcession,
       cancel_after_min: cancelAfterMin,
       exit_enabled: form.exit_enabled,
       take_profit_pct: Math.min(1, Math.max(0, (Number(form.take_profit_pct) || 0) / 100)),
@@ -355,8 +316,6 @@ export function StrategyDrawer({
       schedule_mode: form.schedule_mode,
       schedule_interval_min: scheduleIntervalMin,
       schedule_fixed_times: fixedTimes,
-      market_open_offset_min: marketOpenOffsetMin,
-      market_close_offset_min: marketCloseOffsetMin,
     }
 
     onSave(payload)
@@ -799,90 +758,6 @@ export function StrategyDrawer({
                   />
                   <span className="text-xs text-(--e-muted) mt-1 block">0 = End of Day</span>
                 </label>
-
-                {form.order_type === 'limit' && (
-                  <div className="col-span-2 sm:col-span-3 pt-2 border-t border-(--e-hairline) space-y-3">
-                    <label className="flex items-start gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={form.reprice_enabled}
-                        onChange={(e) =>
-                          setForm((f) => ({ ...f, reprice_enabled: e.target.checked }))
-                        }
-                        className="mt-0.5 accent-(--e-ink)"
-                      />
-                      <div>
-                        <span className="text-sm font-medium text-(--e-ink)">
-                          Auto-Reprice Unfilled Limit Orders (Price Walk)
-                        </span>
-                        <p className="text-xs text-(--e-muted) mt-0.5">
-                          Automatically step down credit limit price on unfilled Day orders up to
-                          your max concession.
-                        </p>
-                      </div>
-                    </label>
-
-                    {form.reprice_enabled && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        <label className="block text-sm">
-                          <span className="text-(--e-secondary) font-medium">Interval (sec)</span>
-                          <input
-                            type="number"
-                            min={5}
-                            value={form.reprice_interval_sec}
-                            onChange={(e) =>
-                              setForm((f) => ({ ...f, reprice_interval_sec: e.target.value }))
-                            }
-                            className={`${inputClass} font-mono-num`}
-                          />
-                        </label>
-
-                        <label className="block text-sm">
-                          <span className="text-(--e-secondary) font-medium">Step ($)</span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min={0.01}
-                            value={form.reprice_step}
-                            onChange={(e) =>
-                              setForm((f) => ({ ...f, reprice_step: e.target.value }))
-                            }
-                            className={`${inputClass} font-mono-num`}
-                          />
-                        </label>
-
-                        <label className="block text-sm">
-                          <span className="text-(--e-secondary) font-medium">Max Attempts</span>
-                          <input
-                            type="number"
-                            min={1}
-                            value={form.reprice_max_attempts}
-                            onChange={(e) =>
-                              setForm((f) => ({ ...f, reprice_max_attempts: e.target.value }))
-                            }
-                            className={`${inputClass} font-mono-num`}
-                          />
-                        </label>
-
-                        <label className="block text-sm">
-                          <span className="text-(--e-secondary) font-medium">
-                            Max Concession ($)
-                          </span>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min={0}
-                            value={form.reprice_max_concession}
-                            onChange={(e) =>
-                              setForm((f) => ({ ...f, reprice_max_concession: e.target.value }))
-                            }
-                            className={`${inputClass} font-mono-num`}
-                          />
-                        </label>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -1104,65 +979,35 @@ export function StrategyDrawer({
                       />
                     </label>
                   )}
-
-                  <label className="block text-sm">
-                    <span className="text-(--e-secondary) font-medium">Open Offset (min)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={240}
-                      value={form.market_open_offset_min}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, market_open_offset_min: e.target.value }))
-                      }
-                      className={`${inputClass} font-mono-num`}
-                    />
-                  </label>
-
-                  <label className="block text-sm">
-                    <span className="text-(--e-secondary) font-medium">Close Offset (min)</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={240}
-                      value={form.market_close_offset_min}
-                      onChange={(e) =>
-                        setForm((f) => ({ ...f, market_close_offset_min: e.target.value }))
-                      }
-                      className={`${inputClass} font-mono-num`}
-                    />
-                  </label>
                 </div>
 
-                {(() => {
-                  const boundAcc =
-                    (form.broker_account_id
-                      ? brokerAccounts.find((a) => String(a.id) === form.broker_account_id)
-                      : defaultAccount) ?? null
-                  const delayMin = boundAcc ? boundAcc.quote_delay_min : boundAcc === null ? 15 : 0
-                  const openOff = Math.max(0, Math.floor(Number(form.market_open_offset_min) || 0))
-                  const closeOff = Math.max(
-                    0,
-                    Math.floor(Number(form.market_close_offset_min) || 0),
-                  )
-                  const fmtMin = (total: number) => {
-                    const h = Math.floor(total / 60)
-                    const m = total % 60
-                    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
-                  }
-                  const effStart = 9 * 60 + 30 + openOff
-                  const effEnd = 16 * 60 - closeOff
-                  const wallStart = effStart + delayMin
-                  const wallEnd = effEnd + delayMin
-                  return (
-                    <p className="text-xs text-(--e-muted) font-mono-num">
-                      Effective ET window: {fmtMin(effStart)}–{fmtMin(effEnd)}
-                      {delayMin > 0
-                        ? ` · ${delayMin}m quote delay → runs ${fmtMin(wallStart)}–${fmtMin(wallEnd)} ET wall time`
-                        : ' · Real-time feed'}
-                    </p>
-                  )
-                })()}
+                {!isBacktest &&
+                  (() => {
+                    const boundAcc =
+                      (form.broker_account_id
+                        ? brokerAccounts.find((a) => String(a.id) === form.broker_account_id)
+                        : defaultAccount) ?? null
+                    const delayMin = boundAcc
+                      ? boundAcc.quote_delay_min
+                      : boundAcc === null
+                        ? 15
+                        : 0
+                    const fmtMin = (total: number) => {
+                      const h = Math.floor(total / 60)
+                      const m = total % 60
+                      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+                    }
+                    const wallStart = 9 * 60 + 30 + delayMin
+                    const wallEnd = 16 * 60 + delayMin
+                    return (
+                      <p className="text-xs text-(--e-muted) font-mono-num">
+                        Market session: 09:30–16:00 ET
+                        {delayMin > 0
+                          ? ` · ${delayMin}m quote delay → runs ${fmtMin(wallStart)}–${fmtMin(wallEnd)} ET wall time`
+                          : ' · Real-time feed'}
+                      </p>
+                    )
+                  })()}
               </div>
             )}
           </div>

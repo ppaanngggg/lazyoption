@@ -169,115 +169,15 @@ func setupSupervisorTest(t *testing.T, replaceIDs bool) (store.Store, *Executor,
 	return st, exec, mock, &now
 }
 
-func TestSuperviseOpenOrders_PriceWalkAndFloor(t *testing.T) {
-	st, exec, mock, now := setupSupervisorTest(t, true)
-
-	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                 "SPY Spread",
-		Structure:            "bull_put_spread",
-		Symbols:              []string{"SPY"},
-		Enabled:              true,
-		AutoExecute:          true,
-		OrderType:            "limit",
-		RepriceEnabled:       true,
-		RepriceIntervalSec:   30,
-		RepriceStep:          0.03,
-		RepriceMaxAttempts:   3,
-		RepriceMaxConcession: 0.05,
-	})
-	if err != nil {
-		t.Fatalf("CreateStrategy: %v", err)
-	}
-
-	_, _ = mock.PlaceOrder(context.Background(), "PA-1", broker.OrderRequest{
-		Symbol:    "SPY",
-		Class:     "multileg",
-		OrderType: "credit",
-		Duration:  "day",
-		Price:     1.50,
-	})
-
-	ord, err := st.CreateTradeOrder(store.TradeOrderRecord{
-		StrategyID:    &strat.ID,
-		StrategyName:  strat.Name,
-		BrokerOrderID: "ord-1",
-		Mode:          "sandbox",
-		Symbol:        "SPY",
-		Structure:     "bull_put_spread",
-		Expiration:    "2026-12-18",
-		Quantity:      1,
-		OrderType:     "credit",
-		Duration:      "day",
-		LimitPrice:    1.50,
-		Status:        "open",
-		OrderIntent:   "open",
-		Legs: []store.SignalLegRecord{
-			{Action: "sell", OptionType: "put", ContractSymbol: "SPY261218P00580000", Quantity: 1},
-			{Action: "buy", OptionType: "put", ContractSymbol: "SPY261218P00575000", Quantity: 1},
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateTradeOrder: %v", err)
-	}
-
-	// Set CreatedAt in the past? SQLite used real time.Now() for CreatedAt, so advance our mock clock!
-	parsedCreated, ok := parseOrderTimestamp(ord.CreatedAt)
-	if !ok {
-		t.Fatalf("failed to parse CreatedAt %q", ord.CreatedAt)
-	}
-	*now = parsedCreated.Add(10 * time.Second)
-
-	// Too early (<30s)
-	res, err := exec.SuperviseOpenOrders(context.Background())
-	if err != nil || res.Repriced != 0 {
-		t.Fatalf("expected 0 reprices before interval, got %+v err=%v", res, err)
-	}
-
-	// Tick 1: +35s -> 1.50 - 0.03 = 1.47, new broker ID ord-2
-	*now = parsedCreated.Add(35 * time.Second)
-	res, err = exec.SuperviseOpenOrders(context.Background())
-	if err != nil || res.Repriced != 1 {
-		t.Fatalf("tick 1 expected Repriced=1, got %+v err=%v", res, err)
-	}
-	got, _ := st.GetTradeOrder(ord.ID)
-	if got.LimitPrice != 1.47 || got.InitialLimitPrice != 1.50 || got.RepriceCount != 1 || got.BrokerOrderID != "ord-2" {
-		t.Fatalf("after tick 1 order = %+v", got)
-	}
-
-	// Tick 2: +70s -> 1.47 - 0.03 = 1.44, clamped to floor 1.45 (1.50 - 0.05)
-	*now = parsedCreated.Add(70 * time.Second)
-	res, err = exec.SuperviseOpenOrders(context.Background())
-	if err != nil || res.Repriced != 1 {
-		t.Fatalf("tick 2 expected Repriced=1, got %+v err=%v", res, err)
-	}
-	got, _ = st.GetTradeOrder(ord.ID)
-	if got.LimitPrice != 1.45 || got.RepriceCount != 2 || got.BrokerOrderID != "ord-3" {
-		t.Fatalf("after tick 2 order = %+v", got)
-	}
-
-	// Tick 3: +105s -> already at floor 1.45, should not reprice further
-	*now = parsedCreated.Add(105 * time.Second)
-	res, err = exec.SuperviseOpenOrders(context.Background())
-	if err != nil || res.Repriced != 0 {
-		t.Fatalf("tick 3 expected Repriced=0 at floor, got %+v err=%v", res, err)
-	}
-	if len(mock.modifyCalls) != 2 {
-		t.Fatalf("expected 2 modify calls total, got %d", len(mock.modifyCalls))
-	}
-}
-
 func TestSuperviseOpenOrders_DoubleFillGuard(t *testing.T) {
 	st, exec, mock, now := setupSupervisorTest(t, false)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:               "AAPL CSP",
-		Structure:          "csp",
-		Symbols:            []string{"AAPL"},
-		Enabled:            true,
-		RepriceEnabled:     true,
-		RepriceIntervalSec: 10,
-		RepriceStep:        0.05,
-		CancelAfterMin:     1,
+		Name:           "AAPL CSP",
+		Structure:      "csp",
+		Symbols:        []string{"AAPL"},
+		Enabled:        true,
+		CancelAfterMin: 1,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -324,7 +224,7 @@ func TestSuperviseOpenOrders_DoubleFillGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SuperviseOpenOrders: %v", err)
 	}
-	if res.Repriced != 0 || res.Canceled != 0 || len(mock.modifyCalls) != 0 || len(mock.cancelCalls) != 0 {
+	if res.Canceled != 0 || len(mock.modifyCalls) != 0 || len(mock.cancelCalls) != 0 {
 		t.Fatalf("double-fill guard failed: res=%+v modify=%d cancel=%d", res, len(mock.modifyCalls), len(mock.cancelCalls))
 	}
 
@@ -547,17 +447,14 @@ func TestSuperviseOpenOrders_FollowsReplacedByChain(t *testing.T) {
 	}
 }
 
-func TestSuperviseOpenOrders_TracksPartiallyFilledWithoutRepricing(t *testing.T) {
+func TestSuperviseOpenOrders_TracksPartiallyFilled(t *testing.T) {
 	st, exec, mock, now := setupSupervisorTest(t, false)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:               "NVDA CSP",
-		Structure:          "csp",
-		Symbols:            []string{"NVDA"},
-		Enabled:            true,
-		RepriceEnabled:     true,
-		RepriceIntervalSec: 10,
-		RepriceStep:        0.05,
+		Name:      "NVDA CSP",
+		Structure: "csp",
+		Symbols:   []string{"NVDA"},
+		Enabled:   true,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -596,8 +493,8 @@ func TestSuperviseOpenOrders_TracksPartiallyFilledWithoutRepricing(t *testing.T)
 	if err != nil {
 		t.Fatalf("SuperviseOpenOrders: %v", err)
 	}
-	if res.Repriced != 0 || len(mock.modifyCalls) != 0 {
-		t.Fatalf("expected no reprice on partially_filled order, got res=%+v modify=%d", res, len(mock.modifyCalls))
+	if len(mock.modifyCalls) != 0 {
+		t.Fatalf("expected no modify on partially_filled order, got res=%+v modify=%d", res, len(mock.modifyCalls))
 	}
 
 	// Now broker completes the fill.
@@ -623,11 +520,8 @@ func TestSuperviseOpenOrders_PartiallyFilledTTLCancelCreatesTradeGroup(t *testin
 		Name:               "SPY Partial TTL",
 		Structure:          "csp",
 		Symbols:            []string{"SPY"},
-		Enabled:            true,
-		RepriceEnabled:     true,
-		RepriceIntervalSec: 10,
-		RepriceStep:        0.05,
-		CancelAfterMin:     15,
+		Enabled:        true,
+		CancelAfterMin: 15,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -669,8 +563,8 @@ func TestSuperviseOpenOrders_PartiallyFilledTTLCancelCreatesTradeGroup(t *testin
 	if err != nil {
 		t.Fatalf("SuperviseOpenOrders: %v", err)
 	}
-	if res.Canceled != 1 || res.Repriced != 0 || len(mock.cancelCalls) != 1 || len(mock.modifyCalls) != 0 {
-		t.Fatalf("expected TTL cancel without reprice, got res=%+v cancel=%v modify=%d", res, mock.cancelCalls, len(mock.modifyCalls))
+	if res.Canceled != 1 || len(mock.cancelCalls) != 1 || len(mock.modifyCalls) != 0 {
+		t.Fatalf("expected TTL cancel, got res=%+v cancel=%v modify=%d", res, mock.cancelCalls, len(mock.modifyCalls))
 	}
 
 	got, _ := st.GetTradeOrder(ord.ID)
@@ -759,123 +653,5 @@ func TestSuperviseOpenOrders_PendingCancelReconcilesLateFill(t *testing.T) {
 	tg, err := st.GetTradeGroupByOpenOrderID(ord.ID)
 	if err != nil || tg == nil || tg.OpenQuantity != 1 {
 		t.Fatalf("expected TradeGroup created on late fill, got %+v err=%v", tg, err)
-	}
-}
-
-func TestSuperviseOpenOrders_SkipsRepriceOutsideMarketHours(t *testing.T) {
-	st, exec, mock, now := setupSupervisorTest(t, false)
-	exec.SetMarketHoursOnly(true)
-
-	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:               "SPY Hours",
-		Structure:          "csp",
-		Symbols:            []string{"SPY"},
-		Enabled:            true,
-		RepriceEnabled:     true,
-		RepriceIntervalSec: 10,
-		RepriceStep:        0.05,
-	})
-	if err != nil {
-		t.Fatalf("CreateStrategy: %v", err)
-	}
-
-	mock.orders["ord-hrs"] = broker.BrokerOrder{
-		ID:     "ord-hrs",
-		Price:  2.00,
-		Status: "open",
-	}
-	ord, err := st.CreateTradeOrder(store.TradeOrderRecord{
-		StrategyID:    &strat.ID,
-		StrategyName:  strat.Name,
-		BrokerOrderID: "ord-hrs",
-		Mode:          "sandbox",
-		Symbol:        "SPY",
-		Structure:     "csp",
-		Expiration:    "2026-12-18",
-		Quantity:      1,
-		OrderType:     "limit",
-		Duration:      "day",
-		LimitPrice:    2.00,
-		Status:        "open",
-		OrderIntent:   "open",
-		Legs:          []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY261218P00580000", Quantity: 1}},
-	})
-	if err != nil {
-		t.Fatalf("CreateTradeOrder: %v", err)
-	}
-
-	// Saturday 12:00 ET (17:00 UTC) — outside US regular market hours
-	loc, _ := time.LoadLocation("America/New_York")
-	*now = time.Date(2026, 12, 12, 12, 0, 0, 0, loc)
-	parsedCreated, _ := parseOrderTimestamp(ord.CreatedAt)
-	if now.Sub(parsedCreated) < 30*time.Second {
-		*now = time.Date(2030, 12, 14, 12, 0, 0, 0, loc) // Saturday in 2030
-	}
-
-	res, err := exec.SuperviseOpenOrders(context.Background())
-	if err != nil {
-		t.Fatalf("SuperviseOpenOrders: %v", err)
-	}
-	if res.Repriced != 0 || len(mock.modifyCalls) != 0 {
-		t.Fatalf("expected 0 reprices outside market hours, got res=%+v modify=%d", res, len(mock.modifyCalls))
-	}
-}
-
-func TestSuperviseOpenOrders_FreshQuoteGuardPreventsWalkingBelowFairValue(t *testing.T) {
-	st, exec, mock, now := setupSupervisorTest(t, false)
-
-	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                 "SPY Quote Guard",
-		Structure:            "csp",
-		Symbols:              []string{"SPY"},
-		Enabled:              true,
-		RepriceEnabled:       true,
-		RepriceIntervalSec:   10,
-		RepriceStep:          0.05,
-		RepriceMaxConcession: 0.20,
-	})
-	if err != nil {
-		t.Fatalf("CreateStrategy: %v", err)
-	}
-
-	mock.orders["ord-qg"] = broker.BrokerOrder{
-		ID:     "ord-qg",
-		Price:  2.00,
-		Status: "open",
-	}
-	// Live quote shows Mid = 2.10 (Bid 2.00, Ask 2.20), above our 2.00 limit price.
-	mock.chains["SPY|2026-12-18"] = []broker.OptionContract{
-		{Symbol: "SPY261218P00580000", Bid: 2.00, Ask: 2.20},
-	}
-
-	ord, err := st.CreateTradeOrder(store.TradeOrderRecord{
-		StrategyID:    &strat.ID,
-		StrategyName:  strat.Name,
-		BrokerOrderID: "ord-qg",
-		Mode:          "sandbox",
-		Symbol:        "SPY",
-		Structure:     "csp",
-		Expiration:    "2026-12-18",
-		Quantity:      1,
-		OrderType:     "limit",
-		Duration:      "day",
-		LimitPrice:    2.00,
-		Status:        "open",
-		OrderIntent:   "open",
-		Legs:          []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY261218P00580000", Quantity: 1}},
-	})
-	if err != nil {
-		t.Fatalf("CreateTradeOrder: %v", err)
-	}
-
-	parsedCreated, _ := parseOrderTimestamp(ord.CreatedAt)
-	*now = parsedCreated.Add(30 * time.Second)
-
-	res, err := exec.SuperviseOpenOrders(context.Background())
-	if err != nil {
-		t.Fatalf("SuperviseOpenOrders: %v", err)
-	}
-	if res.Repriced != 0 || len(mock.modifyCalls) != 0 {
-		t.Fatalf("expected quote guard to block walking below live Mid, got res=%+v modify=%d", res, len(mock.modifyCalls))
 	}
 }

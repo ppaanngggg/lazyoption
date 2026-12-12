@@ -107,7 +107,7 @@ func (e *Executor) lockAccount(brokerAccountID *int64) func() {
 	return mu.Unlock
 }
 
-// SetMarketHoursOnly configures whether auto-reprice is restricted to US regular market hours (09:30-16:00 ET).
+// SetMarketHoursOnly configures whether automated order supervision is restricted to US regular market hours (09:30-16:00 ET).
 func (e *Executor) SetMarketHoursOnly(enabled bool) {
 	e.marketHoursOnly = enabled
 }
@@ -256,7 +256,7 @@ func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccoun
 			Token:     acc.Token,
 		}, nil
 	}
-	return nil, cfg.BrokerCredentials(), nil
+	return nil, broker.Credentials{}, nil
 }
 
 // ExecuteAuto evaluates auto-execute strategies for a completed scan run and places orders on Sandbox.
@@ -717,7 +717,7 @@ func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, er
 	if len(accounts) == 0 {
 		unlock := e.lockAccount(nil)
 		defer unlock()
-		creds := e.settings.Get().BrokerCredentials()
+		creds := broker.Credentials{}
 		client, _, err := e.ResolveTradingBroker(creds)
 		if err != nil {
 			return nil, err
@@ -1095,7 +1095,7 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 			if cur.Price > 0 {
 				newPx = cur.Price
 			}
-			if err := st.UpdateTradeOrderReprice(lo.ID, cur.ID, newPx, lo.RepriceCount, nowTS); err != nil {
+			if err := st.UpdateTradeOrderReplacement(lo.ID, cur.ID, newPx); err != nil {
 				return updated, err
 			}
 			lo.BrokerOrderID = cur.ID

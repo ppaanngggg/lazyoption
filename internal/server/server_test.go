@@ -115,7 +115,6 @@ func TestStrategiesCRUD(t *testing.T) {
 		"max_open_positions": 3,
 		"max_orders_per_run": 1,
 		"order_type":         "limit",
-		"order_duration":     "gtc",
 	}
 	rec = doJSON(t, h, http.MethodPost, "/api/strategies", createPayload)
 	if rec.Code != http.StatusCreated {
@@ -126,7 +125,7 @@ func TestStrategiesCRUD(t *testing.T) {
 		t.Fatalf("unmarshal created strategy: %v", err)
 	}
 	if created.ID == 0 || created.Name != "AAPL CSP" || len(created.Symbols) != 2 || created.Symbols[0] != "AAPL" ||
-		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 || created.OrderDuration != "day" {
+		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 {
 		t.Fatalf("unexpected created strategy: %+v", created)
 	}
 
@@ -512,10 +511,8 @@ func TestScheduleSettingsUpdate(t *testing.T) {
 		"structure":               "csp",
 		"symbols":                 []string{"SPY"},
 		"enabled":                 true,
-		"schedule_mode":           "fixed_times",
-		"schedule_fixed_times":    []string{"14:30", "10:00"},
-		"market_open_offset_min":  15,
-		"market_close_offset_min": 20,
+		"schedule_mode":        "fixed_times",
+		"schedule_fixed_times": []string{"14:30", "10:00"},
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/strategies status=%d body=%s", rec.Code, rec.Body.String())
@@ -525,8 +522,7 @@ func TestScheduleSettingsUpdate(t *testing.T) {
 		t.Fatalf("unmarshal strategy: %v", err)
 	}
 	if created.ScheduleMode != "fixed_times" || len(created.ScheduleFixedTimes) != 2 ||
-		created.ScheduleFixedTimes[0] != "10:00" || created.ScheduleFixedTimes[1] != "14:30" ||
-		created.MarketOpenOffsetMin != 15 || created.MarketCloseOffsetMin != 20 {
+		created.ScheduleFixedTimes[0] != "10:00" || created.ScheduleFixedTimes[1] != "14:30" {
 		t.Fatalf("unexpected created strategy schedule: %+v", created)
 	}
 }

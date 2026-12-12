@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"lazyoption/internal/broker"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/store"
 )
@@ -98,9 +97,6 @@ type MarketDataSettingsUpdate struct {
 
 // Config holds the typed, resolved application settings snapshot.
 type Config struct {
-	TradierEnv         string
-	TradierAccountID   string
-	TradierToken       string
 	RiskFreeRateMode   string
 	RiskFreeRateManual float64
 	TreasuryCurve      *rates.YieldCurve
@@ -109,43 +105,10 @@ type Config struct {
 
 // PublicConfig is the JSON-safe representation of Config (omitting raw secret tokens).
 type PublicConfig struct {
-	TradierEnv         string                   `json:"tradier_env"`
-	TradierAccountID   string                   `json:"tradier_account_id"`
-	TradierTokenSet    bool                     `json:"tradier_token_set"`
 	RiskFreeRateMode   string                   `json:"risk_free_rate_mode"`
 	RiskFreeRateManual float64                  `json:"risk_free_rate_manual"`
 	TreasuryCurve      *rates.YieldCurve        `json:"treasury_curve"`
 	MarketData         MarketDataSettingsPublic `json:"market_data"`
-}
-
-// TradierConfigured reports whether both token and account ID are set.
-func (c Config) TradierConfigured() bool {
-	return strings.TrimSpace(c.TradierToken) != "" && strings.TrimSpace(c.TradierAccountID) != ""
-}
-
-// ModeLabel returns "unconfigured", "live", or "sandbox".
-func (c Config) ModeLabel() string {
-	if !c.TradierConfigured() {
-		return "unconfigured"
-	}
-	if strings.EqualFold(c.TradierEnv, "production") {
-		return "live"
-	}
-	return "sandbox"
-}
-
-// BrokerCredentials returns normalized brokerage credentials from Config.
-func (c Config) BrokerCredentials() broker.Credentials {
-	env := strings.ToLower(strings.TrimSpace(c.TradierEnv))
-	if env != "production" {
-		env = "sandbox"
-	}
-	return broker.Credentials{
-		Provider:  "tradier",
-		Env:       env,
-		AccountID: strings.TrimSpace(c.TradierAccountID),
-		Token:     strings.TrimSpace(c.TradierToken),
-	}
 }
 
 // ResolveMarketDataAPIKey returns the first non-empty key among override, saved settings, and provider env var.
@@ -209,9 +172,6 @@ func (c Config) Public() PublicConfig {
 		})
 	}
 	return PublicConfig{
-		TradierEnv:         c.TradierEnv,
-		TradierAccountID:   c.TradierAccountID,
-		TradierTokenSet:    strings.TrimSpace(c.TradierToken) != "",
 		RiskFreeRateMode:   c.RiskFreeRateMode,
 		RiskFreeRateManual: c.RiskFreeRateManual,
 		TreasuryCurve:      cloneCurve(c.TreasuryCurve),
@@ -223,9 +183,6 @@ func (c Config) Public() PublicConfig {
 
 // UpdateInput holds fields submitted to update settings.
 type UpdateInput struct {
-	TradierEnv         string                    `json:"tradier_env"`
-	TradierAccountID   string                    `json:"tradier_account_id"`
-	TradierToken       string                    `json:"tradier_token"`
 	RiskFreeRateMode   string                    `json:"risk_free_rate_mode"`
 	RiskFreeRateManual *float64                  `json:"risk_free_rate_manual"`
 	MarketData         *MarketDataSettingsUpdate `json:"market_data,omitempty"`
@@ -280,23 +237,13 @@ func (m *Manager) Get() Config {
 
 // Update validates, persists to store, and atomically updates the in-memory Config.
 func (m *Manager) Update(in UpdateInput) (Config, error) {
-	env := "sandbox"
-	if strings.EqualFold(strings.TrimSpace(in.TradierEnv), "production") {
-		env = "production"
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	next := m.cfg
 	next.MarketData = cloneMarketDataConfig(m.cfg.MarketData)
-	next.TradierEnv = env
-	next.TradierAccountID = strings.TrimSpace(in.TradierAccountID)
 
-	updates := map[string]string{
-		store.KeyTradierEnv:       env,
-		store.KeyTradierAccountID: next.TradierAccountID,
-	}
+	updates := map[string]string{}
 
 	if mode := strings.ToLower(strings.TrimSpace(in.RiskFreeRateMode)); mode != "" {
 		if mode != "auto" && mode != "manual" {
@@ -312,11 +259,6 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 		}
 		next.RiskFreeRateManual = *in.RiskFreeRateManual
 		updates[store.KeyRiskFreeRateManual] = strconv.FormatFloat(*in.RiskFreeRateManual, 'f', 6, 64)
-	}
-
-	if tok := strings.TrimSpace(in.TradierToken); tok != "" {
-		next.TradierToken = tok
-		updates[store.KeyTradierToken] = tok
 	}
 
 	if in.MarketData != nil {
@@ -405,10 +347,6 @@ func (m *Manager) SetTreasuryCurve(curve rates.YieldCurve) error {
 }
 
 func parseRawSettings(all map[string]string) Config {
-	env := strings.ToLower(strings.TrimSpace(all[store.KeyTradierEnv]))
-	if env != "production" {
-		env = "sandbox"
-	}
 	rateMode := strings.ToLower(strings.TrimSpace(all[store.KeyRiskFreeRateMode]))
 	if rateMode != "manual" {
 		rateMode = "auto"
@@ -430,9 +368,6 @@ func parseRawSettings(all map[string]string) Config {
 		}
 	}
 	return Config{
-		TradierEnv:         env,
-		TradierAccountID:   strings.TrimSpace(all[store.KeyTradierAccountID]),
-		TradierToken:       strings.TrimSpace(all[store.KeyTradierToken]),
 		RiskFreeRateMode:   rateMode,
 		RiskFreeRateManual: manualRate,
 		MarketData: MarketDataConfig{

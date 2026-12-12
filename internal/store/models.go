@@ -43,12 +43,6 @@ type StrategyRecord struct {
 	MaxOrdersPerRun       int      `json:"max_orders_per_run"`
 	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol"`
 	OrderType             string   `json:"order_type"`
-	OrderDuration        string   `json:"order_duration"`
-	RepriceEnabled       bool     `json:"reprice_enabled"`
-	RepriceIntervalSec   int      `json:"reprice_interval_sec"`
-	RepriceStep          float64  `json:"reprice_step"`
-	RepriceMaxAttempts   int      `json:"reprice_max_attempts"`
-	RepriceMaxConcession float64  `json:"reprice_max_concession"`
 	CancelAfterMin       int      `json:"cancel_after_min"`
 	ExitEnabled          bool     `json:"exit_enabled"`
 	TakeProfitPct        float64  `json:"take_profit_pct"`
@@ -61,8 +55,6 @@ type StrategyRecord struct {
 	ScheduleMode         string   `json:"schedule_mode"`
 	ScheduleIntervalMin  int      `json:"schedule_interval_min"`
 	ScheduleFixedTimes   []string `json:"schedule_fixed_times"`
-	MarketOpenOffsetMin  int      `json:"market_open_offset_min"`
-	MarketCloseOffsetMin int      `json:"market_close_offset_min"`
 	CreatedAt            string   `json:"created_at"`
 	UpdatedAt            string   `json:"updated_at"`
 }
@@ -164,8 +156,6 @@ type TradeOrderRecord struct {
 	Duration      string            `json:"duration"`
 	LimitPrice        float64           `json:"limit_price"`
 	InitialLimitPrice float64           `json:"initial_limit_price"`
-	RepriceCount      int               `json:"reprice_count"`
-	LastRepricedAt    *string           `json:"last_repriced_at"`
 	AvgFillPrice      float64           `json:"avg_fill_price"`
 	Collateral    float64           `json:"collateral"`
 	MaxProfit     float64           `json:"max_profit"`
@@ -248,13 +238,11 @@ type ExperimentRecord struct {
 	ErrorMsg            string           `json:"error_msg"`
 	FromDate            string           `json:"from_date"`
 	ToDate              string           `json:"to_date"`
-	CronSpec            string           `json:"cron_spec"`
 	InitialCash         float64          `json:"initial_cash"`
 	Commission          float64          `json:"commission"`
 	Slippage            float64          `json:"slippage"`
 	FillModel           string           `json:"fill_model"`
 	RiskFreeRate        float64          `json:"risk_free_rate"`
-	StepMode            string           `json:"step_mode"`
 	StrategyIDs         []int64          `json:"strategy_ids"`
 	StrategiesSnapshot  []StrategyRecord `json:"strategies_snapshot"`
 	ElapsedMs           int64            `json:"elapsed_ms"`

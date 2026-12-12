@@ -213,8 +213,6 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 	duration TEXT NOT NULL DEFAULT 'day',
 	limit_price REAL NOT NULL DEFAULT 0,
 	initial_limit_price REAL NOT NULL DEFAULT 0,
-	reprice_count INTEGER NOT NULL DEFAULT 0,
-	last_repriced_at DATETIME,
 	avg_fill_price REAL NOT NULL DEFAULT 0,
 	collateral REAL NOT NULL DEFAULT 0,
 	max_profit REAL NOT NULL DEFAULT 0,
@@ -727,24 +725,6 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 	} else {
 		r.OrderType = "market"
 	}
-	r.OrderDuration = "day"
-	if r.RepriceIntervalSec <= 0 {
-		r.RepriceIntervalSec = 30
-	} else if r.RepriceEnabled && r.RepriceIntervalSec < 5 {
-		r.RepriceIntervalSec = 5
-	}
-	if r.RepriceStep <= 0 {
-		r.RepriceStep = 0.01
-	}
-	if r.RepriceMaxAttempts <= 0 {
-		r.RepriceMaxAttempts = 3
-	}
-	if r.RepriceMaxConcession < 0 {
-		r.RepriceMaxConcession = 0
-	}
-	if r.RepriceEnabled && r.RepriceMaxConcession == 0 {
-		r.RepriceMaxConcession = 0.05
-	}
 	if r.CancelAfterMin < 0 {
 		r.CancelAfterMin = 0
 	}
@@ -780,16 +760,6 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 		r.ScheduleIntervalMin = 390
 	}
 	r.ScheduleFixedTimes = NormalizeClockHHMMList(r.ScheduleFixedTimes)
-	if r.MarketOpenOffsetMin < 0 {
-		r.MarketOpenOffsetMin = 0
-	} else if r.MarketOpenOffsetMin > 240 {
-		r.MarketOpenOffsetMin = 240
-	}
-	if r.MarketCloseOffsetMin < 0 {
-		r.MarketCloseOffsetMin = 0
-	} else if r.MarketCloseOffsetMin > 240 {
-		r.MarketCloseOffsetMin = 240
-	}
 }
 
 // NormalizeScheduleMode normalizes a strategy schedule mode to "manual", "interval", or "fixed_times".
@@ -887,12 +857,6 @@ type strategyConfigPayload struct {
 	MaxOrdersPerRun       int      `json:"max_orders_per_run"`
 	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol"`
 	OrderType             string   `json:"order_type"`
-	OrderDuration         string   `json:"order_duration"`
-	RepriceEnabled        bool     `json:"reprice_enabled"`
-	RepriceIntervalSec    int      `json:"reprice_interval_sec"`
-	RepriceStep           float64  `json:"reprice_step"`
-	RepriceMaxAttempts    int      `json:"reprice_max_attempts"`
-	RepriceMaxConcession  float64  `json:"reprice_max_concession"`
 	CancelAfterMin        int      `json:"cancel_after_min"`
 	ExitEnabled           bool     `json:"exit_enabled"`
 	TakeProfitPct         float64  `json:"take_profit_pct"`
@@ -905,8 +869,6 @@ type strategyConfigPayload struct {
 	ScheduleMode          string   `json:"schedule_mode"`
 	ScheduleIntervalMin   int      `json:"schedule_interval_min"`
 	ScheduleFixedTimes    []string `json:"schedule_fixed_times"`
-	MarketOpenOffsetMin   int      `json:"market_open_offset_min"`
-	MarketCloseOffsetMin  int      `json:"market_close_offset_min"`
 }
 
 func marshalStrategyConfig(r StrategyRecord) (string, error) {
@@ -932,12 +894,6 @@ func marshalStrategyConfig(r StrategyRecord) (string, error) {
 		MaxOrdersPerRun:       r.MaxOrdersPerRun,
 		MaxPositionsPerSymbol: r.MaxPositionsPerSymbol,
 		OrderType:             r.OrderType,
-		OrderDuration:         r.OrderDuration,
-		RepriceEnabled:        r.RepriceEnabled,
-		RepriceIntervalSec:    r.RepriceIntervalSec,
-		RepriceStep:           r.RepriceStep,
-		RepriceMaxAttempts:    r.RepriceMaxAttempts,
-		RepriceMaxConcession:  r.RepriceMaxConcession,
 		CancelAfterMin:        r.CancelAfterMin,
 		ExitEnabled:           r.ExitEnabled,
 		TakeProfitPct:         r.TakeProfitPct,
@@ -950,8 +906,6 @@ func marshalStrategyConfig(r StrategyRecord) (string, error) {
 		ScheduleMode:          r.ScheduleMode,
 		ScheduleIntervalMin:   r.ScheduleIntervalMin,
 		ScheduleFixedTimes:    r.ScheduleFixedTimes,
-		MarketOpenOffsetMin:   r.MarketOpenOffsetMin,
-		MarketCloseOffsetMin:  r.MarketCloseOffsetMin,
 	}
 	b, err := json.Marshal(p)
 	if err != nil {
@@ -989,12 +943,6 @@ func applyStrategyConfigJSON(r *StrategyRecord, raw string) error {
 	r.MaxOrdersPerRun = p.MaxOrdersPerRun
 	r.MaxPositionsPerSymbol = p.MaxPositionsPerSymbol
 	r.OrderType = p.OrderType
-	r.OrderDuration = p.OrderDuration
-	r.RepriceEnabled = p.RepriceEnabled
-	r.RepriceIntervalSec = p.RepriceIntervalSec
-	r.RepriceStep = p.RepriceStep
-	r.RepriceMaxAttempts = p.RepriceMaxAttempts
-	r.RepriceMaxConcession = p.RepriceMaxConcession
 	r.CancelAfterMin = p.CancelAfterMin
 	r.ExitEnabled = p.ExitEnabled
 	r.TakeProfitPct = p.TakeProfitPct
@@ -1007,8 +955,6 @@ func applyStrategyConfigJSON(r *StrategyRecord, raw string) error {
 	r.ScheduleMode = p.ScheduleMode
 	r.ScheduleIntervalMin = p.ScheduleIntervalMin
 	r.ScheduleFixedTimes = p.ScheduleFixedTimes
-	r.MarketOpenOffsetMin = p.MarketOpenOffsetMin
-	r.MarketCloseOffsetMin = p.MarketCloseOffsetMin
 	return nil
 }
 
@@ -1509,7 +1455,7 @@ func (s *SQLiteStore) GetSignalByID(id int64) (*SignalRecord, error) {
 
 const tradeOrderSelectCols = `id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, client_tag, mode,
 	symbol, structure, expiration, legs_json, contract_key, quantity, filled_quantity, order_type, duration,
-	limit_price, initial_limit_price, reprice_count, last_repriced_at, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
+	limit_price, initial_limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
 	order_intent, trade_group_id, error_msg, created_at, updated_at`
 
 func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
@@ -1520,21 +1466,16 @@ func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 		signalID        sql.NullInt64
 		runID           sql.NullInt64
 		tradeGroupID    sql.NullInt64
-		lastRepricedAt  sql.NullString
 		legsJSON        string
 	)
 	err := sc.Scan(
 		&rec.ID, &strategyID, &rec.StrategyName, &brokerAccountID, &rec.BrokerAccountName, &signalID, &runID, &rec.BrokerOrderID, &rec.ClientTag, &rec.Mode,
 		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.Quantity, &rec.FilledQuantity, &rec.OrderType, &rec.Duration,
-		&rec.LimitPrice, &rec.InitialLimitPrice, &rec.RepriceCount, &lastRepricedAt, &rec.AvgFillPrice, &rec.Collateral, &rec.MaxProfit, &rec.MaxLoss, &rec.Status, &rec.TriggerSource,
+		&rec.LimitPrice, &rec.InitialLimitPrice, &rec.AvgFillPrice, &rec.Collateral, &rec.MaxProfit, &rec.MaxLoss, &rec.Status, &rec.TriggerSource,
 		&rec.OrderIntent, &tradeGroupID, &rec.ErrorMsg, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if err != nil {
 		return TradeOrderRecord{}, err
-	}
-	if lastRepricedAt.Valid {
-		v := lastRepricedAt.String
-		rec.LastRepricedAt = &v
 	}
 	if strategyID.Valid {
 		v := strategyID.Int64
@@ -1597,10 +1538,7 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 		o.InitialLimitPrice = o.LimitPrice
 	}
 
-	var stratArg, brokerAccArg, sigArg, runArg, tgArg, repricedAtArg any
-	if o.LastRepricedAt != nil {
-		repricedAtArg = *o.LastRepricedAt
-	}
+	var stratArg, brokerAccArg, sigArg, runArg, tgArg any
 	if o.StrategyID != nil {
 		stratArg = *o.StrategyID
 	}
@@ -1622,12 +1560,12 @@ func (s *SQLiteStore) CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, er
 		`INSERT INTO trade_orders (
 			experiment_id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, client_tag, mode,
 			symbol, structure, expiration, legs_json, contract_key, quantity, filled_quantity, order_type, duration,
-			limit_price, initial_limit_price, reprice_count, last_repriced_at, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
+			limit_price, initial_limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
 			order_intent, trade_group_id, error_msg, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.expIDArg(), stratArg, o.StrategyName, brokerAccArg, o.BrokerAccountName, sigArg, runArg, o.BrokerOrderID, o.ClientTag, o.Mode,
 		strings.ToUpper(strings.TrimSpace(o.Symbol)), o.Structure, o.Expiration, string(legsBytes), o.ContractKey,
-		o.Quantity, o.FilledQuantity, o.OrderType, o.Duration, o.LimitPrice, o.InitialLimitPrice, o.RepriceCount, repricedAtArg, o.AvgFillPrice, o.Collateral, o.MaxProfit, o.MaxLoss,
+		o.Quantity, o.FilledQuantity, o.OrderType, o.Duration, o.LimitPrice, o.InitialLimitPrice, o.AvgFillPrice, o.Collateral, o.MaxProfit, o.MaxLoss,
 		o.Status, o.TriggerSource, o.OrderIntent, tgArg, o.ErrorMsg, nowTS, nowTS,
 	)
 	if err != nil {
@@ -1728,14 +1666,11 @@ func (s *SQLiteStore) UpdateTradeOrderSubmission(id int64, brokerOrderID string,
 	return err
 }
 
-// UpdateTradeOrderReprice updates broker_order_id, limit_price, reprice_count, and last_repriced_at for a repriced order.
-func (s *SQLiteStore) UpdateTradeOrderReprice(id int64, brokerOrderID string, newLimitPrice float64, repriceCount int, repricedAt string) error {
-	if strings.TrimSpace(repricedAt) == "" {
-		repricedAt = s.nowUTC()
-	}
+// UpdateTradeOrderReplacement updates broker_order_id and limit_price when a broker replaces an order.
+func (s *SQLiteStore) UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error {
 	_, err := s.db.Exec(
-		`UPDATE trade_orders SET broker_order_id = ?, limit_price = ?, reprice_count = ?, last_repriced_at = ?, updated_at = ? WHERE id = ?`,
-		brokerOrderID, newLimitPrice, repriceCount, repricedAt, s.nowUTC(), id,
+		`UPDATE trade_orders SET broker_order_id = ?, limit_price = ?, updated_at = ? WHERE id = ?`,
+		brokerOrderID, newLimitPrice, s.nowUTC(), id,
 	)
 	return err
 }
@@ -2153,13 +2088,11 @@ func (s *SQLiteStore) DeleteTradeGroup(id int64) error {
 type experimentConfigPayload struct {
 	FromDate           string           `json:"from_date"`
 	ToDate             string           `json:"to_date"`
-	CronSpec           string           `json:"cron_spec"`
 	InitialCash        float64          `json:"initial_cash"`
 	Commission         float64          `json:"commission"`
 	Slippage           float64          `json:"slippage"`
 	FillModel          string           `json:"fill_model"`
 	RiskFreeRate       float64          `json:"risk_free_rate"`
-	StepMode           string           `json:"step_mode"`
 	StrategyIDs        []int64          `json:"strategy_ids"`
 	StrategiesSnapshot []StrategyRecord `json:"strategies_snapshot"`
 }
@@ -2197,13 +2130,11 @@ func marshalExperimentConfig(e ExperimentRecord) (string, error) {
 	b, err := json.Marshal(experimentConfigPayload{
 		FromDate:           e.FromDate,
 		ToDate:             e.ToDate,
-		CronSpec:           e.CronSpec,
 		InitialCash:        e.InitialCash,
 		Commission:         e.Commission,
 		Slippage:           e.Slippage,
 		FillModel:          e.FillModel,
 		RiskFreeRate:       e.RiskFreeRate,
-		StepMode:           e.StepMode,
 		StrategyIDs:        ids,
 		StrategiesSnapshot: snap,
 	})
@@ -2276,13 +2207,11 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		}
 		rec.FromDate = cfg.FromDate
 		rec.ToDate = cfg.ToDate
-		rec.CronSpec = cfg.CronSpec
 		rec.InitialCash = cfg.InitialCash
 		rec.Commission = cfg.Commission
 		rec.Slippage = cfg.Slippage
 		rec.FillModel = cfg.FillModel
 		rec.RiskFreeRate = cfg.RiskFreeRate
-		rec.StepMode = cfg.StepMode
 		rec.StrategyIDs = cfg.StrategyIDs
 		rec.StrategiesSnapshot = cfg.StrategiesSnapshot
 	}
@@ -2333,9 +2262,6 @@ func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, er
 	}
 	if e.FillModel == "" {
 		e.FillModel = "mid"
-	}
-	if e.StepMode == "" {
-		e.StepMode = "auto"
 	}
 	cfgJSON, err := marshalExperimentConfig(e)
 	if err != nil {
