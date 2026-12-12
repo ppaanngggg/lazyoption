@@ -30,6 +30,7 @@ import {
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
 import { CloseTradeGroupModal, MarkTradeGroupModal } from '../accounts/TradeGroupModals'
+import { InfoTip } from '../ui/InfoTip'
 import { SignalDetailPanel } from './SignalDetailPanel'
 import { StrategyDrawer } from './StrategyDrawer'
 import {
@@ -894,11 +895,19 @@ export function StrategyDetailView() {
                       <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                         <th className="pl-4 pr-3 py-2.5 font-medium">Time / Run</th>
                         <th className="px-3 py-2.5 font-medium">Ticker</th>
-                        <th className="px-3 py-2.5 font-medium">Exp / DTE</th>
+                        <th className="px-3 py-2.5 font-medium">
+                          <span className="inline-flex items-center gap-1">
+                            Exp / DTE <InfoTip term="dte" />
+                          </span>
+                        </th>
                         <th className="px-3 py-2.5 font-medium">Legs</th>
                         <th className="px-3 py-2.5 font-medium text-right">Credit</th>
                         <th className="px-3 py-2.5 font-medium text-right">Risk</th>
-                        <th className="px-3 py-2.5 font-medium text-right">POP / Yield</th>
+                        <th className="px-3 py-2.5 font-medium text-right">
+                          <span className="inline-flex items-center gap-1">
+                            POP / Yield <InfoTip term="pop" />
+                          </span>
+                        </th>
                         <th className="pl-3 pr-4 py-2.5 font-medium">Position / Order</th>
                       </tr>
                     </thead>
@@ -1060,8 +1069,16 @@ export function StrategyDetailView() {
                       <th className="px-3 py-2.5 font-medium">Exp / DTE</th>
                       <th className="px-3 py-2.5 font-medium text-right">Qty</th>
                       <th className="px-3 py-2.5 font-medium text-right">Entry Credit</th>
-                      <th className="px-3 py-2.5 font-medium text-right">Collateral</th>
-                      <th className="px-3 py-2.5 font-medium text-right">Realized P&amp;L</th>
+                      <th className="px-3 py-2.5 font-medium text-right">
+                        <span className="inline-flex items-center gap-1">
+                          Collateral <InfoTip term="collateral" />
+                        </span>
+                      </th>
+                      <th className="px-3 py-2.5 font-medium text-right">
+                        <span className="inline-flex items-center gap-1">
+                          Realized P&amp;L <InfoTip term="realized_pl" />
+                        </span>
+                      </th>
                       <th className="px-3 py-2.5 font-medium">Signal</th>
                       <th className="px-3 py-2.5 font-medium">Status</th>
                       <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>

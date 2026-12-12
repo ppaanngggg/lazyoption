@@ -9,6 +9,7 @@ import {
 } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
 import { useTheme } from '../../lib/theme'
+import { InfoTip } from '../ui/InfoTip'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
 
 interface SettingsModalProps {
@@ -448,7 +449,9 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                 </label>
 
                 <label className="block text-sm sm:col-span-2">
-                  <span className="text-(--e-secondary) font-medium">Quote Delay (min)</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Quote Delay (min) <InfoTip term="quote_delay" />
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -679,8 +682,8 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h3 className="font-serif-editorial text-lg text-(--e-ink)">
-                Risk-Free Rate (Black-Scholes)
+              <h3 className="font-serif-editorial text-lg text-(--e-ink) inline-flex items-center gap-1.5">
+                Risk-Free Rate (Black-Scholes) <InfoTip term="risk_free_rate" />
               </h3>
               <p className="text-sm text-(--e-muted) mt-0.5">
                 Used by the local Black-Scholes IV &amp; Greeks calculator.

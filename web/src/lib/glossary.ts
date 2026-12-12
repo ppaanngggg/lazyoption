@@ -1,0 +1,326 @@
+export interface GlossaryEntry {
+  title: string
+  description: string
+}
+
+export const GLOSSARY = {
+  // Experiment & Portfolio Metrics
+  initial_cash: {
+    title: 'Initial Cash',
+    description: 'Starting cash balance allocated to the simulated replay account.',
+  },
+  commission: {
+    title: 'Commission (per contract)',
+    description: 'Brokerage fee charged in USD for each option contract leg traded.',
+  },
+  slippage: {
+    title: 'Slippage (per share / leg)',
+    description:
+      'Simulated price concession per share applied on each leg fill ($0.01/share = $1 per 100-share contract).',
+  },
+  risk_free_rate: {
+    title: 'Risk-Free Rate (RFR)',
+    description:
+      'Annualized benchmark interest rate (typically US Treasury yield) used by Black-Scholes to compute implied volatility and Greeks.',
+  },
+  total_return: {
+    title: 'Total Return',
+    description:
+      'Cumulative percentage change from Initial Cash to Final Equity over the replay window.',
+  },
+  realized_pl: {
+    title: 'Realized P&L',
+    description: 'Net profit or loss from all closed trades and settlements, after commissions.',
+  },
+  max_drawdown: {
+    title: 'Max Drawdown (Max DD)',
+    description: 'Largest peak-to-trough percentage decline in account equity during the replay.',
+  },
+  win_rate: {
+    title: 'Win Rate',
+    description: 'Percentage of closed trades that finished with a positive realized P&L.',
+  },
+  profit_factor: {
+    title: 'Profit Factor (PF)',
+    description:
+      'Gross profits divided by gross losses across closed trades. Values above 1.0 indicate net profitability.',
+  },
+  execution_hold: {
+    title: 'Execution & Hold',
+    description:
+      'Filled entry orders out of total entry attempts (excluding missed/canceled orders), plus average position holding time.',
+  },
+
+  // Option Greeks & Signal Columns
+  dte: {
+    title: 'DTE · Days to Expiration',
+    description:
+      'Calendar days remaining until the option contract expires. 0DTE expires the same trading day.',
+  },
+  delta: {
+    title: 'Delta (Δ)',
+    description:
+      'Estimated option price change per $1 move in the underlying; absolute delta also approximates probability of expiring in-the-money.',
+  },
+  short_delta: {
+    title: 'Short Leg Delta Range',
+    description:
+      'Allowed absolute delta range (0–1) for the short option leg. Lower delta means farther out-of-the-money and higher win rate, but lower credit.',
+  },
+  wing_selection: {
+    title: 'Wing Selection',
+    description:
+      'How the protective long leg is chosen for spreads/condors: fixed strike distance (Width) or target absolute delta (Delta).',
+  },
+  pricing_mode: {
+    title: 'Pricing Mode',
+    description:
+      'Mid uses the bid/ask midpoint to estimate credit and set limits; Natural uses the conservative bid (sell) / ask (buy) prices.',
+  },
+  max_spread: {
+    title: 'Max Bid-Ask Spread',
+    description:
+      'Maximum allowed (Ask − Bid) / Mid ratio per leg. Filters out illiquid contracts with wide spreads.',
+  },
+  min_annual_return: {
+    title: 'Min Annualized Return',
+    description:
+      'Minimum annualized return on collateral required for a candidate signal to qualify (0DTE trades annualize on a 1-day basis).',
+  },
+  rank_by: {
+    title: 'Ranking Criterion',
+    description:
+      'How qualifying candidate signals are ordered when selecting the top trade: Target Fit (closest to midpoint of DTE/Delta ranges), Risk-Adjusted (yield vs risk), POP, or Annualized Return.',
+  },
+  filter_by_bp: {
+    title: 'Filter by Buying Power',
+    description:
+      'Excludes signals whose required collateral exceeds the account’s available option buying power.',
+  },
+  auto_cc_positions: {
+    title: 'Auto Covered Call Positions',
+    description:
+      'Automatically scans stocks currently held in 100-share lots in the account for covered call opportunities.',
+  },
+  pop: {
+    title: 'POP · Probability of Profit',
+    description:
+      'Black-Scholes lognormal estimate of the probability that the trade finishes profitable at expiration.',
+  },
+  iv: {
+    title: 'IV · Implied Volatility',
+    description:
+      'Annualized volatility implied by the option’s market price, computed locally via Black-Scholes.',
+  },
+  credit: {
+    title: 'Net Credit',
+    description:
+      'Upfront premium received per share when opening the position ($0.50/share = $50 per standard contract).',
+  },
+  max_risk: {
+    title: 'Max Risk',
+    description:
+      'Maximum theoretical loss per contract at expiration (spread width minus net credit, × 100).',
+  },
+  breakeven: {
+    title: 'BE · Breakeven Price',
+    description: 'Underlying price at expiration where the strategy’s net P&L equals $0.',
+  },
+
+  // Schedule & ORB
+  schedule_mode: {
+    title: 'Schedule Mode',
+    description:
+      'Controls when the strategy scans: Fixed Times (specific US Eastern HH:MM timestamps), Interval (every N minutes), or Manual.',
+  },
+  orb_filter: {
+    title: 'ORB · Opening Range Breakout Filter',
+    description:
+      'Gates entries using the first N minutes of 1-minute underlying bars: Breakout Up (above opening high), Breakout Down (below opening low), or Inside Range.',
+  },
+  orb_window: {
+    title: 'ORB Window',
+    description:
+      'Number of minutes after the 09:30 ET market open used to define the opening range high and low.',
+  },
+
+  // Execution & Guardrails
+  auto_execute: {
+    title: 'Auto Execute',
+    description:
+      'When enabled, qualifying top signals automatically submit orders (restricted to paper/sandbox or replay by default).',
+  },
+  order_quantity: {
+    title: 'Order Quantity',
+    description: 'Number of option contracts (or spread units) submitted per entry order.',
+  },
+  order_type: {
+    title: 'Entry Order Type',
+    description:
+      'Limit submits at the target credit/debit price; Market fills immediately at prevailing market prices.',
+  },
+  cancel_after_min: {
+    title: 'Unfilled Cancel TTL',
+    description:
+      'Time-to-live in minutes before an unfilled entry order is automatically canceled (0 disables auto-cancel).',
+  },
+  max_open_positions: {
+    title: 'Max Open Positions',
+    description: 'Maximum number of concurrent open trade groups allowed for this strategy.',
+  },
+  max_orders_per_run: {
+    title: 'Max Orders per Run',
+    description:
+      'Maximum number of new entry orders this strategy can submit in a single scan run.',
+  },
+  max_positions_per_symbol: {
+    title: 'Max Positions per Symbol',
+    description:
+      'Maximum concurrent open positions allowed on the same underlying ticker (0 = unlimited).',
+  },
+
+  // Exit Rules
+  exit_enabled: {
+    title: 'Automated Exit Monitoring',
+    description:
+      'Enables automatic closing orders when take profit, stop loss, DTE, or pre-close time rules are triggered.',
+  },
+  take_profit: {
+    title: 'Take Profit (TP)',
+    description:
+      'Closes the position when unrealized gain reaches this percentage of the initial credit collected (e.g., 50% locks in half of max credit).',
+  },
+  stop_loss: {
+    title: 'Stop Loss (SL)',
+    description:
+      'Closes the position when unrealized loss reaches this percentage multiple of the initial credit (e.g., 200% stops out at 2× credit loss).',
+  },
+  exit_dte: {
+    title: 'Close at DTE (≤)',
+    description:
+      'Forces the position closed once remaining days to expiration drops to or below this threshold (0 disables).',
+  },
+  exit_minutes_before_close: {
+    title: 'Close Before Market Close',
+    description:
+      'Forces open positions closed N minutes before NYSE session close (16:00 ET regular / 13:00 ET early close) to avoid pin risk and assignment.',
+  },
+  exit_order_type: {
+    title: 'Exit Order Type',
+    description:
+      'Order type used for automated exits: Market prioritizes guaranteed fills; Limit prices at the current mark.',
+  },
+
+  // Structures, Portfolio & Account Terms
+  structure: {
+    title: 'Option Structure',
+    description:
+      'Strategy payoff profile: CSP (sell put), CC (sell call against shares), Bull Put / Bear Call Spread (defined-risk credit vertical), or Iron Condor (neutral short put + call spreads).',
+  },
+  long_delta: {
+    title: 'Long Leg Delta Range',
+    description:
+      'Allowed absolute delta range (0–1) for the protective long wing when Wing Mode is set to Delta.',
+  },
+  collateral: {
+    title: 'Collateral / Capital at Risk',
+    description:
+      'Margin or cash reserved to secure the position (e.g., strike × 100 for CSP, or spread width minus credit × 100 for vertical spreads).',
+  },
+  est_roc: {
+    title: 'Est. ROC · Return on Collateral',
+    description:
+      'Estimated net credit collected divided by collateral deployed across filled orders for this strategy.',
+  },
+  option_bp: {
+    title: 'Option Buying Power (BP)',
+    description:
+      'Available account capital eligible to open new option positions without triggering a margin call.',
+  },
+  unrealized_pl: {
+    title: 'Unrealized P&L',
+    description: 'Current open-position mark-to-market profit or loss before closing.',
+  },
+  reconciliation_diff: {
+    title: 'Position Discrepancy (Diff)',
+    description:
+      'Difference between LazyOption’s local strategy sub-ledger quantity and the live broker position quantity (Local − Broker).',
+  },
+  net_theta: {
+    title: 'Net Theta (θ)',
+    description:
+      'Estimated daily time-decay P&L per share in USD, assuming spot price and implied volatility remain unchanged.',
+  },
+
+  // Market Data & Settings
+  dte_scope: {
+    title: 'Expiration DTE Scope',
+    description:
+      'Limits which option expirations are downloaded per trading day. Narrower DTE scopes (e.g., 0DTE Only) download much faster and cost significantly less.',
+  },
+  zero_dte_days: {
+    title: '0DTE Days',
+    description:
+      'Number of cached trading days that include same-day expiration (exp = trade date) 1-minute OPRA option quotes.',
+  },
+  concurrency: {
+    title: 'Download Concurrency',
+    description:
+      'Number of parallel (symbol, date) worker slots fetching historical data simultaneously.',
+  },
+  quote_delay: {
+    title: 'Quote Delay (min)',
+    description:
+      'Market data feed delay in minutes (e.g., 15 for Tradier Sandbox). The scheduler and exit supervisor shift market hours accordingly so scans align with available quotes.',
+  },
+} as const satisfies Record<string, GlossaryEntry>
+
+export type GlossaryKey = keyof typeof GLOSSARY
+
+export function formatRankByLabel(raw: string): string {
+  switch (raw) {
+    case 'risk_adjusted':
+      return 'Risk-Adjusted'
+    case 'target_fit':
+      return 'Target Fit'
+    case 'pop':
+      return 'Probability of Profit (POP)'
+    case 'annual_return':
+      return 'Annualized Return'
+    default:
+      return raw || '—'
+  }
+}
+
+export function formatORBFilterLabel(raw: string): string {
+  switch (raw) {
+    case 'breakout_up':
+      return 'Breakout Up'
+    case 'breakout_down':
+      return 'Breakout Down'
+    case 'inside_range':
+      return 'Inside Range'
+    default:
+      return 'None'
+  }
+}
+
+export function formatScheduleModeLabel(raw: string): string {
+  switch (raw) {
+    case 'fixed_times':
+      return 'Fixed Times'
+    case 'interval':
+      return 'Interval'
+    default:
+      return 'Manual'
+  }
+}
+
+export function formatPricingModeLabel(raw: string): string {
+  switch (raw) {
+    case 'natural':
+      return 'Natural (Bid/Ask)'
+    default:
+      return 'Midpoint'
+  }
+}

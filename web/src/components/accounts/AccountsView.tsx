@@ -20,6 +20,7 @@ import {
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
+import { InfoTip } from '../ui/InfoTip'
 import { ClaimPositionModal, CloseTradeGroupModal, MarkTradeGroupModal } from './TradeGroupModals'
 
 interface AccountsViewProps {
@@ -514,7 +515,11 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                           Filled / Open / Total
                         </th>
                         <th className="px-3 py-2.5 font-medium text-right">Credit Collected</th>
-                        <th className="pl-3 pr-4 py-2.5 font-medium text-right">Collateral</th>
+                        <th className="pl-3 pr-4 py-2.5 font-medium text-right">
+                          <span className="inline-flex items-center gap-1">
+                            Collateral <InfoTip term="collateral" />
+                          </span>
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -660,7 +665,9 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                 </div>
 
                 <div className="p-4 border-l border-(--e-hairline)">
-                  <p className="text-xs font-medium text-(--e-muted)">Option Buying Power</p>
+                  <p className="inline-flex items-center gap-1 text-xs font-medium text-(--e-muted)">
+                    Option Buying Power <InfoTip term="option_bp" />
+                  </p>
                   <p className="font-mono-num text-2xl font-semibold mt-1 text-(--e-ink)">
                     {portfolioQuery.data
                       ? formatCurrency(portfolioQuery.data.balance.option_buying_power)
@@ -680,7 +687,9 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                 </div>
 
                 <div className="p-4 border-t lg:border-t-0 border-l border-(--e-hairline)">
-                  <p className="text-xs font-medium text-(--e-muted)">Unrealized P&amp;L</p>
+                  <p className="inline-flex items-center gap-1 text-xs font-medium text-(--e-muted)">
+                    Unrealized P&amp;L <InfoTip term="unrealized_pl" />
+                  </p>
                   <p
                     className={`font-mono-num text-2xl font-semibold mt-1 ${
                       !portfolioQuery.data
@@ -802,12 +811,22 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                               <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
                               <th className="px-3 py-2.5 font-medium">Structure</th>
                               <th className="px-3 py-2.5 font-medium">Symbol / Legs</th>
-                              <th className="px-3 py-2.5 font-medium">Exp / DTE</th>
+                              <th className="px-3 py-2.5 font-medium">
+                                <span className="inline-flex items-center gap-1">
+                                  Exp / DTE <InfoTip term="dte" />
+                                </span>
+                              </th>
                               <th className="px-3 py-2.5 font-medium text-right">Qty</th>
                               <th className="px-3 py-2.5 font-medium text-right">Entry</th>
-                              <th className="px-3 py-2.5 font-medium text-right">Collateral</th>
                               <th className="px-3 py-2.5 font-medium text-right">
-                                Realized P&amp;L
+                                <span className="inline-flex items-center gap-1">
+                                  Collateral <InfoTip term="collateral" />
+                                </span>
+                              </th>
+                              <th className="px-3 py-2.5 font-medium text-right">
+                                <span className="inline-flex items-center gap-1">
+                                  Realized P&amp;L <InfoTip term="realized_pl" />
+                                </span>
                               </th>
                               <th className="px-3 py-2.5 font-medium">Status</th>
                               <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
@@ -1016,7 +1035,11 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                               <th className="pl-4 pr-3 py-2.5 font-medium">OCC Contract</th>
                               <th className="px-3 py-2.5 font-medium text-right">Local Net</th>
                               <th className="px-3 py-2.5 font-medium text-right">Broker Net</th>
-                              <th className="px-3 py-2.5 font-medium text-right">Delta</th>
+                              <th className="px-3 py-2.5 font-medium text-right">
+                                <span className="inline-flex items-center gap-1">
+                                  Diff <InfoTip term="reconciliation_diff" />
+                                </span>
+                              </th>
                               <th className="px-3 py-2.5 font-medium">Status</th>
                               <th className="px-3 py-2.5 font-medium">Contributing Groups</th>
                               <th className="pl-3 pr-4 py-2.5 font-medium text-right">Resolve</th>
@@ -1155,8 +1178,16 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                           <th className="px-3 py-2.5 font-medium text-right">Filled</th>
                           <th className="px-3 py-2.5 font-medium text-right">Open</th>
                           <th className="px-3 py-2.5 font-medium text-right">Credit</th>
-                          <th className="px-3 py-2.5 font-medium text-right">Collateral</th>
-                          <th className="pl-3 pr-4 py-2.5 font-medium text-right">Est. ROC</th>
+                          <th className="px-3 py-2.5 font-medium text-right">
+                            <span className="inline-flex items-center gap-1">
+                              Collateral <InfoTip term="collateral" />
+                            </span>
+                          </th>
+                          <th className="pl-3 pr-4 py-2.5 font-medium text-right">
+                            <span className="inline-flex items-center gap-1">
+                              Est. ROC <InfoTip term="est_roc" />
+                            </span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody>

@@ -10,6 +10,7 @@ import {
   type MonthInventory,
 } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
+import { InfoTip } from '../ui/InfoTip'
 import { INPUT_CLASS } from '../ui/Modal'
 
 type DtePreset = '0dte' | 'weekly' | 'monthly' | 'full'
@@ -349,33 +350,12 @@ export function MarketDataView() {
               className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden"
             >
               <div className="px-5 py-4 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-3">
-                    <span className="font-serif-editorial text-xl text-(--e-ink)">
-                      {sym.symbol}
-                    </span>
-                    <span className="text-xs font-mono-num text-(--e-muted)">
-                      {sym.complete_days} complete days · {sym.zero_dte_days} 0DTE days ·{' '}
-                      {sym.option_exp_files} exp files · {formatBytes(sym.total_bytes)}
-                    </span>
-                  </div>
-
-                  {/* True Contiguous Coverage Ranges */}
-                  {sym.coverage_ranges.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {sym.coverage_ranges.map((r) => (
-                        <span
-                          key={`${r.from_date}-${r.to_date}`}
-                          className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) text-xs font-mono-num text-(--e-profit)"
-                        >
-                          {r.from_date === r.to_date
-                            ? r.from_date
-                            : `${r.from_date} → ${r.to_date}`}{' '}
-                          ({r.days}d)
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                <div className="flex items-center gap-3">
+                  <span className="font-serif-editorial text-xl text-(--e-ink)">{sym.symbol}</span>
+                  <span className="text-xs font-mono-num text-(--e-muted)">
+                    {sym.complete_days} complete days · {sym.zero_dte_days} 0DTE days ·{' '}
+                    {sym.option_exp_files} exp files · {formatBytes(sym.total_bytes)}
+                  </span>
                 </div>
 
                 <button
@@ -396,7 +376,11 @@ export function MarketDataView() {
                       <th className="text-left px-5 py-2.5 font-medium">Month</th>
                       <th className="text-left px-4 py-2.5 font-medium">Date Span</th>
                       <th className="text-right px-4 py-2.5 font-medium">Complete Days</th>
-                      <th className="text-right px-4 py-2.5 font-medium">0DTE Days</th>
+                      <th className="text-right px-4 py-2.5 font-medium">
+                        <span className="inline-flex items-center gap-1">
+                          0DTE Days <InfoTip term="zero_dte_days" />
+                        </span>
+                      </th>
                       <th className="text-right px-4 py-2.5 font-medium">Exp Files</th>
                       <th className="text-right px-4 py-2.5 font-medium">Disk Size</th>
                       <th className="text-right px-5 py-2.5 font-medium">Action</th>
@@ -616,8 +600,8 @@ function DownloadJobModal({
           </div>
 
           <div className="space-y-1.5">
-            <span className="text-sm text-(--e-secondary) font-medium block">
-              Expiration DTE Scope
+            <span className="inline-flex items-center gap-1 text-sm text-(--e-secondary) font-medium">
+              Expiration DTE Scope <InfoTip term="dte_scope" />
             </span>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {(

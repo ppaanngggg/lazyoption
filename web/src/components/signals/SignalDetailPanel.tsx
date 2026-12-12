@@ -7,6 +7,7 @@ import { formatCurrency, formatPct, STRATEGY_META, statusBadgeClass } from '../.
 import { queryKeys } from '../../lib/queryKeys'
 import { getChartPalette, useTheme } from '../../lib/theme'
 import { EChart } from '../EChart'
+import { InfoTip } from '../ui/InfoTip'
 import {
   formatShortDateTime,
   isCancelableOrderStatus,
@@ -100,8 +101,18 @@ export function SignalDetailPanel({
       })),
     ]
 
+    const minPrice = points[0].price
+    const maxPrice = points[points.length - 1].price
+
     return {
       backgroundColor: 'transparent',
+      dataZoom: [
+        {
+          type: 'inside',
+          xAxisIndex: 0,
+          filterMode: 'none',
+        },
+      ],
       tooltip: {
         trigger: 'axis',
         backgroundColor: palette.surface,
@@ -116,17 +127,19 @@ export function SignalDetailPanel({
         },
       },
       visualMap: {
+        type: 'piecewise',
         show: false,
         dimension: 1,
         pieces: [
-          { gte: 0, color: palette.profit },
-          { lt: 0, color: palette.loss },
+          { min: 0, max: 1e9, color: palette.profit },
+          { min: -1e9, max: 0, color: palette.loss },
         ],
       },
       grid: { left: 54, right: 18, top: 28, bottom: 28 },
       xAxis: {
         type: 'value',
-        scale: true,
+        min: minPrice,
+        max: maxPrice,
         axisLabel: { color: palette.muted, formatter: (val: number) => `$${val}`, fontSize: 12 },
         axisLine: { lineStyle: { color: palette.hairline } },
         splitLine: { lineStyle: { color: palette.hairline } },
@@ -243,7 +256,9 @@ export function SignalDetailPanel({
             </p>
           </div>
           <div className="p-3 border-b border-r border-(--e-hairline)">
-            <p className="text-xs text-(--e-muted)">POP</p>
+            <p className="inline-flex items-center gap-1 text-xs text-(--e-muted)">
+              POP <InfoTip term="pop" />
+            </p>
             <p className="font-mono-num text-base font-semibold text-(--e-ink) mt-0.5">
               {formatPct(signal.pop ?? 0)}
             </p>
@@ -255,7 +270,9 @@ export function SignalDetailPanel({
             </p>
           </div>
           <div className="p-3 border-r border-(--e-hairline)">
-            <p className="text-xs text-(--e-muted)">AR × POP</p>
+            <p className="inline-flex items-center gap-1 text-xs text-(--e-muted)">
+              AR × POP <InfoTip term="rank_by" />
+            </p>
             <p className="font-mono-num text-base font-semibold text-(--e-ink) mt-0.5">
               {formatPct(signal.annual_return * (signal.pop ?? 0))}
             </p>
@@ -330,7 +347,9 @@ export function SignalDetailPanel({
                             </span>
                           </div>
                           <div>
-                            <span className="text-(--e-muted) block">Collateral</span>
+                            <span className="inline-flex items-center gap-1 text-(--e-muted)">
+                              Collateral <InfoTip term="collateral" />
+                            </span>
                             <span className="text-(--e-ink)">
                               {formatCurrency(tg.collateral, 0)}
                             </span>

@@ -8,6 +8,7 @@ import {
   STRATEGY_META,
   statusBadgeClass,
 } from '../../lib/format'
+import { InfoTip } from '../ui/InfoTip'
 import { formatExitReason, formatHoldMinutes } from './ExperimentOverviewCharts'
 import { PositionLifecycleChart } from './PositionLifecycleChart'
 import { SignalPayoffChart } from './SignalPayoffChart'
@@ -350,10 +351,26 @@ export function ExperimentTimeline({
                                 <thead>
                                   <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                                     <th className="py-2 pl-3 pr-2 font-medium">Combo</th>
-                                    <th className="py-2 pr-2 font-medium text-right">Credit</th>
-                                    <th className="py-2 pr-2 font-medium text-right">Max Risk</th>
-                                    <th className="py-2 pr-2 font-medium text-right">POP</th>
-                                    <th className="py-2 pr-3 font-medium text-right">Ann.</th>
+                                    <th className="py-2 pr-2 font-medium text-right">
+                                      <span className="inline-flex items-center gap-1">
+                                        Credit <InfoTip term="credit" />
+                                      </span>
+                                    </th>
+                                    <th className="py-2 pr-2 font-medium text-right">
+                                      <span className="inline-flex items-center gap-1">
+                                        Max Risk <InfoTip term="max_risk" />
+                                      </span>
+                                    </th>
+                                    <th className="py-2 pr-2 font-medium text-right">
+                                      <span className="inline-flex items-center gap-1">
+                                        POP <InfoTip term="pop" />
+                                      </span>
+                                    </th>
+                                    <th className="py-2 pr-3 font-medium text-right">
+                                      <span className="inline-flex items-center gap-1">
+                                        Ann. <InfoTip term="min_annual_return" />
+                                      </span>
+                                    </th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-(--e-hairline)">
@@ -428,9 +445,21 @@ export function ExperimentTimeline({
                                     <th className="py-2 pr-2 font-medium">Contract</th>
                                     <th className="py-2 pr-2 font-medium text-right">Bid / Ask</th>
                                     <th className="py-2 pr-2 font-medium text-right">Mid</th>
-                                    <th className="py-2 pr-2 font-medium text-right">Delta</th>
-                                    <th className="py-2 pr-2 font-medium text-right">IV</th>
-                                    <th className="py-2 pr-3 font-medium text-right">Spread</th>
+                                    <th className="py-2 pr-2 font-medium text-right">
+                                      <span className="inline-flex items-center gap-1">
+                                        Delta <InfoTip term="delta" />
+                                      </span>
+                                    </th>
+                                    <th className="py-2 pr-2 font-medium text-right">
+                                      <span className="inline-flex items-center gap-1">
+                                        IV <InfoTip term="iv" />
+                                      </span>
+                                    </th>
+                                    <th className="py-2 pr-3 font-medium text-right">
+                                      <span className="inline-flex items-center gap-1">
+                                        Spread <InfoTip term="max_spread" />
+                                      </span>
+                                    </th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-(--e-hairline)">

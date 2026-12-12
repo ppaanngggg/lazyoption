@@ -10,6 +10,7 @@ import {
 } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
 import { StrategyDrawer } from '../signals/StrategyDrawer'
+import { InfoTip } from '../ui/InfoTip'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
 
 interface NewExperimentModalProps {
@@ -362,7 +363,9 @@ export function NewExperimentModal({
           {/* Simulation Parameters */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
             <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Initial Cash ($)</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Initial Cash ($) <InfoTip term="initial_cash" />
+              </span>
               <input
                 type="number"
                 step="100"
@@ -373,7 +376,9 @@ export function NewExperimentModal({
               />
             </label>
             <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Risk-Free Rate (%)</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Risk-Free Rate (%) <InfoTip term="risk_free_rate" />
+              </span>
               <input
                 type="number"
                 step="0.05"
@@ -385,7 +390,9 @@ export function NewExperimentModal({
               />
             </label>
             <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Commission ($/contract)</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Commission ($/contract) <InfoTip term="commission" />
+              </span>
               <input
                 type="number"
                 step="0.05"
@@ -396,7 +403,9 @@ export function NewExperimentModal({
               />
             </label>
             <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Slippage ($/sh/leg)</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Slippage ($/sh/leg) <InfoTip term="slippage" />
+              </span>
               <input
                 type="number"
                 step="0.01"

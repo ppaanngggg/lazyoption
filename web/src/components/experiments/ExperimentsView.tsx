@@ -5,6 +5,7 @@ import { Link, useNavigate } from 'react-router'
 import { api, type Experiment } from '../../lib/api'
 import { formatCurrency, STRATEGY_META, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import { InfoTip } from '../ui/InfoTip'
 import { NewExperimentModal } from './NewExperimentModal'
 
 type StatusFilter = 'all' | 'completed' | 'running' | 'failed'
@@ -191,9 +192,21 @@ export function ExperimentsView() {
                   <th className="py-3 pl-5 pr-4 font-medium">Experiment</th>
                   <th className="py-3 pr-4 font-medium">Strategy / Symbols</th>
                   <th className="py-3 pr-4 font-medium">Period</th>
-                  <th className="py-3 pr-4 font-medium text-right">Return</th>
-                  <th className="py-3 pr-4 font-medium text-right">Realized P&amp;L</th>
-                  <th className="py-3 pr-4 font-medium text-right">Max DD</th>
+                  <th className="py-3 pr-4 font-medium text-right">
+                    <span className="inline-flex items-center gap-1">
+                      Return <InfoTip term="total_return" />
+                    </span>
+                  </th>
+                  <th className="py-3 pr-4 font-medium text-right">
+                    <span className="inline-flex items-center gap-1">
+                      Realized P&amp;L <InfoTip term="realized_pl" />
+                    </span>
+                  </th>
+                  <th className="py-3 pr-4 font-medium text-right">
+                    <span className="inline-flex items-center gap-1">
+                      Max DD <InfoTip term="max_drawdown" />
+                    </span>
+                  </th>
                   <th className="py-3 pr-4 font-medium text-right">Activity</th>
                   <th className="py-3 pr-4 font-medium">Status</th>
                   <th className="py-3 pl-2 pr-5 font-medium text-right">Actions</th>
@@ -282,7 +295,7 @@ export function ExperimentsView() {
                           <>
                             <div className="text-(--e-ink)">{exp.orders_filled} fills</div>
                             <div className="text-xs text-(--e-muted) mt-0.5">
-                              {exp.total_signals} sigs · {formatDuration(exp.elapsed_ms)}
+                              {exp.total_signals} signals · {formatDuration(exp.elapsed_ms)}
                             </div>
                           </>
                         ) : (
