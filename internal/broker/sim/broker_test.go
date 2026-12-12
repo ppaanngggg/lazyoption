@@ -624,3 +624,115 @@ func TestSimBroker_Settlement_SpreadITM_UncoveredCall_LongOption_And_Accumulated
 		t.Fatalf("expected RealizedPL -170.00, got %.2f", sum.RealizedPL)
 	}
 }
+
+func TestSimBroker_RestingLimitOrderFillsAtLimitPrice(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	shortPut := "SPY   261102P00757000"
+	longPut := "SPY   261102P00752000"
+
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 760.65},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-11-02": {
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 757, ExpirationDate: "2026-11-02", Bid: 0.63, Ask: 0.65},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 752, ExpirationDate: "2026-11-02", Bid: 0.12, Ask: 0.15},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{
+		InitialCash:           100000,
+		CommissionPerContract: 0.65,
+		SlippagePerShare:      0.01,
+	})
+
+	// 1. Resting credit limit order: mid is $0.505 (0.64 - 0.135) at t0, limit is $0.51 -> rests on book.
+	openResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     0.51,
+		Legs: []broker.OrderLeg{
+			{Action: "sell", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder credit: %v", err)
+	}
+	changed, err := b.Step(ctx, t0)
+	if err != nil || changed {
+		t.Fatalf("expected resting credit order not to fill at t0, changed=%v err=%v", changed, err)
+	}
+
+	// At t1, market moves to $0.55 mid (0.68 - 0.13). Resting limit must fill at $0.51, NOT $0.54.
+	t1 := t0.Add(time.Minute)
+	clock.Set(t1)
+	md.chains["SPY|2026-11-02"][0].Bid = 0.67
+	md.chains["SPY|2026-11-02"][0].Ask = 0.69
+	md.chains["SPY|2026-11-02"][1].Bid = 0.12
+	md.chains["SPY|2026-11-02"][1].Ask = 0.14
+	changed, err = b.Step(ctx, t1)
+	if err != nil || !changed {
+		t.Fatalf("expected resting credit order to fill at t1, changed=%v err=%v", changed, err)
+	}
+
+	orders, _ := b.GetOrders(ctx, "sim")
+	if len(orders) != 1 || orders[0].ID != openResp.ID || orders[0].Status != "filled" {
+		t.Fatalf("unexpected open order state: %+v", orders)
+	}
+	if math.Abs(orders[0].AvgFillPrice-0.51) > 1e-6 {
+		t.Fatalf("resting credit limit order filled at %.4f, want exact limit 0.5100", orders[0].AvgFillPrice)
+	}
+
+	// 2. Resting debit limit close: mid is $0.32 at t2, limit is $0.30 -> rests on book.
+	t2 := t1.Add(time.Minute)
+	clock.Set(t2)
+	md.chains["SPY|2026-11-02"][0].Bid = 0.41
+	md.chains["SPY|2026-11-02"][0].Ask = 0.43
+	md.chains["SPY|2026-11-02"][1].Bid = 0.09
+	md.chains["SPY|2026-11-02"][1].Ask = 0.11
+	closeResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     0.30,
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder debit: %v", err)
+	}
+	changed, err = b.Step(ctx, t2)
+	if err != nil || changed {
+		t.Fatalf("expected resting debit order not to fill at t2, changed=%v err=%v", changed, err)
+	}
+
+	// At t3, market drops to $0.22 mid (0.31 - 0.09). Resting debit limit must fill at $0.30, NOT $0.23.
+	t3 := t2.Add(time.Minute)
+	clock.Set(t3)
+	md.chains["SPY|2026-11-02"][0].Bid = 0.30
+	md.chains["SPY|2026-11-02"][0].Ask = 0.32
+	md.chains["SPY|2026-11-02"][1].Bid = 0.08
+	md.chains["SPY|2026-11-02"][1].Ask = 0.10
+	changed, err = b.Step(ctx, t3)
+	if err != nil || !changed {
+		t.Fatalf("expected resting debit order to fill at t3, changed=%v err=%v", changed, err)
+	}
+
+	orders, _ = b.GetOrders(ctx, "sim")
+	if len(orders) != 2 || orders[1].ID != closeResp.ID || orders[1].Status != "filled" {
+		t.Fatalf("unexpected close order state: %+v", orders)
+	}
+	if math.Abs(orders[1].AvgFillPrice-0.30) > 1e-6 {
+		t.Fatalf("resting debit limit order filled at %.4f, want exact limit 0.3000", orders[1].AvgFillPrice)
+	}
+}

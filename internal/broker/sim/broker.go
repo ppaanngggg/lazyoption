@@ -78,8 +78,10 @@ type optionPos struct {
 }
 
 type simOrder struct {
-	record broker.BrokerOrder
-	req    broker.OrderRequest
+	record    broker.BrokerOrder
+	req       broker.OrderRequest
+	createdAt time.Time
+	resting   bool
 }
 
 // Broker is a generic local simulated TradingBroker with order matching,
@@ -212,7 +214,8 @@ func (b *Broker) PlaceOrder(_ context.Context, _ string, req broker.OrderRequest
 
 	b.nextOrderSeq++
 	id := fmt.Sprintf("sim-%d", b.nextOrderSeq)
-	nowStr := b.clock.Now().Format(time.RFC3339)
+	now := b.clock.Now()
+	nowStr := now.Format(time.RFC3339)
 
 	orderQty := orderPackageQty(req.Legs)
 	optSym := ""
@@ -238,8 +241,9 @@ func (b *Broker) PlaceOrder(_ context.Context, _ string, req broker.OrderRequest
 	}
 
 	b.orders = append(b.orders, &simOrder{
-		record: rec,
-		req:    req,
+		record:    rec,
+		req:       req,
+		createdAt: now,
 	})
 	return broker.OrderResponse{ID: id, Status: "open"}, nil
 }
@@ -293,9 +297,12 @@ func (b *Broker) ModifyOrder(_ context.Context, _ string, orderID string, req br
 				o.record.Duration = strings.ToLower(strings.TrimSpace(req.Duration))
 				o.req.Duration = o.record.Duration
 			}
+			now := b.clock.Now()
 			o.record.Price = px
 			o.req.Price = px
-			o.record.TransactionDate = b.clock.Now().Format(time.RFC3339)
+			o.createdAt = now
+			o.resting = false
+			o.record.TransactionDate = now.Format(time.RFC3339)
 			return broker.OrderResponse{ID: o.record.ID, Status: o.record.Status}, nil
 		}
 	}
@@ -1040,16 +1047,28 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			continue
 		}
 
+		execCredit := unitCredit - b.cfg.SlippagePerShare
 		if !isMarket {
 			if isDebitOrder(o.req) {
 				if -unitCredit > o.req.Price+1e-9 {
+					o.resting = true
 					continue
 				}
-			} else if unitCredit+1e-9 < o.req.Price {
-				continue
+				// A resting passive limit order fills at its limit price when crossed on a
+				// later bar rather than capturing phantom price improvement from bar jumps.
+				if o.resting || t.After(o.createdAt) {
+					execCredit = -o.req.Price
+				}
+			} else {
+				if unitCredit+1e-9 < o.req.Price {
+					o.resting = true
+					continue
+				}
+				if o.resting || t.After(o.createdAt) {
+					execCredit = o.req.Price
+				}
 			}
 		}
-		execCredit := unitCredit - b.cfg.SlippagePerShare
 
 		commission := b.cfg.CommissionPerContract * float64(totalContracts)
 		grossCash := execCredit * 100.0 * float64(orderQty)
