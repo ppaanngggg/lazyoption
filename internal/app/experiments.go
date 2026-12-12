@@ -30,7 +30,6 @@ type CreateExperimentInput struct {
 	ToDate             string                 `json:"to_date"`
 	InitialCash        float64                `json:"initial_cash,omitempty"`
 	Commission         *float64               `json:"commission,omitempty"`
-	Slippage           *float64               `json:"slippage,omitempty"`
 	RiskFreeRate       float64                `json:"risk_free_rate,omitempty"`
 	StrategyIDs        []int64                `json:"strategy_ids,omitempty"`
 	StrategiesSnapshot []store.StrategyRecord `json:"strategies_snapshot,omitempty"`
@@ -221,10 +220,6 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	if req.Commission != nil && *req.Commission >= 0 {
 		commission = *req.Commission
 	}
-	slippage := 0.01
-	if req.Slippage != nil && *req.Slippage >= 0 {
-		slippage = *req.Slippage
-	}
 	if req.RiskFreeRate <= 0 {
 		req.RiskFreeRate = settings.DefaultRiskFreeRate
 	}
@@ -236,7 +231,6 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		ToDate:             strings.TrimSpace(req.ToDate),
 		InitialCash:        req.InitialCash,
 		Commission:         commission,
-		Slippage:           slippage,
 		RiskFreeRate:       req.RiskFreeRate,
 		StrategyIDs:        resolvedIDs,
 		StrategiesSnapshot: snapshots,
@@ -348,7 +342,6 @@ func (s *Service) executeExperimentAsync(
 		To:                    toEnd,
 		InitialCash:           rec.InitialCash,
 		CommissionPerContract: rec.Commission,
-		SlippagePerShare:      rec.Slippage,
 		RiskFreeRate:          rec.RiskFreeRate,
 	})
 

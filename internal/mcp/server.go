@@ -23,7 +23,7 @@ DOMAIN MODEL & TOOL BOUNDARIES:
 - WARNING: scan_run scans option chains AND automatically submits orders for any scanned strategy with auto_execute=true. Check strategy_list first if you only want a dry scan.
 
 UNITS & CONVENTIONS (CRITICAL — DO NOT CONFUSE PER-SHARE VS PER-CONTRACT):
-- Option prices (limit_price, entry_credit, close_price, slippage) are ALWAYS per-share USD (1 standard contract = 100 shares; e.g. 1.25 = $125 per contract).
+- Option prices (limit_price, entry_credit, close_price) are ALWAYS per-share USD (1 standard contract = 100 shares; e.g. 1.25 = $125 per contract).
 - Dollar totals (collateral, max_profit, max_loss, realized_pl, initial_cash) and commission (per contract, e.g. 0.65) are total USD.
 - Rates/percentages (min_annual_return, max_spread_pct, take_profit_pct, stop_loss_pct, risk_free_rate) are decimals (e.g. 0.12 = 12%, 0.50 = 50%, 2.0 = 200%).
 - Deltas (min_delta, max_delta, long_min_delta, long_max_delta) are absolute values in 0..1.

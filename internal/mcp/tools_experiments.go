@@ -21,7 +21,6 @@ type experimentSummary struct {
 	ToDate                string                      `json:"to_date"`
 	InitialCash           float64                     `json:"initial_cash"`
 	Commission            float64                     `json:"commission"`
-	Slippage              float64                     `json:"slippage"`
 	RiskFreeRate          float64                     `json:"risk_free_rate"`
 	StrategyIDs           []int64                     `json:"strategy_ids"`
 	ElapsedMs             int64                       `json:"elapsed_ms"`
@@ -59,7 +58,6 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 		ToDate:              exp.ToDate,
 		InitialCash:         exp.InitialCash,
 		Commission:          exp.Commission,
-		Slippage:            exp.Slippage,
 		RiskFreeRate:        exp.RiskFreeRate,
 		StrategyIDs:         exp.StrategyIDs,
 		ElapsedMs:           exp.ElapsedMs,
@@ -197,7 +195,6 @@ type createExperimentInput struct {
 	ToDate             string                  `json:"to_date" jsonschema:"Backtest end date YYYY-MM-DD (US Eastern)"`
 	InitialCash        float64                 `json:"initial_cash,omitempty" jsonschema:"Starting cash balance in total USD (default 100000)"`
 	Commission         *float64                `json:"commission,omitempty" jsonschema:"Commission in USD per contract (default 0.65)"`
-	Slippage           *float64                `json:"slippage,omitempty" jsonschema:"Slippage in per-share USD per order package (default 0.01 = $1 per 100-share contract)"`
 	RiskFreeRate       float64                 `json:"risk_free_rate,omitempty" jsonschema:"Risk-free rate as decimal (default 0.045 = 4.5%)"`
 	StrategyIDs        []int64                 `json:"strategy_ids,omitempty" jsonschema:"Persisted strategy IDs to snapshot and replay. Required unless strategies_snapshot is provided."`
 	StrategiesSnapshot []strategySnapshotInput `json:"strategies_snapshot,omitempty" jsonschema:"Strategy definitions to replay directly (can be backtest-only without saving to the global strategies table). Required unless strategy_ids is provided."`
@@ -389,7 +386,6 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			ToDate:             in.ToDate,
 			InitialCash:        in.InitialCash,
 			Commission:         in.Commission,
-			Slippage:           in.Slippage,
 			RiskFreeRate:       in.RiskFreeRate,
 			StrategyIDs:        in.StrategyIDs,
 			StrategiesSnapshot: snapshots,

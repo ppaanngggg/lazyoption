@@ -17,7 +17,6 @@ type Config struct {
 	InitialCash           float64
 	InitialPositions      []broker.Position
 	CommissionPerContract float64
-	SlippagePerShare      float64
 }
 
 // EquityPoint records account valuation at a point in virtual time.
@@ -1048,7 +1047,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			continue
 		}
 
-		execCredit := unitCredit - b.cfg.SlippagePerShare
+		execCredit := unitCredit
 		if !isMarket {
 			if isDebitOrder(o.req) {
 				if -unitCredit > o.req.Price+1e-9 {
@@ -1057,8 +1056,14 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				}
 				// A resting passive limit order fills at its limit price when crossed on a
 				// later bar rather than capturing phantom price improvement from bar jumps.
+				// A same-bar marketable limit fills at the cent-rounded quote, never worse than limit.
 				if o.resting || t.After(o.createdAt) {
 					execCredit = -o.req.Price
+				} else {
+					execCredit = -math.Round(math.Abs(unitCredit)*100+1e-9) / 100
+					if execCredit < -o.req.Price {
+						execCredit = -o.req.Price
+					}
 				}
 			} else {
 				if unitCredit+1e-9 < o.req.Price {
@@ -1067,6 +1072,11 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				}
 				if o.resting || t.After(o.createdAt) {
 					execCredit = o.req.Price
+				} else {
+					execCredit = math.Round(unitCredit*100+1e-9) / 100
+					if execCredit < o.req.Price {
+						execCredit = o.req.Price
+					}
 				}
 			}
 		}

@@ -13,11 +13,6 @@ export const GLOSSARY = {
     title: 'Commission (per contract)',
     description: 'Brokerage fee charged in USD for each option contract leg traded.',
   },
-  slippage: {
-    title: 'Slippage (per share / leg)',
-    description:
-      'Simulated price concession per share applied on each leg fill ($0.01/share = $1 per 100-share contract).',
-  },
   risk_free_rate: {
     title: 'Risk-Free Rate (RFR)',
     description:

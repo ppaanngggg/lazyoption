@@ -73,10 +73,9 @@ func TestSimBroker_CSP_AssignmentAndCC_CalledAway(t *testing.T) {
 	b := New(clock, md, Config{
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
-		SlippagePerShare:      0.01,
 	})
 
-	// 1. Place CSP limit order at 2.95 (mid=3.00, minus 0.01 slippage = 2.99 -> fills!).
+	// 1. Place CSP limit order at 2.95 (mid=3.00 -> fills at 3.00!).
 	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
 		Symbol:    "SPY",
 		Class:     "option",
@@ -95,12 +94,12 @@ func TestSimBroker_CSP_AssignmentAndCC_CalledAway(t *testing.T) {
 	}
 
 	bal, _ := b.GetBalances(ctx, "sim")
-	// Cash: 100000 + 299 - 0.65 = 100298.35; Reserved collateral: 50000 -> OptionBP = 50298.35
-	if math.Abs(bal.TotalCash-100298.35) > 0.01 {
-		t.Fatalf("expected cash 100298.35, got %.2f", bal.TotalCash)
+	// Cash: 100000 + 300 - 0.65 = 100299.35; Reserved collateral: 50000 -> OptionBP = 50299.35
+	if math.Abs(bal.TotalCash-100299.35) > 0.01 {
+		t.Fatalf("expected cash 100299.35, got %.2f", bal.TotalCash)
 	}
-	if math.Abs(bal.OptionBP-50298.35) > 0.01 {
-		t.Fatalf("expected OptionBP 50298.35, got %.2f", bal.OptionBP)
+	if math.Abs(bal.OptionBP-50299.35) > 0.01 {
+		t.Fatalf("expected OptionBP 50299.35, got %.2f", bal.OptionBP)
 	}
 
 	orders, _ := b.GetOrders(ctx, "sim")
@@ -161,8 +160,8 @@ func TestSimBroker_CSP_AssignmentAndCC_CalledAway(t *testing.T) {
 	}
 
 	sum := b.Summary(ctx)
-	// Profit = +299 (put) - 0.65 + 500 (505-500*100) + 249 (call) - 0.65 = 1046.70
-	expectedPL := 299.0 - 0.65 + 500.0 + 249.0 - 0.65
+	// Profit = +300 (put) - 0.65 + 500 (505-500*100) + 250 (call) - 0.65 = 1048.70
+	expectedPL := 300.0 - 0.65 + 500.0 + 250.0 - 0.65
 	if math.Abs(sum.RealizedPL-expectedPL) > 0.02 {
 		t.Fatalf("expected realized PL %.2f, got %.2f", expectedPL, sum.RealizedPL)
 	}
@@ -193,7 +192,6 @@ func TestSimBroker_SpreadCollateralAndDayExpiration(t *testing.T) {
 	b := New(clock, md, Config{
 		InitialCash:           10000,
 		CommissionPerContract: 0.65,
-		SlippagePerShare:      0.01,
 	})
 
 	// Mid credit = sell@2.10 - buy@1.10 = 1.00.
@@ -263,7 +261,6 @@ func TestSimBroker_BuyToCloseAndMultiLegDebitClose(t *testing.T) {
 	b := New(clock, md, Config{
 		InitialCash:           10000,
 		CommissionPerContract: 0,
-		SlippagePerShare:      0,
 	})
 
 	// 1. Open single-leg short put @ $2.00 credit.
@@ -647,7 +644,6 @@ func TestSimBroker_RestingLimitOrderFillsAtLimitPrice(t *testing.T) {
 	b := New(clock, md, Config{
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
-		SlippagePerShare:      0.01,
 	})
 
 	// 1. Resting credit limit order: mid is $0.505 (0.64 - 0.135) at t0, limit is $0.51 -> rests on book.
@@ -763,7 +759,6 @@ func TestSimBroker_QuoteBookOnlyFills(t *testing.T) {
 	b := New(clock, md, Config{
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
-		SlippagePerShare:      0.01,
 		InitialPositions: []broker.Position{
 			{Symbol: shortPut, Quantity: -1, CostBasis: -64, DateAcquired: "2026-11-02"},
 			{Symbol: longPut, Quantity: 1, CostBasis: 14, DateAcquired: "2026-11-02"},
@@ -804,7 +799,7 @@ func TestSimBroker_QuoteBookOnlyFills(t *testing.T) {
 	}
 
 	// 3. Multi-leg market close where long wing is 0.00 x 0.01 (stale Last 0.12) and short leg is 0.20 x 0.22:
-	// Must fill cleanly using $0.00 for the worthless sell wing + $0.22 Ask for short leg + $0.01 slippage = $0.23 debit.
+	// Must fill cleanly using $0.00 for the worthless sell wing + $0.22 Ask for short leg = $0.22 debit.
 	closeResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
 		Symbol:    "SPY",
 		Class:     "multileg",
@@ -833,7 +828,57 @@ func TestSimBroker_QuoteBookOnlyFills(t *testing.T) {
 	if closeOrd.Status != "filled" {
 		t.Fatalf("expected multileg close filled, got %+v", closeOrd)
 	}
-	if math.Abs(closeOrd.AvgFillPrice-0.23) > 1e-6 {
-		t.Fatalf("multileg market close filled at %.4f, want 0.2300 (short Ask 0.22 - wing Bid 0.00 + slippage 0.01)", closeOrd.AvgFillPrice)
+	if math.Abs(closeOrd.AvgFillPrice-0.22) > 1e-6 {
+		t.Fatalf("multileg market close filled at %.4f, want 0.2200 (short Ask 0.22 - wing Bid 0.00)", closeOrd.AvgFillPrice)
+	}
+}
+
+func TestSimBroker_SameBarLimitFillsAreCentAlignedAndNeverWorseThanLimit(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 11, 3, 10, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	shortPut := "SPY   261103P00749000"
+	longPut := "SPY   261103P00744000"
+
+	// Net mid = 0.565 - 0.12 = 0.44499999999999995 (half-cent).
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 753.15},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-11-03": {
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 749, ExpirationDate: "2026-11-03", Bid: 0.55, Ask: 0.58},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 744, ExpirationDate: "2026-11-03", Bid: 0.11, Ask: 0.13},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{InitialCash: 100000})
+
+	// Limit $0.44 is marketable against 0.445 mid -> must fill in whole cents ($0.45), never $0.435 or worse than limit.
+	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     0.44,
+		Legs: []broker.OrderLeg{
+			{Action: "sell", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder: %v", err)
+	}
+	changed, err := b.Step(ctx, t0)
+	if err != nil || !changed {
+		t.Fatalf("expected immediate marketable limit fill, changed=%v err=%v", changed, err)
+	}
+	orders, _ := b.GetOrders(ctx, "sim")
+	if len(orders) != 1 || orders[0].ID != resp.ID || orders[0].Status != "filled" {
+		t.Fatalf("unexpected order state: %+v", orders)
+	}
+	if math.Abs(orders[0].AvgFillPrice-0.45) > 1e-6 {
+		t.Fatalf("expected cent-aligned fill 0.4500, got %.4f", orders[0].AvgFillPrice)
 	}
 }

@@ -31,7 +31,6 @@ type Config struct {
 	InitialCash           float64
 	InitialPositions      []broker.Position
 	CommissionPerContract float64
-	SlippagePerShare      float64
 	RiskFreeRate          float64
 	StrategyID            *int64
 }
@@ -112,7 +111,6 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		InitialCash:           r.cfg.InitialCash,
 		InitialPositions:      r.cfg.InitialPositions,
 		CommissionPerContract: r.cfg.CommissionPerContract,
-		SlippagePerShare:      r.cfg.SlippagePerShare,
 	})
 
 	sc := scanner.New(r.store, r.cfgMgr)

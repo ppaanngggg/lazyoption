@@ -668,7 +668,6 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			ToDate:       "2026-11-30",
 			InitialCash:  100000,
 			Commission:  0.65,
-			Slippage:    0.01,
 			RiskFreeRate: 0.045,
 			StrategyIDs:  []int64{1},
 			StrategiesSnapshot: []StrategyRecord{

@@ -240,7 +240,6 @@ type ExperimentRecord struct {
 	ToDate              string           `json:"to_date"`
 	InitialCash         float64          `json:"initial_cash"`
 	Commission          float64          `json:"commission"`
-	Slippage            float64          `json:"slippage"`
 	RiskFreeRate        float64          `json:"risk_free_rate"`
 	StrategyIDs         []int64          `json:"strategy_ids"`
 	StrategiesSnapshot  []StrategyRecord `json:"strategies_snapshot"`

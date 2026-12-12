@@ -2090,7 +2090,6 @@ type experimentConfigPayload struct {
 	ToDate             string           `json:"to_date"`
 	InitialCash        float64          `json:"initial_cash"`
 	Commission         float64          `json:"commission"`
-	Slippage           float64          `json:"slippage"`
 	RiskFreeRate       float64          `json:"risk_free_rate"`
 	StrategyIDs        []int64          `json:"strategy_ids"`
 	StrategiesSnapshot []StrategyRecord `json:"strategies_snapshot"`
@@ -2131,7 +2130,6 @@ func marshalExperimentConfig(e ExperimentRecord) (string, error) {
 		ToDate:             e.ToDate,
 		InitialCash:        e.InitialCash,
 		Commission:         e.Commission,
-		Slippage:           e.Slippage,
 		RiskFreeRate:       e.RiskFreeRate,
 		StrategyIDs:        ids,
 		StrategiesSnapshot: snap,
@@ -2207,7 +2205,6 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		rec.ToDate = cfg.ToDate
 		rec.InitialCash = cfg.InitialCash
 		rec.Commission = cfg.Commission
-		rec.Slippage = cfg.Slippage
 		rec.RiskFreeRate = cfg.RiskFreeRate
 		rec.StrategyIDs = cfg.StrategyIDs
 		rec.StrategiesSnapshot = cfg.StrategiesSnapshot

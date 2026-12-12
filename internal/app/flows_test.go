@@ -323,7 +323,7 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 
-	// Leave Name/InitialCash/Commission/Slippage blank to verify default normalization.
+	// Leave Name/InitialCash/Commission blank to verify default normalization.
 	created, err := svc.CreateExperiment(app.CreateExperimentInput{
 		FromDate:    "2026-05-04",
 		ToDate:      "2026-05-15",
@@ -332,7 +332,7 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateExperiment: %v", err)
 	}
-	if created.InitialCash != 100000 || created.Commission != 0.65 || created.Slippage != 0.01 {
+	if created.InitialCash != 100000 || created.Commission != 0.65 {
 		t.Fatalf("unexpected normalized experiment defaults: %+v", created)
 	}
 
@@ -346,8 +346,8 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 	if len(done.EquityCurve) == 0 || len(done.Performance) != 1 {
 		t.Fatalf("expected hydrated equity curve & performance, got eq=%d perf=%d", len(done.EquityCurve), len(done.Performance))
 	}
-	// Sold 500P via market order at natural bid 2.40 - 0.01 slippage = 2.39 ($239) - $0.65 commission = +$238.35; expired OTM at SPY=505.
-	expectedEquity := 100000.0 + 239.0 - 0.65
+	// Sold 500P via market order at natural bid 2.40 ($240) - $0.65 commission = +$239.35; expired OTM at SPY=505.
+	expectedEquity := 100000.0 + 240.0 - 0.65
 	if math.Abs(done.FinalEquity-expectedEquity) > 0.10 {
 		t.Fatalf("expected final equity ~%.2f, got %.2f", expectedEquity, done.FinalEquity)
 	}

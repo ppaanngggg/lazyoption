@@ -254,7 +254,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		To:                    time.Date(2026, 5, 29, 23, 59, 59, 0, loc),
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
-		SlippagePerShare:      0.01,
 		RiskFreeRate:          0.045,
 	})
 
@@ -273,9 +272,9 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		t.Fatalf("expected 1 assignment & 2 expirations, got %+v", res)
 	}
 
-	// Market orders fill at natural bid minus $0.01 slippage:
-	// Equity at end: 100000 + 239 (CSP) - 0.65 + 209 (CC) - 0.65 + (500-500)*100 = 100446.70
-	expectedEquity := 100446.70
+	// Market orders fill at natural bid:
+	// Equity at end: 100000 + 240 (CSP) - 0.65 + 210 (CC) - 0.65 + (500-500)*100 = 100448.70
+	expectedEquity := 100448.70
 	if math.Abs(res.FinalEquity-expectedEquity) > 0.05 {
 		t.Fatalf("expected final equity %.2f, got %.2f", expectedEquity, res.FinalEquity)
 	}
@@ -379,7 +378,6 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 		To:                    time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
-		SlippagePerShare:      0.01,
 		RiskFreeRate:          0.045,
 	})
 

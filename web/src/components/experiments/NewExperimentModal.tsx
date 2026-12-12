@@ -98,7 +98,6 @@ export function NewExperimentModal({
   const [toDate, setToDate] = useState(initialExperiment?.to_date || '2026-11-30')
   const [initialCash, setInitialCash] = useState(String(initialExperiment?.initial_cash ?? 100000))
   const [commission, setCommission] = useState(String(initialExperiment?.commission ?? 0.65))
-  const [slippage, setSlippage] = useState(String(initialExperiment?.slippage ?? 0.01))
   const [riskFreePct, setRiskFreePct] = useState(
     ((initialExperiment?.risk_free_rate ?? 0.045) * 100).toFixed(2),
   )
@@ -177,7 +176,6 @@ export function NewExperimentModal({
       to_date: toDate,
       initial_cash: parseFloat(initialCash) || 100000,
       commission: parseFloat(commission) || 0,
-      slippage: parseFloat(slippage) || 0,
       risk_free_rate: Number.isFinite(ratePct) ? ratePct / 100 : 0.045,
       strategies_snapshot: snapshotStrategies,
     })
@@ -399,19 +397,6 @@ export function NewExperimentModal({
                 min="0"
                 value={commission}
                 onChange={(e) => setCommission(e.target.value)}
-                className={`${inputClass} font-mono-num`}
-              />
-            </label>
-            <label className="block text-sm">
-              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
-                Slippage ($/sh/leg) <InfoTip term="slippage" />
-              </span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={slippage}
-                onChange={(e) => setSlippage(e.target.value)}
                 className={`${inputClass} font-mono-num`}
               />
             </label>

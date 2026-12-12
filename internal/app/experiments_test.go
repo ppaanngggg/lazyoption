@@ -101,7 +101,7 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 		t.Fatalf("expected ErrInvalidInput for invalid strategies_snapshot entry, got %v", err)
 	}
 
-	// 7. Seed lake, verify omitted Commission/Slippage default to 0.65/0.01, and explicit 0 stays 0.
+	// 7. Seed lake, verify omitted Commission defaults to 0.65, and explicit 0 stays 0.
 	seedMinimalLake(t, dir)
 	created, err := svc.CreateExperiment(CreateExperimentInput{
 		FromDate:    "2026-05-04",
@@ -111,7 +111,7 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateExperiment: %v", err)
 	}
-	if created.InitialCash != 100000 || created.Commission != 0.65 || created.Slippage != 0.01 {
+	if created.InitialCash != 100000 || created.Commission != 0.65 {
 		t.Fatalf("expected normalized defaults, got %+v", created)
 	}
 
@@ -136,14 +136,13 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 		FromDate:    "2026-05-04",
 		ToDate:      "2026-05-04",
 		Commission:  &zero,
-		Slippage:    &zero,
 		StrategyIDs: []int64{stratRec.ID},
 	})
 	if err != nil {
 		t.Fatalf("CreateExperiment(zero fees): %v", err)
 	}
-	if zeroExp.Commission != 0 || zeroExp.Slippage != 0 {
-		t.Fatalf("expected explicit 0 commission/slippage preserved, got comm=%v slip=%v", zeroExp.Commission, zeroExp.Slippage)
+	if zeroExp.Commission != 0 {
+		t.Fatalf("expected explicit 0 commission preserved, got comm=%v", zeroExp.Commission)
 	}
 	for time.Now().Before(time.Now().Add(5 * time.Second)) {
 		d, _ := svc.GetExperiment(zeroExp.ID)
