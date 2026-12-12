@@ -14,6 +14,7 @@
 - [x] **Historical Market Data Abstraction (`internal/marketdata`)**: Decoupled canonical models, `CacheStore` (with `parquet` Zstd implementation + `RunCacheStoreContractSuite`), `HistoricalSource` (with `sources/databento` implementation), and generic `ReplayProvider` from `internal/app`.
 - [x] **Market Data Manager & Dedicated Tab**: Monthly-archived & date-partitioned `<YYYY-MM>/<YYYY-MM-DD>/exp=<YYYY-MM-DD>.parquet` Zstd partitions, Databento DTE-filtered concurrent downloader with per-partition singleflight and delete guard, `market_data_jobs` table, SSE live progress, REST + MCP parity, and dedicated `Market Data` tab.
 - [ ] **Live Broker 1-Minute Bars for ORB**: Implement `broker.IntradayBarProvider` in Tradier and Alpaca adapters so ORB directional filters also run in live/sandbox scans.
+- [ ] **Option Tick-Size Alignment (`$0.01` / `$0.05` / `$0.10`)**: Replace uniform `$0.01` rounding in `internal/executor` and `internal/broker/sim` with symbol- and price-tier-aware tick-size rules (`SPY`/`QQQ`/`IWM` `$0.01` across all prices; Penny Program equities `$0.01 < $3` / `$0.05 ≥ $3`; `SPX`/`SPXW` and non-Penny options `$0.05 < $3` / `$0.10 ≥ $3`, plus multi-leg COB tick rules) so live orders and `SPX` backtests match exchange increments.
 
 ## Persistence & Database
 
