@@ -197,3 +197,127 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 		t.Fatalf("expected ErrNotFound for missing trade group track, got %v", err)
 	}
 }
+
+func TestExperimentTimeline_ExpiredAssignedAndMultiLegLedger(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+	loc := nyLocation()
+	tOpen := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	tClose := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+	closedAtStr := tClose.UTC().Format(time.RFC3339)
+
+	stratID := int64(-1)
+	expRec, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:     "0DTE Expiry & Multi-Leg Ledger Test",
+		Status:   "completed",
+		FromDate: "2026-05-04",
+		ToDate:   "2026-05-05",
+		StrategiesSnapshot: []store.StrategyRecord{{
+			ID:        stratID,
+			Name:      "SPY 0DTE",
+			Structure: "bull_put_spread",
+			Symbols:   []string{"SPY"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sq := st.(*store.SQLiteStore)
+	scoped := sq.ForExperiment(expRec.ID, func() time.Time { return tOpen }, expRec.StrategiesSnapshot)
+
+	legs1 := []store.SignalLegRecord{
+		{LegIndex: 0, Action: "sell", OptionType: "put", ContractSymbol: "SPY   260504P00505000", Strike: 505, Expiration: "2026-05-04", Quantity: 1},
+		{LegIndex: 1, Action: "buy", OptionType: "put", ContractSymbol: "SPY   260504P00500000", Strike: 500, Expiration: "2026-05-04", Quantity: 1},
+	}
+	if _, err := scoped.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &stratID,
+		StrategyName:      "SPY 0DTE",
+		Symbol:            "SPY",
+		Structure:         "bull_put_spread",
+		Expiration:        "2026-05-04",
+		Legs:              legs1,
+		OpenQuantity:      1,
+		RemainingQuantity: 0,
+		EntryCredit:       0.60,
+		RealizedPL:        60.0,
+		Status:            "expired",
+		CloseReason:       "expired",
+		OpenedAt:          tOpen.UTC().Format(time.RFC3339),
+		ClosedAt:          &closedAtStr,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	legs2 := []store.SignalLegRecord{
+		{LegIndex: 0, Action: "sell", OptionType: "put", ContractSymbol: "SPY   260505P00505000", Strike: 505, Expiration: "2026-05-05", Quantity: 1},
+	}
+	tOpen2 := time.Date(2026, 5, 5, 10, 0, 0, 0, loc)
+	tClose2 := time.Date(2026, 5, 5, 16, 0, 0, 0, loc)
+	closedAtStr2 := tClose2.UTC().Format(time.RFC3339)
+	if _, err := scoped.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &stratID,
+		StrategyName:      "SPY 0DTE",
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-05",
+		Legs:              legs2,
+		OpenQuantity:      1,
+		RemainingQuantity: 0,
+		EntryCredit:       1.00,
+		RealizedPL:        -200.0,
+		Status:            "assigned",
+		CloseReason:       "assigned",
+		OpenedAt:          tOpen2.UTC().Format(time.RFC3339),
+		ClosedAt:          &closedAtStr2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Save multi-leg ledger events ("LEG1 / LEG2") for TradeGroup 1.
+	if err := st.SaveExperimentLedger(expRec.ID, []store.LedgerEventRecord{
+		{
+			Timestamp:       tOpen.UTC().Format(time.RFC3339),
+			EventType:       "fill",
+			Symbol:          "SPY",
+			ContractSymbol:  "SPY   260504P00505000 / SPY   260504P00500000",
+			Quantity:        1,
+			CashDelta:       60,
+			RealizedPLDelta: 0,
+		},
+		{
+			Timestamp:       tClose.UTC().Format(time.RFC3339),
+			EventType:       "spread_settle",
+			Symbol:          "SPY",
+			ContractSymbol:  "SPY   260504P00505000 / SPY   260504P00500000",
+			Quantity:        1,
+			CashDelta:       0,
+			RealizedPLDelta: 60,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tl, err := svc.GetExperimentTimeline(expRec.ID)
+	if err != nil {
+		t.Fatalf("GetExperimentTimeline: %v", err)
+	}
+	if tl.Summary.ClosedTrades != 2 || tl.Summary.OpenTrades != 0 {
+		t.Fatalf("expected 2 closed / 0 open trades, got closed=%d open=%d", tl.Summary.ClosedTrades, tl.Summary.OpenTrades)
+	}
+	if tl.Summary.Wins != 1 || tl.Summary.Losses != 1 || math.Abs(tl.Summary.WinRate-0.5) > 1e-6 {
+		t.Fatalf("expected 1 win / 1 loss / 0.5 winRate, got %+v", tl.Summary)
+	}
+	if len(tl.Trades) != 2 {
+		t.Fatalf("expected 2 trades, got %d", len(tl.Trades))
+	}
+	// Find the bull_put_spread trade and verify its multi-leg ledger events are linked.
+	var bpsTrade *ExperimentTradeItem
+	for i := range tl.Trades {
+		if tl.Trades[i].TradeGroup.Structure == "bull_put_spread" {
+			bpsTrade = &tl.Trades[i]
+		}
+	}
+	if bpsTrade == nil || len(bpsTrade.LedgerEvents) != 2 {
+		t.Fatalf("expected 2 linked multi-leg ledger events for BPS trade, got %+v", bpsTrade)
+	}
+}

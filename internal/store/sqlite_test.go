@@ -440,3 +440,70 @@ func TestTreasuryYieldCurvesHistory(t *testing.T) {
 		t.Fatalf("unexpected ListTreasuryCurves bounded: %+v (err=%v)", bounded, err)
 	}
 }
+
+func TestCountActiveOrdersForStrategy_IgnoresExpiredOpenTradeGroup(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	strat, err := st.CreateStrategy(StrategyRecord{
+		Name:      "0DTE CSP",
+		Structure: "csp",
+		Symbols:   []string{"SPY"},
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	ord, err := st.CreateTradeOrder(TradeOrderRecord{
+		StrategyID:     &strat.ID,
+		StrategyName:   strat.Name,
+		Symbol:         "SPY",
+		Structure:      "csp",
+		Expiration:     "2026-05-04",
+		Quantity:       1,
+		FilledQuantity: 1,
+		Status:         "filled",
+		OrderIntent:    "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder: %v", err)
+	}
+
+	_, err = st.CreateTradeGroup(TradeGroupRecord{
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		OpenOrderID:       &ord.ID,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-04",
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		Status:            "open",
+		Source:            "order",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	// On the same day, the open TradeGroup counts as 1 active slot.
+	cntToday, err := st.CountActiveOrdersForStrategy(strat.ID, "2026-05-04")
+	if err != nil {
+		t.Fatalf("CountActiveOrdersForStrategy today: %v", err)
+	}
+	if cntToday != 1 {
+		t.Fatalf("expected 1 active slot on expiration day, got %d", cntToday)
+	}
+
+	// On the next day, an expired TradeGroup must NOT leak a slot.
+	cntNext, err := st.CountActiveOrdersForStrategy(strat.ID, "2026-05-05")
+	if err != nil {
+		t.Fatalf("CountActiveOrdersForStrategy next day: %v", err)
+	}
+	if cntNext != 0 {
+		t.Fatalf("expected 0 active slots after expiration day, got %d", cntNext)
+	}
+}

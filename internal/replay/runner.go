@@ -249,6 +249,13 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 					continue
 				}
 				openT, closeT := sessionBoundsOrDefault(d, loc)
+				if st.ExitEnabled && st.ExitMinutesBeforeClose > 0 {
+					cutoff := closeT.Add(-time.Duration(st.ExitMinutesBeforeClose) * time.Minute)
+					for trigT := openT; trigT.Before(cutoff); trigT = trigT.Add(step) {
+						addScanTrigger(trigT, st.ID)
+					}
+					continue
+				}
 				for trigT := openT; !trigT.After(closeT); trigT = trigT.Add(step) {
 					addScanTrigger(trigT, st.ID)
 				}

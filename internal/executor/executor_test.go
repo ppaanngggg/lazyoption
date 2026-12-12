@@ -464,3 +464,88 @@ func TestBuildOrderRequest_ConsistentHalfCentRounding(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteAuto_MaxPositionsPerSymbol_AllowsReEntryAfterIntradayClose(t *testing.T) {
+	st, exec, stub := setupExecutorTestEnv(t)
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:                  "SPY 0DTE Re-entry",
+		Structure:             "csp",
+		Symbols:               []string{"SPY"},
+		Enabled:               true,
+		AutoExecute:           true,
+		OrderQuantity:         1,
+		MaxOpenPositions:      2,
+		MaxOrdersPerRun:       1,
+		MaxPositionsPerSymbol: 1,
+		OrderType:             "limit",
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	today := exec.now().Format("2006-01-02")
+	// Prior trade on SPY was filled and ALREADY closed intraday (TradeGroup status="closed").
+	oldOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		StrategyID:     &strat.ID,
+		StrategyName:   strat.Name,
+		Symbol:         "SPY",
+		Structure:      "csp",
+		Expiration:     today,
+		ContractKey:    "sell:SPY260504P00495000",
+		Quantity:       1,
+		FilledQuantity: 1,
+		Status:         "filled",
+		OrderIntent:    "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder: %v", err)
+	}
+	closedAt := time.Now().UTC().Format(time.RFC3339)
+	if _, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		OpenOrderID:       &oldOrd.ID,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        today,
+		ContractKey:       "sell:SPY260504P00495000",
+		OpenQuantity:      1,
+		RemainingQuantity: 0,
+		Status:            "closed",
+		CloseReason:       "take_profit",
+		ClosedAt:          &closedAt,
+	}); err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	run, err := st.CreateScanRun("manual", &strat.ID, "sandbox")
+	if err != nil {
+		t.Fatalf("CreateScanRun: %v", err)
+	}
+	if err := st.SaveScanSignals(run.ID, []store.SignalRecord{
+		{
+			StrategyID: &strat.ID, Symbol: "SPY", Structure: "csp", Expiration: today,
+			DTE: 0, NetCredit: 1.0, Collateral: 5000, AnnualReturn: 0.50, SufficientBP: true,
+			Legs: []store.SignalLegRecord{
+				{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY260504P00500000", Quantity: 1},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SaveScanSignals: %v", err)
+	}
+
+	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
+		RunID:      run.ID,
+		Mode:       "sandbox",
+		AccountID:  "VA-TEST",
+		Strategies: []store.StrategyRecord{strat},
+		OptionBP:   50000,
+	})
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	if placed != 1 || len(stub.placed) != 1 {
+		t.Fatalf("expected intraday-closed TradeGroup not to block MaxPositionsPerSymbol=1 re-entry; placed=%d", placed)
+	}
+}

@@ -201,28 +201,41 @@ func computeTradeGroupCloseCost(tg store.TradeGroupRecord, chain []broker.Option
 		if !found {
 			return 0, 0, false
 		}
-		mid := 0.0
-		if c.Bid > 0 && c.Ask > 0 {
-			mid = (c.Bid + c.Ask) / 2.0
-		} else if c.Last > 0 {
-			mid = c.Last
-		} else if c.Ask > 0 {
-			mid = c.Ask
-		}
-		askOrMid := c.Ask
-		if askOrMid <= 0 {
-			askOrMid = mid
-		}
 		legQty := leg.Quantity
 		if legQty < 1 {
 			legQty = 1
 		}
 		act := strings.ToLower(strings.TrimSpace(leg.Action))
 		if act == "sell" || act == "sell_to_open" {
-			closeMid += mid * float64(legQty)
-			closeNatural += askOrMid * float64(legQty)
+			// Closing a short leg = buy_to_close.
+			// When Bid == 0 && Ask > 0, mid is Ask / 2.0 (do not fall back to stale Last or full Ask).
+			buyMid := 0.0
+			if c.Bid > 0 && c.Ask > 0 {
+				buyMid = (c.Bid + c.Ask) / 2.0
+			} else if c.Bid == 0 && c.Ask > 0 {
+				buyMid = c.Ask / 2.0
+			} else if c.Bid > 0 {
+				buyMid = c.Bid
+			} else if c.Last > 0 {
+				buyMid = c.Last
+			}
+			buyNatural := c.Ask
+			if buyNatural <= 0 {
+				buyNatural = buyMid
+			}
+			closeMid += buyMid * float64(legQty)
+			closeNatural += buyNatural * float64(legQty)
 		} else {
-			closeMid -= mid * float64(legQty)
+			// Closing a long leg = sell_to_close.
+			// When Bid == 0, there are no buyers on the book: value at $0.00
+			// (do not fall back to stale Last or Ask).
+			sellMid := 0.0
+			if c.Bid > 0 && c.Ask > 0 {
+				sellMid = (c.Bid + c.Ask) / 2.0
+			} else if c.Bid > 0 {
+				sellMid = c.Bid
+			}
+			closeMid -= sellMid * float64(legQty)
 			closeNatural -= c.Bid * float64(legQty)
 		}
 	}
@@ -339,6 +352,9 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					continue
 				}
 				if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+					continue
+				}
+				if isTradeGroupExpired(tg.Expiration, now) {
 					continue
 				}
 				if activeCloseGroupIDs[tg.ID] {

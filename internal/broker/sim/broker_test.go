@@ -882,3 +882,310 @@ func TestSimBroker_SameBarLimitFillsAreCentAlignedAndNeverWorseThanLimit(t *test
 		t.Fatalf("expected cent-aligned fill 0.4500, got %.4f", orders[0].AvgFillPrice)
 	}
 }
+
+func TestSimBroker_EarlyClose_SettlesAt1300ETAndExpiresDayOrders(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	// 2026-11-27 is Black Friday (NYSE early-close at 13:00 ET).
+	tOpen := time.Date(2026, 11, 27, 10, 0, 0, 0, loc)
+	tEarlyClose := time.Date(2026, 11, 27, 13, 0, 0, 0, loc)
+	clock := NewClock(tOpen)
+
+	putSym := "SPY   261127P00500000"
+	unfilledPut := "SPY   261127P00490000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 505.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-11-27": {
+				{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-11-27", Bid: 0.95, Ask: 1.05},
+				{Symbol: unfilledPut, Underlying: "SPY", OptionType: "put", Strike: 490, ExpirationDate: "2026-11-27", Bid: 0.10, Ask: 0.12},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{InitialCash: 100000})
+
+	// 1. Open a 0DTE CSP that fills immediately at $1.00.
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     1.00,
+		Legs:      []broker.OrderLeg{{Action: "sell", OptionSymbol: putSym, Quantity: 1}},
+	}); err != nil {
+		t.Fatalf("PlaceOrder CSP: %v", err)
+	}
+	// 2. Place a non-marketable day order that should expire at 13:00 ET.
+	unfilledResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     0.50,
+		Legs:      []broker.OrderLeg{{Action: "sell", OptionSymbol: unfilledPut, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder unfilled: %v", err)
+	}
+
+	if _, err := b.Step(ctx, tOpen); err != nil {
+		t.Fatalf("Step open: %v", err)
+	}
+
+	// Step to 13:00 ET (early close): 0DTE CSP must settle OTM and day order must expire!
+	clock.Set(tEarlyClose)
+	md.quotes["SPY"] = 506.0
+	changed, err := b.Step(ctx, tEarlyClose)
+	if err != nil || !changed {
+		t.Fatalf("expected early-close settlement & day-order expiry at 13:00 ET, changed=%v err=%v", changed, err)
+	}
+
+	pos, _ := b.GetPositions(ctx, "sim")
+	if len(pos) != 0 {
+		t.Fatalf("expected 0DTE position settled at 13:00 ET early close, still have %+v", pos)
+	}
+	if b.HasOpenOrders() {
+		t.Fatalf("expected day order expired at 13:00 ET early close")
+	}
+	orders, _ := b.GetOrders(ctx, "sim")
+	for _, o := range orders {
+		if o.ID == unfilledResp.ID && o.Status != "expired" {
+			t.Fatalf("expected unfilled day order expired at 13:00 ET, got %s", o.Status)
+		}
+	}
+}
+
+func TestSimBroker_PriorDayOrderExpiresBeforeNextDayMatching(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	tDay1 := time.Date(2026, 5, 4, 15, 30, 0, 0, loc)
+	tDay2Open := time.Date(2026, 5, 5, 9, 30, 0, 0, loc)
+	clock := NewClock(tDay1)
+
+	putSym := "SPY   260515P00500000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 505.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-15": {
+				{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 0.90, Ask: 1.00},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{InitialCash: 100000})
+
+	// Day 1: non-marketable day limit sell @ $1.50 (mid is $0.95).
+	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     1.50,
+		Legs:      []broker.OrderLeg{{Action: "sell", OptionSymbol: putSym, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder: %v", err)
+	}
+	if _, err := b.Step(ctx, tDay1); err != nil {
+		t.Fatalf("Step day1: %v", err)
+	}
+
+	// Day 2 09:30 ET: quote jumps to $2.00/$2.20 (would be marketable if not expired first!).
+	clock.Set(tDay2Open)
+	md.chains["SPY|2026-05-15"][0].Bid = 2.00
+	md.chains["SPY|2026-05-15"][0].Ask = 2.20
+	if _, err := b.Step(ctx, tDay2Open); err != nil {
+		t.Fatalf("Step day2: %v", err)
+	}
+
+	orders, _ := b.GetOrders(ctx, "sim")
+	if len(orders) != 1 || orders[0].ID != resp.ID || orders[0].Status != "expired" {
+		t.Fatalf("expected yesterday's day order to expire BEFORE next-day matching, got %+v", orders)
+	}
+}
+
+func TestSimBroker_ZeroBidLimitFills_SingleAndMultiLeg(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 11, 2, 14, 30, 0, 0, loc)
+	clock := NewClock(t0)
+
+	shortPut := "SPY   261102P00757000"
+	longPut := "SPY   261102P00752000"
+	otmPut := "SPY   261102P00745000"
+
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 765.00},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-11-02": {
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 757, ExpirationDate: "2026-11-02", Bid: 0.20, Ask: 0.22, Last: 0.21},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 752, ExpirationDate: "2026-11-02", Bid: 0.00, Ask: 0.04, Last: 0.12},
+				{Symbol: otmPut, Underlying: "SPY", OptionType: "put", Strike: 745, ExpirationDate: "2026-11-02", Bid: 0.00, Ask: 0.02, Last: 0.10},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{
+		InitialCash: 100000,
+		InitialPositions: []broker.Position{
+			{Symbol: otmPut, Quantity: -1, CostBasis: -50, DateAcquired: "2026-11-02"},
+			{Symbol: shortPut, Quantity: -1, CostBasis: -64, DateAcquired: "2026-11-02"},
+			{Symbol: longPut, Quantity: 1, CostBasis: 14, DateAcquired: "2026-11-02"},
+		},
+	})
+
+	// 1. Single-leg buy_to_close limit @ $0.01 on 0.00 x 0.02 must fill at $0.01 (Ask/2).
+	singleClose, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     0.01,
+		Legs:      []broker.OrderLeg{{Action: "buy_to_close", OptionSymbol: otmPut, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder singleClose: %v", err)
+	}
+
+	// 2. Single-leg sell_to_open limit @ $0.01 on 0.00 x 0.02 must NOT fill (no buyers on book).
+	singleSell, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     0.01,
+		Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: otmPut, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder singleSell: %v", err)
+	}
+
+	// 3. Multi-leg debit limit close @ $0.19 must NOT fill because selling the zero-bid wing
+	//    is worth $0.00 (not Ask/2 = $0.02), so net close cost is $0.21.
+	tooLowSpreadClose, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     0.19,
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder tooLowSpreadClose: %v", err)
+	}
+
+	// 4. Multi-leg debit limit close @ $0.21 must fill cleanly at $0.21.
+	validSpreadClose, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     0.21,
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder validSpreadClose: %v", err)
+	}
+
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+
+	orders, _ := b.GetOrders(ctx, "sim")
+	byID := make(map[string]broker.BrokerOrder, len(orders))
+	for _, o := range orders {
+		byID[o.ID] = o
+	}
+
+	if byID[singleClose.ID].Status != "filled" || math.Abs(byID[singleClose.ID].AvgFillPrice-0.01) > 1e-6 {
+		t.Fatalf("single-leg zero-bid buy_to_close expected filled @ 0.01, got %+v", byID[singleClose.ID])
+	}
+	if byID[singleSell.ID].Status != "open" {
+		t.Fatalf("single-leg zero-bid sell_to_open must remain open, got %+v", byID[singleSell.ID])
+	}
+	if byID[tooLowSpreadClose.ID].Status != "open" {
+		t.Fatalf("multileg close @ 0.19 must NOT credit Ask/2 for zero-bid wing; got %+v", byID[tooLowSpreadClose.ID])
+	}
+	if byID[validSpreadClose.ID].Status != "filled" || math.Abs(byID[validSpreadClose.ID].AvgFillPrice-0.21) > 1e-6 {
+		t.Fatalf("multileg close @ 0.21 expected filled @ 0.21, got %+v", byID[validSpreadClose.ID])
+	}
+}
+
+func TestSimBroker_EstimateOrderCollateral_SellToOpen(t *testing.T) {
+	col := estimateOrderCollateral(broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: "SPY   260515P00500000", Quantity: 1},
+		},
+	})
+	if math.Abs(col-50000.0) > 1e-6 {
+		t.Fatalf("expected 50000.00 collateral for sell_to_open 500P, got %.2f", col)
+	}
+}
+
+func TestSimBroker_SettleExpirations_SkipsWhenSpotMissing(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	tExp := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+	clock := NewClock(tExp)
+
+	putSym := "SPY   260504P00500000"
+	// Missing SPY quote (spot == 0): must NOT silently expire OTM worthless and award max profit!
+	md := &mockMarketData{
+		quotes: map[string]float64{},
+		chains: map[string][]broker.OptionContract{},
+	}
+	b := New(clock, md, Config{
+		InitialCash: 100000,
+		InitialPositions: []broker.Position{
+			{Symbol: putSym, Quantity: -1, CostBasis: -100, DateAcquired: "2026-05-04"},
+		},
+	})
+
+	changed, err := b.Step(ctx, tExp)
+	if err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+	if changed {
+		t.Fatalf("expected no settlement when underlying spot quote is missing (spot == 0)")
+	}
+	pos, _ := b.GetPositions(ctx, "sim")
+	if len(pos) != 1 {
+		t.Fatalf("expected option position to remain open when spot == 0, got %+v", pos)
+	}
+	if len(b.Ledger()) != 0 {
+		t.Fatalf("expected 0 ledger events when spot == 0, got %+v", b.Ledger())
+	}
+}
+
+func TestSimBroker_DeterministicSpreadCollateralAndSettlement(t *testing.T) {
+	// Calls with spot above both short strikes, or uncovered short call with coveredContracts=1:
+	// Pairing order changes which short is paired with the long vs covered/uncovered!
+	// Short 500C + Short 510C + Long 520C with spot=505, coveredContracts=0:
+	// - Pairing 500C with 520C (width 20 = 2000) + naked 510C (ref 510 = 51000) -> 53000
+	// - Pairing 510C with 520C (width 10 = 1000) + naked 500C (ref 505 = 50500) -> 51500
+	l1 := []*optionPos{
+		{symbol: "SPY260504C00500000", optionType: "call", strike: 500, quantity: -1},
+		{symbol: "SPY260504C00510000", optionType: "call", strike: 510, quantity: -1},
+		{symbol: "SPY260504C00520000", optionType: "call", strike: 520, quantity: 1},
+	}
+	l2 := []*optionPos{
+		{symbol: "SPY260504C00510000", optionType: "call", strike: 510, quantity: -1},
+		{symbol: "SPY260504C00500000", optionType: "call", strike: 500, quantity: -1},
+		{symbol: "SPY260504C00520000", optionType: "call", strike: 520, quantity: 1},
+	}
+	c1 := sideCollateral(l1, "call", 505, 0)
+	c2 := sideCollateral(l2, "call", 505, 0)
+	if math.Abs(c1-c2) > 1e-6 {
+		t.Fatalf("sideCollateral must be order-independent: got %.2f vs %.2f", c1, c2)
+	}
+}

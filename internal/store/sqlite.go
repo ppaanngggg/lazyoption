@@ -1678,7 +1678,7 @@ func (s *SQLiteStore) UpdateTradeOrderReplacement(id int64, brokerOrderID string
 // CountActiveOrdersForStrategy counts active opening orders or still-open TradeGroups for a strategy.
 func (s *SQLiteStore) CountActiveOrdersForStrategy(strategyID int64, today string) (int, error) {
 	whereExp, expArgs := s.expWhere("o.experiment_id")
-	args := append(expArgs, strategyID, today, today)
+	args := append(expArgs, strategyID, today, today, today)
 	var count int
 	err := s.db.QueryRow(
 		`SELECT COUNT(*) FROM trade_orders o
@@ -1695,6 +1695,7 @@ func (s *SQLiteStore) CountActiveOrdersForStrategy(strategyID int64, today strin
 		         WHERE tg.open_order_id = o.id
 		           AND LOWER(tg.status) = 'open'
 		           AND tg.remaining_quantity > 0
+		           AND (tg.expiration = '' OR tg.expiration >= ?)
 		       )
 		       OR (
 		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)

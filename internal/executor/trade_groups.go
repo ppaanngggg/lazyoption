@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/scheduler"
 	"lazyoption/internal/store"
 )
 
@@ -86,6 +87,173 @@ func normalizeOCCContract(sym string) string {
 
 func isOCCOptionSymbol(sym string) bool {
 	return occOptionSymbolRe.MatchString(normalizeOCCContract(sym))
+}
+
+type settlementInfoProvider interface {
+	SettlementInfo(contractSymbol string) (spot float64, assigned bool, settledAt time.Time, ok bool)
+}
+
+func isTradeGroupExpired(expiration string, now time.Time) bool {
+	exp := strings.TrimSpace(expiration)
+	if exp == "" {
+		return false
+	}
+	loc := scheduler.NYLocation()
+	d, err := time.ParseInLocation("2006-01-02", exp, loc)
+	if err != nil {
+		return false
+	}
+	var expClose time.Time
+	if _, closeT, ok := scheduler.SessionBounds(d); ok {
+		expClose = closeT
+	} else {
+		expClose = time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc)
+	}
+	return !now.Before(expClose)
+}
+
+func optionIntrinsicPrice(optionType string, strike, spot float64) float64 {
+	if spot <= 0 {
+		return 0
+	}
+	if strings.EqualFold(strings.TrimSpace(optionType), "put") {
+		if strike > spot {
+			return strike - spot
+		}
+		return 0
+	}
+	if spot > strike {
+		return spot - strike
+	}
+	return 0
+}
+
+// reconcileExpiredTradeGroups closes open TradeGroups whose option legs were settled
+// at expiration/assignment by a simulated broker (no broker order is created for expiry).
+func reconcileExpiredTradeGroups(
+	ctx context.Context,
+	st store.Store,
+	client broker.TradingBroker,
+	accountID string,
+	brokerAccountID *int64,
+	now time.Time,
+	nowTS string,
+) (int, error) {
+	sp, hasSettlement := client.(settlementInfoProvider)
+	if !hasSettlement {
+		return 0, nil
+	}
+
+	openGroups, err := st.ListTradeGroups(store.TradeGroupFilter{
+		BrokerAccountID: brokerAccountID,
+		Status:          "open",
+		Limit:           500,
+	})
+	if err != nil || len(openGroups) == 0 {
+		return 0, err
+	}
+
+	var candidates []store.TradeGroupRecord
+	for _, tg := range openGroups {
+		if tg.RemainingQuantity <= 0 || len(tg.Legs) == 0 {
+			continue
+		}
+		if isTradeGroupExpired(tg.Expiration, now) {
+			candidates = append(candidates, tg)
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	positions, err := client.GetPositions(ctx, accountID)
+	if err != nil {
+		return 0, err
+	}
+	heldOpts := make(map[string]bool, len(positions))
+	for _, p := range positions {
+		if math.Abs(p.Quantity) > 1e-9 {
+			heldOpts[normalizeOCCContract(p.Symbol)] = true
+		}
+	}
+
+	updated := 0
+	for _, tg := range candidates {
+		stillHeld := false
+		for _, leg := range tg.Legs {
+			if heldOpts[normalizeOCCContract(leg.ContractSymbol)] {
+				stillHeld = true
+				break
+			}
+		}
+		if stillHeld {
+			continue
+		}
+
+		var spot float64
+		var assigned bool
+		var settledAt time.Time
+		anySettled := false
+		for _, leg := range tg.Legs {
+			s, asgn, sat, ok := sp.SettlementInfo(leg.ContractSymbol)
+			if !ok {
+				continue
+			}
+			anySettled = true
+			if s > 0 {
+				spot = s
+			}
+			if asgn {
+				assigned = true
+			}
+			if sat.After(settledAt) {
+				settledAt = sat
+			}
+		}
+		if !anySettled {
+			continue
+		}
+
+		settleCloseCost := 0.0
+		for _, leg := range tg.Legs {
+			legQty := leg.Quantity
+			if legQty < 1 {
+				legQty = 1
+			}
+			intr := optionIntrinsicPrice(leg.OptionType, leg.Strike, spot)
+			act := strings.ToLower(strings.TrimSpace(leg.Action))
+			if act == "sell" || act == "sell_to_open" {
+				settleCloseCost += intr * float64(legQty)
+			} else {
+				settleCloseCost -= intr * float64(legQty)
+			}
+		}
+		if settleCloseCost < 0 {
+			settleCloseCost = 0
+		}
+
+		tg.RealizedPL += (tg.EntryCredit - settleCloseCost) * 100.0 * float64(tg.RemainingQuantity)
+		tg.RemainingQuantity = 0
+		tg.Collateral = 0
+		if assigned {
+			tg.Status = "assigned"
+			tg.CloseReason = "assigned"
+		} else {
+			tg.Status = "expired"
+			tg.CloseReason = "expired"
+		}
+		closedTS := nowTS
+		if !settledAt.IsZero() {
+			closedTS = settledAt.UTC().Format(time.RFC3339)
+		}
+		tg.ClosedAt = &closedTS
+
+		if _, err := st.UpdateTradeGroup(tg); err != nil {
+			return updated, err
+		}
+		updated++
+	}
+	return updated, nil
 }
 
 // syncTradeGroupOnFill creates an open TradeGroup on opening fill (or partial fill settled on cancel/expire)

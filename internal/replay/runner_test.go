@@ -834,3 +834,205 @@ func (d *dropAfterFirstChainSource) GetOptionChain(ctx context.Context, symbol, 
 	}
 	return d.fakeMarketSource.GetOptionChain(ctx, symbol, expiration)
 }
+
+func TestRunner_0DTE_HoldToExpiration_ClosesTradeGroupsAndReusesSlots(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, err = st.CreateStrategy(store.StrategyRecord{
+		Name:               "SPY 0DTE CSP Hold",
+		Structure:          "csp",
+		Symbols:            []string{"SPY"},
+		MinDTE:             0,
+		MaxDTE:             0,
+		MinDelta:           0.05,
+		MaxDelta:           0.50,
+		MinAnnualReturn:    0.01,
+		PricingMode:        "mid",
+		MaxSpreadPct:       0.50,
+		ScheduleMode:       "fixed_times",
+		ScheduleFixedTimes: []string{"10:00"},
+		Enabled:            true,
+		AutoExecute:        true,
+		OrderQuantity:      1,
+		MaxOpenPositions:   1,
+		MaxOrdersPerRun:    1,
+		OrderType:          "limit",
+		ExitEnabled:        false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	// Day 1 (2026-05-04): 0DTE 495P sells @ $1.00, expires OTM at 16:00 ET (spot 502).
+	d1Open := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	d1Close := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+	// Day 2 (2026-05-05): MaxOpenPositions=1 must allow a new 0DTE 500P @ $1.00, expires ITM (spot 495 -> assigned).
+	d2Open := time.Date(2026, 5, 5, 10, 0, 0, 0, loc)
+	d2Close := time.Date(2026, 5, 5, 16, 0, 0, 0, loc)
+
+	clock := sim.NewClock(d1Open)
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{
+				ts:   d1Open,
+				spot: 500.0,
+				chains: map[string][]broker.OptionContract{
+					"2026-05-04": {
+						{
+							Symbol:         "SPY   260504P00498000",
+							Underlying:     "SPY",
+							OptionType:     "put",
+							Strike:         498.0,
+							ExpirationDate: "2026-05-04",
+							Bid:            0.95,
+							Ask:            1.05,
+						},
+					},
+				},
+			},
+			{ts: d1Close, spot: 502.0, chains: map[string][]broker.OptionContract{}},
+			{
+				ts:   d2Open,
+				spot: 502.0,
+				chains: map[string][]broker.OptionContract{
+					"2026-05-05": {
+						{
+							Symbol:         "SPY   260505P00500000",
+							Underlying:     "SPY",
+							OptionType:     "put",
+							Strike:         500.0,
+							ExpirationDate: "2026-05-05",
+							Bid:            0.95,
+							Ask:            1.05,
+						},
+					},
+				},
+			},
+			{ts: d2Close, spot: 495.0, chains: map[string][]broker.OptionContract{}},
+		},
+	}
+
+	runner := New(st, cfgMgr, clock, md, Config{
+		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
+		To:           time.Date(2026, 5, 5, 23, 59, 59, 0, loc),
+		InitialCash:  100000,
+		RiskFreeRate: 0.045,
+	})
+
+	res, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if res.OrdersFilled != 2 {
+		t.Fatalf("expected 2 filled orders across 2 days (MaxOpenPositions=1 must free after Day 1 expiry), got %d", res.OrdersFilled)
+	}
+
+	groups, err := st.ListTradeGroups(store.TradeGroupFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListTradeGroups: %v", err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 TradeGroups, got %d", len(groups))
+	}
+
+	byExp := make(map[string]store.TradeGroupRecord, len(groups))
+	for _, g := range groups {
+		byExp[g.Expiration] = g
+	}
+
+	g1 := byExp["2026-05-04"]
+	if g1.Status != "expired" || g1.RemainingQuantity != 0 || g1.ClosedAt == nil || math.Abs(g1.RealizedPL-100.0) > 1e-6 {
+		t.Fatalf("Day 1 expired TradeGroup mismatch: status=%q rem=%d closedAt=%v pl=%.2f", g1.Status, g1.RemainingQuantity, g1.ClosedAt, g1.RealizedPL)
+	}
+
+	g2 := byExp["2026-05-05"]
+	if g2.Status != "assigned" || g2.RemainingQuantity != 0 || g2.ClosedAt == nil || math.Abs(g2.RealizedPL-(-400.0)) > 1e-6 {
+		t.Fatalf("Day 2 assigned TradeGroup mismatch: status=%q rem=%d closedAt=%v pl=%.2f", g2.Status, g2.RemainingQuantity, g2.ClosedAt, g2.RealizedPL)
+	}
+}
+
+func TestRunner_IntervalSchedule_NoScanAtOrAfterExitMinutesBeforeClose(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Interval=15m with ExitEnabled=true and ExitMinutesBeforeClose=15 on regular 09:30-16:00 ET day.
+	// Cutoff is 15:45 ET -> scans must only fire strictly BEFORE 15:45 ET (09:30..15:30 = 25 scans),
+	// NOT at 15:45 or 16:00 (which would cause close -> immediate re-open loop!).
+	_, err = st.CreateStrategy(store.StrategyRecord{
+		Name:                   "SPY 0DTE Interval",
+		Structure:              "csp",
+		Symbols:                []string{"SPY"},
+		MinDTE:                 0,
+		MaxDTE:                 0,
+		MinDelta:               0.05,
+		MaxDelta:               0.50,
+		MinAnnualReturn:        0.01,
+		PricingMode:            "mid",
+		MaxSpreadPct:           0.50,
+		ScheduleMode:           "interval",
+		ScheduleIntervalMin:    15,
+		Enabled:                true,
+		AutoExecute:            true,
+		OrderQuantity:          1,
+		MaxOpenPositions:       1,
+		MaxOrdersPerRun:        1,
+		OrderType:              "market",
+		ExitEnabled:            true,
+		ExitMinutesBeforeClose: 15,
+		ExitOrderType:          "market",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	// Restrict replay window to 15:30..16:00 ET on 2026-05-04.
+	// Only 15:30 should scan (1 scan run); 15:45 (exit time) and 16:00 (close) must NOT scan!
+	t1530 := time.Date(2026, 5, 4, 15, 30, 0, 0, loc)
+	t1545 := time.Date(2026, 5, 4, 15, 45, 0, 0, loc)
+	t1600 := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+
+	clock := sim.NewClock(t1530)
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{ts: t1530, spot: 500.0, chains: map[string][]broker.OptionContract{}},
+			{ts: t1545, spot: 500.0, chains: map[string][]broker.OptionContract{}},
+			{ts: t1600, spot: 500.0, chains: map[string][]broker.OptionContract{}},
+		},
+	}
+
+	runner := New(st, cfgMgr, clock, md, Config{
+		From:         t1530,
+		To:           t1600,
+		InitialCash:  100000,
+		RiskFreeRate: 0.045,
+	})
+
+	res, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if res.ScanRuns != 1 {
+		t.Fatalf("expected exactly 1 scan run (at 15:30, none at 15:45 or 16:00), got %d", res.ScanRuns)
+	}
+}

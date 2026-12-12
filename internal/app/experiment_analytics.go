@@ -145,15 +145,50 @@ func parseFlexibleTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+func isSettledTradeGroupStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "closed", "expired", "assigned":
+		return true
+	default:
+		return false
+	}
+}
+
 func normalizeExitReason(tg store.TradeGroupRecord) string {
-	if !strings.EqualFold(tg.Status, "closed") {
+	if !isSettledTradeGroupStatus(tg.Status) {
 		return "open"
 	}
 	r := strings.ToLower(strings.TrimSpace(tg.CloseReason))
 	if r == "" {
-		return "closed"
+		return strings.ToLower(strings.TrimSpace(tg.Status))
 	}
 	return r
+}
+
+func ledgerContractMatchesLegs(contractSymbol string, legSyms map[string]bool) bool {
+	sym := strings.TrimSpace(contractSymbol)
+	if sym == "" || len(legSyms) == 0 {
+		return true
+	}
+	if legSyms[sym] {
+		return true
+	}
+	parts := strings.Split(sym, "/")
+	if len(parts) <= 1 {
+		return false
+	}
+	matched := 0
+	for _, p := range parts {
+		part := strings.TrimSpace(p)
+		if part == "" {
+			continue
+		}
+		if !legSyms[part] {
+			return false
+		}
+		matched++
+	}
+	return matched > 0
 }
 
 // GetExperimentTimeline builds the end-to-end causal chain (ScanRun -> Signals -> Orders -> TradeGroups -> Ledger)
@@ -290,8 +325,8 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 		// Attach ledger events matching this trade group's contract symbols and time window.
 		legSyms := make(map[string]bool, len(tg.Legs))
 		for _, leg := range tg.Legs {
-			if leg.ContractSymbol != "" {
-				legSyms[leg.ContractSymbol] = true
+			if s := strings.TrimSpace(leg.ContractSymbol); s != "" {
+				legSyms[s] = true
 			}
 		}
 		openT, hasOpen := parseFlexibleTimestamp(tg.OpenedAt)
@@ -305,7 +340,7 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 			if ev.Symbol != "" && !strings.EqualFold(ev.Symbol, tg.Symbol) {
 				continue
 			}
-			if ev.ContractSymbol != "" && len(legSyms) > 0 && !legSyms[ev.ContractSymbol] {
+			if !ledgerContractMatchesLegs(ev.ContractSymbol, legSyms) {
 				continue
 			}
 			evT, ok := parseFlexibleTimestamp(ev.Timestamp)
@@ -335,7 +370,7 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 		stat.Count++
 		stat.TotalPL += tg.RealizedPL
 
-		if strings.EqualFold(tg.Status, "closed") {
+		if isSettledTradeGroupStatus(tg.Status) {
 			closedTrades++
 			if tg.RealizedPL > 0 {
 				wins++

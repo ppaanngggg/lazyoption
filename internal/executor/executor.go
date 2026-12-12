@@ -426,6 +426,25 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			qty = 1
 		}
 
+		allGroups, tgErr := e.store.ListTradeGroups(store.TradeGroupFilter{
+			StrategyID: &strat.ID,
+			Limit:      500,
+		})
+		if tgErr != nil {
+			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): list trade groups: %v", strat.ID, strat.Name, tgErr))
+			return
+		}
+		groupByOpenOrderID := make(map[int64]store.TradeGroupRecord, len(allGroups))
+		openGroupKeys := make(map[string]struct{}, len(allGroups))
+		for _, tg := range allGroups {
+			if tg.OpenOrderID != nil {
+				groupByOpenOrderID[*tg.OpenOrderID] = tg
+			}
+			if strings.EqualFold(tg.Status, "open") && tg.RemainingQuantity > 0 && tg.ContractKey != "" {
+				openGroupKeys[tg.ContractKey] = struct{}{}
+			}
+		}
+
 		var activeBySymbol map[string]int
 		if strat.MaxPositionsPerSymbol > 0 {
 			activeBySymbol = make(map[string]int)
@@ -444,29 +463,24 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				if !isActiveOrderStatus(o.Status) {
 					continue
 				}
-				if o.Expiration != "" && o.Expiration < today {
+				if strings.EqualFold(o.Status, "filled") {
+					if tg, hasTG := groupByOpenOrderID[o.ID]; hasTG {
+						if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+							continue
+						}
+						if tg.Expiration != "" && tg.Expiration < today {
+							continue
+						}
+					} else if o.Expiration != "" && o.Expiration < today {
+						continue
+					}
+				} else if o.Expiration != "" && o.Expiration < today {
 					continue
 				}
 				sym := strings.ToUpper(strings.TrimSpace(o.Symbol))
 				if sym != "" {
 					activeBySymbol[sym]++
 				}
-			}
-		}
-
-		openGroups, tgErr := e.store.ListTradeGroups(store.TradeGroupFilter{
-			StrategyID: &strat.ID,
-			Status:     "open",
-			Limit:      500,
-		})
-		if tgErr != nil {
-			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): list open trade groups: %v", strat.ID, strat.Name, tgErr))
-			return
-		}
-		openGroupKeys := make(map[string]struct{}, len(openGroups))
-		for _, tg := range openGroups {
-			if tg.RemainingQuantity > 0 && tg.ContractKey != "" {
-				openGroupKeys[tg.ContractKey] = struct{}{}
 			}
 		}
 
@@ -1134,5 +1148,10 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 			return updated, err
 		}
 	}
+	expUpdated, err := reconcileExpiredTradeGroups(ctx, st, client, accountID, brokerAccountID, nowTime, nowTS)
+	if err != nil {
+		return updated, err
+	}
+	updated += expUpdated
 	return updated, nil
 }

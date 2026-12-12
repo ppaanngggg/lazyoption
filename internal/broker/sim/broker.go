@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/scheduler"
 )
 
 // Config configures the simulated trading broker.
@@ -83,6 +84,12 @@ type simOrder struct {
 	resting   bool
 }
 
+type settlementRecord struct {
+	spot      float64
+	assigned  bool
+	settledAt time.Time
+}
+
 // Broker is a generic local simulated TradingBroker with order matching,
 // collateral calculation, and option expiration/assignment settlement.
 type Broker struct {
@@ -99,6 +106,7 @@ type Broker struct {
 	nextOrderSeq     int64
 	equities         map[string]*equityPos
 	options          map[string]*optionPos
+	settlements      map[string]settlementRecord
 	orders           []*simOrder
 	equityCurve      []EquityPoint
 	ledger           []LedgerEvent
@@ -116,12 +124,13 @@ func New(clock *Clock, md broker.MarketDataProvider, cfg Config) *Broker {
 	}
 
 	b := &Broker{
-		clock:    clock,
-		md:       md,
-		cfg:      cfg,
-		cash:     cfg.InitialCash,
-		equities: make(map[string]*equityPos),
-		options:  make(map[string]*optionPos),
+		clock:       clock,
+		md:          md,
+		cfg:         cfg,
+		cash:        cfg.InitialCash,
+		equities:    make(map[string]*equityPos),
+		options:     make(map[string]*optionPos),
+		settlements: make(map[string]settlementRecord),
 	}
 
 	initialPosVal := 0.0
@@ -321,18 +330,23 @@ func (b *Broker) HasOpenOrders() bool {
 }
 
 // Step advances simulated broker state to virtual timestamp t:
-// 1. Settles any option positions whose expiration 16:00 ET <= t.
-// 2. Matches open orders against market data at t.
-// 3. Expires day orders after 16:00 ET on their creation date.
+// 1. Expires any prior-session day orders whose session close < t before matching.
+// 2. Settles any option positions whose session close <= t.
+// 3. Matches open orders against market data at t.
+// 4. Expires remaining day orders at or after their session close.
 func (b *Broker) Step(ctx context.Context, t time.Time) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	changed := false
 
+	if b.expireDayOrdersLocked(t, true) {
+		changed = true
+	}
+
 	settled, err := b.settleExpirationsLocked(ctx, t)
 	if err != nil {
-		return false, err
+		return changed, err
 	}
 	if settled {
 		changed = true
@@ -346,7 +360,7 @@ func (b *Broker) Step(ctx context.Context, t time.Time) (bool, error) {
 		changed = true
 	}
 
-	if b.expireDayOrdersLocked(t) {
+	if b.expireDayOrdersLocked(t, false) {
 		changed = true
 	}
 
@@ -387,6 +401,32 @@ func (b *Broker) Ledger() []LedgerEvent {
 	out := make([]LedgerEvent, len(b.ledger))
 	copy(out, b.ledger)
 	return out
+}
+
+// SettlementInfo returns the settlement underlying price, assignment flag, and timestamp
+// for a contract settled at expiration, if any.
+func (b *Broker) SettlementInfo(contractSymbol string) (spot float64, assigned bool, settledAt time.Time, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rec, found := b.settlements[normalizeContractSymbol(contractSymbol)]
+	if !found {
+		return 0, false, time.Time{}, false
+	}
+	return rec.spot, rec.assigned, rec.settledAt, true
+}
+
+func normalizeContractSymbol(sym string) string {
+	return strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(sym)), " ", "")
+}
+
+func (b *Broker) recordSettlementLocked(sym string, spot float64, assigned bool, t time.Time) {
+	key := normalizeContractSymbol(sym)
+	prev, exists := b.settlements[key]
+	b.settlements[key] = settlementRecord{
+		spot:      spot,
+		assigned:  assigned || (exists && prev.assigned),
+		settledAt: t,
+	}
 }
 
 // Summary returns final performance counters and valuation.
@@ -577,6 +617,18 @@ func sideCollateral(legs []*optionPos, optType string, spot float64, coveredCont
 	return col
 }
 
+func sortOptionLegs(legs []*optionPos, optType string) {
+	sort.Slice(legs, func(i, j int) bool {
+		if legs[i].strike != legs[j].strike {
+			if optType == "put" {
+				return legs[i].strike > legs[j].strike
+			}
+			return legs[i].strike < legs[j].strike
+		}
+		return legs[i].symbol < legs[j].symbol
+	})
+}
+
 func sideCollateralWithCovered(legs []*optionPos, optType string, spot float64, coveredContracts int) (float64, int) {
 	var shorts, longs []*optionPos
 	shortRem := make(map[*optionPos]int)
@@ -591,6 +643,8 @@ func sideCollateralWithCovered(legs []*optionPos, optType string, spot float64, 
 			longRem[l] = l.quantity
 		}
 	}
+	sortOptionLegs(shorts, optType)
+	sortOptionLegs(longs, optType)
 
 	collateral := 0.0
 	for _, sh := range shorts {
@@ -670,7 +724,7 @@ func estimateOrderCollateral(req broker.OrderRequest) float64 {
 			continue
 		}
 		qty := l.Quantity
-		if strings.EqualFold(l.Action, "sell") {
+		if isSellAction(l.Action) {
 			qty = -qty
 		}
 		p := &optionPos{
@@ -755,12 +809,18 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 		return keys[i].optionType < keys[j].optionType
 	})
 
+	settledAny := false
 	for _, k := range keys {
 		legs := dueGroups[k]
 		spot := 0.0
 		if quotes != nil {
 			spot = quotes[k.underlying]
 		}
+		if spot <= 0 {
+			// Guard against missing underlying spot at expiration: do not silently expire OTM worthless.
+			continue
+		}
+		settledAny = true
 
 		var shorts, longs []*optionPos
 		shortRem := make(map[*optionPos]int)
@@ -774,6 +834,8 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 				longRem[l] = l.quantity
 			}
 		}
+		sortOptionLegs(shorts, k.optionType)
+		sortOptionLegs(longs, k.optionType)
 
 		// Cash-settle paired vertical spreads first so defined-risk spreads don't trigger share assignment.
 		for _, sh := range shorts {
@@ -812,6 +874,8 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 				shortRem[sh] -= paired
 				longRem[lg] -= paired
 				b.expirations += 2
+				b.recordSettlementLocked(sh.symbol, spot, false, t)
+				b.recordSettlementLocked(lg.symbol, spot, false, t)
 			}
 		}
 
@@ -831,6 +895,7 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 				b.cash -= assignCost
 				b.addEquityAssignmentLocked(sh.underlying, shares, assignCost+basisSlice, t.Format("2006-01-02"))
 				b.assignments++
+				b.recordSettlementLocked(sh.symbol, spot, true, t)
 				b.ledger = append(b.ledger, LedgerEvent{
 					Timestamp:       t,
 					EventType:       "assign_put",
@@ -859,6 +924,7 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 						delete(b.equities, sh.underlying)
 					}
 					b.assignments++
+					b.recordSettlementLocked(sh.symbol, spot, true, t)
 					b.ledger = append(b.ledger, LedgerEvent{
 						Timestamp:       t,
 						EventType:       "assign_call",
@@ -878,6 +944,7 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 					plDelta := (-cashOut) - basisSlice
 					b.realizedPL += plDelta
 					b.assignments++
+					b.recordSettlementLocked(sh.symbol, spot, true, t)
 					b.ledger = append(b.ledger, LedgerEvent{
 						Timestamp:       t,
 						EventType:       "assign_call",
@@ -895,6 +962,7 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 				// Expired worthless OTM -> keep full credit as realized P&L.
 				plDelta := -basisSlice
 				b.realizedPL += plDelta
+				b.recordSettlementLocked(sh.symbol, spot, false, t)
 				b.ledger = append(b.ledger, LedgerEvent{
 					Timestamp:       t,
 					EventType:       "expire_otm",
@@ -923,6 +991,7 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 			plDelta := cashIn - basisSlice
 			b.realizedPL += plDelta
 			b.expirations++
+			b.recordSettlementLocked(lg.symbol, spot, false, t)
 			b.ledger = append(b.ledger, LedgerEvent{
 				Timestamp:       t,
 				EventType:       "expire_long",
@@ -942,7 +1011,7 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 		}
 	}
 
-	return true, nil
+	return settledAny, nil
 }
 
 func (b *Broker) addEquityAssignmentLocked(symbol string, shares, adjCostBasis float64, dateAcq string) {
@@ -1172,7 +1241,7 @@ func (b *Broker) applyOptionFillLocked(symbol string, occ OCCContract, deltaQty 
 	return 0
 }
 
-func (b *Broker) expireDayOrdersLocked(t time.Time) bool {
+func (b *Broker) expireDayOrdersLocked(t time.Time, strictlyAfter bool) bool {
 	loc := nyLocation()
 	changed := false
 	for _, o := range b.orders {
@@ -1186,9 +1255,12 @@ func (b *Broker) expireDayOrdersLocked(t time.Time) bool {
 		if err != nil {
 			continue
 		}
-		createdNY := created.In(loc)
-		dayClose := time.Date(createdNY.Year(), createdNY.Month(), createdNY.Day(), 16, 0, 0, 0, loc)
-		if !t.Before(dayClose) {
+		dayClose := sessionCloseTime(created.In(loc), loc)
+		expired := !t.Before(dayClose)
+		if strictlyAfter {
+			expired = t.After(dayClose)
+		}
+		if expired {
 			o.record.Status = "expired"
 			o.record.TransactionDate = t.Format(time.RFC3339)
 			changed = true
@@ -1252,8 +1324,19 @@ func legFillPrice(c broker.OptionContract, action string, isMarket bool, isMulti
 	if c.Bid > 0 && c.Ask > 0 {
 		return (c.Bid + c.Ask) / 2.0, true
 	}
-	if isMultiLeg && c.Bid == 0 && c.Ask > 0 {
-		return c.Ask / 2.0, true
+	if c.Bid == 0 && c.Ask > 0 {
+		if isBuyAction(action) {
+			// Active ask with $0.00 bid (e.g., winning OTM 0DTE short): mid is Ask / 2.0
+			// for both single-leg and multi-leg limit buys.
+			return c.Ask / 2.0, true
+		}
+		// Sell leg with Bid == 0 has no buyers on the book: never credit Ask / 2.0.
+		// In a multi-leg order, allow the worthless sell wing to settle at $0.00;
+		// a single-leg sell cannot fill with no bid on the book.
+		if isMultiLeg {
+			return 0, true
+		}
+		return 0, false
 	}
 	return 0, false
 }
@@ -1321,12 +1404,20 @@ func minInt(a, b int) int {
 	return b
 }
 
+func sessionCloseTime(d time.Time, loc *time.Location) time.Time {
+	if _, closeT, ok := scheduler.SessionBounds(d); ok {
+		return closeT
+	}
+	et := d.In(loc)
+	return time.Date(et.Year(), et.Month(), et.Day(), 16, 0, 0, 0, loc)
+}
+
 func expirationCloseTime(exp string, loc *time.Location) (time.Time, error) {
-	d, err := time.Parse("2006-01-02", exp)
+	d, err := time.ParseInLocation("2006-01-02", exp, loc)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc), nil
+	return sessionCloseTime(d, loc), nil
 }
 
 func nyLocation() *time.Location {

@@ -312,3 +312,112 @@ func TestSuperviseExitRules_ProductionBlocked(t *testing.T) {
 		t.Fatalf("expected 0 orders in production mode, got %d", len(orders))
 	}
 }
+
+func TestSuperviseExitRules_SkipsExpiredTradeGroup(t *testing.T) {
+	ctx := context.Background()
+	st, exec, _, nowPtr := setupSupervisorTest(t, false)
+	loc := nyLocation()
+	// Day 2 morning — TradeGroup expired on Day 1 (2026-05-04).
+	*nowPtr = time.Date(2026, 5, 5, 10, 0, 0, 0, loc)
+
+	accs, err := st.ListBrokerAccounts()
+	if err != nil || len(accs) == 0 {
+		t.Fatalf("ListBrokerAccounts: %v", err)
+	}
+	accID := accs[0].ID
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:                   "0DTE Exit Guard",
+		BrokerAccountID:        &accID,
+		Structure:              "csp",
+		Symbols:                []string{"SPY"},
+		Enabled:                true,
+		ExitEnabled:            true,
+		ExitDTE:                1,
+		ExitMinutesBeforeClose: 15,
+		ExitOrderType:          "market",
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	_, err = st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   &accID,
+		BrokerAccountName: accs[0].Name,
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-04",
+		Legs: []store.SignalLegRecord{
+			{
+				LegIndex:       0,
+				Action:         "sell",
+				OptionType:     "put",
+				ContractSymbol: "SPY   260504P00500000",
+				Strike:         500,
+				Expiration:     "2026-05-04",
+				Quantity:       1,
+			},
+		},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       1.00,
+		Status:            "open",
+		Source:            "order",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	res, err := exec.SuperviseExitRules(ctx)
+	if err != nil {
+		t.Fatalf("SuperviseExitRules: %v", err)
+	}
+	if res.ExitsTriggered != 0 {
+		t.Fatalf("expected 0 exits for already-expired TradeGroup, got %d", res.ExitsTriggered)
+	}
+}
+
+func TestComputeTradeGroupCloseCost_ZeroBidWingConsistency(t *testing.T) {
+	shortPut := "SPY   261102P00757000"
+	longPut := "SPY   261102P00752000"
+	otmPut := "SPY   261102P00745000"
+
+	chain := []broker.OptionContract{
+		{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 757, ExpirationDate: "2026-11-02", Bid: 0.20, Ask: 0.22, Last: 0.21},
+		{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 752, ExpirationDate: "2026-11-02", Bid: 0.00, Ask: 0.04, Last: 0.12},
+		{Symbol: otmPut, Underlying: "SPY", OptionType: "put", Strike: 745, ExpirationDate: "2026-11-02", Bid: 0.00, Ask: 0.02, Last: 0.15},
+	}
+
+	// 1. Multi-leg spread with zero-bid long wing (stale Last=0.12, Ask=0.04):
+	//    long wing sell value must be $0.00, so closeMid = 0.21, closeNatural = 0.22.
+	spreadTG := store.TradeGroupRecord{
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", ContractSymbol: shortPut, Quantity: 1},
+			{Action: "buy", OptionType: "put", ContractSymbol: longPut, Quantity: 1},
+		},
+	}
+	closeMid, closeNat, ok := computeTradeGroupCloseCost(spreadTG, chain)
+	if !ok {
+		t.Fatalf("expected ok=true for spread close cost")
+	}
+	if closeMid < 0.2099 || closeMid > 0.2101 || closeNat < 0.2199 || closeNat > 0.2201 {
+		t.Fatalf("spread close cost = (mid=%.4f, nat=%.4f), want (0.2100, 0.2200)", closeMid, closeNat)
+	}
+
+	// 2. Single-leg short put with Bid=0.00, Ask=0.02, stale Last=0.15:
+	//    buy-to-close mid must be Ask/2 = 0.01 (not stale Last 0.15 or full Ask 0.02), natural = 0.02.
+	cspTG := store.TradeGroupRecord{
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", ContractSymbol: otmPut, Quantity: 1},
+		},
+	}
+	closeMid2, closeNat2, ok2 := computeTradeGroupCloseCost(cspTG, chain)
+	if !ok2 {
+		t.Fatalf("expected ok=true for CSP close cost")
+	}
+	if closeMid2 < 0.0099 || closeMid2 > 0.0101 || closeNat2 < 0.0199 || closeNat2 > 0.0201 {
+		t.Fatalf("CSP close cost = (mid=%.4f, nat=%.4f), want (0.0100, 0.0200)", closeMid2, closeNat2)
+	}
+}
