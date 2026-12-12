@@ -736,3 +736,104 @@ func TestSimBroker_RestingLimitOrderFillsAtLimitPrice(t *testing.T) {
 		t.Fatalf("resting debit limit order filled at %.4f, want exact limit 0.3000", orders[1].AvgFillPrice)
 	}
 }
+
+func TestSimBroker_QuoteBookOnlyFills(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 11, 2, 15, 45, 0, 0, loc)
+	clock := NewClock(t0)
+
+	shortPut := "SPY   261102P00757000"
+	longPut := "SPY   261102P00752000"
+	noQuotePut := "SPY   261102P00740000"
+
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 765.00},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-11-02": {
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 757, ExpirationDate: "2026-11-02", Bid: 0.20, Ask: 0.22, Last: 0.21},
+				// Worthless 0DTE wing: live quote shows no buyers (0.00 x 0.01) with a stale Last of 0.12.
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 752, ExpirationDate: "2026-11-02", Bid: 0.00, Ask: 0.01, Last: 0.12},
+				// Completely unquoted contract with stale Last only.
+				{Symbol: noQuotePut, Underlying: "SPY", OptionType: "put", Strike: 740, ExpirationDate: "2026-11-02", Bid: 0.00, Ask: 0.00, Last: 0.25},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{
+		InitialCash:           100000,
+		CommissionPerContract: 0.65,
+		SlippagePerShare:      0.01,
+		InitialPositions: []broker.Position{
+			{Symbol: shortPut, Quantity: -1, CostBasis: -64, DateAcquired: "2026-11-02"},
+			{Symbol: longPut, Quantity: 1, CostBasis: 14, DateAcquired: "2026-11-02"},
+		},
+	})
+
+	// 1. No quote on book (Bid=0, Ask=0, stale Last=0.25): market order must NOT fill.
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "market",
+		Duration:  "day",
+		Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: noQuotePut, Quantity: 1}},
+	}); err != nil {
+		t.Fatalf("PlaceOrder noQuote: %v", err)
+	}
+
+	// 2. Single-leg sell on no-bid quote (Bid=0, Ask=0.01, stale Last=0.12): must NOT fill.
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "market",
+		Duration:  "day",
+		Legs:      []broker.OrderLeg{{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1}},
+	}); err != nil {
+		t.Fatalf("PlaceOrder single no-bid sell: %v", err)
+	}
+
+	changed, err := b.Step(ctx, t0)
+	if err != nil || changed {
+		t.Fatalf("expected neither unquoted nor single-leg no-bid market sell to fill, changed=%v err=%v", changed, err)
+	}
+
+	// Cancel those two open orders before testing multi-leg spread close.
+	orders, _ := b.GetOrders(ctx, "sim")
+	for _, o := range orders {
+		_ = b.CancelOrder(ctx, "sim", o.ID)
+	}
+
+	// 3. Multi-leg market close where long wing is 0.00 x 0.01 (stale Last 0.12) and short leg is 0.20 x 0.22:
+	// Must fill cleanly using $0.00 for the worthless sell wing + $0.22 Ask for short leg + $0.01 slippage = $0.23 debit.
+	closeResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder multileg close: %v", err)
+	}
+	changed, err = b.Step(ctx, t0)
+	if err != nil || !changed {
+		t.Fatalf("expected multileg market close with worthless wing to fill, changed=%v err=%v", changed, err)
+	}
+
+	orders, _ = b.GetOrders(ctx, "sim")
+	var closeOrd broker.BrokerOrder
+	for _, o := range orders {
+		if o.ID == closeResp.ID {
+			closeOrd = o
+		}
+	}
+	if closeOrd.Status != "filled" {
+		t.Fatalf("expected multileg close filled, got %+v", closeOrd)
+	}
+	if math.Abs(closeOrd.AvgFillPrice-0.23) > 1e-6 {
+		t.Fatalf("multileg market close filled at %.4f, want 0.2300 (short Ask 0.22 - wing Bid 0.00 + slippage 0.01)", closeOrd.AvgFillPrice)
+	}
+}

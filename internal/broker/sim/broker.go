@@ -995,6 +995,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		resolved := make([]legResolved, 0, len(o.req.Legs))
 
 		isMarket := strings.EqualFold(o.req.OrderType, "market")
+		isMultiLeg := len(o.req.Legs) > 1
 		for _, l := range o.req.Legs {
 			occ, err := ParseOCC(l.OptionSymbol)
 			if err != nil {
@@ -1018,8 +1019,8 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				allFound = false
 				break
 			}
-			px := legFillPrice(c, l.Action, isMarket)
-			if px <= 0 {
+			px, ok := legFillPrice(c, l.Action, isMarket, isMultiLeg)
+			if !ok {
 				allFound = false
 				break
 			}
@@ -1211,20 +1212,40 @@ func isDebitOrder(req broker.OrderRequest) bool {
 	return len(req.Legs) == 1 && isBuyAction(req.Legs[0].Action)
 }
 
-func legFillPrice(c broker.OptionContract, action string, isMarket bool) float64 {
+func legFillPrice(c broker.OptionContract, action string, isMarket bool, isMultiLeg bool) (float64, bool) {
+	// Order execution must rely strictly on the live quote book (Bid/Ask),
+	// never on stale Last trade prices when no quote is present.
+	if c.Bid <= 0 && c.Ask <= 0 {
+		return 0, false
+	}
+
 	if isMarket {
 		if isSellAction(action) {
 			if c.Bid > 0 {
-				return c.Bid
+				return c.Bid, true
 			}
-			return c.Last
+			// Bid == 0 && Ask > 0: active quote with no buyers (e.g., worthless 0DTE wing).
+			// In a multi-leg order, allow the worthless sell leg to settle at $0.00 so the
+			// spread can close; a single-leg sell cannot fill with no bid on the book.
+			if isMultiLeg && c.Ask > 0 {
+				return 0, true
+			}
+			return 0, false
 		}
 		if c.Ask > 0 {
-			return c.Ask
+			return c.Ask, true
 		}
-		return c.Last
+		return 0, false
 	}
-	return contractMidPrice(c)
+
+	// Limit order valuation from the live quote book only.
+	if c.Bid > 0 && c.Ask > 0 {
+		return (c.Bid + c.Ask) / 2.0, true
+	}
+	if isMultiLeg && c.Bid == 0 && c.Ask > 0 {
+		return c.Ask / 2.0, true
+	}
+	return 0, false
 }
 
 func contractMidPrice(c broker.OptionContract) float64 {
