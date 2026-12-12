@@ -933,7 +933,7 @@ func buildOrderRequest(sig store.SignalRecord, qty int, orderType, duration stri
 		}
 	}
 
-	price := math.Round(sig.NetCredit*100) / 100
+	price := math.Round(sig.NetCredit*100+1e-9) / 100
 	if brokerOrderType != "market" && price < 0.01 {
 		price = 0.01
 	}

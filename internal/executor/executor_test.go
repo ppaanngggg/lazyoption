@@ -439,3 +439,28 @@ func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 		t.Fatalf("placed order = %+v, want SPY270115P00500000", stub.placed[0])
 	}
 }
+
+func TestBuildOrderRequest_ConsistentHalfCentRounding(t *testing.T) {
+	// 0.565 - 0.12 = 0.44499999999999995 in IEEE 754; must round consistently to 0.45 like 0.505 -> 0.51.
+	cases := []struct {
+		netCredit float64
+		wantPrice float64
+	}{
+		{0.565 - 0.12, 0.45},
+		{0.640 - 0.135, 0.51},
+		{0.715 - 0.14, 0.58},
+	}
+	for _, tc := range cases {
+		req := buildOrderRequest(store.SignalRecord{
+			Symbol:    "SPY",
+			NetCredit: tc.netCredit,
+			Legs: []store.SignalLegRecord{
+				{Action: "sell", ContractSymbol: "SPY261103P00749000", Quantity: 1},
+				{Action: "buy", ContractSymbol: "SPY261103P00744000", Quantity: 1},
+			},
+		}, 1, "limit", "day", 1)
+		if req.Price != tc.wantPrice {
+			t.Fatalf("netCredit=%.17f: got price %.4f, want %.2f", tc.netCredit, req.Price, tc.wantPrice)
+		}
+	}
+}
