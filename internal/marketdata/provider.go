@@ -11,6 +11,15 @@ import (
 	"lazyoption/internal/broker/sim"
 )
 
+type expirationCursor struct {
+	quotes []OptionQuote
+	cursor int
+	lastNs int64
+	latest map[string]broker.OptionContract
+	cached []broker.OptionContract
+	dirty  bool
+}
+
 // ReplayProvider serves point-in-time historical market data from any CacheStore using a virtual Clock.
 // It implements broker.MarketDataProvider, broker.IntradayBarProvider, and replay.MarketDataSource.
 type ReplayProvider struct {
@@ -19,7 +28,9 @@ type ReplayProvider struct {
 
 	loadedDate        string
 	underlyingBars    map[string][]UnderlyingBar
-	optionQuotesByExp map[string]map[string][]OptionQuote
+	loadedUnderlying  map[string]bool
+	expirationsBySym  map[string][]string
+	optionQuotesByExp map[string]map[string]*expirationCursor
 	lastSpot          map[string]float64
 }
 
@@ -37,7 +48,9 @@ func NewReplayProvider(cache CacheStore, clock *sim.Clock) *ReplayProvider {
 		cache:             cache,
 		clock:             clock,
 		underlyingBars:    make(map[string][]UnderlyingBar),
-		optionQuotesByExp: make(map[string]map[string][]OptionQuote),
+		loadedUnderlying:  make(map[string]bool),
+		expirationsBySym:  make(map[string][]string),
+		optionQuotesByExp: make(map[string]map[string]*expirationCursor),
 		lastSpot:          make(map[string]float64),
 	}
 }
@@ -50,7 +63,7 @@ func (p *ReplayProvider) Name() string {
 	return "cache"
 }
 
-func (p *ReplayProvider) ensureDateLoaded(dateStr string) error {
+func (p *ReplayProvider) ensureDate(dateStr string) error {
 	if p.loadedDate == dateStr {
 		return nil
 	}
@@ -64,48 +77,57 @@ func (p *ReplayProvider) ensureDateLoaded(dateStr string) error {
 		}
 	}
 
-	symbols, err := p.cache.ListSymbols()
-	if err != nil {
-		return err
-	}
-
-	newBars := make(map[string][]UnderlyingBar, len(symbols))
-
-	for _, sym := range symbols {
-		bars, err := p.cache.ReadUnderlyingBars(sym, dateStr)
-		if err != nil {
-			return err
-		}
-		if len(bars) > 0 {
-			sort.Slice(bars, func(i, j int) bool { return bars[i].TsNs < bars[j].TsNs })
-			newBars[sym] = bars
-		}
-	}
-
 	p.loadedDate = dateStr
-	p.underlyingBars = newBars
-	p.optionQuotesByExp = make(map[string]map[string][]OptionQuote)
+	p.underlyingBars = make(map[string][]UnderlyingBar)
+	p.loadedUnderlying = make(map[string]bool)
+	p.expirationsBySym = make(map[string][]string)
+	p.optionQuotesByExp = make(map[string]map[string]*expirationCursor)
 	return nil
 }
 
-func (p *ReplayProvider) loadExpirationQuotes(sym, dateStr, exp string) ([]OptionQuote, error) {
+func (p *ReplayProvider) loadUnderlyingBars(sym, dateStr string) ([]UnderlyingBar, error) {
+	if err := p.ensureDate(dateStr); err != nil {
+		return nil, err
+	}
+	if p.loadedUnderlying[sym] {
+		return p.underlyingBars[sym], nil
+	}
+	bars, err := p.cache.ReadUnderlyingBars(sym, dateStr)
+	if err != nil {
+		return nil, err
+	}
+	if len(bars) > 1 {
+		sort.Slice(bars, func(i, j int) bool { return bars[i].TsNs < bars[j].TsNs })
+	}
+	p.underlyingBars[sym] = bars
+	p.loadedUnderlying[sym] = true
+	return bars, nil
+}
+
+func (p *ReplayProvider) loadExpirationCursor(sym, dateStr, exp string) (*expirationCursor, error) {
 	if symMap, ok := p.optionQuotesByExp[sym]; ok {
-		if rows, exists := symMap[exp]; exists {
-			return rows, nil
+		if cur, exists := symMap[exp]; exists {
+			return cur, nil
 		}
 	}
 	rows, err := p.cache.ReadOptionExpirationQuotes(sym, dateStr, exp)
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) > 0 {
+	if len(rows) > 1 {
 		sort.Slice(rows, func(i, j int) bool { return rows[i].TsNs < rows[j].TsNs })
 	}
-	if p.optionQuotesByExp[sym] == nil {
-		p.optionQuotesByExp[sym] = make(map[string][]OptionQuote)
+	cur := &expirationCursor{
+		quotes: rows,
+		lastNs: -1,
+		latest: make(map[string]broker.OptionContract),
+		dirty:  true,
 	}
-	p.optionQuotesByExp[sym][exp] = rows
-	return rows, nil
+	if p.optionQuotesByExp[sym] == nil {
+		p.optionQuotesByExp[sym] = make(map[string]*expirationCursor)
+	}
+	p.optionQuotesByExp[sym][exp] = cur
+	return cur, nil
 }
 
 // GetQuotes returns the latest underlying price at or before clock.Now() for each requested symbol.
@@ -113,7 +135,7 @@ func (p *ReplayProvider) GetQuotes(_ context.Context, symbols []string) (map[str
 	loc := NYLocation()
 	now := p.clock.Now().In(loc)
 	dateStr := now.Format("2006-01-02")
-	if err := p.ensureDateLoaded(dateStr); err != nil {
+	if err := p.ensureDate(dateStr); err != nil {
 		return nil, err
 	}
 
@@ -125,12 +147,15 @@ func (p *ReplayProvider) GetQuotes(_ context.Context, symbols []string) (map[str
 		if sym == "" {
 			continue
 		}
-		bars := p.underlyingBars[sym]
+		bars, err := p.loadUnderlyingBars(sym, dateStr)
+		if err != nil {
+			return nil, err
+		}
 		price := 0.0
-		for i := len(bars) - 1; i >= 0; i-- {
-			if bars[i].TsNs <= nowNs {
-				price = bars[i].Close
-				break
+		if len(bars) > 0 {
+			idx := sort.Search(len(bars), func(i int) bool { return bars[i].TsNs > nowNs })
+			if idx > 0 {
+				price = bars[idx-1].Close
 			}
 		}
 		if price > 0 {
@@ -160,22 +185,21 @@ func (p *ReplayProvider) GetIntradayBars(_ context.Context, symbol string, from,
 
 	loc := NYLocation()
 	dateStr := from.In(loc).Format("2006-01-02")
-	if err := p.ensureDateLoaded(dateStr); err != nil {
+	bars, err := p.loadUnderlyingBars(sym, dateStr)
+	if err != nil {
 		return nil, err
 	}
-
-	fromNs := from.UnixNano()
-	toNs := effectiveTo.UnixNano()
-	bars := p.underlyingBars[sym]
 	if len(bars) == 0 {
 		return nil, nil
 	}
 
+	fromNs := from.UnixNano()
+	toNs := effectiveTo.UnixNano()
+	startIdx := sort.Search(len(bars), func(i int) bool { return bars[i].TsNs >= fromNs })
+
 	out := make([]broker.UnderlyingBar, 0, 32)
-	for _, b := range bars {
-		if b.TsNs < fromNs {
-			continue
-		}
+	for i := startIdx; i < len(bars); i++ {
+		b := bars[i]
 		if b.TsNs >= toNs {
 			break
 		}
@@ -192,6 +216,7 @@ func (p *ReplayProvider) GetIntradayBars(_ context.Context, symbol string, from,
 }
 
 // GetExpirations returns sorted expiration dates (>= todayNY) available for symbol on the current trading day.
+// Uses partition metadata without eagerly loading option quote files.
 func (p *ReplayProvider) GetExpirations(_ context.Context, symbol string) ([]string, error) {
 	sym := NormalizeSymbol(symbol)
 	if sym == "" {
@@ -201,37 +226,41 @@ func (p *ReplayProvider) GetExpirations(_ context.Context, symbol string) ([]str
 	loc := NYLocation()
 	nowNY := p.clock.Now().In(loc)
 	todayNY := nowNY.Format("2006-01-02")
-	if err := p.ensureDateLoaded(todayNY); err != nil {
+	if err := p.ensureDate(todayNY); err != nil {
 		return nil, err
+	}
+
+	if cached, ok := p.expirationsBySym[sym]; ok {
+		if len(cached) == 0 {
+			return nil, nil
+		}
+		out := make([]string, len(cached))
+		copy(out, cached)
+		return out, nil
 	}
 
 	cachedExps, err := p.cache.ListOptionExpirations(sym, todayNY)
 	if err != nil {
 		return nil, err
 	}
-	if len(cachedExps) == 0 {
-		return nil, nil
-	}
-
-	nowNs := p.clock.Now().UnixNano()
 	var exps []string
 	for _, exp := range cachedExps {
-		if exp < todayNY {
-			continue
-		}
-		quotes, qErr := p.loadExpirationQuotes(sym, todayNY, exp)
-		if qErr != nil || len(quotes) == 0 {
-			continue
-		}
-		if quotes[0].TsNs <= nowNs {
+		if exp >= todayNY {
 			exps = append(exps, exp)
 		}
 	}
 	sort.Strings(exps)
-	return exps, nil
+	p.expirationsBySym[sym] = exps
+	if len(exps) == 0 {
+		return nil, nil
+	}
+	out := make([]string, len(exps))
+	copy(out, exps)
+	return out, nil
 }
 
 // GetOptionChain returns the latest option chain snapshot on the current NY trading day up to clock.Now().
+// Maintains an amortized O(N) forward cursor per (symbol, expiration) for monotonic replay clocks.
 func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration string) ([]broker.OptionContract, error) {
 	sym := NormalizeSymbol(symbol)
 	if sym == "" || strings.TrimSpace(expiration) == "" {
@@ -241,35 +270,33 @@ func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration st
 	loc := NYLocation()
 	nowNY := p.clock.Now().In(loc)
 	todayNY := nowNY.Format("2006-01-02")
-	if err := p.ensureDateLoaded(todayNY); err != nil {
+	if err := p.ensureDate(todayNY); err != nil {
 		return nil, err
 	}
 
-	nowNs := p.clock.Now().UnixNano()
-	quotes, err := p.loadExpirationQuotes(sym, todayNY, expiration)
+	cur, err := p.loadExpirationCursor(sym, todayNY, expiration)
 	if err != nil {
 		return nil, err
 	}
-	if len(quotes) == 0 {
+	if len(cur.quotes) == 0 {
 		return nil, nil
 	}
 
-	seen := make(map[string]bool)
-	var out []broker.OptionContract
+	nowNs := p.clock.Now().UnixNano()
+	if nowNs < cur.lastNs {
+		cur.cursor = 0
+		clear(cur.latest)
+		cur.cached = nil
+		cur.dirty = true
+	}
 
-	for i := len(quotes) - 1; i >= 0; i-- {
-		q := quotes[i]
-		if q.TsNs > nowNs {
-			continue
-		}
+	for cur.cursor < len(cur.quotes) && cur.quotes[cur.cursor].TsNs <= nowNs {
+		q := cur.quotes[cur.cursor]
+		cur.cursor++
 		if q.Expiration != expiration {
 			continue
 		}
-		if seen[q.RawSymbol] {
-			continue
-		}
-		seen[q.RawSymbol] = true
-		out = append(out, broker.OptionContract{
+		cur.latest[q.RawSymbol] = broker.OptionContract{
 			Symbol:         q.RawSymbol,
 			Underlying:     sym,
 			OptionType:     q.OptionType,
@@ -279,15 +306,35 @@ func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration st
 			Ask:            q.Ask,
 			Last:           q.Last,
 			Volume:         q.Volume,
-		})
+		}
+		cur.dirty = true
+	}
+	cur.lastNs = nowNs
+
+	if cur.dirty {
+		if len(cur.latest) == 0 {
+			cur.cached = nil
+		} else {
+			snap := make([]broker.OptionContract, 0, len(cur.latest))
+			for _, c := range cur.latest {
+				snap = append(snap, c)
+			}
+			sort.Slice(snap, func(i, j int) bool {
+				if snap[i].OptionType != snap[j].OptionType {
+					return snap[i].OptionType < snap[j].OptionType
+				}
+				return snap[i].Strike < snap[j].Strike
+			})
+			cur.cached = snap
+		}
+		cur.dirty = false
 	}
 
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].OptionType != out[j].OptionType {
-			return out[i].OptionType < out[j].OptionType
-		}
-		return out[i].Strike < out[j].Strike
-	})
+	if len(cur.cached) == 0 {
+		return nil, nil
+	}
+	out := make([]broker.OptionContract, len(cur.cached))
+	copy(out, cur.cached)
 	return out, nil
 }
 

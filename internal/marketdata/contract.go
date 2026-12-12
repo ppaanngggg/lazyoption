@@ -37,6 +37,7 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			t.Fatalf("WriteOptionDefinitions = (%d, %v)", szDef, err)
 		}
 		sz3, err := cs.WriteOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02", []OptionQuote{
+			{Underlying: "SPY", Expiration: "2026-11-02", TsNs: t0930.UnixNano(), RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 0.9, Ask: 1.0},
 			{Underlying: "SPY", Expiration: "2026-11-02", TsNs: t1000.UnixNano(), RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1.1, Ask: 1.2},
 		})
 		if err != nil || sz3 <= 0 {
@@ -60,21 +61,36 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			t.Fatalf("ListOptionExpirations = (%+v, %v)", exps, err)
 		}
 		quotes, err := cs.ReadOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02")
-		if err != nil || len(quotes) != 1 || quotes[0].Strike != 570 {
+		if err != nil || len(quotes) != 2 || quotes[0].Strike != 570 {
 			t.Fatalf("ReadOptionExpirationQuotes = (%+v, %v)", quotes, err)
 		}
 
-		// ReplayProvider integration & no-lookahead check
+		tsList, err := cs.ListTimestamps(t0930.Add(-time.Minute), t1000.Add(time.Minute))
+		if err != nil || len(tsList) != 2 {
+			t.Fatalf("ListTimestamps = (%d, %v), want 2", len(tsList), err)
+		}
+
+		// ReplayProvider integration, monotonic cursor, backward-clock reset & no-lookahead check
 		clock := sim.NewClock(t0930.Add(time.Minute))
 		prov := NewReplayProvider(cs, clock)
 		intraday, err := prov.GetIntradayBars(context.Background(), "SPY", t0930, t1000.Add(time.Minute))
 		if err != nil || len(intraday) != 1 {
 			t.Fatalf("GetIntradayBars early = (%d, %v), want 1 (no lookahead)", len(intraday), err)
 		}
+		earlyChain, err := prov.GetOptionChain(context.Background(), "SPY", "2026-11-02")
+		if err != nil || len(earlyChain) != 1 || earlyChain[0].Bid != 0.9 {
+			t.Fatalf("GetOptionChain early = (%+v, %v), want bid=0.9", earlyChain, err)
+		}
 		clock.Set(t1000)
 		chain, err := prov.GetOptionChain(context.Background(), "SPY", "2026-11-02")
-		if err != nil || len(chain) != 1 || chain[0].Strike != 570 {
-			t.Fatalf("GetOptionChain = (%+v, %v)", chain, err)
+		if err != nil || len(chain) != 1 || chain[0].Strike != 570 || chain[0].Bid != 1.1 {
+			t.Fatalf("GetOptionChain = (%+v, %v), want bid=1.1", chain, err)
+		}
+		// Moving clock backwards resets the cursor and never leaks future quotes.
+		clock.Set(t0930)
+		rewoundChain, err := prov.GetOptionChain(context.Background(), "SPY", "2026-11-02")
+		if err != nil || len(rewoundChain) != 1 || rewoundChain[0].Bid != 0.9 {
+			t.Fatalf("GetOptionChain rewound = (%+v, %v), want bid=0.9", rewoundChain, err)
 		}
 	})
 

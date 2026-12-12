@@ -399,6 +399,10 @@ func (s *Store) listFilesInRange(subdir, fromDate, toDate string) ([]partitionFi
 	return out, nil
 }
 
+type tsOnlyRow struct {
+	TsNs int64 `parquet:"ts_ns"`
+}
+
 func (s *Store) ListTimestamps(from, to time.Time) ([]time.Time, error) {
 	loc := marketdata.NYLocation()
 	fromDate := from.In(loc).Format("2006-01-02")
@@ -407,29 +411,35 @@ func (s *Store) ListTimestamps(from, to time.Time) ([]time.Time, error) {
 	toNs := to.UnixNano()
 
 	tsSet := make(map[int64]struct{})
+	datesWithBars := make(map[string]bool)
 
 	barFiles, err := s.listFilesInRange(subdirEquitiesOHLCV, fromDate, toDate)
 	if err != nil {
 		return nil, err
 	}
 	for _, df := range barFiles {
-		rows, err := readFile[marketdata.UnderlyingBar](df.Path)
+		rows, err := readFile[tsOnlyRow](df.Path)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
 			if r.TsNs >= fromNs && r.TsNs <= toNs {
 				tsSet[r.TsNs] = struct{}{}
+				datesWithBars[df.Date] = true
 			}
 		}
 	}
 
+	// Only fall back to OPRA option quote partitions on dates without underlying 1-minute bars.
 	quoteFiles, err := s.listFilesInRange(subdirOpraCBBO, fromDate, toDate)
 	if err != nil {
 		return nil, err
 	}
 	for _, df := range quoteFiles {
-		rows, err := readFile[marketdata.OptionQuote](df.Path)
+		if datesWithBars[df.Date] {
+			continue
+		}
+		rows, err := readFile[tsOnlyRow](df.Path)
 		if err != nil {
 			return nil, err
 		}
