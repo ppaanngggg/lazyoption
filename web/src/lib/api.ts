@@ -651,6 +651,27 @@ export interface TradeTrackPoint {
   pl_pct: number
 }
 
+export interface OrderFillLegQuote {
+  action: string
+  contract_symbol: string
+  option_type: string
+  strike: number
+  quantity: number
+  bid: number
+  ask: number
+  mid: number
+}
+
+export interface OrderFillQuoteSnapshot {
+  order_id: number
+  order_intent: string
+  filled_at: string
+  underlying_price: number
+  net_mid: number
+  net_natural: number
+  legs: OrderFillLegQuote[]
+}
+
 export interface TradeGroupTrack {
   experiment_id: number
   trade_group_id: number
@@ -668,6 +689,7 @@ export interface TradeGroupTrack {
   tp_target_pl?: number | null
   sl_target_pl?: number | null
   points: TradeTrackPoint[]
+  fill_quotes?: OrderFillQuoteSnapshot[]
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

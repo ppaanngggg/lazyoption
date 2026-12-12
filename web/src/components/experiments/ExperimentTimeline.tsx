@@ -1,6 +1,12 @@
+import { useQueries } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ExperimentLifecycleEntry, Signal } from '../../lib/api'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  api,
+  type ExperimentLifecycleEntry,
+  type OrderFillQuoteSnapshot,
+  type Signal,
+} from '../../lib/api'
 import {
   formatCurrency,
   formatLegsSummary,
@@ -9,6 +15,7 @@ import {
   statusBadgeClass,
 } from '../../lib/format'
 import { formatOrderTypeLabel, formatTriggerSourceLabel } from '../../lib/glossary'
+import { queryKeys } from '../../lib/queryKeys'
 import { InfoTip } from '../ui/InfoTip'
 import { formatExitReason, formatHoldMinutes } from './ExperimentOverviewCharts'
 import { PositionLifecycleChart } from './PositionLifecycleChart'
@@ -517,73 +524,9 @@ export function ExperimentTimeline({
                     </div>
 
                     {/* Step 3: Orders & Execution Details */}
+                    {/* Step 3: Order Execution & Fill Trail (with Fill-Time Quote Book) */}
                     {entry.entry_orders.length > 0 && (
-                      <div className="space-y-2">
-                        <div className="text-sm font-medium text-(--e-ink)">
-                          3. Order Execution &amp; Fill Trail
-                        </div>
-                        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) overflow-x-auto">
-                          <table className="w-full text-left text-xs font-mono-num border-collapse">
-                            <thead>
-                              <tr className="border-b border-(--e-hairline) text-(--e-muted)">
-                                <th className="py-2 pl-3 pr-2 font-medium">Time (ET)</th>
-                                <th className="py-2 pr-2 font-medium">Intent</th>
-                                <th className="py-2 pr-2 font-medium">
-                                  <span className="inline-flex items-center gap-1">
-                                    Trigger <InfoTip term="order_trigger" />
-                                  </span>
-                                </th>
-                                <th className="py-2 pr-2 font-medium">
-                                  <span className="inline-flex items-center gap-1">
-                                    Order Type <InfoTip term="order_type" />
-                                  </span>
-                                </th>
-                                <th className="py-2 pr-2 font-medium text-right">Limit</th>
-                                <th className="py-2 pr-2 font-medium text-right">Fill</th>
-                                <th className="py-2 pr-3 font-medium">Status</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-(--e-hairline)">
-                              {[
-                                ...entry.entry_orders,
-                                ...entry.trade_groups.flatMap((t) => t.close_orders),
-                              ].map((ord) => (
-                                <tr key={ord.id}>
-                                  <td className="py-2 pl-3 pr-2 text-(--e-muted) whitespace-nowrap">
-                                    {formatETDateTime(ord.created_at)}
-                                  </td>
-                                  <td className="py-2 pr-2 uppercase text-(--e-ink)">
-                                    {ord.order_intent || 'open'}
-                                  </td>
-                                  <td className="py-2 pr-2 text-(--e-secondary) whitespace-nowrap">
-                                    {formatTriggerSourceLabel(ord.trigger_source)}
-                                  </td>
-                                  <td className="py-2 pr-2 text-(--e-secondary) whitespace-nowrap">
-                                    {formatOrderTypeLabel(ord.order_type)} ({ord.quantity}x)
-                                  </td>
-                                  <td className="py-2 pr-2 text-right text-(--e-secondary)">
-                                    {ord.limit_price > 0 ? `$${ord.limit_price.toFixed(2)}` : '—'}
-                                  </td>
-                                  <td className="py-2 pr-2 text-right text-(--e-ink)">
-                                    {ord.avg_fill_price > 0
-                                      ? `$${ord.avg_fill_price.toFixed(2)}`
-                                      : '—'}
-                                  </td>
-                                  <td className="py-2 pr-3">
-                                    <span
-                                      className={`inline-block px-1.5 py-0.5 rounded-(--r-sm) border uppercase ${statusBadgeClass(
-                                        ord.status,
-                                      )}`}
-                                    >
-                                      {ord.status}
-                                    </span>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
+                      <OrderExecutionTrail experimentId={experimentId} entry={entry} />
                     )}
 
                     {/* Step 4: Position Lifecycle P&L vs Underlying Chart */}
@@ -615,6 +558,155 @@ export function ExperimentTimeline({
           })}
         </div>
       )}
+    </div>
+  )
+}
+
+function OrderExecutionTrail({
+  experimentId,
+  entry,
+}: {
+  experimentId: number
+  entry: ExperimentLifecycleEntry
+}) {
+  const trackQueries = useQueries({
+    queries: entry.trade_groups.map((t) => ({
+      queryKey: queryKeys.experimentTradeTrack(experimentId, t.trade_group.id),
+      queryFn: () => api.getExperimentTradeGroupTrack(experimentId, t.trade_group.id),
+    })),
+  })
+
+  const fillQuotesByOrderId = useMemo(() => {
+    const map = new Map<number, OrderFillQuoteSnapshot>()
+    for (const q of trackQueries) {
+      for (const fq of q.data?.fill_quotes ?? []) {
+        map.set(fq.order_id, fq)
+      }
+    }
+    return map
+  }, [trackQueries])
+
+  const allOrders = useMemo(
+    () => [...entry.entry_orders, ...entry.trade_groups.flatMap((t) => t.close_orders)],
+    [entry.entry_orders, entry.trade_groups],
+  )
+
+  return (
+    <div className="space-y-2">
+      <div className="text-sm font-medium text-(--e-ink)">3. Order Execution &amp; Fill Trail</div>
+      <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) overflow-x-auto">
+        <table className="w-full text-left text-xs font-mono-num border-collapse">
+          <thead>
+            <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+              <th className="py-2 pl-3 pr-2 font-medium">Time (ET)</th>
+              <th className="py-2 pr-2 font-medium">Intent</th>
+              <th className="py-2 pr-2 font-medium">
+                <span className="inline-flex items-center gap-1">
+                  Trigger <InfoTip term="order_trigger" />
+                </span>
+              </th>
+              <th className="py-2 pr-2 font-medium">
+                <span className="inline-flex items-center gap-1">
+                  Order Type <InfoTip term="order_type" />
+                </span>
+              </th>
+              <th className="py-2 pr-2 font-medium text-right">Limit</th>
+              <th className="py-2 pr-2 font-medium text-right">Fill</th>
+              <th className="py-2 pr-3 font-medium">Status</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-(--e-hairline)">
+            {allOrders.map((ord) => {
+              const fq = fillQuotesByOrderId.get(ord.id)
+              const createdHHMM = formatETTimeOnly(ord.created_at)
+              const filledHHMM = fq ? formatETTimeOnly(fq.filled_at) : ''
+              const delayedFill = Boolean(fq && filledHHMM && filledHHMM !== createdHHMM)
+              return (
+                <Fragment key={ord.id}>
+                  <tr>
+                    <td className="py-2 pl-3 pr-2 text-(--e-muted) whitespace-nowrap">
+                      <div>{formatETDateTime(ord.created_at)}</div>
+                      {delayedFill && (
+                        <div className="text-(--e-caution)">Filled {filledHHMM} ET</div>
+                      )}
+                    </td>
+                    <td className="py-2 pr-2 uppercase text-(--e-ink)">
+                      {ord.order_intent || 'open'}
+                    </td>
+                    <td className="py-2 pr-2 text-(--e-secondary) whitespace-nowrap">
+                      {formatTriggerSourceLabel(ord.trigger_source)}
+                    </td>
+                    <td className="py-2 pr-2 text-(--e-secondary) whitespace-nowrap">
+                      {formatOrderTypeLabel(ord.order_type)} ({ord.quantity}x)
+                    </td>
+                    <td className="py-2 pr-2 text-right text-(--e-secondary)">
+                      {ord.limit_price > 0 ? `$${ord.limit_price.toFixed(2)}` : '—'}
+                    </td>
+                    <td className="py-2 pr-2 text-right text-(--e-ink)">
+                      {ord.avg_fill_price > 0 ? `$${ord.avg_fill_price.toFixed(2)}` : '—'}
+                    </td>
+                    <td className="py-2 pr-3">
+                      <span
+                        className={`inline-block px-1.5 py-0.5 rounded-(--r-sm) border uppercase ${statusBadgeClass(
+                          ord.status,
+                        )}`}
+                      >
+                        {ord.status}
+                      </span>
+                    </td>
+                  </tr>
+                  {fq && fq.legs.length > 0 && (
+                    <tr className="bg-(--e-surface)">
+                      <td colSpan={7} className="px-3 py-2 text-xs text-(--e-muted)">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                          <span className="text-(--e-secondary) font-medium">
+                            Quote Book @ {filledHHMM} ET
+                          </span>
+                          {fq.underlying_price > 0 && (
+                            <span>
+                              Spot{' '}
+                              <span className="text-(--e-ink)">
+                                ${fq.underlying_price.toFixed(2)}
+                              </span>
+                            </span>
+                          )}
+                          <span>
+                            Net Mid <span className="text-(--e-ink)">${fq.net_mid.toFixed(3)}</span>
+                          </span>
+                          <span>
+                            Natural{' '}
+                            <span className="text-(--e-ink)">${fq.net_natural.toFixed(2)}</span>
+                          </span>
+                          <span className="text-(--e-hairline)">|</span>
+                          {fq.legs.map((leg) => {
+                            const isBuy = leg.action.toLowerCase().startsWith('buy')
+                            const typeCode = leg.option_type.toLowerCase() === 'call' ? 'C' : 'P'
+                            return (
+                              <span key={leg.contract_symbol} className="whitespace-nowrap">
+                                <span className={isBuy ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
+                                  {isBuy ? 'BUY' : 'SELL'}
+                                </span>{' '}
+                                <span className="text-(--e-ink)">
+                                  ${leg.strike}
+                                  {typeCode}
+                                </span>{' '}
+                                <span className="text-(--e-secondary)">
+                                  ${leg.bid.toFixed(2)} × ${leg.ask.toFixed(2)}
+                                </span>{' '}
+                                (Mid ${leg.mid.toFixed(3)})
+                              </span>
+                            )
+                          })}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -177,6 +178,15 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 	}
 	if len(track.ShortStrikes) != 1 || track.ShortStrikes[0] != 505 {
 		t.Fatalf("unexpected short strikes: %+v", track.ShortStrikes)
+	}
+	if len(track.FillQuotes) != 2 {
+		t.Fatalf("expected 2 fill quote snapshots (open + close), got %d: %+v", len(track.FillQuotes), track.FillQuotes)
+	}
+	if track.FillQuotes[0].OrderIntent != "open" || len(track.FillQuotes[0].Legs) != 2 || math.Abs(track.FillQuotes[0].NetMid-0.50) > 1e-6 {
+		t.Fatalf("unexpected open fill quote snapshot: %+v", track.FillQuotes[0])
+	}
+	if track.FillQuotes[1].OrderIntent != "close" || len(track.FillQuotes[1].Legs) != 2 {
+		t.Fatalf("unexpected close fill quote snapshot: %+v", track.FillQuotes[1])
 	}
 
 	// Invalid IDs return clean domain errors.

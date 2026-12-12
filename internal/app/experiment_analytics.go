@@ -76,24 +76,48 @@ type TradeTrackPoint struct {
 	PLPct           float64 `json:"pl_pct"`
 }
 
+// OrderFillLegQuote captures the live quote book of a single option leg at the moment an order filled.
+type OrderFillLegQuote struct {
+	Action         string  `json:"action"`
+	ContractSymbol string  `json:"contract_symbol"`
+	OptionType     string  `json:"option_type"`
+	Strike         float64 `json:"strike"`
+	Quantity       int     `json:"quantity"`
+	Bid            float64 `json:"bid"`
+	Ask            float64 `json:"ask"`
+	Mid            float64 `json:"mid"`
+}
+
+// OrderFillQuoteSnapshot captures the exact quote book and underlying spot at an order's fill timestamp.
+type OrderFillQuoteSnapshot struct {
+	OrderID         int64               `json:"order_id"`
+	OrderIntent     string              `json:"order_intent"`
+	FilledAt        string              `json:"filled_at"`
+	UnderlyingPrice float64             `json:"underlying_price"`
+	NetMid          float64             `json:"net_mid"`
+	NetNatural      float64             `json:"net_natural"`
+	Legs            []OrderFillLegQuote `json:"legs"`
+}
+
 // TradeGroupTrack holds the minute-by-minute P&L and underlying price lifecycle of a single trade group.
 type TradeGroupTrack struct {
-	ExperimentID int64             `json:"experiment_id"`
-	TradeGroupID int64             `json:"trade_group_id"`
-	Symbol       string            `json:"symbol"`
-	Structure    string            `json:"structure"`
-	Expiration   string            `json:"expiration"`
-	OpenedAt     string            `json:"opened_at"`
-	ClosedAt     string            `json:"closed_at"`
-	CloseReason  string            `json:"close_reason"`
-	EntryCredit  float64           `json:"entry_credit"`
-	RealizedPL   float64           `json:"realized_pl"`
-	EntrySpot    float64           `json:"entry_spot"`
-	ShortStrikes []float64         `json:"short_strikes"`
-	Breakevens   []float64         `json:"breakevens"`
-	TPTargetPL   *float64          `json:"tp_target_pl,omitempty"`
-	SLTargetPL   *float64          `json:"sl_target_pl,omitempty"`
-	Points       []TradeTrackPoint `json:"points"`
+	ExperimentID int64                    `json:"experiment_id"`
+	TradeGroupID int64                    `json:"trade_group_id"`
+	Symbol       string                   `json:"symbol"`
+	Structure    string                   `json:"structure"`
+	Expiration   string                   `json:"expiration"`
+	OpenedAt     string                   `json:"opened_at"`
+	ClosedAt     string                   `json:"closed_at"`
+	CloseReason  string                   `json:"close_reason"`
+	EntryCredit  float64                  `json:"entry_credit"`
+	RealizedPL   float64                  `json:"realized_pl"`
+	EntrySpot    float64                  `json:"entry_spot"`
+	ShortStrikes []float64                `json:"short_strikes"`
+	Breakevens   []float64                `json:"breakevens"`
+	TPTargetPL   *float64                 `json:"tp_target_pl,omitempty"`
+	SLTargetPL   *float64                 `json:"sl_target_pl,omitempty"`
+	Points       []TradeTrackPoint        `json:"points"`
+	FillQuotes   []OrderFillQuoteSnapshot `json:"fill_quotes"`
 }
 
 func derefString(p *string) string {
@@ -528,6 +552,84 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 	entrySpot := 0.0
 	lastSpot := 0.0
 	latestLegMid := make(map[string]float64, len(tg.Legs))
+	latestLegQuote := make(map[string]marketdata.OptionQuote, len(tg.Legs))
+
+	// Collect filled orders for this trade group so we can snapshot their exact fill-time quote book.
+	type fillTarget struct {
+		order  store.TradeOrderRecord
+		fillTs time.Time
+		done   bool
+	}
+	var fillTargets []fillTarget
+	if allOrders, oErr := scoped.ListTradeOrders(store.TradeOrderFilter{Limit: 5000}); oErr == nil {
+		ledgerFillByBrokerID := make(map[string]time.Time)
+		if ledgerEvents, lErr := s.store.ListExperimentLedger(expID); lErr == nil {
+			for _, ev := range ledgerEvents {
+				if !strings.EqualFold(ev.EventType, "fill") {
+					continue
+				}
+				evT, ok := parseFlexibleTimestamp(ev.Timestamp)
+				if !ok {
+					continue
+				}
+				// Ledger note format: "Order <broker_order_id> filled @ ..."
+				if fields := strings.Fields(ev.Note); len(fields) >= 2 && strings.EqualFold(fields[0], "Order") {
+					ledgerFillByBrokerID[fields[1]] = evT
+				}
+			}
+		}
+		for _, ord := range allOrders {
+			if !strings.EqualFold(ord.Status, "filled") {
+				continue
+			}
+			isOpen := tg.OpenOrderID != nil && ord.ID == *tg.OpenOrderID
+			isClose := strings.EqualFold(ord.OrderIntent, "close") && ord.TradeGroupID != nil && *ord.TradeGroupID == tg.ID
+			if !isOpen && !isClose {
+				continue
+			}
+			var fillT time.Time
+			if ord.BrokerOrderID != "" {
+				if lt, ok := ledgerFillByBrokerID[ord.BrokerOrderID]; ok {
+					fillT = lt
+				}
+			}
+			if fillT.IsZero() {
+				if isOpen {
+					fillT = openT
+				} else if hasClose {
+					fillT = closeT
+				} else if ut, ok := parseFlexibleTimestamp(ord.CreatedAt); ok {
+					fillT = ut
+				}
+			}
+			if !fillT.IsZero() {
+				fillTargets = append(fillTargets, fillTarget{order: ord, fillTs: fillT})
+			}
+		}
+		sort.Slice(fillTargets, func(i, j int) bool {
+			if fillTargets[i].fillTs.Equal(fillTargets[j].fillTs) {
+				return fillTargets[i].order.ID < fillTargets[j].order.ID
+			}
+			return fillTargets[i].fillTs.Before(fillTargets[j].fillTs)
+		})
+	}
+
+	fillQuotes := make([]OrderFillQuoteSnapshot, 0, len(fillTargets))
+	captureFillTargetsUpTo := func(tsNs int64, spot float64) {
+		for i := range fillTargets {
+			if fillTargets[i].done || fillTargets[i].fillTs.UnixNano() > tsNs {
+				continue
+			}
+			fillTargets[i].done = true
+			fillQuotes = append(fillQuotes, buildOrderFillQuoteSnapshot(
+				fillTargets[i].order,
+				tg.Legs,
+				fillTargets[i].fillTs.In(loc),
+				spot,
+				latestLegQuote,
+			))
+		}
+	}
 
 	for day := startDay; !day.After(endDay); day = day.AddDate(0, 0, 1) {
 		dateStr := day.Format("2006-01-02")
@@ -559,6 +661,7 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 			for qIdx < len(legQuotes) && legQuotes[qIdx].TsNs <= b.TsNs {
 				q := legQuotes[qIdx]
 				qIdx++
+				latestLegQuote[q.RawSymbol] = q
 				mid := optionQuoteMid(q)
 				if mid > 0 {
 					latestLegMid[q.RawSymbol] = mid
@@ -567,6 +670,7 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 			if b.Close > 0 {
 				lastSpot = b.Close
 			}
+			captureFillTargetsUpTo(b.TsNs, lastSpot)
 			if b.TsNs < openNs || b.TsNs > closeNs {
 				continue
 			}
@@ -592,6 +696,8 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 			})
 		}
 	}
+	// Capture any remaining fill target whose timestamp fell after the last bar on endDay.
+	captureFillTargetsUpTo(math.MaxInt64, lastSpot)
 
 	// Downsample long multi-day tracks to <= 450 points while always preserving first and last points.
 	const maxPoints = 450
@@ -626,7 +732,86 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 		TPTargetPL:   tpTarget,
 		SLTargetPL:   slTarget,
 		Points:       points,
+		FillQuotes:   fillQuotes,
 	}, nil
+}
+
+func buildOrderFillQuoteSnapshot(
+	ord store.TradeOrderRecord,
+	fallbackLegs []store.SignalLegRecord,
+	filledAt time.Time,
+	spot float64,
+	latest map[string]marketdata.OptionQuote,
+) OrderFillQuoteSnapshot {
+	legs := ord.Legs
+	if len(legs) == 0 {
+		legs = fallbackLegs
+	}
+	isClose := strings.EqualFold(ord.OrderIntent, "close")
+	orderQty := ord.Quantity
+	if orderQty < 1 {
+		orderQty = 1
+	}
+	outLegs := make([]OrderFillLegQuote, 0, len(legs))
+	netMid := 0.0
+	netNatural := 0.0
+	for _, leg := range legs {
+		q := latest[leg.ContractSymbol]
+		mid := 0.0
+		if q.Bid > 0 && q.Ask > 0 {
+			mid = 0.5 * (q.Bid + q.Ask)
+		} else if q.Ask > 0 {
+			mid = 0.5 * q.Ask
+		}
+		qty := leg.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		unitQty := qty / orderQty
+		if unitQty < 1 {
+			unitQty = 1
+		}
+		act := strings.ToLower(strings.TrimSpace(leg.Action))
+		isBuy := strings.HasPrefix(act, "buy")
+		if isClose {
+			// Close orders are debit-oriented: buy legs cost money (+), sell legs receive money (-).
+			if isBuy {
+				netMid += mid * float64(unitQty)
+				netNatural += q.Ask * float64(unitQty)
+			} else {
+				netMid -= mid * float64(unitQty)
+				netNatural -= q.Bid * float64(unitQty)
+			}
+		} else {
+			// Open orders are credit-oriented: sell legs receive money (+), buy legs cost money (-).
+			if isBuy {
+				netMid -= mid * float64(unitQty)
+				netNatural -= q.Ask * float64(unitQty)
+			} else {
+				netMid += mid * float64(unitQty)
+				netNatural += q.Bid * float64(unitQty)
+			}
+		}
+		outLegs = append(outLegs, OrderFillLegQuote{
+			Action:         leg.Action,
+			ContractSymbol: leg.ContractSymbol,
+			OptionType:     leg.OptionType,
+			Strike:         leg.Strike,
+			Quantity:       qty,
+			Bid:            math.Round(q.Bid*10000) / 10000,
+			Ask:            math.Round(q.Ask*10000) / 10000,
+			Mid:            math.Round(mid*10000) / 10000,
+		})
+	}
+	return OrderFillQuoteSnapshot{
+		OrderID:         ord.ID,
+		OrderIntent:     ord.OrderIntent,
+		FilledAt:        filledAt.Format(time.RFC3339),
+		UnderlyingPrice: math.Round(spot*100) / 100,
+		NetMid:          math.Round(netMid*10000) / 10000,
+		NetNatural:      math.Round(netNatural*10000) / 10000,
+		Legs:            outLegs,
+	}
 }
 
 func optionQuoteMid(q marketdata.OptionQuote) float64 {
