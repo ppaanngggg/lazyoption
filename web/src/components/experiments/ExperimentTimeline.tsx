@@ -1,0 +1,582 @@
+import { ChevronDown, ChevronRight } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ExperimentLifecycleEntry, Signal } from '../../lib/api'
+import {
+  formatCurrency,
+  formatLegsSummary,
+  formatPct,
+  STRATEGY_META,
+  statusBadgeClass,
+} from '../../lib/format'
+import { formatExitReason, formatHoldMinutes } from './ExperimentOverviewCharts'
+import { PositionLifecycleChart } from './PositionLifecycleChart'
+import { SignalPayoffChart } from './SignalPayoffChart'
+
+type TimelineFilter =
+  | 'all'
+  | 'filled'
+  | 'missed'
+  | 'winners'
+  | 'losers'
+  | 'take_profit'
+  | 'stop_loss'
+  | 'time_exit'
+
+const etFullFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+const etShortTimeFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+function parseTimestamp(raw: string): Date | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  // SQLite DATETIME without timezone is UTC ("YYYY-MM-DD HH:MM:SS")
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed
+  const d = new Date(normalized)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+export function formatETDateTime(raw: string): string {
+  const d = parseTimestamp(raw)
+  if (!d) return raw || '—'
+  const parts = etFullFmt.formatToParts(d)
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')} ET`
+}
+
+export function formatETTimeOnly(raw: string): string {
+  const d = parseTimestamp(raw)
+  if (!d) return raw || '—'
+  return `${etShortTimeFmt.format(d)} ET`
+}
+
+interface ExperimentTimelineProps {
+  experimentId: number
+  entries: ExperimentLifecycleEntry[]
+  focusedTradeGroupId: number | null
+  onClearFocus?: () => void
+}
+
+export function ExperimentTimeline({
+  experimentId,
+  entries,
+  focusedTradeGroupId,
+  onClearFocus,
+}: ExperimentTimelineProps) {
+  const [filter, setFilter] = useState<TimelineFilter>('all')
+  const [expandedRunId, setExpandedRunId] = useState<number | null>(null)
+  const [inspectedSignalByRun, setInspectedSignalByRun] = useState<Record<number, number>>({})
+  const rowRefs = useRef<Record<number, HTMLDivElement | null>>({})
+
+  // When a user clicks a bar in the Trade P&L chart, jump to & expand its scan run row.
+  useEffect(() => {
+    if (focusedTradeGroupId == null) return
+    const targetEntry = entries.find((e) =>
+      e.trade_groups.some((t) => t.trade_group.id === focusedTradeGroupId),
+    )
+    if (!targetEntry) return
+    setFilter('all')
+    setExpandedRunId(targetEntry.scan_run.id)
+    window.requestAnimationFrame(() => {
+      const el = rowRefs.current[targetEntry.scan_run.id]
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+    onClearFocus?.()
+  }, [focusedTradeGroupId, entries, onClearFocus])
+
+  const filtered = useMemo(() => {
+    return entries.filter((entry) => {
+      const hasFilledTrade = entry.trade_groups.length > 0
+      const hasMissedOrder =
+        !hasFilledTrade &&
+        entry.entry_orders.some((o) =>
+          ['canceled', 'expired', 'rejected'].includes(o.status.toLowerCase()),
+        )
+      const totalPL = entry.trade_groups.reduce((acc, t) => acc + t.trade_group.realized_pl, 0)
+
+      switch (filter) {
+        case 'filled':
+          return hasFilledTrade
+        case 'missed':
+          return hasMissedOrder
+        case 'winners':
+          return hasFilledTrade && totalPL > 0
+        case 'losers':
+          return hasFilledTrade && totalPL < 0
+        case 'take_profit':
+        case 'stop_loss':
+        case 'time_exit':
+          return entry.trade_groups.some((t) => t.trade_group.close_reason.toLowerCase() === filter)
+        default:
+          return true
+      }
+    })
+  }, [entries, filter])
+
+  if (entries.length === 0) {
+    return (
+      <div className="text-sm text-(--e-muted) py-6 text-center">
+        No scan runs recorded in this experiment.
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Quick Filter Pills */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
+          {(
+            [
+              ['all', `All (${entries.length})`],
+              ['filled', 'Filled'],
+              ['missed', 'Missed'],
+              ['winners', 'Winners'],
+              ['losers', 'Losers'],
+              ['take_profit', 'TP'],
+              ['stop_loss', 'SL'],
+              ['time_exit', 'Time Exit'],
+            ] as [TimelineFilter, string][]
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => setFilter(val)}
+              className={`px-2.5 py-1 rounded-(--r-sm) text-xs transition-colors ${
+                filter === val
+                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                  : 'text-(--e-secondary) hover:text-(--e-ink)'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <span className="font-mono-num text-xs text-(--e-muted)">
+          Showing {filtered.length} of {entries.length} scan runs · Click any row to inspect payoff
+          &amp; P&amp;L lifecycle
+        </span>
+      </div>
+
+      {/* Causal Timeline List */}
+      {filtered.length === 0 ? (
+        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-8 text-center text-sm text-(--e-muted)">
+          No scan runs match this filter.
+        </div>
+      ) : (
+        <div className="rounded-(--r-sm) border border-(--e-hairline) divide-y divide-(--e-hairline) overflow-hidden">
+          {/* Column Header */}
+          <div className="hidden lg:grid lg:grid-cols-12 gap-3 px-4 py-2.5 bg-(--e-canvas) text-xs font-medium text-(--e-muted)">
+            <div className="col-span-2">Scan Time (ET)</div>
+            <div className="col-span-1">Signals</div>
+            <div className="col-span-3">Selected Combo</div>
+            <div className="col-span-3">Entry Order</div>
+            <div className="col-span-3 text-right">Outcome &amp; P&amp;L</div>
+          </div>
+
+          {filtered.map((entry) => {
+            const runId = entry.scan_run.id
+            const isExpanded = expandedRunId === runId
+            const selectedSet = new Set(entry.selected_signal_ids)
+            const chosenSig: Signal | undefined =
+              entry.signals.find((s) => selectedSet.has(s.id)) ?? entry.signals[0]
+            const primaryOrder = entry.entry_orders[0]
+            const primaryTrade = entry.trade_groups[0]
+            const activeSignalId = inspectedSignalByRun[runId] ?? chosenSig?.id
+            const activeSignal =
+              entry.signals.find((s) => s.id === activeSignalId) ?? chosenSig ?? null
+
+            return (
+              <div
+                key={runId}
+                ref={(el) => {
+                  rowRefs.current[runId] = el
+                }}
+                className="bg-(--e-surface)"
+              >
+                {/* Collapsed Summary Row */}
+                <button
+                  type="button"
+                  onClick={() => setExpandedRunId(isExpanded ? null : runId)}
+                  className={`w-full text-left px-4 py-3 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center transition-colors ${
+                    isExpanded ? 'bg-(--e-row-active)' : 'hover:bg-(--e-row-active)'
+                  }`}
+                >
+                  {/* 1. Scan Time (ET) */}
+                  <div className="lg:col-span-2 flex items-center gap-2 min-w-0">
+                    {isExpanded ? (
+                      <ChevronDown className="w-4 h-4 text-(--e-ink) shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-(--e-muted) shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-mono-num text-sm text-(--e-ink) whitespace-nowrap">
+                        {formatETDateTime(entry.scan_run.started_at)}
+                      </div>
+                      {entry.strategy_name && (
+                        <div className="text-xs text-(--e-muted) truncate">
+                          {entry.strategy_name}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 2. Candidate Signal Count */}
+                  <div className="lg:col-span-1 font-mono-num text-xs text-(--e-secondary)">
+                    {entry.signals.length} {entry.signals.length === 1 ? 'sig' : 'sigs'}
+                  </div>
+
+                  {/* 3. Selected Combo */}
+                  <div className="lg:col-span-3 min-w-0">
+                    {chosenSig ? (
+                      <>
+                        <div className="font-mono-num text-sm text-(--e-ink) truncate">
+                          {chosenSig.symbol} {formatLegsSummary(chosenSig.legs)} · {chosenSig.dte}
+                          DTE
+                        </div>
+                        <div className="font-mono-num text-xs text-(--e-muted) mt-0.5">
+                          Spot ${chosenSig.underlying_price.toFixed(2)} · Cr $
+                          {chosenSig.net_credit.toFixed(2)} · POP {(chosenSig.pop * 100).toFixed(0)}
+                          %
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-sm text-(--e-muted)">No qualifying signals</span>
+                    )}
+                  </div>
+
+                  {/* 4. Entry Order */}
+                  <div className="lg:col-span-3 min-w-0">
+                    {primaryOrder ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
+                            primaryOrder.status,
+                          )}`}
+                        >
+                          {primaryOrder.status}
+                        </span>
+                        <span className="font-mono-num text-xs text-(--e-secondary)">
+                          {primaryOrder.order_type.toLowerCase() === 'market'
+                            ? 'Market'
+                            : `Lmt $${primaryOrder.limit_price.toFixed(2)}`}
+                          {primaryOrder.avg_fill_price > 0 && (
+                            <span className="text-(--e-ink)">
+                              {' '}
+                              → Fill ${primaryOrder.avg_fill_price.toFixed(2)}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-(--e-muted)">No order placed</span>
+                    )}
+                  </div>
+
+                  {/* 5. Outcome & P&L */}
+                  <div className="lg:col-span-3 lg:text-right">
+                    {primaryTrade ? (
+                      <div className="flex lg:flex-col lg:items-end items-center justify-between gap-1">
+                        <div
+                          className={`font-mono-num text-sm font-medium ${
+                            primaryTrade.trade_group.realized_pl >= 0
+                              ? 'text-(--e-profit)'
+                              : 'text-(--e-loss)'
+                          }`}
+                        >
+                          {primaryTrade.trade_group.realized_pl >= 0 ? '+' : ''}
+                          {formatCurrency(primaryTrade.trade_group.realized_pl)}{' '}
+                          <span className="text-xs font-normal opacity-80">
+                            ({primaryTrade.pl_pct >= 0 ? '+' : ''}
+                            {(primaryTrade.pl_pct * 100).toFixed(0)}%)
+                          </span>
+                        </div>
+                        <div className="font-mono-num text-xs text-(--e-muted)">
+                          {formatExitReason(primaryTrade.trade_group.close_reason)}
+                          {primaryTrade.trade_group.closed_at &&
+                            ` · ${formatETTimeOnly(primaryTrade.trade_group.closed_at)}`}
+                          {primaryTrade.hold_minutes > 0 &&
+                            ` (${formatHoldMinutes(primaryTrade.hold_minutes)})`}
+                        </div>
+                      </div>
+                    ) : primaryOrder ? (
+                      <span className="font-mono-num text-xs text-(--e-muted)">
+                        Unfilled ({primaryOrder.status})
+                      </span>
+                    ) : (
+                      <span className="font-mono-num text-xs text-(--e-muted)">—</span>
+                    )}
+                  </div>
+                </button>
+
+                {/* Expanded 4-Step Causal Drill-Down */}
+                {isExpanded && (
+                  <div className="border-t border-(--e-hairline) bg-(--e-surface) px-4 sm:px-5 py-5 space-y-5">
+                    {/* Step 1 & 2: Candidate Signals + Signal Payoff Curve */}
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+                      {/* Left: Candidates + Legs */}
+                      <div className="xl:col-span-7 space-y-4">
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-sm font-medium text-(--e-ink)">
+                              1. Candidate Signals ({entry.signals.length})
+                            </span>
+                            <span className="text-(--e-muted)">
+                              Click a signal to inspect its legs &amp; payoff curve
+                            </span>
+                          </div>
+                          {entry.signals.length === 0 ? (
+                            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-4 text-sm text-(--e-muted)">
+                              No candidate signals passed strategy filters during this scan.
+                            </div>
+                          ) : (
+                            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) overflow-x-auto">
+                              <table className="w-full text-left text-sm border-collapse">
+                                <thead>
+                                  <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
+                                    <th className="py-2 pl-3 pr-2 font-medium">Combo</th>
+                                    <th className="py-2 pr-2 font-medium text-right">Credit</th>
+                                    <th className="py-2 pr-2 font-medium text-right">Max Risk</th>
+                                    <th className="py-2 pr-2 font-medium text-right">POP</th>
+                                    <th className="py-2 pr-3 font-medium text-right">Ann.</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-(--e-hairline)">
+                                  {entry.signals.map((sig, idx) => {
+                                    const isChosen = selectedSet.has(sig.id)
+                                    const isActive = activeSignal?.id === sig.id
+                                    return (
+                                      <tr
+                                        key={sig.id}
+                                        onClick={() =>
+                                          setInspectedSignalByRun((prev) => ({
+                                            ...prev,
+                                            [runId]: sig.id,
+                                          }))
+                                        }
+                                        className={`cursor-pointer transition-colors ${
+                                          isActive
+                                            ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
+                                            : 'hover:bg-(--e-row-active)'
+                                        }`}
+                                      >
+                                        <td className="py-2 pl-3 pr-2 font-mono-num text-(--e-ink) whitespace-nowrap">
+                                          <span className="text-xs text-(--e-muted) mr-1.5">
+                                            #{idx + 1}
+                                          </span>
+                                          {formatLegsSummary(sig.legs)}
+                                          {isChosen && (
+                                            <span className="ml-2 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-profit)/40 bg-(--e-profit-fill) text-(--e-profit) text-xs uppercase">
+                                              Chosen
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="py-2 pr-2 font-mono-num text-right text-(--e-ink)">
+                                          ${sig.net_credit.toFixed(2)}
+                                        </td>
+                                        <td className="py-2 pr-2 font-mono-num text-right text-(--e-secondary)">
+                                          {formatCurrency(sig.max_loss)}
+                                        </td>
+                                        <td className="py-2 pr-2 font-mono-num text-right text-(--e-secondary)">
+                                          {(sig.pop * 100).toFixed(1)}%
+                                        </td>
+                                        <td className="py-2 pr-3 font-mono-num text-right text-(--e-profit)">
+                                          {formatPct(sig.annual_return)}
+                                        </td>
+                                      </tr>
+                                    )
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Active Signal Legs & Greeks */}
+                        {activeSignal && activeSignal.legs.length > 0 && (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-sm font-medium text-(--e-ink)">
+                                2. Selected Legs &amp; Greeks
+                              </span>
+                              <span className="font-mono-num text-(--e-muted)">
+                                {STRATEGY_META[activeSignal.structure]?.label ??
+                                  activeSignal.structure}{' '}
+                                · Exp {activeSignal.expiration} ({activeSignal.dte}d)
+                              </span>
+                            </div>
+                            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) overflow-x-auto">
+                              <table className="w-full text-left text-xs border-collapse font-mono-num">
+                                <thead>
+                                  <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+                                    <th className="py-2 pl-3 pr-2 font-medium">Side</th>
+                                    <th className="py-2 pr-2 font-medium">Contract</th>
+                                    <th className="py-2 pr-2 font-medium text-right">Bid / Ask</th>
+                                    <th className="py-2 pr-2 font-medium text-right">Mid</th>
+                                    <th className="py-2 pr-2 font-medium text-right">Delta</th>
+                                    <th className="py-2 pr-2 font-medium text-right">IV</th>
+                                    <th className="py-2 pr-3 font-medium text-right">Spread</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-(--e-hairline)">
+                                  {activeSignal.legs.map((leg) => (
+                                    <tr key={leg.contract_symbol}>
+                                      <td className="py-2 pl-3 pr-2 uppercase">
+                                        <span
+                                          className={
+                                            leg.action === 'sell'
+                                              ? 'text-(--e-loss)'
+                                              : 'text-(--e-profit)'
+                                          }
+                                        >
+                                          {leg.action}
+                                        </span>
+                                      </td>
+                                      <td className="py-2 pr-2 text-(--e-ink)">
+                                        ${leg.strike} {leg.option_type.toUpperCase()}
+                                      </td>
+                                      <td className="py-2 pr-2 text-right text-(--e-secondary)">
+                                        ${leg.bid.toFixed(2)} / ${leg.ask.toFixed(2)}
+                                      </td>
+                                      <td className="py-2 pr-2 text-right text-(--e-ink)">
+                                        ${leg.mid.toFixed(2)}
+                                      </td>
+                                      <td className="py-2 pr-2 text-right text-(--e-secondary)">
+                                        {leg.delta.toFixed(3)}
+                                      </td>
+                                      <td className="py-2 pr-2 text-right text-(--e-secondary)">
+                                        {(leg.iv * 100).toFixed(1)}%
+                                      </td>
+                                      <td className="py-2 pr-3 text-right text-(--e-muted)">
+                                        {(leg.spread_pct * 100).toFixed(1)}%
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right: Signal Expiration Payoff Curve */}
+                      <div className="xl:col-span-5">
+                        {activeSignal ? (
+                          <SignalPayoffChart signal={activeSignal} height={240} />
+                        ) : (
+                          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-6 text-center text-sm text-(--e-muted)">
+                            No signal available to plot payoff.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Step 3: Orders & Execution Details */}
+                    {entry.entry_orders.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-sm font-medium text-(--e-ink)">
+                          3. Order Execution &amp; Fill Trail
+                        </div>
+                        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) overflow-x-auto">
+                          <table className="w-full text-left text-xs font-mono-num border-collapse">
+                            <thead>
+                              <tr className="border-b border-(--e-hairline) text-(--e-muted)">
+                                <th className="py-2 pl-3 pr-2 font-medium">Time (ET)</th>
+                                <th className="py-2 pr-2 font-medium">Intent</th>
+                                <th className="py-2 pr-2 font-medium">Trigger</th>
+                                <th className="py-2 pr-2 font-medium">Order Type</th>
+                                <th className="py-2 pr-2 font-medium text-right">Limit</th>
+                                <th className="py-2 pr-2 font-medium text-right">Fill</th>
+                                <th className="py-2 pr-3 font-medium">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-(--e-hairline)">
+                              {[
+                                ...entry.entry_orders,
+                                ...entry.trade_groups.flatMap((t) => t.close_orders),
+                              ].map((ord) => (
+                                <tr key={ord.id}>
+                                  <td className="py-2 pl-3 pr-2 text-(--e-muted) whitespace-nowrap">
+                                    {formatETDateTime(ord.created_at)}
+                                  </td>
+                                  <td className="py-2 pr-2 uppercase text-(--e-ink)">
+                                    {ord.order_intent || 'open'}
+                                  </td>
+                                  <td className="py-2 pr-2 text-(--e-secondary)">
+                                    {ord.trigger_source || 'auto'}
+                                  </td>
+                                  <td className="py-2 pr-2 text-(--e-secondary)">
+                                    {ord.order_type} ({ord.quantity}x)
+                                  </td>
+                                  <td className="py-2 pr-2 text-right text-(--e-secondary)">
+                                    {ord.limit_price > 0 ? `$${ord.limit_price.toFixed(2)}` : '—'}
+                                  </td>
+                                  <td className="py-2 pr-2 text-right text-(--e-ink)">
+                                    {ord.avg_fill_price > 0
+                                      ? `$${ord.avg_fill_price.toFixed(2)}`
+                                      : '—'}
+                                  </td>
+                                  <td className="py-2 pr-3">
+                                    <span
+                                      className={`inline-block px-1.5 py-0.5 rounded-(--r-sm) border uppercase ${statusBadgeClass(
+                                        ord.status,
+                                      )}`}
+                                    >
+                                      {ord.status}
+                                    </span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Step 4: Position Lifecycle P&L vs Underlying Chart */}
+                    {entry.trade_groups.map((tradeItem) => (
+                      <div key={tradeItem.trade_group.id} className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-sm font-medium text-(--e-ink)">
+                            4. Post-Entry Position Lifecycle (#{tradeItem.trade_group.id})
+                          </span>
+                          <span className="font-mono-num text-(--e-muted)">
+                            Opened {formatETTimeOnly(tradeItem.trade_group.opened_at)}
+                            {tradeItem.trade_group.closed_at &&
+                              ` → Closed ${formatETTimeOnly(tradeItem.trade_group.closed_at)}`}
+                            {tradeItem.hold_minutes > 0 &&
+                              ` · Hold ${formatHoldMinutes(tradeItem.hold_minutes)}`}
+                          </span>
+                        </div>
+                        <PositionLifecycleChart
+                          experimentId={experimentId}
+                          tradeGroupId={tradeItem.trade_group.id}
+                          height={260}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}

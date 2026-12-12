@@ -338,6 +338,35 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}, nil
 	})
 
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "experiment_timeline",
+		Description: "Get the unified causal lifecycle timeline (scan runs -> candidate signals -> entry orders -> trade groups -> close orders & ledger) plus trade-level summary stats (win rate, profit factor, avg win/loss, exit breakdown) for a backtest experiment.",
+		Annotations: readOnlyAnn("Get Experiment Timeline", false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentIDInput) (*mcp.CallToolResult, app.ExperimentTimeline, error) {
+		tl, err := svc.GetExperimentTimeline(in.ID)
+		if err != nil {
+			return nil, app.ExperimentTimeline{}, wrapToolError("experiment_timeline", err)
+		}
+		return nil, tl, nil
+	})
+
+	type experimentTradeTrackInput struct {
+		ExperimentID int64 `json:"experiment_id" jsonschema:"Experiment ID"`
+		TradeGroupID int64 `json:"trade_group_id" jsonschema:"Trade group ID within the experiment (from experiment_timeline)"`
+	}
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "experiment_trade_group_track",
+		Description: "Reconstruct minute-by-minute mark-to-market PnL (total USD) and underlying price trajectory over the lifetime of a trade group in a backtest experiment, along with TP/SL targets and short strikes.",
+		Annotations: readOnlyAnn("Get Trade Group Lifecycle Track", false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentTradeTrackInput) (*mcp.CallToolResult, app.TradeGroupTrack, error) {
+		track, err := svc.GetExperimentTradeGroupTrack(in.ExperimentID, in.TradeGroupID)
+		if err != nil {
+			return nil, app.TradeGroupTrack{}, wrapToolError("experiment_trade_group_track", err)
+		}
+		return nil, track, nil
+	})
+
 	if opts.ReadOnly {
 		return
 	}

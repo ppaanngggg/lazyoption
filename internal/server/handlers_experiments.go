@@ -195,6 +195,39 @@ func (s *Server) handleListExperimentLedger(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, events)
 }
 
+func (s *Server) handleGetExperimentTimeline(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid experiment id")
+		return
+	}
+	tl, err := s.svc.GetExperimentTimeline(id)
+	if err != nil {
+		writeAppError(w, err, "experiment not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, tl)
+}
+
+func (s *Server) handleGetExperimentTradeGroupTrack(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid experiment id")
+		return
+	}
+	groupID, err := parseIDParam(r, "groupId")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid trade group id")
+		return
+	}
+	track, err := s.svc.GetExperimentTradeGroupTrack(id, groupID)
+	if err != nil {
+		writeAppError(w, err, "trade group not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, track)
+}
+
 func (s *Server) handleDeleteExperiment(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {

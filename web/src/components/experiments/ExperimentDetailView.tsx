@@ -6,16 +6,18 @@ import { api } from '../../lib/api'
 import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
-import { EquityCurveChart } from './EquityCurveChart'
+import { EquityDrawdownChart } from './EquityDrawdownChart'
+import { ExperimentOverviewCharts, formatHoldMinutes } from './ExperimentOverviewCharts'
 import {
   ExperimentConfigSnapshot,
   ExperimentLedgerTable,
   ExperimentOrdersTable,
   ExperimentSignalsTable,
 } from './ExperimentTables'
+import { ExperimentTimeline } from './ExperimentTimeline'
 import { NewExperimentModal } from './NewExperimentModal'
 
-const DETAIL_TABS = ['orders', 'ledger', 'signals', 'config'] as const
+const DETAIL_TABS = ['timeline', 'config', 'orders', 'ledger', 'signals'] as const
 type DetailTab = (typeof DETAIL_TABS)[number]
 
 export function ExperimentDetailView() {
@@ -24,11 +26,12 @@ export function ExperimentDetailView() {
   const { experimentId: experimentIdParam } = useParams<{ experimentId: string }>()
   const expId = parsePositiveInt(experimentIdParam)
   const [searchParams, setSearchParams] = useSearchParams()
-  const detailTab = parseEnumParam<DetailTab>(searchParams.get('tab'), DETAIL_TABS, 'orders')
+  const detailTab = parseEnumParam<DetailTab>(searchParams.get('tab'), DETAIL_TABS, 'timeline')
   const [cloneOpen, setCloneOpen] = useState(false)
+  const [focusedTradeGroupId, setFocusedTradeGroupId] = useState<number | null>(null)
 
   const setDetailTab = (tab: DetailTab) => {
-    setSearchParams((prev) => mergeSearchParams(prev, { tab: tab === 'orders' ? null : tab }), {
+    setSearchParams((prev) => mergeSearchParams(prev, { tab: tab === 'timeline' ? null : tab }), {
       replace: false,
     })
   }
@@ -43,22 +46,28 @@ export function ExperimentDetailView() {
   const experiment = expQuery.data ?? null
   const expCompleted = Boolean(expId && experiment?.status === 'completed')
 
+  const timelineQuery = useQuery({
+    queryKey: queryKeys.experimentTimeline(expId ?? undefined, experiment?.status),
+    queryFn: () => api.getExperimentTimeline(expId as number),
+    enabled: expCompleted,
+  })
+
   const expOrdersQuery = useQuery({
     queryKey: queryKeys.experimentOrders(expId ?? undefined, experiment?.status),
     queryFn: () => api.getExperimentOrders(expId as number),
-    enabled: expCompleted,
+    enabled: expCompleted && detailTab === 'orders',
   })
 
   const expSignalsQuery = useQuery({
     queryKey: queryKeys.experimentSignals(expId ?? undefined, experiment?.status),
     queryFn: () => api.getExperimentSignals(expId as number),
-    enabled: expCompleted,
+    enabled: expCompleted && detailTab === 'signals',
   })
 
   const expLedgerQuery = useQuery({
     queryKey: queryKeys.experimentLedger(expId ?? undefined, experiment?.status),
     queryFn: () => api.getExperimentLedger(expId as number),
-    enabled: expCompleted,
+    enabled: expCompleted && detailTab === 'ledger',
   })
 
   const deleteMutation = useMutation({
@@ -123,9 +132,15 @@ export function ExperimentDetailView() {
     )
   }
 
-  const ordersCount = expOrdersQuery.data?.length
-  const ledgerCount = expLedgerQuery.data?.length
-  const signalsCount = expSignalsQuery.data?.signals.length
+  const timeline = timelineQuery.data
+  const summary = timeline?.summary
+
+  const handleSelectTradeFromChart = (tradeGroupId: number) => {
+    if (detailTab !== 'timeline') {
+      setDetailTab('timeline')
+    }
+    setFocusedTradeGroupId(tradeGroupId)
+  }
 
   return (
     <div className="space-y-6">
@@ -199,60 +214,102 @@ export function ExperimentDetailView() {
 
       {experiment.status === 'completed' && (
         <>
-          {/* 6 KPI Summary Cards */}
+          {/* 6 KPI Summary Cards (Equity + Trade-Level Analytics) */}
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
             <KpiCard
-              label="Final Equity"
-              value={formatCurrency(experiment.final_equity)}
-              sub={`Start ${formatCurrency(experiment.initial_equity)}`}
+              label="Total Return"
+              value={`${experiment.total_return_pct >= 0 ? '+' : ''}${experiment.total_return_pct.toFixed(2)}%`}
+              sub={`Final ${formatCurrency(experiment.final_equity)}`}
+              tone={experiment.total_return_pct >= 0 ? 'profit' : 'loss'}
             />
             <KpiCard
-              label="Total / Annualized"
-              value={`${experiment.total_return_pct >= 0 ? '+' : ''}${experiment.total_return_pct.toFixed(2)}%`}
-              sub={`Ann. ${experiment.annualized_return_pct.toFixed(2)}%`}
-              tone={experiment.total_return_pct >= 0 ? 'profit' : 'loss'}
+              label="Realized P&L"
+              value={`${experiment.realized_pl >= 0 ? '+' : ''}${formatCurrency(experiment.realized_pl)}`}
+              sub={`Fees ${formatCurrency(experiment.total_commissions)}`}
+              tone={experiment.realized_pl >= 0 ? 'profit' : 'loss'}
             />
             <KpiCard
               label="Max Drawdown"
               value={`-${experiment.max_drawdown_pct.toFixed(2)}%`}
-              sub={`${experiment.scan_runs} scan runs`}
+              sub={`Ann. ${experiment.annualized_return_pct.toFixed(2)}%`}
               tone={experiment.max_drawdown_pct > 0 ? 'loss' : 'neutral'}
             />
             <KpiCard
-              label="Realized / Unrealized"
-              value={formatCurrency(experiment.realized_pl)}
-              sub={`Unreal. ${formatCurrency(experiment.unrealized_pl)}`}
-              tone={experiment.realized_pl >= 0 ? 'profit' : 'loss'}
+              label="Win Rate"
+              value={summary ? `${(summary.win_rate * 100).toFixed(1)}%` : '—'}
+              sub={
+                summary
+                  ? `${summary.wins}W / ${summary.losses}L · ${summary.closed_trades} closed`
+                  : `${experiment.orders_filled} fills`
+              }
+              tone={summary && summary.win_rate >= 0.5 ? 'profit' : 'neutral'}
             />
             <KpiCard
-              label="Orders (P / F / E)"
-              value={`${experiment.orders_placed} / ${experiment.orders_filled} / ${experiment.orders_expired}`}
-              sub={`Fees ${formatCurrency(experiment.total_commissions)}`}
+              label="Profit Factor"
+              value={
+                summary
+                  ? summary.losses === 0 && summary.wins > 0
+                    ? '∞'
+                    : summary.profit_factor.toFixed(2)
+                  : '—'
+              }
+              sub={
+                summary
+                  ? `Avg +$${summary.avg_win.toFixed(0)} / -$${Math.abs(summary.avg_loss).toFixed(0)}`
+                  : '—'
+              }
+              tone={
+                summary
+                  ? summary.profit_factor >= 1
+                    ? 'profit'
+                    : summary.closed_trades > 0
+                      ? 'loss'
+                      : 'neutral'
+                  : 'neutral'
+              }
             />
             <KpiCard
-              label="Settled (Exp / Asgn)"
-              value={`${experiment.expirations} / ${experiment.assignments}`}
-              sub={`${experiment.total_signals} signals`}
+              label="Execution & Hold"
+              value={
+                summary
+                  ? `${summary.filled_entries} / ${summary.filled_entries + summary.missed_entries} filled`
+                  : `${experiment.orders_filled} fills`
+              }
+              sub={
+                summary
+                  ? `Avg hold ${formatHoldMinutes(summary.avg_hold_minutes)} · ${experiment.scan_runs} scans`
+                  : `${experiment.total_signals} signals`
+              }
             />
           </div>
 
-          {/* Full-Width Equity Curve */}
-          <EquityCurveChart
+          {/* Primary Chart: Equity Curve + Underwater Drawdown */}
+          <EquityDrawdownChart
             points={experiment.equity_curve}
             initialEquity={experiment.initial_equity}
           />
+
+          {/* Secondary Charts: Trade-by-Trade P&L + Exit Attribution */}
+          {timeline && (
+            <ExperimentOverviewCharts
+              trades={timeline.trades}
+              exitBreakdown={timeline.summary.exit_breakdown}
+              onSelectTrade={handleSelectTradeFromChart}
+            />
+          )}
         </>
       )}
 
-      {/* Sub-tabs for complete records */}
+      {/* Detailed Records Tabs */}
       <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
         <div className="px-4 border-b border-(--e-hairline) flex items-center gap-5 overflow-x-auto">
           {(
             [
-              ['orders', 'Orders', ordersCount],
-              ['ledger', 'Ledger', ledgerCount],
-              ['signals', 'Signals', signalsCount],
+              ['timeline', 'Lifecycle Timeline', timeline?.entries.length],
               ['config', 'Config & Snapshot', undefined],
+              ['orders', 'Raw Orders', experiment.orders_placed],
+              ['ledger', 'Raw Ledger', undefined],
+              ['signals', 'Raw Signals', experiment.total_signals],
             ] as [DetailTab, string, number | undefined][]
           ).map(([tabId, label, count]) => {
             const active = detailTab === tabId
@@ -277,6 +334,32 @@ export function ExperimentDetailView() {
         </div>
 
         <div className="p-4 overflow-x-auto">
+          {detailTab === 'timeline' &&
+            (timelineQuery.isLoading ? (
+              <div className="py-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Building lifecycle timeline...</span>
+              </div>
+            ) : timelineQuery.isError ? (
+              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm text-(--e-loss)">
+                <span>Failed to load timeline: {(timelineQuery.error as Error).message}</span>
+                <button
+                  type="button"
+                  onClick={() => void timelineQuery.refetch()}
+                  className="shrink-0 px-2.5 py-1 rounded-(--r-sm) border border-(--e-loss)/40 text-xs font-medium"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <ExperimentTimeline
+                experimentId={experiment.id}
+                entries={timeline?.entries ?? []}
+                focusedTradeGroupId={focusedTradeGroupId}
+                onClearFocus={() => setFocusedTradeGroupId(null)}
+              />
+            ))}
+          {detailTab === 'config' && <ExperimentConfigSnapshot exp={experiment} />}
           {detailTab === 'orders' && (
             <ExperimentOrdersTable
               loading={expOrdersQuery.isLoading}
@@ -301,7 +384,6 @@ export function ExperimentDetailView() {
               signals={expSignalsQuery.data?.signals ?? []}
             />
           )}
-          {detailTab === 'config' && <ExperimentConfigSnapshot exp={experiment} />}
         </div>
       </div>
 
@@ -334,7 +416,7 @@ function KpiCard({
     <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) px-4 py-3.5">
       <div className="text-xs text-(--e-muted)">{label}</div>
       <div className={`font-mono-num text-lg font-medium mt-1 ${valueClass}`}>{value}</div>
-      <div className="font-mono-num text-xs text-(--e-secondary) mt-0.5">{sub}</div>
+      <div className="font-mono-num text-xs text-(--e-secondary) mt-0.5 truncate">{sub}</div>
     </div>
   )
 }

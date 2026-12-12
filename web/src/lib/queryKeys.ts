@@ -32,4 +32,8 @@ export const queryKeys = {
     ['experiment-signals', id, status] as const,
   experimentLedger: (id: number | undefined, status: string | undefined) =>
     ['experiment-ledger', id, status] as const,
+  experimentTimeline: (id: number | undefined, status: string | undefined) =>
+    ['experiment-timeline', id, status] as const,
+  experimentTradeTrack: (expId: number, groupId: number) =>
+    ['experiment-trade-track', expId, groupId] as const,
 }

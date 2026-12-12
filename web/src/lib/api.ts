@@ -592,6 +592,84 @@ export interface LedgerEvent {
   note: string
 }
 
+export interface ExperimentExitStat {
+  reason: string
+  count: number
+  wins: number
+  total_pl: number
+}
+
+export interface ExperimentTradeSummary {
+  total_scans: number
+  total_signals: number
+  total_orders: number
+  filled_entries: number
+  missed_entries: number
+  closed_trades: number
+  open_trades: number
+  wins: number
+  losses: number
+  win_rate: number
+  profit_factor: number
+  avg_win: number
+  avg_loss: number
+  avg_hold_minutes: number
+  exit_breakdown: ExperimentExitStat[]
+}
+
+export interface ExperimentTradeItem {
+  trade_group: TradeGroup
+  signal?: Signal | null
+  entry_order?: TradeOrder | null
+  close_orders: TradeOrder[]
+  ledger_events: LedgerEvent[]
+  hold_minutes: number
+  pl_pct: number
+}
+
+export interface ExperimentLifecycleEntry {
+  scan_run: ScanRun
+  strategy_name: string
+  signals: Signal[]
+  selected_signal_ids: number[]
+  entry_orders: TradeOrder[]
+  trade_groups: ExperimentTradeItem[]
+}
+
+export interface ExperimentTimeline {
+  experiment_id: number
+  summary: ExperimentTradeSummary
+  trades: ExperimentTradeItem[]
+  entries: ExperimentLifecycleEntry[]
+}
+
+export interface TradeTrackPoint {
+  timestamp: string
+  underlying_price: number
+  mark_close_cost: number
+  unrealized_pl: number
+  pl_pct: number
+}
+
+export interface TradeGroupTrack {
+  experiment_id: number
+  trade_group_id: number
+  symbol: string
+  structure: string
+  expiration: string
+  opened_at: string
+  closed_at: string
+  close_reason: string
+  entry_credit: number
+  realized_pl: number
+  entry_spot: number
+  short_strikes: number[]
+  breakevens: number[]
+  tp_target_pl?: number | null
+  sl_target_pl?: number | null
+  points: TradeTrackPoint[]
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     headers: {
@@ -812,6 +890,10 @@ export const api = {
   getExperimentSignals: (id: number) =>
     request<ExperimentSignalsResponse>(`/api/experiments/${id}/signals`),
   getExperimentLedger: (id: number) => request<LedgerEvent[]>(`/api/experiments/${id}/ledger`),
+  getExperimentTimeline: (id: number) =>
+    request<ExperimentTimeline>(`/api/experiments/${id}/timeline`),
+  getExperimentTradeGroupTrack: (expId: number, groupId: number) =>
+    request<TradeGroupTrack>(`/api/experiments/${expId}/trade-groups/${groupId}/track`),
   deleteExperiment: (id: number) =>
     request<void>(`/api/experiments/${id}`, {
       method: 'DELETE',
