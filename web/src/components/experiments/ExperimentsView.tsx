@@ -48,10 +48,6 @@ export function ExperimentsView() {
   const experimentsQuery = useQuery({
     queryKey: queryKeys.experiments,
     queryFn: api.getExperiments,
-    refetchInterval: (query) => {
-      const list = query.state.data ?? []
-      return list.some((e) => e.status === 'running') ? 1500 : false
-    },
   })
 
   const deleteMutation = useMutation({

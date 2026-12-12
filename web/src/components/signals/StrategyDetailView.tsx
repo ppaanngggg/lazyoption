@@ -1,14 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  ArrowLeft,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-  Pencil,
-  Play,
-  Trash2,
-  XCircle,
-} from 'lucide-react'
+import { ChevronDown, ChevronRight, Loader2, Pencil, Play, Trash2, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
@@ -30,6 +21,7 @@ import {
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
 import { CloseTradeGroupModal, MarkTradeGroupModal } from '../accounts/TradeGroupModals'
+import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
 import { SignalDetailPanel } from './SignalDetailPanel'
 import { StrategyDrawer } from './StrategyDrawer'
@@ -457,94 +449,23 @@ export function StrategyDetailView() {
 
   return (
     <div className="space-y-6">
-      {/* Top Breadcrumb / Back & Header */}
-      <div className="space-y-3">
-        <Link
-          to="/strategies"
-          className="inline-flex items-center gap-1.5 text-sm text-(--e-muted) hover:text-(--e-ink) transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Strategies</span>
-        </Link>
-
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
-                {strategy.name}
-              </h2>
-              <span
-                className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${meta.badgeClass}`}
-              >
-                {meta.shortLabel}
-              </span>
-              {strategy.auto_execute && (
-                <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
-                  Auto · {strategy.order_quantity}x · Max {strategy.max_open_positions}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => toggleStrategyMutation.mutate()}
-                disabled={toggleStrategyMutation.isPending}
-                className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
-                  strategy.enabled
-                    ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                    : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
-                }`}
-                title="Toggle strategy enabled"
-              >
-                {strategy.enabled ? 'Enabled' : 'Paused'}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-(--e-secondary)">
-              <span className="font-mono-num">
-                {strategy.symbols.length > 0
-                  ? strategy.symbols.join(', ')
-                  : strategy.auto_cc_positions
-                    ? 'Auto-detected Stock Positions'
-                    : 'No symbols'}
-              </span>
-              <span className="text-(--e-muted)">·</span>
-              <span>
-                Account:{' '}
-                <Link
-                  to={boundAccount ? `/accounts/${boundAccount.id}` : '/accounts'}
-                  className="text-(--e-ink) hover:underline"
-                >
-                  {strategy.broker_account_id != null
-                    ? (boundAccount?.name ?? `Account #${strategy.broker_account_id}`)
-                    : boundAccount
-                      ? `Default (${boundAccount.name})`
-                      : 'Default'}
-                </Link>
-              </span>
-              <span className="text-(--e-muted)">·</span>
-              <span className="font-mono-num text-(--e-muted)">
-                Schedule:{' '}
-                <span className="text-(--e-ink)">
-                  {strategy.schedule_mode === 'interval'
-                    ? `Every ${strategy.schedule_interval_min}m`
-                    : strategy.schedule_mode === 'fixed_times'
-                      ? `${(strategy.schedule_fixed_times ?? []).join(', ') || '—'} ET`
-                      : 'Manual'}
-                </span>
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+      {/* Top Breadcrumb + Action Bar */}
+      <DetailTopBar
+        parentLabel="Strategies"
+        parentTo="/strategies"
+        currentLabel={`#${strategy.id} · ${meta.shortLabel}`}
+        actions={
+          <>
             <button
               type="button"
               onClick={() => scanMutation.mutate()}
               disabled={scanMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
               {scanMutation.isPending ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Play className="w-4 h-4" />
+                <Play className="w-3.5 h-3.5" />
               )}
               Scan
             </button>
@@ -554,9 +475,9 @@ export function StrategyDetailView() {
                 saveStrategyMutation.reset()
                 setDrawerOpen(true)
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
             >
-              <Pencil className="w-4 h-4" />
+              <Pencil className="w-3.5 h-3.5" />
               Edit
             </button>
             <button
@@ -566,12 +487,80 @@ export function StrategyDetailView() {
                   deleteStrategyMutation.mutate(strategy.id)
                 }
               }}
-              className="p-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-muted) hover:text-(--e-loss) hover:border-(--e-loss)/35 hover:bg-(--e-loss-fill) transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/35 hover:bg-(--e-loss-fill) text-sm transition-colors"
               title="Delete strategy"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete
             </button>
-          </div>
+          </>
+        }
+      />
+
+      {/* Title & Metadata */}
+      <div className="min-w-0 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
+            {strategy.name}
+          </h2>
+          <span
+            className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${meta.badgeClass}`}
+          >
+            {meta.shortLabel}
+          </span>
+          {strategy.auto_execute && (
+            <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
+              Auto · {strategy.order_quantity}x · Max {strategy.max_open_positions}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => toggleStrategyMutation.mutate()}
+            disabled={toggleStrategyMutation.isPending}
+            className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
+              strategy.enabled
+                ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+                : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
+            }`}
+            title="Toggle strategy enabled"
+          >
+            {strategy.enabled ? 'Enabled' : 'Paused'}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-(--e-secondary)">
+          <span className="font-mono-num">
+            {strategy.symbols.length > 0
+              ? strategy.symbols.join(', ')
+              : strategy.auto_cc_positions
+                ? 'Auto-detected Stock Positions'
+                : 'No symbols'}
+          </span>
+          <span className="text-(--e-muted)">·</span>
+          <span>
+            Account:{' '}
+            <Link
+              to={boundAccount ? `/accounts/${boundAccount.id}` : '/accounts'}
+              className="text-(--e-ink) hover:underline"
+            >
+              {strategy.broker_account_id != null
+                ? (boundAccount?.name ?? `Account #${strategy.broker_account_id}`)
+                : boundAccount
+                  ? `Default (${boundAccount.name})`
+                  : 'Default'}
+            </Link>
+          </span>
+          <span className="text-(--e-muted)">·</span>
+          <span className="font-mono-num text-(--e-muted)">
+            Schedule:{' '}
+            <span className="text-(--e-ink)">
+              {strategy.schedule_mode === 'interval'
+                ? `Every ${strategy.schedule_interval_min}m`
+                : strategy.schedule_mode === 'fixed_times'
+                  ? `${(strategy.schedule_fixed_times ?? []).join(', ') || '—'} ET`
+                  : 'Manual'}
+            </span>
+          </span>
         </div>
       </div>
 

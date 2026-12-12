@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Copy, Loader2, Trash2 } from 'lucide-react'
+import { Copy, Loader2, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '../../lib/api'
 import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import type { GlossaryKey } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
+import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
 import { EquityDrawdownChart } from './EquityDrawdownChart'
 import { ExperimentOverviewCharts, formatHoldMinutes } from './ExperimentOverviewCharts'
@@ -42,7 +43,6 @@ export function ExperimentDetailView() {
     queryKey: queryKeys.experiment(expId ?? 0),
     queryFn: () => api.getExperiment(expId as number),
     enabled: expId !== null,
-    refetchInterval: (query) => (query.state.data?.status === 'running' ? 1500 : false),
   })
 
   const experiment = expQuery.data ?? null
@@ -83,13 +83,7 @@ export function ExperimentDetailView() {
   if (expId === null) {
     return (
       <div className="space-y-4">
-        <Link
-          to="/experiments"
-          className="inline-flex items-center gap-1.5 text-sm text-(--e-secondary) hover:text-(--e-ink) transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Experiments</span>
-        </Link>
+        <DetailTopBar parentLabel="Experiments" parentTo="/experiments" currentLabel="Invalid" />
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center text-sm text-(--e-muted)">
           Invalid experiment ID.
         </div>
@@ -100,13 +94,11 @@ export function ExperimentDetailView() {
   if (expQuery.isLoading) {
     return (
       <div className="space-y-4">
-        <Link
-          to="/experiments"
-          className="inline-flex items-center gap-1.5 text-sm text-(--e-secondary) hover:text-(--e-ink) transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Experiments</span>
-        </Link>
+        <DetailTopBar
+          parentLabel="Experiments"
+          parentTo="/experiments"
+          currentLabel={`#${expId}`}
+        />
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin" />
           <span>Loading experiment...</span>
@@ -118,13 +110,11 @@ export function ExperimentDetailView() {
   if (expQuery.isError || !experiment) {
     return (
       <div className="space-y-4">
-        <Link
-          to="/experiments"
-          className="inline-flex items-center gap-1.5 text-sm text-(--e-secondary) hover:text-(--e-ink) transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Experiments</span>
-        </Link>
+        <DetailTopBar
+          parentLabel="Experiments"
+          parentTo="/experiments"
+          currentLabel={`#${expId}`}
+        />
         <div className="rounded-(--r-md) border border-(--e-loss)/35 bg-(--e-loss-fill) p-6 text-sm text-(--e-loss)">
           {expQuery.isError
             ? `Failed to load experiment: ${(expQuery.error as Error).message}`
@@ -146,65 +136,60 @@ export function ExperimentDetailView() {
 
   return (
     <div className="space-y-6">
-      {/* Breadcrumb */}
-      <div>
-        <Link
-          to="/experiments"
-          className="inline-flex items-center gap-1.5 text-sm text-(--e-secondary) hover:text-(--e-ink) transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Experiments</span>
-        </Link>
-      </div>
-
-      {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
-              {experiment.name}
-            </h2>
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
-                experiment.status,
-              )}`}
+      {/* Top Breadcrumb + Action Bar */}
+      <DetailTopBar
+        parentLabel="Experiments"
+        parentTo="/experiments"
+        currentLabel={`#${experiment.id}`}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => setCloneOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) transition-colors"
             >
-              {experiment.status === 'running' && <Loader2 className="w-3 h-3 animate-spin" />}
-              {experiment.status}
-            </span>
-          </div>
-          <div className="font-mono-num text-xs text-(--e-muted) mt-1.5">
-            #{experiment.id} · {experiment.from_date} → {experiment.to_date} ·{' '}
-            {experiment.elapsed_ms} ms · Created {experiment.created_at}
-          </div>
-          {experiment.status === 'failed' && experiment.error_msg && (
-            <div className="mt-3 rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">
-              {experiment.error_msg}
-            </div>
-          )}
-        </div>
+              <Copy className="w-3.5 h-3.5 text-(--e-secondary)" />
+              <span>Clone &amp; Re-run</span>
+            </button>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setCloneOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) transition-colors"
-          >
-            <Copy className="w-4 h-4 text-(--e-secondary)" />
-            <span>Clone &amp; Re-run</span>
-          </button>
+            <button
+              type="button"
+              disabled={deleteMutation.isPending}
+              onClick={() => deleteMutation.mutate(experiment.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-loss)/50 hover:text-(--e-loss) text-sm text-(--e-secondary) disabled:opacity-50 transition-colors"
+              title="Delete experiment"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete</span>
+            </button>
+          </>
+        }
+      />
 
-          <button
-            type="button"
-            disabled={deleteMutation.isPending}
-            onClick={() => deleteMutation.mutate(experiment.id)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-loss)/50 hover:text-(--e-loss) text-sm text-(--e-secondary) disabled:opacity-50 transition-colors"
-            title="Delete experiment"
+      {/* Title & Metadata */}
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
+            {experiment.name}
+          </h2>
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
+              experiment.status,
+            )}`}
           >
-            <Trash2 className="w-4 h-4" />
-            <span>Delete</span>
-          </button>
+            {experiment.status === 'running' && <Loader2 className="w-3 h-3 animate-spin" />}
+            {experiment.status}
+          </span>
         </div>
+        <div className="font-mono-num text-xs text-(--e-muted) mt-1.5">
+          {experiment.from_date} → {experiment.to_date} · {experiment.elapsed_ms} ms · Created{' '}
+          {experiment.created_at}
+        </div>
+        {experiment.status === 'failed' && experiment.error_msg && (
+          <div className="mt-3 rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">
+            {experiment.error_msg}
+          </div>
+        )}
       </div>
 
       {/* Always-Visible Setup & Clickable Frozen Strategies */}
