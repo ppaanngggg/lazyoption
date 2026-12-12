@@ -196,12 +196,13 @@ export function PositionLifecycleChart({
         },
       ],
       visualMap: {
+        type: 'piecewise',
         show: false,
         seriesIndex: 0,
         dimension: 1,
         pieces: [
-          { gt: 0, color: palette.profit },
-          { lte: 0, color: palette.loss },
+          { min: 0, max: 1e9, color: palette.profit },
+          { min: -1e9, max: 0, color: palette.loss },
         ],
       },
       series: [

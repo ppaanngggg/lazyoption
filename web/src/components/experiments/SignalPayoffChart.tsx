@@ -34,7 +34,13 @@ export function SignalPayoffChart({ signal, height = 220 }: SignalPayoffChartPro
       xAxis?: number
       yAxis?: number
       lineStyle: { color: string; type: 'dashed' | 'solid'; width?: number }
-      label: { show: boolean; formatter?: string; color?: string; fontSize?: number }
+      label: {
+        show: boolean
+        formatter?: string
+        color?: string
+        fontSize?: number
+        position?: 'end' | 'start' | 'insideStartBottom' | 'insideEndTop'
+      }
     }> = [
       {
         yAxis: 0,
@@ -49,6 +55,7 @@ export function SignalPayoffChart({ signal, height = 220 }: SignalPayoffChartPro
           formatter: `Spot $${spot.toFixed(2)}`,
           color: palette.ink,
           fontSize: 12,
+          position: 'end',
         },
       },
     ]
@@ -62,14 +69,25 @@ export function SignalPayoffChart({ signal, height = 220 }: SignalPayoffChartPro
           formatter: `BE $${be.toFixed(2)}`,
           color: palette.caution,
           fontSize: 12,
+          position: 'insideStartBottom',
         },
       })
     }
+
+    const minPrice = points[0].price
+    const maxPrice = points[points.length - 1].price
 
     return {
       backgroundColor: 'transparent',
       animationDuration: 220,
       grid: { left: 60, right: 18, top: 28, bottom: 28 },
+      dataZoom: [
+        {
+          type: 'inside',
+          xAxisIndex: 0,
+          filterMode: 'none',
+        },
+      ],
       tooltip: {
         trigger: 'axis',
         backgroundColor: palette.surface,
@@ -93,7 +111,8 @@ export function SignalPayoffChart({ signal, height = 220 }: SignalPayoffChartPro
       },
       xAxis: {
         type: 'value',
-        scale: true,
+        min: minPrice,
+        max: maxPrice,
         axisLine: { lineStyle: { color: palette.hairline } },
         axisLabel: {
           color: palette.muted,
@@ -114,11 +133,12 @@ export function SignalPayoffChart({ signal, height = 220 }: SignalPayoffChartPro
         splitLine: { lineStyle: { color: palette.hairline } },
       },
       visualMap: {
+        type: 'piecewise',
         show: false,
         dimension: 1,
         pieces: [
-          { gt: 0, color: palette.profit },
-          { lte: 0, color: palette.loss },
+          { min: 0, max: 1e9, color: palette.profit },
+          { min: -1e9, max: 0, color: palette.loss },
         ],
       },
       series: [
@@ -146,7 +166,8 @@ export function SignalPayoffChart({ signal, height = 220 }: SignalPayoffChartPro
     <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-sm font-medium text-(--e-ink)">
-          Signal Expiration Payoff (vs Underlying)
+          Signal Expiration Payoff{' '}
+          <span className="text-xs font-normal text-(--e-muted)">(scroll to zoom)</span>
         </span>
         <div className="flex flex-wrap items-center gap-3 font-mono-num">
           <span className="text-(--e-profit)">Max +{formatCurrency(maxProfit)}</span>

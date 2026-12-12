@@ -115,4 +115,22 @@ func TestBuildPayoffSeries_AllStrategiesAndEdgeCases(t *testing.T) {
 			t.Fatalf("expected non-negative minimum price, got %v", pts[0].Price)
 		}
 	})
+
+	t.Run("narrow spread stays tightly framed around strikes and spot", func(t *testing.T) {
+		legs := []Leg{
+			{Action: "buy", OptionType: "put", Strike: 752},
+			{Action: "sell", OptionType: "put", Strike: 757},
+		}
+		pts := BuildPayoffSeries(StrategyBullPutSpread, legs, 760.65, 0, 0.505)
+		if len(pts) == 0 {
+			t.Fatal("expected payoff points")
+		}
+		minP, maxP := pts[0].Price, pts[len(pts)-1].Price
+		if minP > 752 || maxP < 760.65 {
+			t.Fatalf("expected range to cover strikes and spot, got [%v, %v]", minP, maxP)
+		}
+		if maxP-minP > 30 {
+			t.Fatalf("expected tight x-axis span (<=30) for $5 spread, got %.2f ([%v, %v])", maxP-minP, minP, maxP)
+		}
+	})
 }

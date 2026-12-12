@@ -23,20 +23,43 @@ func BuildPayoffSeries(strategy StrategyType, legs []Leg, underlyingPrice, costB
 		}
 	}
 
-	span := maxStrike - minStrike
-	pad := span * 0.4
-	if pad < 5.0 {
-		ref := underlyingPrice
-		if ref <= 0 {
-			ref = (minStrike + maxStrike) / 2.0
+	anchorMin := minStrike
+	anchorMax := maxStrike
+	if underlyingPrice > 0 {
+		if underlyingPrice < anchorMin {
+			anchorMin = underlyingPrice
 		}
-		pad = math.Max(10.0, ref*0.15)
+		if underlyingPrice > anchorMax {
+			anchorMax = underlyingPrice
+		}
 	}
 
-	low := math.Max(0, minStrike-pad)
-	high := maxStrike + pad
+	strikeSpan := maxStrike - minStrike
+	anchorSpan := anchorMax - anchorMin
+	var pad float64
+	if strikeSpan > 0 {
+		// Defined-risk spreads/condors plateau outside [minStrike, maxStrike]; keep padding tight
+		// around the active inflection zone and current spot so the slope is clearly readable.
+		pad = math.Max(anchorSpan*0.45, strikeSpan*0.8)
+		if pad < 1.0 {
+			pad = 1.0
+		}
+	} else {
+		// Single-leg CSP/CC: frame tightly around strike and spot (~5-8%).
+		ref := underlyingPrice
+		if ref <= 0 {
+			ref = minStrike
+		}
+		pad = math.Max(anchorSpan*0.8, ref*0.05)
+		if pad < 2.0 {
+			pad = 2.0
+		}
+	}
+
+	low := math.Max(0, anchorMin-pad)
+	high := anchorMax + pad
 	if high <= low {
-		high = low + 20.0
+		high = low + 10.0
 	}
 
 	const steps = 50
