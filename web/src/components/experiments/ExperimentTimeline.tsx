@@ -8,7 +8,7 @@ import {
   STRATEGY_META,
   statusBadgeClass,
 } from '../../lib/format'
-import { formatTriggerSourceLabel } from '../../lib/glossary'
+import { formatOrderTypeLabel, formatTriggerSourceLabel } from '../../lib/glossary'
 import { InfoTip } from '../ui/InfoTip'
 import { formatExitReason, formatHoldMinutes } from './ExperimentOverviewCharts'
 import { PositionLifecycleChart } from './PositionLifecycleChart'
@@ -533,7 +533,11 @@ export function ExperimentTimeline({
                                     Trigger <InfoTip term="order_trigger" />
                                   </span>
                                 </th>
-                                <th className="py-2 pr-2 font-medium">Order Type</th>
+                                <th className="py-2 pr-2 font-medium">
+                                  <span className="inline-flex items-center gap-1">
+                                    Order Type <InfoTip term="order_type" />
+                                  </span>
+                                </th>
                                 <th className="py-2 pr-2 font-medium text-right">Limit</th>
                                 <th className="py-2 pr-2 font-medium text-right">Fill</th>
                                 <th className="py-2 pr-3 font-medium">Status</th>
@@ -554,8 +558,8 @@ export function ExperimentTimeline({
                                   <td className="py-2 pr-2 text-(--e-secondary) whitespace-nowrap">
                                     {formatTriggerSourceLabel(ord.trigger_source)}
                                   </td>
-                                  <td className="py-2 pr-2 text-(--e-secondary)">
-                                    {ord.order_type} ({ord.quantity}x)
+                                  <td className="py-2 pr-2 text-(--e-secondary) whitespace-nowrap">
+                                    {formatOrderTypeLabel(ord.order_type)} ({ord.quantity}x)
                                   </td>
                                   <td className="py-2 pr-2 text-right text-(--e-secondary)">
                                     {ord.limit_price > 0 ? `$${ord.limit_price.toFixed(2)}` : '—'}

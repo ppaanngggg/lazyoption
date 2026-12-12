@@ -349,3 +349,18 @@ export function formatPricingModeLabel(raw: string): string {
       return 'Midpoint'
   }
 }
+
+export function formatOrderTypeLabel(raw: string): string {
+  switch ((raw || '').toLowerCase()) {
+    case 'credit':
+      return 'Limit (Credit)'
+    case 'debit':
+      return 'Limit (Debit)'
+    case 'limit':
+      return 'Limit'
+    case 'market':
+      return 'Market'
+    default:
+      return raw || '—'
+  }
+}
