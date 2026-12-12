@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Pencil, Plus, RefreshCw, Star, Trash2 } from 'lucide-react'
+import { CheckCircle2, Moon, Pencil, Plus, RefreshCw, Star, Sun, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import {
   api,
@@ -8,6 +8,7 @@ import {
   type UpdateSettingsPayload,
 } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
+import { useTheme } from '../../lib/theme'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
 
 interface SettingsModalProps {
@@ -39,6 +40,7 @@ function emptyAccountForm(makeDefault: boolean): AccountFormState {
 
 export function SettingsModal({ version, onClose }: SettingsModalProps) {
   const queryClient = useQueryClient()
+  const { theme, setTheme } = useTheme()
 
   const settingsQuery = useQuery({
     queryKey: queryKeys.settings,
@@ -762,6 +764,42 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
               )}
             </div>
           )}
+        </div>
+
+        {/* Appearance (Browser-local preference, not stored in database) */}
+        <div className="pt-4 border-t border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-medium text-(--e-ink)">Appearance</h4>
+            <p className="text-xs text-(--e-muted) mt-0.5">
+              Saved locally in your browser (localStorage).
+            </p>
+          </div>
+          <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
+            <button
+              type="button"
+              onClick={() => setTheme('dark')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) text-sm transition-colors ${
+                theme === 'dark'
+                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                  : 'text-(--e-secondary) hover:text-(--e-ink)'
+              }`}
+            >
+              <Moon className="w-3.5 h-3.5" />
+              <span>Dark</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme('light')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) text-sm transition-colors ${
+                theme === 'light'
+                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                  : 'text-(--e-secondary) hover:text-(--e-ink)'
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5" />
+              <span>Light</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-4 pt-3 border-t border-(--e-hairline)">

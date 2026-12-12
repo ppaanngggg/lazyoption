@@ -1,11 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Copy, Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import { Copy, Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import {
   api,
   type CreateExperimentPayload,
   type Experiment,
-  type MarketDataStatus,
   type Strategy,
   type StrategyPayload,
 } from '../../lib/api'
@@ -14,7 +13,6 @@ import { StrategyDrawer } from '../signals/StrategyDrawer'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
 
 interface NewExperimentModalProps {
-  marketStatus: MarketDataStatus | undefined
   initialExperiment?: Experiment | null
   onCreated: (exp: Experiment) => void
   onClose: () => void
@@ -58,12 +56,6 @@ function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strate
     max_orders_per_run: payload.max_orders_per_run,
     max_positions_per_symbol: payload.max_positions_per_symbol,
     order_type: payload.order_type,
-    order_duration: payload.order_duration,
-    reprice_enabled: payload.reprice_enabled,
-    reprice_interval_sec: payload.reprice_interval_sec,
-    reprice_step: payload.reprice_step,
-    reprice_max_attempts: payload.reprice_max_attempts,
-    reprice_max_concession: payload.reprice_max_concession,
     cancel_after_min: payload.cancel_after_min,
     exit_enabled: payload.exit_enabled,
     take_profit_pct: payload.take_profit_pct,
@@ -76,15 +68,12 @@ function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strate
     schedule_mode: payload.schedule_mode,
     schedule_interval_min: payload.schedule_interval_min,
     schedule_fixed_times: payload.schedule_fixed_times,
-    market_open_offset_min: payload.market_open_offset_min,
-    market_close_offset_min: payload.market_close_offset_min,
     created_at: '',
     updated_at: '',
   }
 }
 
 export function NewExperimentModal({
-  marketStatus,
   initialExperiment,
   onCreated,
   onClose,
@@ -93,10 +82,6 @@ export function NewExperimentModal({
   const strategiesQuery = useQuery({
     queryKey: queryKeys.strategies,
     queryFn: api.getStrategies,
-  })
-  const settingsQuery = useQuery({
-    queryKey: queryKeys.settings,
-    queryFn: api.getSettings,
   })
   const savedStrategies = strategiesQuery.data ?? []
 
@@ -108,12 +93,8 @@ export function NewExperimentModal({
   }
 
   const [name, setName] = useState(initialExperiment ? `${initialExperiment.name} (Copy)` : '')
-  const [fromDate, setFromDate] = useState(
-    initialExperiment?.from_date || marketStatus?.min_date || '2025-01-01',
-  )
-  const [toDate, setToDate] = useState(
-    initialExperiment?.to_date || marketStatus?.max_date || '2025-01-31',
-  )
+  const [fromDate, setFromDate] = useState(initialExperiment?.from_date || '2026-11-02')
+  const [toDate, setToDate] = useState(initialExperiment?.to_date || '2026-11-30')
   const [initialCash, setInitialCash] = useState(String(initialExperiment?.initial_cash ?? 100000))
   const [commission, setCommission] = useState(String(initialExperiment?.commission ?? 0.65))
   const [slippage, setSlippage] = useState(String(initialExperiment?.slippage ?? 0.01))
@@ -122,9 +103,6 @@ export function NewExperimentModal({
   )
   const [riskFreePct, setRiskFreePct] = useState(
     ((initialExperiment?.risk_free_rate ?? 0.045) * 100).toFixed(2),
-  )
-  const [stepMode, setStepMode] = useState<'auto' | 'every_bar'>(
-    initialExperiment?.step_mode || 'auto',
   )
   const [snapshotStrategies, setSnapshotStrategies] = useState<Strategy[]>(() => {
     const init = initialExperiment?.strategies_snapshot ?? []
@@ -137,9 +115,6 @@ export function NewExperimentModal({
   })
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
-  const [autoDownload, setAutoDownload] = useState(false)
-  const [apiKey, setApiKey] = useState('')
-  const [useCustomKey, setUseCustomKey] = useState(false)
 
   const toggleSavedStrategy = (st: Strategy) => {
     setSnapshotStrategies((prev) => {
@@ -207,10 +182,7 @@ export function NewExperimentModal({
       slippage: parseFloat(slippage) || 0,
       fill_model: fillModel,
       risk_free_rate: Number.isFinite(ratePct) ? ratePct / 100 : 0.045,
-      step_mode: stepMode,
       strategies_snapshot: snapshotStrategies,
-      auto_download: autoDownload,
-      api_key: apiKey.trim() || undefined,
     })
   }
 
@@ -224,7 +196,7 @@ export function NewExperimentModal({
     <>
       <Modal
         title="New Replay Experiment"
-        subtitle="Runs your strategy scanner & executor over offline Databento data using each strategy's own schedule."
+        subtitle="Runs your strategies over locally cached historical market data."
         onClose={onClose}
       >
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
@@ -449,83 +421,6 @@ export function NewExperimentModal({
                 className={`${inputClass} font-mono-num`}
               />
             </label>
-            <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Clock Step Mode</span>
-              <select
-                value={stepMode}
-                onChange={(e) => setStepMode(e.target.value as 'auto' | 'every_bar')}
-                className={inputClass}
-              >
-                <option value="auto">Auto (Accelerated)</option>
-                <option value="every_bar">Every 1-min Bar</option>
-              </select>
-            </label>
-          </div>
-
-          {/* Optional auto-download */}
-          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2.5">
-            <label className="flex items-center gap-2 text-sm text-(--e-ink) cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoDownload}
-                onChange={(e) => setAutoDownload(e.target.checked)}
-                className="accent-(--e-ink)"
-              />
-              <span>Auto-download missing Databento dates before running</span>
-            </label>
-            {autoDownload &&
-              (() => {
-                const dbSrc = settingsQuery.data?.market_data?.sources?.find(
-                  (s) => s.provider === 'databento',
-                )
-                const hasSavedKey = Boolean(dbSrc?.configured)
-                if (hasSavedKey && !useCustomKey) {
-                  return (
-                    <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) px-3 py-2 flex items-center justify-between gap-3 text-xs">
-                      <span className="inline-flex items-center gap-1.5 text-(--e-ink) min-w-0">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-(--e-profit) shrink-0" />
-                        <span className="truncate">
-                          {dbSrc?.key_set
-                            ? `Using ${dbSrc.label} API key from Settings`
-                            : `Using ${dbSrc?.env_var ?? 'DATABENTO_API_KEY'} from environment`}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setUseCustomKey(true)}
-                        className="text-(--e-muted) hover:text-(--e-ink) transition-colors shrink-0"
-                      >
-                        Use another key
-                      </button>
-                    </div>
-                  )
-                }
-                return (
-                  <div className="space-y-1.5">
-                    {hasSavedKey && (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUseCustomKey(false)
-                            setApiKey('')
-                          }}
-                          className="text-xs text-(--e-muted) hover:text-(--e-ink) transition-colors"
-                        >
-                          Use saved key
-                        </button>
-                      </div>
-                    )}
-                    <input
-                      type="password"
-                      value={apiKey}
-                      onChange={(e) => setApiKey(e.target.value)}
-                      placeholder="Enter Databento API key (db-...)"
-                      className={`${inputClass} mt-0 font-mono-num`}
-                    />
-                  </div>
-                )
-              })()}
           </div>
 
           {createMutation.isError && (

@@ -2,18 +2,17 @@ import { useQuery } from '@tanstack/react-query'
 import {
   Database,
   FlaskConical,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   ScanSearch,
   Settings,
-  Sun,
   Wallet,
   X,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router'
 import { AccountsView } from './components/accounts/AccountsView'
+import { ExperimentDetailView } from './components/experiments/ExperimentDetailView'
 import { ExperimentsView } from './components/experiments/ExperimentsView'
 import { MarketDataView } from './components/marketdata/MarketDataView'
 import { SettingsModal } from './components/settings/SettingsModal'
@@ -21,7 +20,7 @@ import { StrategiesView } from './components/signals/StrategiesView'
 import { StrategyDetailView } from './components/signals/StrategyDetailView'
 import { api } from './lib/api'
 import { queryKeys } from './lib/queryKeys'
-import { ThemeProvider, useTheme } from './lib/theme'
+import { ThemeProvider } from './lib/theme'
 import { useRealtimeSync } from './lib/useRealtimeSync'
 
 interface NavItem {
@@ -62,7 +61,6 @@ function AppShell() {
     }
   })
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false)
-  const { theme, toggleTheme } = useTheme()
   const { lastEvent, dismissEvent } = useRealtimeSync()
 
   const healthQuery = useQuery({
@@ -209,60 +207,27 @@ function AppShell() {
 
       {/* Right Content Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Compact Sticky Top Bar */}
-        <header className="sticky top-0 z-30 h-14 bg-(--e-surface) border-b border-(--e-hairline) px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            {/* Mobile drawer toggle */}
-            <button
-              type="button"
-              onClick={() => setMobileDrawerOpen(true)}
-              className="lg:hidden p-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-              title="Open navigation"
-            >
-              <PanelLeftOpen className="w-4 h-4" />
-            </button>
+        {/* Minimal floating sidebar toggle when collapsed or on mobile */}
+        <button
+          type="button"
+          onClick={() => setMobileDrawerOpen(true)}
+          className="lg:hidden fixed top-4 left-4 z-30 p-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+          title="Open navigation"
+        >
+          <PanelLeftOpen className="w-4 h-4" />
+        </button>
 
-            {/* Desktop sidebar toggle (shown when collapsed, or always accessible) */}
-            {!sidebarOpen && (
-              <button
-                type="button"
-                onClick={() => setSidebarOpen(true)}
-                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-                title="Expand sidebar"
-              >
-                <PanelLeftOpen className="w-4 h-4" />
-                <span className="font-serif-editorial text-base text-(--e-ink)">LazyOption</span>
-              </button>
-            )}
-
-            <div className="flex items-center gap-1.5 text-sm truncate">
-              <span className="text-(--e-ink) font-medium truncate">{activeNav.label}</span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm font-medium text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-              title={
-                theme === 'dark' ? 'Switch to Warm Paper (Light)' : 'Switch to Obsidian Ink (Dark)'
-              }
-            >
-              {theme === 'dark' ? (
-                <>
-                  <Sun className="w-4 h-4 text-(--e-secondary)" />
-                  <span>Light</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="w-4 h-4 text-(--e-secondary)" />
-                  <span>Dark</span>
-                </>
-              )}
-            </button>
-          </div>
-        </header>
+        {!sidebarOpen && (
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            className="hidden lg:inline-flex fixed top-4 left-4 z-30 items-center gap-1.5 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+            title="Expand sidebar"
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+            <span className="font-serif-editorial text-base text-(--e-ink)">LazyOption</span>
+          </button>
+        )}
 
         {/* Main Workspace */}
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
@@ -280,7 +245,7 @@ function AppShell() {
               element={<AccountsView onOpenSettings={() => setSettingsOpen(true)} />}
             />
             <Route path="/experiments" element={<ExperimentsView />} />
-            <Route path="/experiments/:experimentId" element={<ExperimentsView />} />
+            <Route path="/experiments/:experimentId" element={<ExperimentDetailView />} />
             <Route path="/market-data" element={<MarketDataView />} />
             <Route path="*" element={<Navigate to="/strategies" replace />} />
           </Routes>

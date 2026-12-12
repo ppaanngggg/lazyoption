@@ -18,14 +18,47 @@ import {
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 
+function QueryErrorBanner({
+  label,
+  error,
+  onRetry,
+}: {
+  label: string
+  error: unknown
+  onRetry?: () => void
+}) {
+  const message = error instanceof Error ? error.message : String(error)
+  return (
+    <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm text-(--e-loss)">
+      <span className="min-w-0 break-words">
+        Failed to load {label}: {message || 'Unknown error'}
+      </span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="shrink-0 px-2.5 py-1 rounded-(--r-sm) border border-(--e-loss)/40 text-xs font-medium text-(--e-loss) hover:bg-(--e-loss)/10 transition-colors"
+        >
+          Retry
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function ExperimentOrdersTable({
   loading,
+  error,
+  onRetry,
   orders,
 }: {
   loading: boolean
+  error?: unknown
+  onRetry?: () => void
   orders: TradeOrder[]
 }) {
   if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading orders...</div>
+  if (error) return <QueryErrorBanner label="orders" error={error} onRetry={onRetry} />
   if (orders.length === 0) {
     return <div className="text-sm text-(--e-muted) py-4">No orders placed in this experiment.</div>
   }
@@ -93,12 +126,17 @@ export function ExperimentOrdersTable({
 
 export function ExperimentSignalsTable({
   loading,
+  error,
+  onRetry,
   signals,
 }: {
   loading: boolean
+  error?: unknown
+  onRetry?: () => void
   signals: Signal[]
 }) {
   if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading signals...</div>
+  if (error) return <QueryErrorBanner label="signals" error={error} onRetry={onRetry} />
   if (signals.length === 0) {
     return (
       <div className="text-sm text-(--e-muted) py-4">No signals generated in this experiment.</div>
@@ -181,12 +219,6 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
         max_orders_per_run: st.max_orders_per_run,
         max_positions_per_symbol: st.max_positions_per_symbol,
         order_type: st.order_type,
-        order_duration: st.order_duration,
-        reprice_enabled: st.reprice_enabled,
-        reprice_interval_sec: st.reprice_interval_sec,
-        reprice_step: st.reprice_step,
-        reprice_max_attempts: st.reprice_max_attempts,
-        reprice_max_concession: st.reprice_max_concession,
         cancel_after_min: st.cancel_after_min,
         exit_enabled: st.exit_enabled,
         take_profit_pct: st.take_profit_pct,
@@ -199,8 +231,6 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
         schedule_mode: st.schedule_mode,
         schedule_interval_min: st.schedule_interval_min,
         schedule_fixed_times: st.schedule_fixed_times,
-        market_open_offset_min: st.market_open_offset_min,
-        market_close_offset_min: st.market_close_offset_min,
       })
       return key
     },
@@ -217,7 +247,7 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
     if (st.schedule_mode === 'interval') {
       return `Every ${st.schedule_interval_min || 15}m`
     }
-    return exp.cron_spec ? `Cron (${exp.cron_spec})` : '10:00 ET (default)'
+    return '10:00 ET (default)'
   }
 
   return (
@@ -230,10 +260,8 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
             <div className="text-(--e-ink) mt-0.5">{formatCurrency(exp.initial_cash)}</div>
           </div>
           <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
-            <div className="text-(--e-muted)">Fill / Step</div>
-            <div className="text-(--e-ink) mt-0.5">
-              {exp.fill_model} / {exp.step_mode}
-            </div>
+            <div className="text-(--e-muted)">Fill Model</div>
+            <div className="text-(--e-ink) mt-0.5">{exp.fill_model}</div>
           </div>
           <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
             <div className="text-(--e-muted)">Comm / Slippage</div>
@@ -242,11 +270,8 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
             </div>
           </div>
           <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
-            <div className="text-(--e-muted)">Schedule / Rate</div>
-            <div className="text-(--e-ink) mt-0.5">
-              {exp.cron_spec ? `${exp.cron_spec} · ` : 'Per-strategy · '}
-              {(exp.risk_free_rate * 100).toFixed(2)}%
-            </div>
+            <div className="text-(--e-muted)">Risk-Free Rate</div>
+            <div className="text-(--e-ink) mt-0.5">{(exp.risk_free_rate * 100).toFixed(2)}%</div>
           </div>
         </div>
       </div>
@@ -356,12 +381,17 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
 
 export function ExperimentLedgerTable({
   loading,
+  error,
+  onRetry,
   events,
 }: {
   loading: boolean
+  error?: unknown
+  onRetry?: () => void
   events: LedgerEvent[]
 }) {
   if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading ledger...</div>
+  if (error) return <QueryErrorBanner label="ledger" error={error} onRetry={onRetry} />
   if (events.length === 0) {
     return (
       <div className="text-sm text-(--e-muted) py-4">

@@ -110,6 +110,7 @@ export function useRealtimeSync() {
           break
         case 'experiments':
           queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+          queryClient.invalidateQueries({ queryKey: ['experiment'] })
           queryClient.invalidateQueries({ queryKey: ['experiment-orders'] })
           queryClient.invalidateQueries({ queryKey: ['experiment-signals'] })
           queryClient.invalidateQueries({ queryKey: ['experiment-ledger'] })
