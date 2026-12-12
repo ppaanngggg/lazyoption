@@ -4,8 +4,10 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '../../lib/api'
 import { formatCurrency, statusBadgeClass } from '../../lib/format'
+import type { GlossaryKey } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
+import { InfoTip } from '../ui/InfoTip'
 import { EquityDrawdownChart } from './EquityDrawdownChart'
 import { ExperimentOverviewCharts, formatHoldMinutes } from './ExperimentOverviewCharts'
 import {
@@ -17,7 +19,7 @@ import {
 import { ExperimentTimeline } from './ExperimentTimeline'
 import { NewExperimentModal } from './NewExperimentModal'
 
-const DETAIL_TABS = ['timeline', 'config', 'orders', 'ledger', 'signals'] as const
+const DETAIL_TABS = ['timeline', 'orders', 'ledger', 'signals'] as const
 type DetailTab = (typeof DETAIL_TABS)[number]
 
 export function ExperimentDetailView() {
@@ -205,6 +207,9 @@ export function ExperimentDetailView() {
         </div>
       </div>
 
+      {/* Always-Visible Setup & Clickable Frozen Strategies */}
+      <ExperimentConfigSnapshot exp={experiment} />
+
       {experiment.status === 'running' && (
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center text-sm text-(--e-secondary) flex items-center justify-center gap-2.5">
           <Loader2 className="w-4 h-4 animate-spin text-(--e-ink)" />
@@ -218,24 +223,28 @@ export function ExperimentDetailView() {
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
             <KpiCard
               label="Total Return"
+              term="total_return"
               value={`${experiment.total_return_pct >= 0 ? '+' : ''}${experiment.total_return_pct.toFixed(2)}%`}
               sub={`Final ${formatCurrency(experiment.final_equity)}`}
               tone={experiment.total_return_pct >= 0 ? 'profit' : 'loss'}
             />
             <KpiCard
               label="Realized P&L"
+              term="realized_pl"
               value={`${experiment.realized_pl >= 0 ? '+' : ''}${formatCurrency(experiment.realized_pl)}`}
               sub={`Fees ${formatCurrency(experiment.total_commissions)}`}
               tone={experiment.realized_pl >= 0 ? 'profit' : 'loss'}
             />
             <KpiCard
               label="Max Drawdown"
+              term="max_drawdown"
               value={`-${experiment.max_drawdown_pct.toFixed(2)}%`}
               sub={`Ann. ${experiment.annualized_return_pct.toFixed(2)}%`}
               tone={experiment.max_drawdown_pct > 0 ? 'loss' : 'neutral'}
             />
             <KpiCard
               label="Win Rate"
+              term="win_rate"
               value={summary ? `${(summary.win_rate * 100).toFixed(1)}%` : '—'}
               sub={
                 summary
@@ -246,6 +255,7 @@ export function ExperimentDetailView() {
             />
             <KpiCard
               label="Profit Factor"
+              term="profit_factor"
               value={
                 summary
                   ? summary.losses === 0 && summary.wins > 0
@@ -270,6 +280,7 @@ export function ExperimentDetailView() {
             />
             <KpiCard
               label="Execution & Hold"
+              term="execution_hold"
               value={
                 summary
                   ? `${summary.filled_entries} / ${summary.filled_entries + summary.missed_entries} filled`
@@ -306,7 +317,6 @@ export function ExperimentDetailView() {
           {(
             [
               ['timeline', 'Lifecycle Timeline', timeline?.entries.length],
-              ['config', 'Config & Snapshot', undefined],
               ['orders', 'Raw Orders', experiment.orders_placed],
               ['ledger', 'Raw Ledger', undefined],
               ['signals', 'Raw Signals', experiment.total_signals],
@@ -359,7 +369,6 @@ export function ExperimentDetailView() {
                 onClearFocus={() => setFocusedTradeGroupId(null)}
               />
             ))}
-          {detailTab === 'config' && <ExperimentConfigSnapshot exp={experiment} />}
           {detailTab === 'orders' && (
             <ExperimentOrdersTable
               loading={expOrdersQuery.isLoading}
@@ -400,11 +409,13 @@ export function ExperimentDetailView() {
 
 function KpiCard({
   label,
+  term,
   value,
   sub,
   tone = 'neutral',
 }: {
   label: string
+  term?: GlossaryKey
   value: string
   sub: string
   tone?: 'neutral' | 'profit' | 'loss'
@@ -414,7 +425,10 @@ function KpiCard({
 
   return (
     <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) px-4 py-3.5">
-      <div className="text-xs text-(--e-muted)">{label}</div>
+      <div className="flex items-center gap-1 text-xs text-(--e-muted)">
+        <span>{label}</span>
+        {term && <InfoTip term={term} />}
+      </div>
       <div className={`font-mono-num text-lg font-medium mt-1 ${valueClass}`}>{value}</div>
       <div className="font-mono-num text-xs text-(--e-secondary) mt-0.5 truncate">{sub}</div>
     </div>

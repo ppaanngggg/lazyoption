@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BookmarkPlus, Check } from 'lucide-react'
+import { BookmarkPlus, Check, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import {
   api,
@@ -17,6 +17,8 @@ import {
   statusBadgeClass,
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import { StrategyDrawer } from '../signals/StrategyDrawer'
+import { InfoTip } from '../ui/InfoTip'
 
 function QueryErrorBanner({
   label,
@@ -187,9 +189,39 @@ export function ExperimentSignalsTable({
   )
 }
 
+function formatStrategySchedule(st: Strategy): string {
+  if (st.schedule_mode === 'fixed_times' && st.schedule_fixed_times?.length > 0) {
+    return `${st.schedule_fixed_times.join(', ')} ET`
+  }
+  if (st.schedule_mode === 'interval') {
+    return `Every ${st.schedule_interval_min || 15}m`
+  }
+  return '10:00 ET (default)'
+}
+
+function formatStrategyWing(st: Strategy): string {
+  if (st.structure === 'csp' || st.structure === 'cc') return 'Single-leg'
+  if (st.wing_mode === 'delta') {
+    return `Long Δ ${st.long_min_delta.toFixed(2)}–${st.long_max_delta.toFixed(2)}`
+  }
+  return `$${st.wing_width} wide`
+}
+
+function formatStrategyExits(st: Strategy): string {
+  if (!st.exit_enabled) return 'Manual'
+  const parts = [
+    st.take_profit_pct > 0 ? `TP ${Math.round(st.take_profit_pct * 100)}%` : null,
+    st.stop_loss_pct > 0 ? `SL ${Math.round(st.stop_loss_pct * 100)}%` : null,
+    st.exit_dte > 0 ? `≤${st.exit_dte}d` : null,
+    st.exit_minutes_before_close > 0 ? `-${st.exit_minutes_before_close}m close` : null,
+  ].filter(Boolean)
+  return parts.length > 0 ? parts.join(' · ') : 'Enabled (no thresholds)'
+}
+
 export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
   const queryClient = useQueryClient()
   const [savedKeys, setSavedKeys] = useState<Record<string, boolean>>({})
+  const [inspectingKey, setInspectingKey] = useState<string | null>(null)
 
   const promoteMutation = useMutation({
     mutationFn: async ({ key, st }: { key: string; st: Strategy }) => {
@@ -240,138 +272,182 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
     },
   })
 
-  const formatSchedule = (st: Strategy) => {
-    if (st.schedule_mode === 'fixed_times' && st.schedule_fixed_times?.length > 0) {
-      return `${st.schedule_fixed_times.join(', ')} ET`
-    }
-    if (st.schedule_mode === 'interval') {
-      return `Every ${st.schedule_interval_min || 15}m`
-    }
-    return '10:00 ET (default)'
-  }
+  const inspectingStrategy = inspectingKey
+    ? (exp.strategies_snapshot.find(
+        (st) => `${st.id}-${st.name}-${st.structure}` === inspectingKey,
+      ) ?? null)
+    : null
 
   return (
-    <div className="space-y-5 text-sm">
-      <div>
-        <h4 className="font-medium text-(--e-ink) mb-2">Experiment Parameters</h4>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono-num text-xs">
-          <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
-            <div className="text-(--e-muted)">Initial Cash</div>
-            <div className="text-(--e-ink) mt-0.5">{formatCurrency(exp.initial_cash)}</div>
+    <>
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
+        <div className="px-4 py-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium text-(--e-ink)">
+              Setup &amp; Frozen Strategies
+            </span>
+            <span className="font-mono-num text-xs text-(--e-muted)">
+              ({exp.strategies_snapshot.length})
+            </span>
           </div>
-          <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
-            <div className="text-(--e-muted)">Comm / Slippage</div>
-            <div className="text-(--e-ink) mt-0.5">
-              ${exp.commission.toFixed(2)} / ${exp.slippage.toFixed(2)}
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-num text-xs text-(--e-secondary)">
+            <span className="inline-flex items-center gap-1">
+              <span>Initial Cash</span>
+              <strong className="text-(--e-ink) font-medium">
+                {formatCurrency(exp.initial_cash)}
+              </strong>
+              <InfoTip term="initial_cash" />
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span>Commission</span>
+              <strong className="text-(--e-ink) font-medium">${exp.commission.toFixed(2)}</strong>
+              <InfoTip term="commission" />
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span>Slippage</span>
+              <strong className="text-(--e-ink) font-medium">${exp.slippage.toFixed(2)}</strong>
+              <InfoTip term="slippage" />
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span>Risk-Free Rate</span>
+              <strong className="text-(--e-ink) font-medium">
+                {(exp.risk_free_rate * 100).toFixed(2)}%
+              </strong>
+              <InfoTip term="risk_free_rate" />
+            </span>
+          </div>
+        </div>
+
+        <div className="divide-y divide-(--e-hairline)">
+          {exp.strategies_snapshot.map((st) => {
+            const rowKey = `${st.id}-${st.name}-${st.structure}`
+            const saved = Boolean(savedKeys[rowKey])
+            return (
+              <div
+                key={rowKey}
+                className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-(--e-row-active) transition-colors"
+              >
+                <button
+                  type="button"
+                  onClick={() => setInspectingKey(rowKey)}
+                  className="flex-1 min-w-0 text-left space-y-1 cursor-pointer"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-(--e-ink)">{st.name}</span>
+                    {st.id < 0 && (
+                      <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted)">
+                        Backtest-only
+                      </span>
+                    )}
+                    <span className="font-mono-num text-xs uppercase text-(--e-secondary)">
+                      {STRATEGY_META[st.structure]?.label ?? st.structure}
+                    </span>
+                    <span className="font-mono-num text-xs text-(--e-ink)">
+                      {st.symbols.join(', ') || 'Auto CC'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-num text-xs text-(--e-muted)">
+                    <span>
+                      DTE {st.min_dte}–{st.max_dte}d
+                    </span>
+                    <span>
+                      Δ {st.min_delta.toFixed(2)}–{st.max_delta.toFixed(2)}
+                    </span>
+                    <span>{formatStrategyWing(st)}</span>
+                    <span>{formatStrategySchedule(st)}</span>
+                    {st.orb_filter && <span>ORB {st.orb_filter}</span>}
+                    <span>Exit: {formatStrategyExits(st)}</span>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={saved || promoteMutation.isPending}
+                    onClick={() => promoteMutation.mutate({ key: rowKey, st })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs text-(--e-ink) disabled:opacity-60 transition-colors"
+                    title="Save a copy to global Strategies (disabled & manual by default for safety)"
+                  >
+                    {saved ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-(--e-profit)" />
+                        <span>Saved</span>
+                      </>
+                    ) : (
+                      <>
+                        <BookmarkPlus className="w-3.5 h-3.5 text-(--e-secondary)" />
+                        <span>Save to Strategies</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setInspectingKey(rowKey)}
+                    className="inline-flex items-center gap-0.5 px-2 py-1.5 rounded-(--r-sm) text-xs text-(--e-secondary) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                  >
+                    <span>Details</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        {exp.final_positions.length > 0 && (
+          <div className="px-4 py-3 border-t border-(--e-hairline) bg-(--e-canvas) space-y-2">
+            <div className="text-xs font-medium text-(--e-muted)">
+              Ending Positions ({exp.final_positions.length})
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono-num text-xs">
+              {exp.final_positions.map((pos) => (
+                <div
+                  key={pos.symbol}
+                  className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) flex items-center justify-between"
+                >
+                  <span className="text-(--e-ink)">{pos.symbol}</span>
+                  <span className="text-(--e-secondary)">
+                    Qty {pos.quantity} · Basis {formatCurrency(pos.cost_basis)}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
-          <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
-            <div className="text-(--e-muted)">Risk-Free Rate</div>
-            <div className="text-(--e-ink) mt-0.5">{(exp.risk_free_rate * 100).toFixed(2)}%</div>
-          </div>
-        </div>
+        )}
       </div>
 
-      <div>
-        <h4 className="font-medium text-(--e-ink) mb-2">
-          Frozen Strategy Snapshot ({exp.strategies_snapshot.length})
-        </h4>
-        <table className="w-full text-left text-sm border-collapse">
-          <thead>
-            <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-              <th className="py-2 pr-3 font-medium">Name</th>
-              <th className="py-2 pr-3 font-medium">Structure</th>
-              <th className="py-2 pr-3 font-medium">Symbols</th>
-              <th className="py-2 pr-3 font-medium">Schedule</th>
-              <th className="py-2 pr-3 font-medium">DTE</th>
-              <th className="py-2 pr-3 font-medium">Delta</th>
-              <th className="py-2 pr-3 font-medium">Min Ann. Return</th>
-              <th className="py-2 font-medium text-right">Action</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-(--e-hairline)">
-            {exp.strategies_snapshot.map((st) => {
-              const rowKey = `${st.id}-${st.name}-${st.structure}`
-              const saved = Boolean(savedKeys[rowKey])
-              return (
-                <tr key={rowKey}>
-                  <td className="py-2 pr-3 text-(--e-ink)">
-                    <div className="flex items-center gap-2">
-                      <span>{st.name}</span>
-                      {st.id < 0 && (
-                        <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted)">
-                          Backtest-only
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="py-2 pr-3 font-mono-num uppercase text-(--e-secondary)">
-                    {st.structure}
-                  </td>
-                  <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
-                    {st.symbols.join(', ') || 'Auto CC'}
-                  </td>
-                  <td className="py-2 pr-3 font-mono-num text-xs text-(--e-secondary)">
-                    {formatSchedule(st)}
-                  </td>
-                  <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">
-                    {st.min_dte}–{st.max_dte}d
-                  </td>
-                  <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">
-                    {st.min_delta.toFixed(2)}–{st.max_delta.toFixed(2)}
-                  </td>
-                  <td className="py-2 pr-3 font-mono-num text-(--e-profit)">
-                    {formatPct(st.min_annual_return)}
-                  </td>
-                  <td className="py-2 text-right">
-                    <button
-                      type="button"
-                      disabled={saved || promoteMutation.isPending}
-                      onClick={() => promoteMutation.mutate({ key: rowKey, st })}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs text-(--e-ink) disabled:opacity-60 transition-colors"
-                      title="Save a copy to global Strategies (disabled & manual by default for safety)"
-                    >
-                      {saved ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-(--e-profit)" />
-                          <span>Saved</span>
-                        </>
-                      ) : (
-                        <>
-                          <BookmarkPlus className="w-3.5 h-3.5 text-(--e-secondary)" />
-                          <span>Save to Strategies</span>
-                        </>
-                      )}
-                    </button>
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {exp.final_positions.length > 0 && (
-        <div>
-          <h4 className="font-medium text-(--e-ink) mb-2">
-            Ending Positions ({exp.final_positions.length})
-          </h4>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono-num text-xs">
-            {exp.final_positions.map((pos) => (
-              <div
-                key={pos.symbol}
-                className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) flex items-center justify-between"
-              >
-                <span className="text-(--e-ink)">{pos.symbol}</span>
-                <span className="text-(--e-secondary)">
-                  Qty {pos.quantity} · Basis {formatCurrency(pos.cost_basis)}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
+      <StrategyDrawer
+        open={Boolean(inspectingStrategy && inspectingKey)}
+        strategy={inspectingStrategy}
+        mode="backtest"
+        readOnly
+        onClose={() => setInspectingKey(null)}
+        footerLeft={
+          inspectingStrategy && inspectingKey ? (
+            <button
+              type="button"
+              disabled={Boolean(savedKeys[inspectingKey]) || promoteMutation.isPending}
+              onClick={() => promoteMutation.mutate({ key: inspectingKey, st: inspectingStrategy })}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) disabled:opacity-60 transition-colors"
+            >
+              {savedKeys[inspectingKey] ? (
+                <>
+                  <Check className="w-4 h-4 text-(--e-profit)" />
+                  <span>Saved to Strategies</span>
+                </>
+              ) : (
+                <>
+                  <BookmarkPlus className="w-4 h-4 text-(--e-secondary)" />
+                  <span>Save to Strategies</span>
+                </>
+              )}
+            </button>
+          ) : null
+        }
+      />
+    </>
   )
 }
 

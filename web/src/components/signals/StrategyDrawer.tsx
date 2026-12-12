@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import {
   api,
   type ORBFilter,
@@ -22,16 +22,19 @@ import {
   STRATEGY_OPTIONS,
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import { InfoTip } from '../ui/InfoTip'
 import { INPUT_CLASS } from '../ui/Modal'
 
 interface StrategyDrawerProps {
   open: boolean
   strategy: Strategy | null
   mode?: 'global' | 'backtest'
-  isSaving: boolean
+  readOnly?: boolean
+  footerLeft?: ReactNode
+  isSaving?: boolean
   errorMessage?: string | null
   onClose: () => void
-  onSave: (payload: StrategyPayload) => void
+  onSave?: (payload: StrategyPayload) => void
 }
 
 interface StrategyFormState {
@@ -166,13 +169,19 @@ export function StrategyDrawer({
   open,
   strategy,
   mode = 'global',
-  isSaving,
+  readOnly = false,
+  footerLeft,
+  isSaving = false,
   errorMessage,
   onClose,
   onSave,
 }: StrategyDrawerProps) {
-  const isBacktest = mode === 'backtest'
-  const [form, setForm] = useState<StrategyFormState>(() => buildInitialState(strategy, mode))
+  const isBacktest = mode === 'backtest' || readOnly
+  const [form, setFormState] = useState<StrategyFormState>(() => buildInitialState(strategy, mode))
+  const setForm: typeof setFormState = (updater) => {
+    if (readOnly) return
+    setFormState(updater)
+  }
   const [rankByTouched, setRankByTouched] = useState(false)
   const [validationError, setValidationError] = useState<string | null>(null)
 
@@ -186,11 +195,20 @@ export function StrategyDrawer({
 
   useEffect(() => {
     if (open) {
-      setForm(buildInitialState(strategy, mode))
+      setFormState(buildInitialState(strategy, mode))
       setRankByTouched(false)
       setValidationError(null)
     }
   }, [open, strategy, mode])
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onClose])
 
   if (!open) return null
 
@@ -199,6 +217,7 @@ export function StrategyDrawer({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (readOnly || !onSave) return
     setValidationError(null)
 
     const symbols = form.symbolsText
@@ -321,33 +340,52 @@ export function StrategyDrawer({
     onSave(payload)
   }
 
-  const inputClass = INPUT_CLASS
+  const inputClass = readOnly ? `${INPUT_CLASS} pointer-events-none cursor-default` : INPUT_CLASS
 
   return (
-    <div className={`fixed inset-0 ${isBacktest ? 'z-60' : 'z-50'} flex justify-end bg-black/55`}>
-      <div className="w-full max-w-xl bg-(--e-surface) border-l border-(--e-hairline) h-full flex flex-col">
+    <div
+      className={`fixed inset-0 ${mode === 'backtest' && !readOnly ? 'z-60' : 'z-50'} flex justify-end`}
+    >
+      <button
+        type="button"
+        aria-label="Close strategy drawer"
+        className="fixed inset-0 bg-black/55"
+        onClick={onClose}
+      />
+      <aside className="relative z-10 w-full max-w-xl bg-(--e-surface) border-l border-(--e-hairline) h-full flex flex-col">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-(--e-hairline) flex items-center justify-between">
-          <div>
-            <h3 className="font-serif-editorial text-2xl font-normal text-(--e-ink)">
-              {isBacktest
-                ? strategy
-                  ? 'Edit Backtest Strategy'
-                  : 'New Backtest Strategy'
-                : strategy
-                  ? 'Edit Strategy'
-                  : 'New Strategy'}
-            </h3>
+        <div className="px-6 py-4 border-b border-(--e-hairline) flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-serif-editorial text-2xl font-normal text-(--e-ink) truncate">
+                {readOnly
+                  ? (strategy?.name ?? 'Strategy Snapshot')
+                  : isBacktest
+                    ? strategy
+                      ? 'Edit Backtest Strategy'
+                      : 'New Backtest Strategy'
+                    : strategy
+                      ? 'Edit Strategy'
+                      : 'New Strategy'}
+              </h3>
+              {readOnly && strategy && strategy.id < 0 && (
+                <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted) shrink-0">
+                  Backtest-only
+                </span>
+              )}
+            </div>
             <p className="text-sm text-(--e-muted) mt-0.5">
-              {isBacktest
-                ? 'Scoped only to this replay experiment snapshot — will not modify your global strategies.'
-                : 'Define deterministic option chain filters and optional Tradier Sandbox auto-execution.'}
+              {readOnly
+                ? 'Frozen strategy snapshot captured when this experiment was run.'
+                : isBacktest
+                  ? 'Scoped only to this replay experiment snapshot — will not modify your global strategies.'
+                  : 'Define deterministic option chain filters and optional Tradier Sandbox auto-execution.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -391,7 +429,9 @@ export function StrategyDrawer({
             )}
 
             <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Structure</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Structure <InfoTip term="structure" />
+              </span>
               <select
                 value={form.structure}
                 onChange={(e) => {
@@ -416,7 +456,9 @@ export function StrategyDrawer({
             </label>
 
             <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Pricing Mode</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Pricing Mode <InfoTip term="pricing_mode" />
+              </span>
               <select
                 value={form.pricing_mode}
                 onChange={(e) =>
@@ -430,7 +472,9 @@ export function StrategyDrawer({
             </label>
 
             <label className="block text-sm sm:col-span-2">
-              <span className="text-(--e-secondary) font-medium">Rank Signals By</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Rank Signals By <InfoTip term="rank_by" />
+              </span>
               <select
                 value={form.rank_by}
                 onChange={(e) => {
@@ -491,19 +535,23 @@ export function StrategyDrawer({
               <span className="text-sm font-medium text-(--e-secondary)">
                 Expiration &amp; Delta Bounds
               </span>
-              <button
-                type="button"
-                onClick={() => setForm((f) => ({ ...f, min_dte: '0', max_dte: '0' }))}
-                className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-mono-num text-(--e-secondary) hover:text-(--e-ink) transition-colors"
-                title="Set Min DTE = 0 and Max DTE = 0 for intraday 0DTE scanning"
-              >
-                Preset: 0DTE
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => setForm((f) => ({ ...f, min_dte: '0', max_dte: '0' }))}
+                  className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-mono-num text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+                  title="Set Min DTE = 0 and Max DTE = 0 for intraday 0DTE scanning"
+                >
+                  Preset: 0DTE
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <label className="block text-sm">
-                <span className="text-(--e-secondary) font-medium">Min DTE</span>
+                <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                  Min DTE <InfoTip term="dte" />
+                </span>
                 <input
                   type="number"
                   min={0}
@@ -525,7 +573,9 @@ export function StrategyDrawer({
               </label>
 
               <label className="block text-sm">
-                <span className="text-(--e-secondary) font-medium">Min Delta</span>
+                <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                  Min Delta <InfoTip term="short_delta" />
+                </span>
                 <input
                   type="number"
                   step="0.01"
@@ -562,7 +612,9 @@ export function StrategyDrawer({
           {/* Return & Liquidity */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Min Annual Return (%)</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Min Annual Return (%) <InfoTip term="min_annual_return" />
+              </span>
               <input
                 type="number"
                 step="0.5"
@@ -575,7 +627,9 @@ export function StrategyDrawer({
             </label>
 
             <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Max Spread (%)</span>
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Max Spread (%) <InfoTip term="max_spread" />
+              </span>
               <input
                 type="number"
                 step="0.5"
@@ -623,7 +677,9 @@ export function StrategyDrawer({
 
               {form.wing_mode === 'width' ? (
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Wing Width ($)</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Wing Width ($) <InfoTip term="wing_selection" />
+                  </span>
                   <input
                     type="number"
                     step="0.5"
@@ -636,7 +692,9 @@ export function StrategyDrawer({
               ) : (
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block text-sm">
-                    <span className="text-(--e-secondary) font-medium">Long Min Delta</span>
+                    <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                      Long Min Delta <InfoTip term="long_delta" />
+                    </span>
                     <input
                       type="number"
                       step="0.01"
@@ -687,7 +745,9 @@ export function StrategyDrawer({
             {form.auto_execute && (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-(--e-hairline)">
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Contracts / Order</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Contracts / Order <InfoTip term="order_quantity" />
+                  </span>
                   <input
                     type="number"
                     min={1}
@@ -698,7 +758,9 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Max Open Positions</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Max Open Positions <InfoTip term="max_open_positions" />
+                  </span>
                   <input
                     type="number"
                     min={1}
@@ -709,7 +771,9 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Max Orders / Scan</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Max Orders / Scan <InfoTip term="max_orders_per_run" />
+                  </span>
                   <input
                     type="number"
                     min={1}
@@ -720,7 +784,9 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Max / Symbol</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Max / Symbol <InfoTip term="max_positions_per_symbol" />
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -734,7 +800,9 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Order Type</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Order Type <InfoTip term="order_type" />
+                  </span>
                   <select
                     value={form.order_type}
                     onChange={(e) =>
@@ -748,7 +816,9 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Cancel After (min)</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Cancel After (min) <InfoTip term="cancel_after_min" />
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -785,7 +855,9 @@ export function StrategyDrawer({
             {form.exit_enabled && (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-(--e-hairline)">
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Take Profit (%)</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Take Profit (%) <InfoTip term="take_profit" />
+                  </span>
                   <input
                     type="number"
                     step="1"
@@ -801,7 +873,9 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Stop Loss (%)</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Stop Loss (%) <InfoTip term="stop_loss" />
+                  </span>
                   <input
                     type="number"
                     step="5"
@@ -816,7 +890,9 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Close at DTE (&le;)</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Close at DTE (&le;) <InfoTip term="exit_dte" />
+                  </span>
                   <input
                     type="number"
                     min={0}
@@ -828,8 +904,8 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">
-                    Close Before Market Close
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Close Before Market Close <InfoTip term="exit_minutes_before_close" />
                   </span>
                   <input
                     type="number"
@@ -848,7 +924,9 @@ export function StrategyDrawer({
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">Exit Order Type</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Exit Order Type <InfoTip term="exit_order_type" />
+                  </span>
                   <select
                     value={form.exit_order_type}
                     onChange={(e) =>
@@ -877,7 +955,9 @@ export function StrategyDrawer({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block text-sm">
-                <span className="text-(--e-secondary) font-medium">Direction Gate</span>
+                <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                  Direction Gate <InfoTip term="orb_filter" />
+                </span>
                 <select
                   value={form.orb_filter}
                   onChange={(e) =>
@@ -894,7 +974,9 @@ export function StrategyDrawer({
 
               {form.orb_filter !== '' && (
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">ORB Window (min)</span>
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    ORB Window (min) <InfoTip term="orb_window" />
+                  </span>
                   <input
                     type="number"
                     min={1}
@@ -1044,32 +1126,47 @@ export function StrategyDrawer({
           )}
 
           {/* Footer */}
-          <div className="pt-4 border-t border-(--e-hairline) flex items-center justify-end gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
-            >
-              {isSaving
-                ? 'Saving...'
-                : isBacktest
-                  ? strategy
-                    ? 'Update Strategy'
-                    : 'Add to Backtest'
-                  : strategy
-                    ? 'Save Changes'
-                    : 'Create Strategy'}
-            </button>
+          <div className="pt-4 border-t border-(--e-hairline) flex items-center justify-between gap-2.5">
+            <div>{footerLeft}</div>
+            <div className="flex items-center gap-2.5">
+              {readOnly ? (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
+                >
+                  Close
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+                  >
+                    {isSaving
+                      ? 'Saving...'
+                      : isBacktest
+                        ? strategy
+                          ? 'Update Strategy'
+                          : 'Add to Backtest'
+                        : strategy
+                          ? 'Save Changes'
+                          : 'Create Strategy'}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </form>
-      </div>
+      </aside>
     </div>
   )
 }
