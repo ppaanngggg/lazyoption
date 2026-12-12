@@ -130,7 +130,10 @@ func (p *ReplayProvider) loadExpirationCursor(sym, dateStr, exp string) (*expira
 	return cur, nil
 }
 
-// GetQuotes returns the latest underlying price at or before clock.Now() for each requested symbol.
+// GetQuotes returns the latest causal underlying price at or before clock.Now() for each requested symbol.
+// Stored 1-minute bars use TsNs = bar start (covering [TsNs, TsNs+1m)):
+// - Completed bars (TsNs+1m <= nowNs) use bar.Close.
+// - In-progress bars (TsNs <= nowNs < TsNs+1m) use bar.Open (or the prior completed bar's Close) to avoid lookahead.
 func (p *ReplayProvider) GetQuotes(_ context.Context, symbols []string) (map[string]float64, error) {
 	loc := NYLocation()
 	now := p.clock.Now().In(loc)
@@ -139,6 +142,7 @@ func (p *ReplayProvider) GetQuotes(_ context.Context, symbols []string) (map[str
 		return nil, err
 	}
 
+	const barDurationNs = int64(time.Minute)
 	nowNs := p.clock.Now().UnixNano()
 	out := make(map[string]float64, len(symbols))
 
@@ -155,7 +159,23 @@ func (p *ReplayProvider) GetQuotes(_ context.Context, symbols []string) (map[str
 		if len(bars) > 0 {
 			idx := sort.Search(len(bars), func(i int) bool { return bars[i].TsNs > nowNs })
 			if idx > 0 {
-				price = bars[idx-1].Close
+				b := bars[idx-1]
+				if b.TsNs+barDurationNs <= nowNs {
+					if b.Close > 0 {
+						price = b.Close
+					} else if b.Open > 0 {
+						price = b.Open
+					}
+				} else if b.Open > 0 {
+					price = b.Open
+				} else {
+					for j := idx - 2; j >= 0; j-- {
+						if bars[j].TsNs+barDurationNs <= nowNs && bars[j].Close > 0 {
+							price = bars[j].Close
+							break
+						}
+					}
+				}
 			}
 		}
 		if price > 0 {
@@ -168,15 +188,17 @@ func (p *ReplayProvider) GetQuotes(_ context.Context, symbols []string) (map[str
 	return out, nil
 }
 
-// GetIntradayBars returns 1-minute OHLCV bars for symbol in [from, min(to, clock.Now())).
+// GetIntradayBars returns completed 1-minute OHLCV bars for symbol in [from, min(to, clock.Now())).
+// A bar starting at TsNs is only included once it has completed (TsNs+1m <= clock.Now()).
 func (p *ReplayProvider) GetIntradayBars(_ context.Context, symbol string, from, to time.Time) ([]broker.UnderlyingBar, error) {
 	sym := NormalizeSymbol(symbol)
 	if sym == "" {
 		return nil, nil
 	}
 
+	now := p.clock.Now()
 	effectiveTo := to
-	if now := p.clock.Now(); now.Before(effectiveTo) {
+	if now.Before(effectiveTo) {
 		effectiveTo = now
 	}
 	if !effectiveTo.After(from) {
@@ -193,14 +215,16 @@ func (p *ReplayProvider) GetIntradayBars(_ context.Context, symbol string, from,
 		return nil, nil
 	}
 
+	const barDurationNs = int64(time.Minute)
 	fromNs := from.UnixNano()
 	toNs := effectiveTo.UnixNano()
+	nowNs := now.UnixNano()
 	startIdx := sort.Search(len(bars), func(i int) bool { return bars[i].TsNs >= fromNs })
 
 	out := make([]broker.UnderlyingBar, 0, 32)
 	for i := startIdx; i < len(bars); i++ {
 		b := bars[i]
-		if b.TsNs >= toNs {
+		if b.TsNs >= toNs || b.TsNs+barDurationNs > nowNs {
 			break
 		}
 		out = append(out, broker.UnderlyingBar{

@@ -7,7 +7,10 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/broker/sim"
 	"lazyoption/internal/engine"
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/store"
 )
 
@@ -219,5 +222,64 @@ func TestCheckORBFilter(t *testing.T) {
 				t.Fatalf("checkORBFilter(%s, spot=%.2f) = %v, want %v", tc.filter, tc.spot, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCheckORBFilter_ReplayProvider_NoLookahead(t *testing.T) {
+	ctx := context.Background()
+	loc := scannerNYLocation()
+	dateStr := "2026-05-01"
+	t0930 := time.Date(2026, 5, 1, 9, 30, 0, 0, loc)
+	t0959 := time.Date(2026, 5, 1, 9, 59, 0, 0, loc)
+	t1000 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+
+	cs, err := parquet.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("parquet.Open: %v", err)
+	}
+	_, err = cs.WriteUnderlyingBars("SPY", dateStr, []marketdata.UnderlyingBar{
+		{Symbol: "SPY", TsNs: t0930.UnixNano(), Open: 500, High: 504.0, Low: 499.0, Close: 501.0, Volume: 100},
+		{Symbol: "SPY", TsNs: t0959.UnixNano(), Open: 501, High: 503.0, Low: 499.5, Close: 502.0, Volume: 100},
+		// 10:00 bar opens inside the ORB range (502.0) and spikes to 515.0 by 10:01:00.
+		{Symbol: "SPY", TsNs: t1000.UnixNano(), Open: 502.0, High: 515.0, Low: 490.0, Close: 515.0, Volume: 200},
+	})
+	if err != nil {
+		t.Fatalf("WriteUnderlyingBars: %v", err)
+	}
+
+	clock := sim.NewClock(t1000)
+	prov := marketdata.NewReplayProvider(cs, clock)
+	quotes, err := prov.GetQuotes(ctx, []string{"SPY"})
+	if err != nil {
+		t.Fatalf("GetQuotes at 10:00: %v", err)
+	}
+	if quotes["SPY"] != 502.0 {
+		t.Fatalf("spot at 10:00 = %v, want 502.0 (bar Open, not 10:01 Close 515.0)", quotes["SPY"])
+	}
+
+	strat := store.StrategyRecord{
+		ORBFilter:    "breakout_up",
+		ORBWindowMin: 30,
+	}
+	pass, err := checkORBFilter(ctx, prov, strat, "SPY", quotes["SPY"], t1000)
+	if err != nil {
+		t.Fatalf("checkORBFilter at 10:00: %v", err)
+	}
+	if pass {
+		t.Fatalf("expected breakout_up=false at 10:00 (spot 502.0 <= ORB high 504.0), got true (lookahead!)")
+	}
+
+	// At 10:01:00, the 10:00 bar has completed (Close=515.0 > ORB high 504.0), so breakout_up now passes.
+	clock.Set(t1000.Add(time.Minute))
+	quotes, err = prov.GetQuotes(ctx, []string{"SPY"})
+	if err != nil {
+		t.Fatalf("GetQuotes at 10:01: %v", err)
+	}
+	pass, err = checkORBFilter(ctx, prov, strat, "SPY", quotes["SPY"], t1000.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("checkORBFilter at 10:01: %v", err)
+	}
+	if !pass {
+		t.Fatalf("expected breakout_up=true at 10:01 (spot %.2f > ORB high 504.0), got false", quotes["SPY"])
 	}
 }

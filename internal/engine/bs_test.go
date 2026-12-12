@@ -513,3 +513,102 @@ func TestProbAboveAndComputeCandidatePOP(t *testing.T) {
 		t.Fatalf("unexpected Iron Condor POP: %.4f", popIC)
 	}
 }
+
+func TestTimeToExpirationYears_EarlyClose(t *testing.T) {
+	loc := nyLocation()
+	earlyCloseDates := []string{
+		"2025-11-28", // Black Friday
+		"2025-12-24", // Christmas Eve (Wednesday)
+		"2025-07-03", // July 3 (Thursday)
+	}
+
+	for _, exp := range earlyCloseDates {
+		t.Run(exp, func(t *testing.T) {
+			d, err := time.Parse("2006-01-02", exp)
+			if err != nil {
+				t.Fatalf("parse %s: %v", exp, err)
+			}
+			at1200 := time.Date(d.Year(), d.Month(), d.Day(), 12, 0, 0, 0, loc)
+			tYears, err := TimeToExpirationYears(exp, at1200)
+			if err != nil {
+				t.Fatalf("TimeToExpirationYears(%s, 12:00): %v", exp, err)
+			}
+			want := 1.0 / (365.0 * 24.0)
+			if math.Abs(tYears-want) > 1e-6 {
+				t.Fatalf("TimeToExpirationYears(%s, 12:00) = %v, want %v (1h to 13:00 ET close)", exp, tYears, want)
+			}
+
+			at1300 := time.Date(d.Year(), d.Month(), d.Day(), 13, 0, 0, 0, loc)
+			tAtClose, err := TimeToExpirationYears(exp, at1300)
+			if err != nil {
+				t.Fatalf("TimeToExpirationYears(%s, 13:00): %v", exp, err)
+			}
+			if tAtClose != 0 {
+				t.Fatalf("TimeToExpirationYears(%s, 13:00) = %v, want 0", exp, tAtClose)
+			}
+		})
+	}
+}
+
+func TestEvaluateStrategy_FailedIVSolverRejectedWhenMinDeltaZero(t *testing.T) {
+	loc := nyLocation()
+	exp := "2026-12-08"
+	now := time.Date(2026, 12, 8, 15, 45, 0, 0, loc) // 15 min before close (0DTE)
+	spot := 580.0
+
+	// Contract whose mid is below intrinsic (deep ITM put: K=590, intrinsic=10, mid=9.50)
+	// and contract whose implied vol exceeds maxBSVol=5.0 -> both fail IV inversion, leaving Delta=0, MidIV=0.
+	failedPut := broker.OptionContract{
+		Symbol: "SPY_FAILED_ITM_P", Underlying: "SPY", OptionType: "put", Strike: 590,
+		ExpirationDate: exp, Bid: 9.40, Ask: 9.60, OpenInterest: 1000, Volume: 500,
+	}
+	failedVolPut := broker.OptionContract{
+		Symbol: "SPY_FAILED_VOL_P", Underlying: "SPY", OptionType: "put", Strike: 560,
+		ExpirationDate: exp, Bid: 5.00, Ask: 5.20, OpenInterest: 1000, Volume: 500,
+	}
+	failedCall := broker.OptionContract{
+		Symbol: "SPY_FAILED_VOL_C", Underlying: "SPY", OptionType: "call", Strike: 600,
+		ExpirationDate: exp, Bid: 5.00, Ask: 5.20, OpenInterest: 1000, Volume: 500,
+	}
+
+	chains := map[string][]broker.OptionContract{
+		exp: {failedPut, failedVolPut, failedCall},
+	}
+	ctx := MarketContext{
+		UnderlyingPrice: spot,
+		Now:             now,
+	}
+
+	for _, strat := range []StrategyType{StrategyCSP, StrategyCC, StrategyBullPutSpread, StrategyBearCallSpread, StrategyIronCondor} {
+		cfg := StrategyConfig{
+			Symbol:          "SPY",
+			Strategy:        strat,
+			MinDTE:          0,
+			MaxDTE:          0,
+			MinDelta:        0.0, // explicitly 0 — must NOT accept failed-IV Delta=0 contracts
+			MaxDelta:        0.40,
+			WingMode:        WingDelta,
+			LongMinDelta:    0.0,
+			LongMaxDelta:    0.15,
+			PricingMode:     PricingMid,
+			MinAnnualReturn: 0.0,
+			MaxSpreadPct:    0.50,
+		}
+		cands, err := EvaluateStrategy(cfg, ctx, chains)
+		if err != nil {
+			t.Fatalf("EvaluateStrategy(%s) error: %v", strat, err)
+		}
+		if len(cands) != 0 {
+			t.Fatalf("EvaluateStrategy(%s) accepted %d failed-IV candidate(s) with MinDelta=0: %+v", strat, len(cands), cands[0])
+		}
+	}
+
+	// overwrite=true must also clear stale Greeks when IV inversion fails.
+	stale := failedVolPut
+	stale.Greeks = broker.Greeks{Delta: -0.25, MidIV: 0.30}
+	tYears, _ := TimeToExpirationYears(exp, now)
+	enriched := EnrichChainGreeksWithTime([]broker.OptionContract{stale}, spot, tYears, DefaultRiskFreeRate, true)
+	if enriched[0].Greeks.Delta != 0 || enriched[0].Greeks.MidIV != 0 {
+		t.Fatalf("expected overwrite=true to clear stale Greeks on IV failure, got %+v", enriched[0].Greeks)
+	}
+}

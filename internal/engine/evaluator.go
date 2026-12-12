@@ -210,8 +210,12 @@ func legPrice(c broker.OptionContract, action string, mode PricingMode) float64 
 	return (c.Bid + c.Ask) / 2.0
 }
 
-func inDeltaRange(delta, minD, maxD float64) bool {
-	absD := math.Abs(delta)
+func inDeltaRange(g broker.Greeks, minD, maxD float64) bool {
+	// Reject contracts whose Greeks were not solved (e.g. IV inversion failed) even when minD == 0.
+	if (g.Delta == 0 && g.MidIV == 0) || math.IsNaN(g.Delta) {
+		return false
+	}
+	absD := math.Abs(g.Delta)
 	return absD >= minD && absD <= maxD
 }
 
@@ -256,7 +260,7 @@ func (cspEvaluator) Evaluate(cfg StrategyConfig, _ MarketContext, dte int, expir
 		if !strings.EqualFold(c.OptionType, "put") {
 			continue
 		}
-		if !passesLiquidity(c, cfg) || !inDeltaRange(c.Greeks.Delta, cfg.MinDelta, cfg.MaxDelta) {
+		if !passesLiquidity(c, cfg) || !inDeltaRange(c.Greeks, cfg.MinDelta, cfg.MaxDelta) {
 			continue
 		}
 		netCredit := legPrice(c, "sell", cfg.PricingMode)
@@ -306,7 +310,7 @@ func (ccEvaluator) Evaluate(cfg StrategyConfig, ctx MarketContext, dte int, expi
 		if !strings.EqualFold(c.OptionType, "call") {
 			continue
 		}
-		if !passesLiquidity(c, cfg) || !inDeltaRange(c.Greeks.Delta, cfg.MinDelta, cfg.MaxDelta) {
+		if !passesLiquidity(c, cfg) || !inDeltaRange(c.Greeks, cfg.MinDelta, cfg.MaxDelta) {
 			continue
 		}
 		netCredit := legPrice(c, "sell", cfg.PricingMode)
@@ -352,7 +356,7 @@ func (bullPutSpreadEvaluator) Evaluate(cfg StrategyConfig, _ MarketContext, dte 
 	sym := candidateSymbol(cfg, chain)
 	var out []SignalCandidate
 	for _, shortPut := range liquidPuts {
-		if !inDeltaRange(shortPut.Greeks.Delta, cfg.MinDelta, cfg.MaxDelta) {
+		if !inDeltaRange(shortPut.Greeks, cfg.MinDelta, cfg.MaxDelta) {
 			continue
 		}
 		longPuts := selectPutWings(shortPut, liquidPuts, cfg)
@@ -392,7 +396,7 @@ func selectPutWings(shortPut broker.OptionContract, puts []broker.OptionContract
 	if cfg.WingMode == WingDelta {
 		var matches []broker.OptionContract
 		for _, p := range puts {
-			if p.Strike < shortPut.Strike && inDeltaRange(p.Greeks.Delta, cfg.LongMinDelta, cfg.LongMaxDelta) {
+			if p.Strike < shortPut.Strike && inDeltaRange(p.Greeks, cfg.LongMinDelta, cfg.LongMaxDelta) {
 				matches = append(matches, p)
 			}
 		}
@@ -440,7 +444,7 @@ func (bearCallSpreadEvaluator) Evaluate(cfg StrategyConfig, _ MarketContext, dte
 	sym := candidateSymbol(cfg, chain)
 	var out []SignalCandidate
 	for _, shortCall := range liquidCalls {
-		if !inDeltaRange(shortCall.Greeks.Delta, cfg.MinDelta, cfg.MaxDelta) {
+		if !inDeltaRange(shortCall.Greeks, cfg.MinDelta, cfg.MaxDelta) {
 			continue
 		}
 		longCalls := selectCallWings(shortCall, liquidCalls, cfg)
@@ -480,7 +484,7 @@ func selectCallWings(shortCall broker.OptionContract, calls []broker.OptionContr
 	if cfg.WingMode == WingDelta {
 		var matches []broker.OptionContract
 		for _, c := range calls {
-			if c.Strike > shortCall.Strike && inDeltaRange(c.Greeks.Delta, cfg.LongMinDelta, cfg.LongMaxDelta) {
+			if c.Strike > shortCall.Strike && inDeltaRange(c.Greeks, cfg.LongMinDelta, cfg.LongMaxDelta) {
 				matches = append(matches, c)
 			}
 		}

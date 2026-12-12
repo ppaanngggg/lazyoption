@@ -161,7 +161,9 @@ func ComputeContractGreeks(c broker.OptionContract, spot float64, dte int, r flo
 }
 
 // ComputeContractGreeksWithTime derives local Black-Scholes IV and Greeks using an exact year fraction tYears.
+// Always clears any pre-existing Greeks on the contract so a failed IV inversion never leaves stale values.
 func ComputeContractGreeksWithTime(c broker.OptionContract, spot, tYears, r float64) broker.OptionContract {
+	c.Greeks = broker.Greeks{}
 	if spot <= 0 || tYears <= 0 {
 		return c
 	}
