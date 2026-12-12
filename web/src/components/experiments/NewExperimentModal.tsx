@@ -98,9 +98,6 @@ export function NewExperimentModal({
   const [initialCash, setInitialCash] = useState(String(initialExperiment?.initial_cash ?? 100000))
   const [commission, setCommission] = useState(String(initialExperiment?.commission ?? 0.65))
   const [slippage, setSlippage] = useState(String(initialExperiment?.slippage ?? 0.01))
-  const [fillModel, setFillModel] = useState<'mid' | 'natural'>(
-    initialExperiment?.fill_model || 'mid',
-  )
   const [riskFreePct, setRiskFreePct] = useState(
     ((initialExperiment?.risk_free_rate ?? 0.045) * 100).toFixed(2),
   )
@@ -180,7 +177,6 @@ export function NewExperimentModal({
       initial_cash: parseFloat(initialCash) || 100000,
       commission: parseFloat(commission) || 0,
       slippage: parseFloat(slippage) || 0,
-      fill_model: fillModel,
       risk_free_rate: Number.isFinite(ratePct) ? ratePct / 100 : 0.045,
       strategies_snapshot: snapshotStrategies,
     })
@@ -375,17 +371,6 @@ export function NewExperimentModal({
                 onChange={(e) => setInitialCash(e.target.value)}
                 className={`${inputClass} font-mono-num`}
               />
-            </label>
-            <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Fill Model</span>
-              <select
-                value={fillModel}
-                onChange={(e) => setFillModel(e.target.value as 'mid' | 'natural')}
-                className={inputClass}
-              >
-                <option value="mid">Mid Price</option>
-                <option value="natural">Natural (Bid/Ask)</option>
-              </select>
             </label>
             <label className="block text-sm">
               <span className="text-(--e-secondary) font-medium">Risk-Free Rate (%)</span>

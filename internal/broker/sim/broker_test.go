@@ -74,7 +74,6 @@ func TestSimBroker_CSP_AssignmentAndCC_CalledAway(t *testing.T) {
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
 		SlippagePerShare:      0.01,
-		FillModel:             "mid",
 	})
 
 	// 1. Place CSP limit order at 2.95 (mid=3.00, minus 0.01 slippage = 2.99 -> fills!).
@@ -195,17 +194,16 @@ func TestSimBroker_SpreadCollateralAndDayExpiration(t *testing.T) {
 		InitialCash:           10000,
 		CommissionPerContract: 0.65,
 		SlippagePerShare:      0.01,
-		FillModel:             "natural",
 	})
 
-	// Natural credit = sell@2.00 - buy@1.20 = 0.80, minus 2*0.01 slippage = 0.78.
-	// Limit price 0.85 should NOT fill immediately.
+	// Mid credit = sell@2.10 - buy@1.10 = 1.00.
+	// Limit price 1.15 should NOT fill immediately.
 	_, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
 		Symbol:    "SPY",
 		Class:     "multileg",
 		OrderType: "credit",
 		Duration:  "day",
-		Price:     0.85,
+		Price:     1.15,
 		Legs: []broker.OrderLeg{
 			{Action: "sell", OptionSymbol: shortPut, Quantity: 1},
 			{Action: "buy", OptionSymbol: longPut, Quantity: 1},
@@ -266,7 +264,6 @@ func TestSimBroker_BuyToCloseAndMultiLegDebitClose(t *testing.T) {
 		InitialCash:           10000,
 		CommissionPerContract: 0,
 		SlippagePerShare:      0,
-		FillModel:             "mid",
 	})
 
 	// 1. Open single-leg short put @ $2.00 credit.
@@ -384,7 +381,7 @@ func TestSimBroker_CancelAndModifyOrder(t *testing.T) {
 		},
 	}
 
-	b := New(clock, md, Config{InitialCash: 100000, FillModel: "mid"})
+	b := New(clock, md, Config{InitialCash: 100000})
 	if b.Name() != "sim" {
 		t.Fatalf("expected Name() == 'sim', got %q", b.Name())
 	}

@@ -531,7 +531,6 @@ export interface Experiment {
   initial_cash: number
   commission: number
   slippage: number
-  fill_model: 'mid' | 'natural'
   risk_free_rate: number
   strategy_ids: number[]
   strategies_snapshot: Strategy[]
@@ -566,7 +565,6 @@ export interface CreateExperimentPayload {
   initial_cash?: number
   commission?: number
   slippage?: number
-  fill_model?: 'mid' | 'natural'
   risk_free_rate?: number
   strategy_ids?: number[]
   strategies_snapshot?: (StrategyPayload & { id?: number })[]

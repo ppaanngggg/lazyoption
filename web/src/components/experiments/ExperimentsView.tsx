@@ -233,7 +233,7 @@ export function ExperimentsView() {
                           {exp.from_date} → {exp.to_date}
                         </div>
                         <div className="text-xs text-(--e-muted) mt-0.5">
-                          {exp.fill_model} fill · {formatCurrency(exp.initial_cash)}
+                          {formatCurrency(exp.initial_cash)}
                         </div>
                       </td>
 

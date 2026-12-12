@@ -241,7 +241,6 @@ type ExperimentRecord struct {
 	InitialCash         float64          `json:"initial_cash"`
 	Commission          float64          `json:"commission"`
 	Slippage            float64          `json:"slippage"`
-	FillModel           string           `json:"fill_model"`
 	RiskFreeRate        float64          `json:"risk_free_rate"`
 	StrategyIDs         []int64          `json:"strategy_ids"`
 	StrategiesSnapshot  []StrategyRecord `json:"strategies_snapshot"`

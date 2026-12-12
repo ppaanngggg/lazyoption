@@ -254,14 +254,10 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
     <div className="space-y-5 text-sm">
       <div>
         <h4 className="font-medium text-(--e-ink) mb-2">Experiment Parameters</h4>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono-num text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono-num text-xs">
           <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
             <div className="text-(--e-muted)">Initial Cash</div>
             <div className="text-(--e-ink) mt-0.5">{formatCurrency(exp.initial_cash)}</div>
-          </div>
-          <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
-            <div className="text-(--e-muted)">Fill Model</div>
-            <div className="text-(--e-ink) mt-0.5">{exp.fill_model}</div>
           </div>
           <div className="p-2.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)">
             <div className="text-(--e-muted)">Comm / Slippage</div>

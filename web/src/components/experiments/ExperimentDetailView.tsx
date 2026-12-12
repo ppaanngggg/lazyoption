@@ -158,8 +158,7 @@ export function ExperimentDetailView() {
           </div>
           <div className="font-mono-num text-xs text-(--e-muted) mt-1.5">
             #{experiment.id} · {experiment.from_date} → {experiment.to_date} ·{' '}
-            {experiment.fill_model} fill · {experiment.elapsed_ms} ms · Created{' '}
-            {experiment.created_at}
+            {experiment.elapsed_ms} ms · Created {experiment.created_at}
           </div>
           {experiment.status === 'failed' && experiment.error_msg && (
             <div className="mt-3 rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">

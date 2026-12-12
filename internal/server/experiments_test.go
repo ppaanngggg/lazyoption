@@ -115,7 +115,6 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		"initial_cash":  100000,
 		"commission":    0.65,
 		"slippage":      0.01,
-		"fill_model":    "mid",
 		"risk_free_rate": 0.045,
 		"strategy_ids":  []int64{strat.ID},
 	})

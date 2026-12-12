@@ -2091,7 +2091,6 @@ type experimentConfigPayload struct {
 	InitialCash        float64          `json:"initial_cash"`
 	Commission         float64          `json:"commission"`
 	Slippage           float64          `json:"slippage"`
-	FillModel          string           `json:"fill_model"`
 	RiskFreeRate       float64          `json:"risk_free_rate"`
 	StrategyIDs        []int64          `json:"strategy_ids"`
 	StrategiesSnapshot []StrategyRecord `json:"strategies_snapshot"`
@@ -2133,7 +2132,6 @@ func marshalExperimentConfig(e ExperimentRecord) (string, error) {
 		InitialCash:        e.InitialCash,
 		Commission:         e.Commission,
 		Slippage:           e.Slippage,
-		FillModel:          e.FillModel,
 		RiskFreeRate:       e.RiskFreeRate,
 		StrategyIDs:        ids,
 		StrategiesSnapshot: snap,
@@ -2210,7 +2208,6 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		rec.InitialCash = cfg.InitialCash
 		rec.Commission = cfg.Commission
 		rec.Slippage = cfg.Slippage
-		rec.FillModel = cfg.FillModel
 		rec.RiskFreeRate = cfg.RiskFreeRate
 		rec.StrategyIDs = cfg.StrategyIDs
 		rec.StrategiesSnapshot = cfg.StrategiesSnapshot
@@ -2259,9 +2256,6 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, error) {
 	if e.Status == "" {
 		e.Status = "running"
-	}
-	if e.FillModel == "" {
-		e.FillModel = "mid"
 	}
 	cfgJSON, err := marshalExperimentConfig(e)
 	if err != nil {

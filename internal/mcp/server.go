@@ -109,7 +109,7 @@ func wrapToolError(toolName string, err error) error {
 		case "signal_execute":
 			hint = "check signal_id (from signal_list), quantity (>0), order_type (limit|market), and duration (day|gtc)"
 		case "experiment_create":
-			hint = "check from_date/to_date (YYYY-MM-DD), fill_model (mid|natural), and strategy_ids (from strategy_list)"
+			hint = "check from_date/to_date (YYYY-MM-DD) and strategy_ids (from strategy_list)"
 		default:
 			hint = "check the tool input schema for required fields, allowed enum values, and unit conventions"
 		}

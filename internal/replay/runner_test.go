@@ -255,7 +255,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
 		SlippagePerShare:      0.01,
-		FillModel:             "mid",
 		RiskFreeRate:          0.045,
 	})
 
@@ -274,8 +273,9 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		t.Fatalf("expected 1 assignment & 2 expirations, got %+v", res)
 	}
 
-	// Equity at end: 100000 + 249 (CSP) - 0.65 + 219 (CC) - 0.65 + (500-500)*100 = 100466.70
-	expectedEquity := 100466.70
+	// Market orders fill at natural bid minus $0.01 slippage:
+	// Equity at end: 100000 + 239 (CSP) - 0.65 + 209 (CC) - 0.65 + (500-500)*100 = 100446.70
+	expectedEquity := 100446.70
 	if math.Abs(res.FinalEquity-expectedEquity) > 0.05 {
 		t.Fatalf("expected final equity %.2f, got %.2f", expectedEquity, res.FinalEquity)
 	}
@@ -380,7 +380,6 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 		InitialCash:           100000,
 		CommissionPerContract: 0.65,
 		SlippagePerShare:      0.01,
-		FillModel:             "mid",
 		RiskFreeRate:          0.045,
 	})
 
@@ -620,7 +619,6 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 		To:               time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
 		InitialCash:      100000,
 		InitialPositions: []broker.Position{{Symbol: "AAPL", Quantity: 10, CostBasis: 2000}},
-		FillModel:        "mid",
 		RiskFreeRate:     0.045,
 		StrategyID:       &stratID,
 	})
@@ -708,7 +706,6 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:           time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
 		InitialCash:  100000,
-		FillModel:    "mid",
 		RiskFreeRate: 0.045,
 	})
 
@@ -736,32 +733,32 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 	}
 
 	// Strategy places a limit order at mid (~2.00) with CancelAfterMin=10.
-	// Using FillModel="natural" keeps the limit order unfilled until TTL cancels it at 10:10.
+	// Market quotes drop right after the scan so the limit order stays unfilled until TTL cancels it at 10:10.
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "TTL Cancel CSP",
-		Structure:        "csp",
-		Symbols:          []string{"SPY"},
-		MinDTE:           0,
-		MaxDTE:           0,
-		MinDelta:         0.05,
-		MaxDelta:         0.50,
-		PricingMode:      "mid",
-		MaxSpreadPct:     0.50,
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 1,
-		MaxOrdersPerRun:  1,
-		OrderType:        "limit",
-		CancelAfterMin:   10,
-		ScheduleMode:     "fixed_times",
+		Name:               "TTL Cancel CSP",
+		Structure:          "csp",
+		Symbols:            []string{"SPY"},
+		MinDTE:             0,
+		MaxDTE:             0,
+		MinDelta:           0.05,
+		MaxDelta:           0.50,
+		PricingMode:        "mid",
+		MaxSpreadPct:       0.50,
+		Enabled:            true,
+		AutoExecute:        true,
+		OrderQuantity:      1,
+		MaxOpenPositions:   1,
+		MaxOrdersPerRun:    1,
+		OrderType:          "limit",
+		CancelAfterMin:     10,
+		ScheduleMode:       "fixed_times",
 		ScheduleFixedTimes: []string{"10:00"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	loc := nyLocation()
-	chain := map[string][]broker.OptionContract{
+	scanChain := map[string][]broker.OptionContract{
 		"2026-05-04": {
 			{
 				Symbol:         "SPY260504P00495000",
@@ -776,23 +773,38 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 			},
 		},
 	}
-
-	clock := sim.NewClock(time.Date(2026, 5, 4, 10, 0, 0, 0, loc))
-	md := &fakeMarketSource{
-		clock: clock,
-		bars: []barSnapshot{
-			{ts: time.Date(2026, 5, 4, 10, 0, 0, 0, loc), spot: 500.0, chains: chain},
-			{ts: time.Date(2026, 5, 4, 10, 5, 0, 0, loc), spot: 500.0, chains: chain},
-			{ts: time.Date(2026, 5, 4, 10, 10, 0, 0, loc), spot: 500.0, chains: chain},
-			{ts: time.Date(2026, 5, 4, 16, 0, 0, 0, loc), spot: 500.0, chains: chain},
+	lowerChain := map[string][]broker.OptionContract{
+		"2026-05-04": {
+			{
+				Symbol:         "SPY260504P00495000",
+				Underlying:     "SPY",
+				OptionType:     "put",
+				Strike:         495,
+				ExpirationDate: "2026-05-04",
+				Bid:            1.50,
+				Ask:            1.70,
+				Volume:         100,
+				OpenInterest:   500,
+			},
 		},
 	}
+
+	clock := sim.NewClock(time.Date(2026, 5, 4, 10, 0, 0, 0, loc))
+	baseMD := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{ts: time.Date(2026, 5, 4, 10, 0, 0, 0, loc), spot: 500.0, chains: scanChain},
+			{ts: time.Date(2026, 5, 4, 10, 5, 0, 0, loc), spot: 500.0, chains: lowerChain},
+			{ts: time.Date(2026, 5, 4, 10, 10, 0, 0, loc), spot: 500.0, chains: lowerChain},
+			{ts: time.Date(2026, 5, 4, 16, 0, 0, 0, loc), spot: 500.0, chains: lowerChain},
+		},
+	}
+	md := &dropAfterFirstChainSource{fakeMarketSource: baseMD, dropChain: lowerChain}
 
 	runner := New(st, cfgMgr, clock, md, Config{
 		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:           time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
 		InitialCash:  100000,
-		FillModel:    "natural",
 		RiskFreeRate: 0.045,
 	})
 
@@ -809,4 +821,18 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 	if err != nil || len(orders) != 1 || orders[0].Status != "canceled" {
 		t.Fatalf("expected 1 canceled order, got %+v (err=%v)", orders, err)
 	}
+}
+
+type dropAfterFirstChainSource struct {
+	*fakeMarketSource
+	calls     int
+	dropChain map[string][]broker.OptionContract
+}
+
+func (d *dropAfterFirstChainSource) GetOptionChain(ctx context.Context, symbol, expiration string) ([]broker.OptionContract, error) {
+	d.calls++
+	if d.calls > 1 {
+		return d.dropChain[expiration], nil
+	}
+	return d.fakeMarketSource.GetOptionChain(ctx, symbol, expiration)
 }

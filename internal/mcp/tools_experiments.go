@@ -22,7 +22,6 @@ type experimentSummary struct {
 	InitialCash           float64                     `json:"initial_cash"`
 	Commission            float64                     `json:"commission"`
 	Slippage              float64                     `json:"slippage"`
-	FillModel             string                      `json:"fill_model"`
 	RiskFreeRate          float64                     `json:"risk_free_rate"`
 	StrategyIDs           []int64                     `json:"strategy_ids"`
 	ElapsedMs             int64                       `json:"elapsed_ms"`
@@ -61,7 +60,6 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 		InitialCash:         exp.InitialCash,
 		Commission:          exp.Commission,
 		Slippage:            exp.Slippage,
-		FillModel:           exp.FillModel,
 		RiskFreeRate:        exp.RiskFreeRate,
 		StrategyIDs:         exp.StrategyIDs,
 		ElapsedMs:           exp.ElapsedMs,
@@ -200,7 +198,6 @@ type createExperimentInput struct {
 	InitialCash        float64                 `json:"initial_cash,omitempty" jsonschema:"Starting cash balance in total USD (default 100000)"`
 	Commission         *float64                `json:"commission,omitempty" jsonschema:"Commission in USD per contract (default 0.65)"`
 	Slippage           *float64                `json:"slippage,omitempty" jsonschema:"Slippage in per-share USD per order package (default 0.01 = $1 per 100-share contract)"`
-	FillModel          string                  `json:"fill_model,omitempty" jsonschema:"Fill price model: mid (default) or natural"`
 	RiskFreeRate       float64                 `json:"risk_free_rate,omitempty" jsonschema:"Risk-free rate as decimal (default 0.045 = 4.5%)"`
 	StrategyIDs        []int64                 `json:"strategy_ids,omitempty" jsonschema:"Persisted strategy IDs to snapshot and replay. Required unless strategies_snapshot is provided."`
 	StrategiesSnapshot []strategySnapshotInput `json:"strategies_snapshot,omitempty" jsonschema:"Strategy definitions to replay directly (can be backtest-only without saving to the global strategies table). Required unless strategy_ids is provided."`
@@ -348,9 +345,6 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_create",
 		Description: "Create and run an asynchronous offline historical replay/backtest experiment (does NOT submit live/sandbox broker orders). At least one strategy must be provided via strategies_snapshot (including backtest-only strategies) or strategy_ids. Replay timing follows each strategy's own schedule_mode (fixed_times / interval; manual falls back to 10:00 ET daily). Set wait=true to poll until completion (up to wait_timeout_sec).",
-		InputSchema: schemaWithEnums[createExperimentInput](map[string][]any{
-			"fill_model": {"mid", "natural"},
-		}),
 		Annotations: writeAnn("Create Experiment", false, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
 		var snapshots []store.StrategyRecord
@@ -367,7 +361,6 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			InitialCash:        in.InitialCash,
 			Commission:         in.Commission,
 			Slippage:           in.Slippage,
-			FillModel:          in.FillModel,
 			RiskFreeRate:       in.RiskFreeRate,
 			StrategyIDs:        in.StrategyIDs,
 			StrategiesSnapshot: snapshots,

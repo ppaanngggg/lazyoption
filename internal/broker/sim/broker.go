@@ -18,7 +18,6 @@ type Config struct {
 	InitialPositions      []broker.Position
 	CommissionPerContract float64
 	SlippagePerShare      float64
-	FillModel             string // "mid" (default) or "natural"
 }
 
 // EquityPoint records account valuation at a point in virtual time.
@@ -113,9 +112,6 @@ func New(clock *Clock, md broker.MarketDataProvider, cfg Config) *Broker {
 	}
 	if cfg.InitialCash <= 0 {
 		cfg.InitialCash = 100000
-	}
-	if cfg.FillModel == "" {
-		cfg.FillModel = "mid"
 	}
 
 	b := &Broker{
@@ -991,6 +987,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		}
 		resolved := make([]legResolved, 0, len(o.req.Legs))
 
+		isMarket := strings.EqualFold(o.req.OrderType, "market")
 		for _, l := range o.req.Legs {
 			occ, err := ParseOCC(l.OptionSymbol)
 			if err != nil {
@@ -1014,7 +1011,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				allFound = false
 				break
 			}
-			px := legFillPrice(c, l.Action, b.cfg.FillModel)
+			px := legFillPrice(c, l.Action, isMarket)
 			if px <= 0 {
 				allFound = false
 				break
@@ -1043,17 +1040,16 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			continue
 		}
 
-		execCredit := unitCredit - b.cfg.SlippagePerShare
-		isMarket := strings.EqualFold(o.req.OrderType, "market")
 		if !isMarket {
 			if isDebitOrder(o.req) {
-				if -execCredit > o.req.Price+1e-9 {
+				if -unitCredit > o.req.Price+1e-9 {
 					continue
 				}
-			} else if execCredit+1e-9 < o.req.Price {
+			} else if unitCredit+1e-9 < o.req.Price {
 				continue
 			}
 		}
+		execCredit := unitCredit - b.cfg.SlippagePerShare
 
 		commission := b.cfg.CommissionPerContract * float64(totalContracts)
 		grossCash := execCredit * 100.0 * float64(orderQty)
@@ -1196,8 +1192,8 @@ func isDebitOrder(req broker.OrderRequest) bool {
 	return len(req.Legs) == 1 && isBuyAction(req.Legs[0].Action)
 }
 
-func legFillPrice(c broker.OptionContract, action, fillModel string) float64 {
-	if strings.EqualFold(fillModel, "natural") {
+func legFillPrice(c broker.OptionContract, action string, isMarket bool) float64 {
+	if isMarket {
 		if isSellAction(action) {
 			if c.Bid > 0 {
 				return c.Bid

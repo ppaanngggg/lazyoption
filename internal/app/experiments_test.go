@@ -111,7 +111,7 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateExperiment: %v", err)
 	}
-	if created.InitialCash != 100000 || created.Commission != 0.65 || created.Slippage != 0.01 || created.FillModel != "mid" {
+	if created.InitialCash != 100000 || created.Commission != 0.65 || created.Slippage != 0.01 {
 		t.Fatalf("expected normalized defaults, got %+v", created)
 	}
 
