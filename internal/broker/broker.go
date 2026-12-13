@@ -120,6 +120,13 @@ type IntradayBarProvider interface {
 	GetIntradayBars(ctx context.Context, symbol string, from, to time.Time) ([]UnderlyingBar, error)
 }
 
+// OptionContractLookup is an optional MarketDataProvider extension that fetches
+// latest quotes for specific OCC option contract symbols without materializing
+// and sorting the entire option chain.
+type OptionContractLookup interface {
+	GetOptionContracts(ctx context.Context, symbol, expiration string, contractSymbols []string) ([]OptionContract, error)
+}
+
 // MarketDataProvider defines the market data interface (quotes, expirations, raw option chains).
 type MarketDataProvider interface {
 	Name() string

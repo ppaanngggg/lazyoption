@@ -9,7 +9,8 @@ import (
 )
 
 type memCacheStore struct {
-	bars map[string][]UnderlyingBar
+	bars   map[string][]UnderlyingBar
+	quotes map[string][]OptionQuote
 }
 
 func (m *memCacheStore) Name() string { return "mem" }
@@ -35,8 +36,11 @@ func (m *memCacheStore) ReadOptionDefinitions(string, string) (map[string][]stri
 func (m *memCacheStore) WriteOptionExpirationQuotes(string, string, string, []OptionQuote) (int64, error) {
 	return 0, nil
 }
-func (m *memCacheStore) ReadOptionExpirationQuotes(string, string, string) ([]OptionQuote, error) {
-	return nil, nil
+func (m *memCacheStore) ReadOptionExpirationQuotes(symbol, date, exp string) ([]OptionQuote, error) {
+	if m.quotes == nil {
+		return nil, nil
+	}
+	return append([]OptionQuote(nil), m.quotes[symbol+"|"+date+"|"+exp]...), nil
 }
 func (m *memCacheStore) ListOptionExpirations(string, string) ([]string, error) { return nil, nil }
 func (m *memCacheStore) ListTimestamps(time.Time, time.Time) ([]time.Time, error) {
@@ -167,5 +171,55 @@ func TestReplayProvider_GetIntradayBars_OnlyCompletedBars(t *testing.T) {
 	}
 	if len(bars) != 3 {
 		t.Fatalf("expected 3 completed bars at 10:01:00, got %d", len(bars))
+	}
+}
+
+func TestReplayProvider_GetOptionContracts_FastLookup(t *testing.T) {
+	loc := NYLocation()
+	dateStr := "2026-05-01"
+	t1000 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+	t1001 := time.Date(2026, 5, 1, 10, 1, 0, 0, loc)
+
+	put500 := "SPY   260501P00500000"
+	put495 := "SPY   260501P00495000"
+	call520 := "SPY   260501C00520000"
+
+	cache := &memCacheStore{
+		quotes: map[string][]OptionQuote{
+			"SPY|" + dateStr + "|" + dateStr: {
+				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: put500, OptionType: "put", Strike: 500, Bid: 1.00, Ask: 1.10},
+				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: put495, OptionType: "put", Strike: 495, Bid: 0.40, Ask: 0.46},
+				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: call520, OptionType: "call", Strike: 520, Bid: 0.80, Ask: 0.88},
+				{Underlying: "SPY", Expiration: dateStr, TsNs: t1001.UnixNano(), RawSymbol: put500, OptionType: "put", Strike: 500, Bid: 1.20, Ask: 1.30},
+			},
+		},
+	}
+
+	ctx := context.Background()
+	clock := sim.NewClock(t1000)
+	prov := NewReplayProvider(cache, clock)
+
+	got, err := prov.GetOptionContracts(ctx, "SPY", dateStr, []string{put500, put495})
+	if err != nil {
+		t.Fatalf("GetOptionContracts t1000: %v", err)
+	}
+	if len(got) != 2 || got[0].Symbol != put500 || got[0].Bid != 1.00 || got[1].Symbol != put495 || got[1].Ask != 0.46 {
+		t.Fatalf("unexpected t1000 contracts: %+v", got)
+	}
+	// Verify full-chain cached slice was NOT materialized by direct lookup.
+	cur := prov.optionQuotesByExp["SPY"][dateStr]
+	if cur == nil || !cur.dirty || len(cur.cached) != 0 {
+		t.Fatalf("expected GetOptionContracts to skip full-chain sort/cache materialization, got dirty=%v cached=%d", cur.dirty, len(cur.cached))
+	}
+
+	// Advance clock to t1001: direct lookup returns updated quote and matches GetOptionChain.
+	clock.Set(t1001)
+	got2, err := prov.GetOptionContracts(ctx, "SPY", dateStr, []string{put500})
+	if err != nil || len(got2) != 1 || got2[0].Bid != 1.20 || got2[0].Ask != 1.30 {
+		t.Fatalf("unexpected t1001 contracts: %+v (err=%v)", got2, err)
+	}
+	chain, err := prov.GetOptionChain(ctx, "SPY", dateStr)
+	if err != nil || len(chain) != 3 {
+		t.Fatalf("GetOptionChain t1001: len=%d err=%v", len(chain), err)
 	}
 }

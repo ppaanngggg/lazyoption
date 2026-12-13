@@ -337,6 +337,13 @@ func (b *Broker) HasOpenOrders() bool {
 	return false
 }
 
+// HasOpenPositions reports whether the simulated account currently holds any open option or equity positions.
+func (b *Broker) HasOpenPositions() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.options) > 0 || len(b.equities) > 0
+}
+
 // Step advances simulated broker state to virtual timestamp t:
 // 1. Expires any prior-session day orders whose session close < t before matching.
 // 2. Settles any option positions whose session close <= t.
@@ -1045,6 +1052,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		return false, nil
 	}
 
+	contractLookup, hasContractLookup := b.md.(broker.OptionContractLookup)
 	chainCache := make(map[string]map[string]broker.OptionContract)
 	changed := false
 
@@ -1072,25 +1080,55 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 
 		isMarket := strings.EqualFold(o.req.OrderType, "market")
 		isMultiLeg := len(o.req.Legs) > 1
+
+		// Pre-fetch only the order's legs when the provider supports direct contract lookup.
+		var directBySym map[string]broker.OptionContract
+		if hasContractLookup {
+			byKey := make(map[string][]string, 1)
+			for _, l := range o.req.Legs {
+				occ, err := ParseOCC(l.OptionSymbol)
+				if err != nil {
+					continue
+				}
+				key := occ.Underlying + "|" + occ.Expiration
+				byKey[key] = append(byKey[key], strings.TrimSpace(l.OptionSymbol))
+			}
+			directBySym = make(map[string]broker.OptionContract, len(o.req.Legs))
+			for key, syms := range byKey {
+				parts := strings.SplitN(key, "|", 2)
+				if fetched, err := contractLookup.GetOptionContracts(ctx, parts[0], parts[1], syms); err == nil {
+					for _, c := range fetched {
+						directBySym[strings.TrimSpace(c.Symbol)] = c
+					}
+				}
+			}
+		}
+
 		for _, l := range o.req.Legs {
 			occ, err := ParseOCC(l.OptionSymbol)
 			if err != nil {
 				allFound = false
 				break
 			}
-			key := occ.Underlying + "|" + occ.Expiration
-			bySym, ok := chainCache[key]
-			if !ok {
-				chain, err := b.md.GetOptionChain(ctx, occ.Underlying, occ.Expiration)
-				bySym = make(map[string]broker.OptionContract, len(chain))
-				if err == nil {
-					for _, c := range chain {
-						bySym[strings.TrimSpace(c.Symbol)] = c
+			var c broker.OptionContract
+			var ok bool
+			if hasContractLookup {
+				c, ok = directBySym[strings.TrimSpace(l.OptionSymbol)]
+			} else {
+				key := occ.Underlying + "|" + occ.Expiration
+				bySym, cached := chainCache[key]
+				if !cached {
+					chain, err := b.md.GetOptionChain(ctx, occ.Underlying, occ.Expiration)
+					bySym = make(map[string]broker.OptionContract, len(chain))
+					if err == nil {
+						for _, item := range chain {
+							bySym[strings.TrimSpace(item.Symbol)] = item
+						}
 					}
+					chainCache[key] = bySym
 				}
-				chainCache[key] = bySym
+				c, ok = bySym[strings.TrimSpace(l.OptionSymbol)]
 			}
-			c, ok := bySym[strings.TrimSpace(l.OptionSymbol)]
 			if !ok {
 				allFound = false
 				break

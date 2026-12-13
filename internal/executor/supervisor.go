@@ -383,16 +383,28 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 						mdResolved = true
 					}
 					if mdClient != nil {
-						cacheKey := strings.ToUpper(tg.Symbol) + "|" + tg.Expiration
-						chain, cached := chainCache[cacheKey]
-						if !cached {
-							if fetched, cErr := mdClient.GetOptionChain(ctx, tg.Symbol, tg.Expiration); cErr == nil && len(fetched) > 0 {
-								chain = fetched
-								chainCache[cacheKey] = fetched
+						if lookup, ok := mdClient.(broker.OptionContractLookup); ok {
+							legSyms := make([]string, 0, len(tg.Legs))
+							for _, leg := range tg.Legs {
+								if sym := strings.TrimSpace(leg.ContractSymbol); sym != "" {
+									legSyms = append(legSyms, sym)
+								}
 							}
-						}
-						if len(chain) > 0 {
-							closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, chain)
+							if fetched, cErr := lookup.GetOptionContracts(ctx, tg.Symbol, tg.Expiration, legSyms); cErr == nil && len(fetched) > 0 {
+								closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, fetched)
+							}
+						} else {
+							cacheKey := strings.ToUpper(tg.Symbol) + "|" + tg.Expiration
+							chain, cached := chainCache[cacheKey]
+							if !cached {
+								if fetched, cErr := mdClient.GetOptionChain(ctx, tg.Symbol, tg.Expiration); cErr == nil && len(fetched) > 0 {
+									chain = fetched
+									chainCache[cacheKey] = fetched
+								}
+							}
+							if len(chain) > 0 {
+								closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, chain)
+							}
 						}
 					}
 				}

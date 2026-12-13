@@ -134,6 +134,8 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 	exitOffsets := make(map[int]bool)
 	hasExitStrategies := false
+	hasPriceOrDTEExits := false
+	maxExitOffset := 0
 	var activeStrategies []store.StrategyRecord
 	registerStrategy := func(st *store.StrategyRecord) {
 		if st == nil || !st.Enabled {
@@ -144,8 +146,14 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			return
 		}
 		hasExitStrategies = true
+		if st.TakeProfitPct > 0 || st.StopLossPct > 0 || st.ExitDTE > 0 {
+			hasPriceOrDTEExits = true
+		}
 		if st.ExitMinutesBeforeClose > 0 {
 			exitOffsets[st.ExitMinutesBeforeClose] = true
+			if st.ExitMinutesBeforeClose > maxExitOffset {
+				maxExitOffset = st.ExitMinutesBeforeClose
+			}
 		}
 	}
 	if r.cfg.StrategyID != nil {
@@ -277,12 +285,20 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 	// Add session-close settlement & equity snapshot points (16:00 ET regular, 13:00 ET early close),
 	// plus any intraday forced-close timestamps (close - exit_minutes_before_close).
+	exitWindowStartByDate := make(map[string]int64, len(tradingDates))
 	for dateStr := range tradingDates {
 		d, pErr := time.ParseInLocation("2006-01-02", dateStr, loc)
 		if pErr != nil {
 			continue
 		}
 		openT, closeT := sessionBoundsOrDefault(d, loc)
+		if maxExitOffset > 0 {
+			winStart := closeT.Add(-time.Duration(maxExitOffset) * time.Minute)
+			if winStart.Before(openT) {
+				winStart = openT
+			}
+			exitWindowStartByDate[dateStr] = winStart.UnixNano()
+		}
 		for offsetMin := range exitOffsets {
 			exitT := closeT.Add(-time.Duration(offsetMin) * time.Minute)
 			if exitT.Before(openT) {
@@ -343,19 +359,27 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			}
 		}
 
-		if hasExitStrategies {
-			exitRes, exitErr := ex.SuperviseExitRules(ctx)
-			if exitErr != nil {
-				return nil, fmt.Errorf("supervise exits at %s: %w", t.Format(time.RFC3339), exitErr)
-			}
-			if exitRes.ExitsTriggered > 0 {
-				exitChanged, stepErr := simBroker.Step(ctx, t)
-				if stepErr != nil {
-					return nil, fmt.Errorf("post-exit sim step at %s: %w", t.Format(time.RFC3339), stepErr)
+		if hasExitStrategies && simBroker.HasOpenPositions() {
+			shouldCheckExits := hasPriceOrDTEExits || isExitTime[ns]
+			if !shouldCheckExits && maxExitOffset > 0 {
+				if winStart, ok := exitWindowStartByDate[t.In(loc).Format("2006-01-02")]; ok && ns >= winStart {
+					shouldCheckExits = true
 				}
-				if exitChanged {
-					if _, sErr := ex.SyncOrders(ctx); sErr != nil {
-						return nil, fmt.Errorf("post-exit sync orders at %s: %w", t.Format(time.RFC3339), sErr)
+			}
+			if shouldCheckExits {
+				exitRes, exitErr := ex.SuperviseExitRules(ctx)
+				if exitErr != nil {
+					return nil, fmt.Errorf("supervise exits at %s: %w", t.Format(time.RFC3339), exitErr)
+				}
+				if exitRes.ExitsTriggered > 0 {
+					exitChanged, stepErr := simBroker.Step(ctx, t)
+					if stepErr != nil {
+						return nil, fmt.Errorf("post-exit sim step at %s: %w", t.Format(time.RFC3339), stepErr)
+					}
+					if exitChanged {
+						if _, sErr := ex.SyncOrders(ctx); sErr != nil {
+							return nil, fmt.Errorf("post-exit sync orders at %s: %w", t.Format(time.RFC3339), sErr)
+						}
 					}
 				}
 			}

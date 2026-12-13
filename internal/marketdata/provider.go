@@ -35,8 +35,9 @@ type ReplayProvider struct {
 }
 
 var (
-	_ broker.MarketDataProvider  = (*ReplayProvider)(nil)
-	_ broker.IntradayBarProvider = (*ReplayProvider)(nil)
+	_ broker.MarketDataProvider   = (*ReplayProvider)(nil)
+	_ broker.IntradayBarProvider  = (*ReplayProvider)(nil)
+	_ broker.OptionContractLookup = (*ReplayProvider)(nil)
 )
 
 // NewReplayProvider constructs a generic offline ReplayProvider backed by any CacheStore.
@@ -283,9 +284,7 @@ func (p *ReplayProvider) GetExpirations(_ context.Context, symbol string) ([]str
 	return out, nil
 }
 
-// GetOptionChain returns the latest option chain snapshot on the current NY trading day up to clock.Now().
-// Maintains an amortized O(N) forward cursor per (symbol, expiration) for monotonic replay clocks.
-func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration string) ([]broker.OptionContract, error) {
+func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*expirationCursor, error) {
 	sym := NormalizeSymbol(symbol)
 	if sym == "" || strings.TrimSpace(expiration) == "" {
 		return nil, nil
@@ -334,6 +333,39 @@ func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration st
 		cur.dirty = true
 	}
 	cur.lastNs = nowNs
+	return cur, nil
+}
+
+// GetOptionContracts returns the latest quotes for specific OCC contract symbols at clock.Now()
+// without materializing or sorting the full option chain.
+func (p *ReplayProvider) GetOptionContracts(_ context.Context, symbol, expiration string, contractSymbols []string) ([]broker.OptionContract, error) {
+	if len(contractSymbols) == 0 {
+		return nil, nil
+	}
+	cur, err := p.advanceExpirationCursor(symbol, expiration)
+	if err != nil || cur == nil || len(cur.latest) == 0 {
+		return nil, err
+	}
+	out := make([]broker.OptionContract, 0, len(contractSymbols))
+	for _, raw := range contractSymbols {
+		sym := strings.TrimSpace(raw)
+		if sym == "" {
+			continue
+		}
+		if c, ok := cur.latest[sym]; ok {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// GetOptionChain returns the latest option chain snapshot on the current NY trading day up to clock.Now().
+// Maintains an amortized O(N) forward cursor per (symbol, expiration) for monotonic replay clocks.
+func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration string) ([]broker.OptionContract, error) {
+	cur, err := p.advanceExpirationCursor(symbol, expiration)
+	if err != nil || cur == nil {
+		return nil, err
+	}
 
 	if cur.dirty {
 		if len(cur.latest) == 0 {
