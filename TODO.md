@@ -6,6 +6,7 @@
 - [ ] **Independent Market Data & Broker Selection**: Allow configuring and mixing a market data provider independently of the trading broker in Settings and Scanner, instead of resolving both from the same `selectBroker` credentials.
 - [ ] **Optional OPRA Real-Time Feed**: Support switching the market data source to a dedicated OPRA real-time feed (e.g., Polygon/Massive, MarketData.app, Databento, or IBKR/Futu/Longbridge) while keeping LazyOption's local deterministic Black-Scholes Greeks computation as the default.
 - [ ] **Quote & Chain Caching / Rate Limiting**: Add a short-TTL in-memory cache (e.g., 30–60s) and per-provider rate limiting in front of market data calls so multi-strategy scans over shared symbols do not trigger redundant API requests.
+- [ ] **Persist Option `BidSize` & `AskSize` from Databento `cbbo-1m`**: Parse `bid_sz` / `ask_sz` (`levels[0]`) in `internal/marketdata/sources/databento`, store them on `marketdata.OptionQuote` Parquet partitions (backward-compatible with existing files defaulting to `0`), and optionally enforce top-of-book liquidity / partial-fill constraints in `internal/broker/sim`.
 
 ## 0DTE & Intraday Execution
 
