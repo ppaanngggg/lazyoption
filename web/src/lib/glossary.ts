@@ -13,6 +13,11 @@ export const GLOSSARY = {
     title: 'Commission (per contract)',
     description: 'Brokerage fee charged in USD for each option contract leg traded.',
   },
+  slippage: {
+    title: 'Limit Slippage (Half-Spread Factor)',
+    description:
+      'Fraction of the half bid-ask spread (0 to 1) that the market must cross before a limit order fills at its limit price: 0 = exact mid, 0.5 = halfway to bid/ask, 1 = natural bid/ask. Market orders always cross full bid/ask.',
+  },
   risk_free_rate: {
     title: 'Risk-Free Rate (RFR)',
     description:

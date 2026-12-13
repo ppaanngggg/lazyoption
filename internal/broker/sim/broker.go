@@ -18,6 +18,9 @@ type Config struct {
 	InitialCash           float64
 	InitialPositions      []broker.Position
 	CommissionPerContract float64
+	// Slippage is the half-spread slippage factor for limit order fills in [0, 1]:
+	// 0.0 = exact mid, 0.5 = halfway between mid and natural bid/ask, 1.0 = natural bid/ask.
+	Slippage float64
 }
 
 // EquityPoint records account valuation at a point in virtual time.
@@ -121,6 +124,11 @@ func New(clock *Clock, md broker.MarketDataProvider, cfg Config) *Broker {
 	}
 	if cfg.InitialCash <= 0 {
 		cfg.InitialCash = 100000
+	}
+	if cfg.Slippage < 0 {
+		cfg.Slippage = 0
+	} else if cfg.Slippage > 1 {
+		cfg.Slippage = 1
 	}
 
 	b := &Broker{
@@ -1087,7 +1095,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				allFound = false
 				break
 			}
-			px, ok := legFillPrice(c, l.Action, isMarket, isMultiLeg)
+			px, ok := legFillPrice(c, l.Action, isMarket, isMultiLeg, b.cfg.Slippage)
 			if !ok {
 				allFound = false
 				break
@@ -1294,7 +1302,7 @@ func isDebitOrder(req broker.OrderRequest) bool {
 	return len(req.Legs) == 1 && isBuyAction(req.Legs[0].Action)
 }
 
-func legFillPrice(c broker.OptionContract, action string, isMarket bool, isMultiLeg bool) (float64, bool) {
+func legFillPrice(c broker.OptionContract, action string, isMarket bool, isMultiLeg bool, slippage float64) (float64, bool) {
 	// Order execution must rely strictly on the live quote book (Bid/Ask),
 	// never on stale Last trade prices when no quote is present.
 	if c.Bid <= 0 && c.Ask <= 0 {
@@ -1320,15 +1328,27 @@ func legFillPrice(c broker.OptionContract, action string, isMarket bool, isMulti
 		return 0, false
 	}
 
-	// Limit order valuation from the live quote book only.
+	if slippage < 0 {
+		slippage = 0
+	} else if slippage > 1 {
+		slippage = 1
+	}
+
+	// Limit order effective fill reference from the live quote book:
+	// interpolate between mid (slippage=0) and natural bid/ask (slippage=1).
 	if c.Bid > 0 && c.Ask > 0 {
-		return (c.Bid + c.Ask) / 2.0, true
+		mid := (c.Bid + c.Ask) / 2.0
+		if isSellAction(action) {
+			return mid - slippage*(mid-c.Bid), true
+		}
+		return mid + slippage*(c.Ask-mid), true
 	}
 	if c.Bid == 0 && c.Ask > 0 {
 		if isBuyAction(action) {
-			// Active ask with $0.00 bid (e.g., winning OTM 0DTE short): mid is Ask / 2.0
-			// for both single-leg and multi-leg limit buys.
-			return c.Ask / 2.0, true
+			// Active ask with $0.00 bid (e.g., winning OTM 0DTE short): mid is Ask / 2.0,
+			// shifting toward Ask as slippage increases from 0 to 1.
+			mid := c.Ask / 2.0
+			return mid + slippage*(c.Ask-mid), true
 		}
 		// Sell leg with Bid == 0 has no buyers on the book: never credit Ask / 2.0.
 		// In a multi-leg order, allow the worthless sell wing to settle at $0.00;

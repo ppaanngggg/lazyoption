@@ -98,6 +98,7 @@ export function NewExperimentModal({
   const [toDate, setToDate] = useState(initialExperiment?.to_date || '2026-11-30')
   const [initialCash, setInitialCash] = useState(String(initialExperiment?.initial_cash ?? 100000))
   const [commission, setCommission] = useState(String(initialExperiment?.commission ?? 0.65))
+  const [slippage, setSlippage] = useState(String(initialExperiment?.slippage ?? 0))
   const [riskFreePct, setRiskFreePct] = useState(
     ((initialExperiment?.risk_free_rate ?? 0.045) * 100).toFixed(2),
   )
@@ -176,6 +177,7 @@ export function NewExperimentModal({
       to_date: toDate,
       initial_cash: parseFloat(initialCash) || 100000,
       commission: parseFloat(commission) || 0,
+      slippage: Number.isFinite(parseFloat(slippage)) ? parseFloat(slippage) : 0,
       risk_free_rate: Number.isFinite(ratePct) ? ratePct / 100 : 0.045,
       strategies_snapshot: snapshotStrategies,
     })
@@ -359,7 +361,7 @@ export function NewExperimentModal({
           </div>
 
           {/* Simulation Parameters */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <label className="block text-sm">
               <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
                 Initial Cash ($) <InfoTip term="initial_cash" />
@@ -397,6 +399,20 @@ export function NewExperimentModal({
                 min="0"
                 value={commission}
                 onChange={(e) => setCommission(e.target.value)}
+                className={`${inputClass} font-mono-num`}
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Limit Slippage (0–1) <InfoTip term="slippage" />
+              </span>
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                max="1"
+                value={slippage}
+                onChange={(e) => setSlippage(e.target.value)}
                 className={`${inputClass} font-mono-num`}
               />
             </label>

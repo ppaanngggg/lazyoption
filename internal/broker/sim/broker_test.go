@@ -1189,3 +1189,113 @@ func TestSimBroker_DeterministicSpreadCollateralAndSettlement(t *testing.T) {
 		t.Fatalf("sideCollateral must be order-independent: got %.2f vs %.2f", c1, c2)
 	}
 }
+
+func TestSimBroker_HalfSpreadSlippageLimitCrossing(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	t1 := time.Date(2026, 5, 4, 10, 1, 0, 0, loc)
+	t2 := time.Date(2026, 5, 4, 10, 2, 0, 0, loc)
+	clock := NewClock(t0)
+
+	putSym := "SPY   260504P00500000"
+	// Initial book: Bid 0.90 / Ask 1.10 -> mid = 1.00, half-spread = 0.10.
+	// With Slippage=0.5:
+	// - Sell effective price = 1.00 - 0.5*(1.00-0.90) = 0.95
+	// - Buy  effective price = 1.00 + 0.5*(1.10-1.00) = 1.05
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 505.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-04": {
+				{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-04", Bid: 0.90, Ask: 1.10},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{InitialCash: 100000, Slippage: 0.5})
+
+	// 1. Place credit limit sell at exact mid ($1.00): must NOT fill on t0 because effective sell = $0.95 < $1.00.
+	sellResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     1.00,
+		Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: putSym, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder sell: %v", err)
+	}
+	changed, err := b.Step(ctx, t0)
+	if err != nil || changed {
+		t.Fatalf("expected resting credit limit at mid not to fill on t0 with slippage=0.5, changed=%v err=%v", changed, err)
+	}
+
+	// 2. Move quote up to Bid 0.96 / Ask 1.16 (mid 1.06, effective sell = 1.01 >= 1.00) on t1:
+	// must fill at EXACT limit price ($1.00), not $1.01.
+	clock.Set(t1)
+	md.chains["SPY|2026-05-04"][0].Bid = 0.96
+	md.chains["SPY|2026-05-04"][0].Ask = 1.16
+	changed, err = b.Step(ctx, t1)
+	if err != nil || !changed {
+		t.Fatalf("expected credit limit to fill on t1 when mid-slippage crosses limit, changed=%v err=%v", changed, err)
+	}
+	orders, _ := b.GetOrders(ctx, "sim")
+	if len(orders) != 1 || orders[0].ID != sellResp.ID || orders[0].Status != "filled" || math.Abs(orders[0].AvgFillPrice-1.00) > 1e-6 {
+		t.Fatalf("expected sell limit filled at exact $1.00, got %+v", orders)
+	}
+
+	// 3. Place debit limit buy-to-close at exact mid ($0.50) on Bid 0.40 / Ask 0.60:
+	// effective buy = 0.50 + 0.5*(0.60-0.50) = 0.55 > 0.50 -> must stay open on t1.
+	md.chains["SPY|2026-05-04"][0].Bid = 0.40
+	md.chains["SPY|2026-05-04"][0].Ask = 0.60
+	buyResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     0.50,
+		Legs:      []broker.OrderLeg{{Action: "buy_to_close", OptionSymbol: putSym, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder buy: %v", err)
+	}
+	changed, err = b.Step(ctx, t1)
+	if err != nil || changed {
+		t.Fatalf("expected debit limit at mid not to fill on t1 with slippage=0.5, changed=%v err=%v", changed, err)
+	}
+
+	// 4. Move quote down to Bid 0.30 / Ask 0.50 (mid 0.40, effective buy = 0.45 <= 0.50) on t2:
+	// must fill at EXACT limit price ($0.50).
+	clock.Set(t2)
+	md.chains["SPY|2026-05-04"][0].Bid = 0.30
+	md.chains["SPY|2026-05-04"][0].Ask = 0.50
+	changed, err = b.Step(ctx, t2)
+	if err != nil || !changed {
+		t.Fatalf("expected debit limit to fill on t2 when mid+slippage crosses limit, changed=%v err=%v", changed, err)
+	}
+	orders, _ = b.GetOrders(ctx, "sim")
+	for _, o := range orders {
+		if o.ID == buyResp.ID {
+			if o.Status != "filled" || math.Abs(o.AvgFillPrice-0.50) > 1e-6 {
+				t.Fatalf("expected buy limit filled at exact $0.50, got %+v", o)
+			}
+		}
+	}
+
+	// 5. Verify legFillPrice edge cases: slippage=1.0 equals Bid/Ask, Bid==0 buy scales Ask/2 -> Ask, market ignores slippage.
+	c := broker.OptionContract{Bid: 0.90, Ask: 1.10}
+	if px, ok := legFillPrice(c, "sell_to_open", false, false, 1.0); !ok || math.Abs(px-0.90) > 1e-9 {
+		t.Fatalf("slippage=1.0 sell want 0.90, got %.4f ok=%v", px, ok)
+	}
+	if px, ok := legFillPrice(c, "buy_to_open", false, false, 1.0); !ok || math.Abs(px-1.10) > 1e-9 {
+		t.Fatalf("slippage=1.0 buy want 1.10, got %.4f ok=%v", px, ok)
+	}
+	zeroBid := broker.OptionContract{Bid: 0.0, Ask: 0.10}
+	if px, ok := legFillPrice(zeroBid, "buy_to_close", false, false, 0.5); !ok || math.Abs(px-0.075) > 1e-9 {
+		t.Fatalf("zero-bid buy slippage=0.5 want 0.075, got %.4f ok=%v", px, ok)
+	}
+	if px, ok := legFillPrice(c, "sell_to_open", true, false, 0.5); !ok || math.Abs(px-0.90) > 1e-9 {
+		t.Fatalf("market sell must ignore slippage and use Bid 0.90, got %.4f ok=%v", px, ok)
+	}
+}

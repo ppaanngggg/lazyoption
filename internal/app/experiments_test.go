@@ -528,3 +528,56 @@ func TestService_RecoverInterruptedExperimentsOnStartupAndStop(t *testing.T) {
 		t.Fatalf("expected completed experiment untouched, got %+v (err=%v)", gotDone, err)
 	}
 }
+
+func TestCreateExperiment_SlippageValidationAndPersistence(t *testing.T) {
+	svc, _, dir := setupTestAppService(t)
+	seedMinimalLake(t, dir)
+
+	baseSnap := []store.StrategyRecord{
+		{
+			Name:               "Slippage Test CSP",
+			Structure:          "csp",
+			Symbols:            []string{"SPY"},
+			MinDTE:             0,
+			MaxDTE:             0,
+			MinDelta:           0.1,
+			MaxDelta:           0.4,
+			AutoExecute:        true,
+			ScheduleMode:       "fixed_times",
+			ScheduleFixedTimes: []string{"10:00"},
+		},
+	}
+
+	for _, bad := range []float64{-0.1, 1.5} {
+		v := bad
+		if _, err := svc.CreateExperiment(CreateExperimentInput{
+			Name:               "Bad Slippage",
+			FromDate:           "2026-05-04",
+			ToDate:             "2026-05-04",
+			Slippage:           &v,
+			StrategiesSnapshot: baseSnap,
+		}); err == nil {
+			t.Fatalf("expected error for invalid slippage=%v", bad)
+		}
+	}
+
+	valid := 0.5
+	created, err := svc.CreateExperiment(CreateExperimentInput{
+		Name:               "Half-Spread Slippage",
+		FromDate:           "2026-05-04",
+		ToDate:             "2026-05-04",
+		Slippage:           &valid,
+		StrategiesSnapshot: baseSnap,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment(slippage=0.5): %v", err)
+	}
+	if created.Slippage != 0.5 {
+		t.Fatalf("expected created.Slippage=0.5, got %v", created.Slippage)
+	}
+
+	got, err := svc.GetExperiment(created.ID)
+	if err != nil || got.Slippage != 0.5 {
+		t.Fatalf("expected persisted Slippage=0.5, got %+v (err=%v)", got, err)
+	}
+}

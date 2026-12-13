@@ -305,6 +305,13 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
               <InfoTip term="commission" />
             </span>
             <span className="inline-flex items-center gap-1">
+              <span>Slippage</span>
+              <strong className="text-(--e-ink) font-medium">
+                {(exp.slippage ?? 0).toFixed(2)}
+              </strong>
+              <InfoTip term="slippage" />
+            </span>
+            <span className="inline-flex items-center gap-1">
               <span>Risk-Free Rate</span>
               <strong className="text-(--e-ink) font-medium">
                 {(exp.risk_free_rate * 100).toFixed(2)}%

@@ -530,6 +530,7 @@ export interface Experiment {
   to_date: string
   initial_cash: number
   commission: number
+  slippage: number
   risk_free_rate: number
   strategy_ids: number[]
   strategies_snapshot: Strategy[]
@@ -563,6 +564,7 @@ export interface CreateExperimentPayload {
   to_date: string
   initial_cash?: number
   commission?: number
+  slippage?: number
   risk_free_rate?: number
   strategy_ids?: number[]
   strategies_snapshot?: (StrategyPayload & { id?: number })[]

@@ -667,14 +667,15 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			FromDate:     "2026-11-01",
 			ToDate:       "2026-11-30",
 			InitialCash:  100000,
-			Commission:  0.65,
+			Commission:   0.65,
+			Slippage:     0.5,
 			RiskFreeRate: 0.045,
 			StrategyIDs:  []int64{1},
 			StrategiesSnapshot: []StrategyRecord{
 				{ID: 1, Name: "SPY CSP", Structure: "csp", Symbols: []string{"SPY"}},
 			},
 		})
-		if err != nil || exp1.ID == 0 {
+		if err != nil || exp1.ID == 0 || exp1.Slippage != 0.5 {
 			t.Fatalf("CreateExperiment exp1 = %+v (err=%v)", exp1, err)
 		}
 
