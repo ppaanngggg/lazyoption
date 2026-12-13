@@ -68,6 +68,30 @@ func (s *Service) cancelExperiment(id int64) {
 	}
 }
 
+func (s *Service) cancelAllExperiments() {
+	s.expMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.expCancels))
+	for id, fn := range s.expCancels {
+		if fn != nil {
+			cancels = append(cancels, fn)
+		}
+		delete(s.expCancels, id)
+	}
+	s.expMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func (s *Service) recoverInterruptedExperiments() {
+	if s.store == nil {
+		return
+	}
+	if n, err := s.store.FailInterruptedExperiments(); err == nil && n > 0 {
+		s.publish(TopicExperiments, "recovered", 0, fmt.Sprintf("Marked %d interrupted experiment(s) as failed", n))
+	}
+}
+
 // ExperimentDetail is the hydrated view of an experiment with equity curve, positions, and performance.
 type ExperimentDetail struct {
 	store.ExperimentRecord

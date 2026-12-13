@@ -475,3 +475,56 @@ func TestCreateExperiment_ConcurrencyLimitAndQueue(t *testing.T) {
 		t.Fatalf("expected exactly 5 experiments to execute (deleted queued one skipped), got %d", total)
 	}
 }
+
+func TestService_RecoverInterruptedExperimentsOnStartupAndStop(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	// Seed leftover running, queued, and completed experiments from a prior crashed process.
+	runningExp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:     "Zombie Running",
+		Status:   "running",
+		FromDate: "2025-01-01",
+		ToDate:   "2025-12-31",
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment running: %v", err)
+	}
+	queuedExp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:     "Zombie Queued",
+		Status:   "queued",
+		FromDate: "2025-01-01",
+		ToDate:   "2025-12-31",
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment queued: %v", err)
+	}
+	doneExp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:     "Completed",
+		Status:   "completed",
+		FromDate: "2025-01-01",
+		ToDate:   "2025-12-31",
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment completed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc.StartSupervisor(ctx)
+	defer svc.StopSupervisor()
+
+	for _, id := range []int64{runningExp.ID, queuedExp.ID} {
+		got, err := svc.GetExperiment(id)
+		if err != nil {
+			t.Fatalf("GetExperiment(%d): %v", id, err)
+		}
+		if got.Status != "failed" || got.FinishedAt == nil || got.ErrorMsg == "" {
+			t.Fatalf("expected interrupted experiment %d to be marked failed, got status=%q err=%q finished=%v",
+				id, got.Status, got.ErrorMsg, got.FinishedAt)
+		}
+	}
+	gotDone, err := svc.GetExperiment(doneExp.ID)
+	if err != nil || gotDone.Status != "completed" {
+		t.Fatalf("expected completed experiment untouched, got %+v (err=%v)", gotDone, err)
+	}
+}

@@ -754,6 +754,39 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if ptsAfter, err := st.ListExperimentEquityPoints(exp1.ID); err != nil || len(ptsAfter) != 0 {
 			t.Fatalf("expected empty equity points after DeleteExperiment, got %+v (err=%v)", ptsAfter, err)
 		}
+
+		// FailInterruptedExperiments marks leftover running/queued experiments as failed while keeping completed ones.
+		expQueued, err := st.CreateExperiment(ExperimentRecord{
+			Name:     "Queued Leftover",
+			Status:   "queued",
+			FromDate: "2026-11-01",
+			ToDate:   "2026-11-30",
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment expQueued: %v", err)
+		}
+		expDone, err := st.CreateExperiment(ExperimentRecord{
+			Name:     "Completed Kept",
+			Status:   "completed",
+			FromDate: "2026-11-01",
+			ToDate:   "2026-11-30",
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment expDone: %v", err)
+		}
+		nFailed, err := st.FailInterruptedExperiments()
+		if err != nil || nFailed != 2 { // exp2 (running) + expQueued (queued)
+			t.Fatalf("FailInterruptedExperiments = (%d, %v), want (2, nil)", nFailed, err)
+		}
+		if got2, err := st.GetExperiment(exp2.ID); err != nil || got2 == nil || got2.Status != "failed" || got2.FinishedAt == nil || got2.ErrorMsg == "" {
+			t.Fatalf("expected exp2 marked failed with finished_at and error_msg, got %+v (err=%v)", got2, err)
+		}
+		if gotQ, err := st.GetExperiment(expQueued.ID); err != nil || gotQ == nil || gotQ.Status != "failed" || gotQ.FinishedAt == nil {
+			t.Fatalf("expected expQueued marked failed, got %+v (err=%v)", gotQ, err)
+		}
+		if gotD, err := st.GetExperiment(expDone.ID); err != nil || gotD == nil || gotD.Status != "completed" {
+			t.Fatalf("expected expDone untouched as completed, got %+v (err=%v)", gotD, err)
+		}
 	})
 
 	t.Run("TreasuryYieldCurves", func(t *testing.T) {

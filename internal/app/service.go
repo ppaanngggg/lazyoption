@@ -109,6 +109,7 @@ func (s *Service) StartSupervisor(ctx context.Context) {
 	if s.mdManager != nil {
 		s.mdManager.RecoverOnStartup()
 	}
+	s.recoverInterruptedExperiments()
 	if s.runtime != nil {
 		s.runtime.Start(ctx)
 	}
@@ -119,6 +120,8 @@ func (s *Service) StartSupervisor(ctx context.Context) {
 
 // StopSupervisor stops the per-strategy/per-group runtimes and background order supervisor.
 func (s *Service) StopSupervisor() {
+	s.cancelAllExperiments()
+	s.recoverInterruptedExperiments()
 	if s.runtime != nil {
 		s.runtime.Stop()
 	}

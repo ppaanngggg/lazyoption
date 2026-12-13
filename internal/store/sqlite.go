@@ -2850,3 +2850,17 @@ func (s *SQLiteStore) CancelInterruptedMarketDataJobs() (int64, error) {
 	}
 	return res.RowsAffected()
 }
+
+// FailInterruptedExperiments marks any queued/running experiments left over from a prior process as failed.
+func (s *SQLiteStore) FailInterruptedExperiments() (int64, error) {
+	res, err := s.db.Exec(
+		`UPDATE experiments
+		SET status = 'failed', error_msg = 'interrupted by server restart', finished_at = ?
+		WHERE status IN ('queued', 'running')`,
+		s.nowUTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

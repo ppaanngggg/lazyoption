@@ -75,6 +75,7 @@ type Store interface {
 	GetExperiment(id int64) (*ExperimentRecord, error)
 	ListExperiments(limit int) ([]ExperimentRecord, error)
 	DeleteExperiment(id int64) error
+	FailInterruptedExperiments() (int64, error)
 
 	// Experiment Ledger & Equity Curve
 	SaveExperimentLedger(experimentID int64, events []LedgerEventRecord) error
