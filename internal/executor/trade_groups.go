@@ -256,9 +256,24 @@ func reconcileExpiredTradeGroups(
 	return updated, nil
 }
 
+func contractsPerPackage(legs []store.SignalLegRecord) int {
+	if len(legs) == 0 {
+		return 1
+	}
+	total := 0
+	for _, l := range legs {
+		q := l.Quantity
+		if q < 1 {
+			q = 1
+		}
+		total += q
+	}
+	return total
+}
+
 // syncTradeGroupOnFill creates an open TradeGroup on opening fill (or partial fill settled on cancel/expire)
 // or reduces RemainingQuantity on closing fill.
-func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS string) error {
+func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS string, commissionPerContract float64) error {
 	isFilled := strings.EqualFold(newStatus, "filled")
 	isTerminalWithPartial := (strings.EqualFold(newStatus, "canceled") || strings.EqualFold(newStatus, "expired")) && filledQty > 0
 	if !isFilled && !isTerminalWithPartial {
@@ -312,6 +327,7 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			openedAt = nowTS
 		}
 
+		openComm := commissionPerContract * float64(contractsPerPackage(lo.Legs)*settledQty)
 		_, err = st.CreateTradeGroup(store.TradeGroupRecord{
 			BrokerAccountID:   lo.BrokerAccountID,
 			BrokerAccountName: lo.BrokerAccountName,
@@ -327,7 +343,7 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			RemainingQuantity: settledQty,
 			EntryCredit:       fillPx,
 			Collateral:        collateral,
-			RealizedPL:        0,
+			RealizedPL:        -openComm,
 			Status:            "open",
 			Source:            "order",
 			OpenedAt:          openedAt,
@@ -351,7 +367,8 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			closedQty = tg.RemainingQuantity
 		}
 
-		tg.RealizedPL += (tg.EntryCredit - fillPx) * 100.0 * float64(closedQty)
+		closeComm := commissionPerContract * float64(contractsPerPackage(tg.Legs)*closedQty)
+		tg.RealizedPL += (tg.EntryCredit-fillPx)*100.0*float64(closedQty) - closeComm
 		tg.RemainingQuantity -= closedQty
 		if tg.OpenQuantity > 0 && tg.Collateral > 0 {
 			tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(tg.OpenQuantity))

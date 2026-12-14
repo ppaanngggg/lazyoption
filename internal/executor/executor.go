@@ -68,8 +68,9 @@ type Executor struct {
 	settings          *settings.Manager
 	tradingFactory    broker.TradingBrokerFactory
 	marketDataFactory broker.MarketDataFactory
-	marketHoursOnly   bool
-	nowFunc           func() time.Time
+	marketHoursOnly       bool
+	commissionPerContract float64
+	nowFunc               func() time.Time
 	acctLocksMu       sync.Mutex
 	acctLocks         map[int64]*sync.Mutex
 }
@@ -110,6 +111,15 @@ func (e *Executor) lockAccount(brokerAccountID *int64) func() {
 // SetMarketHoursOnly configures whether automated order supervision is restricted to US regular market hours (09:30-16:00 ET).
 func (e *Executor) SetMarketHoursOnly(enabled bool) {
 	e.marketHoursOnly = enabled
+}
+
+// SetCommissionPerContract sets the per-contract commission (in USD) deducted from TradeGroup.RealizedPL
+// on opening and closing fills so TradeGroup analytics stay net-of-commission.
+func (e *Executor) SetCommissionPerContract(fee float64) {
+	if fee < 0 {
+		fee = 0
+	}
+	e.commissionPerContract = fee
 }
 
 // SetMarketDataFactory overrides how the executor resolves its market data provider.
@@ -359,7 +369,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 		}
 		acct.AccountID = accountID
 
-		if _, err := syncOrdersWithBroker(ctx, e.store, client, accountID, acct.BrokerAccountID, e.now().UTC().Format(time.RFC3339)); err != nil {
+		if _, err := e.syncOrdersWithBroker(ctx, client, accountID, acct.BrokerAccountID, e.now().UTC().Format(time.RFC3339)); err != nil {
 			log.Printf("executor: pre-execution order sync failed (continuing): %v", err)
 		}
 
@@ -736,7 +746,7 @@ func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, er
 		if err != nil {
 			return nil, err
 		}
-		if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, nil, e.now().UTC().Format(time.RFC3339)); err != nil {
+		if _, err := e.syncOrdersWithBroker(ctx, client, creds.AccountID, nil, e.now().UTC().Format(time.RFC3339)); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
 		}
 		return e.store.ListTradeOrders(store.TradeOrderFilter{})
@@ -760,7 +770,7 @@ func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, er
 				lastErr = err
 				return
 			}
-			if _, err := syncOrdersWithBroker(ctx, e.store, client, acc.AccountID, &accID, e.now().UTC().Format(time.RFC3339)); err != nil {
+			if _, err := e.syncOrdersWithBroker(ctx, client, acc.AccountID, &accID, e.now().UTC().Format(time.RFC3339)); err != nil {
 				lastErr = fmt.Errorf("%w: %v", ErrBrokerRejected, err)
 				return
 			}
@@ -853,7 +863,7 @@ func (e *Executor) SyncAccountOrders(ctx context.Context, brokerAccountID int64)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := syncOrdersWithBroker(ctx, e.store, client, acc.AccountID, &acc.ID, e.now().UTC().Format(time.RFC3339)); err != nil {
+	if _, err := e.syncOrdersWithBroker(ctx, client, acc.AccountID, &acc.ID, e.now().UTC().Format(time.RFC3339)); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
 	}
 	return e.store.ListTradeOrders(store.TradeOrderFilter{BrokerAccountID: &acc.ID})
@@ -904,7 +914,7 @@ func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.Trade
 		idCopy := acc.ID
 		accIDPtr = &idCopy
 	}
-	if _, sErr := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, accIDPtr, e.now().UTC().Format(time.RFC3339)); sErr != nil {
+	if _, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, e.now().UTC().Format(time.RFC3339)); sErr != nil {
 		log.Printf("executor: post-cancel sync for order #%d failed (supervisor will retry): %v", ord.ID, sErr)
 	}
 	return e.store.GetTradeOrder(ord.ID)
@@ -997,7 +1007,8 @@ func contractSignature(legs []store.SignalLegRecord) string {
 	return strings.Join(parts, "|")
 }
 
-func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.TradingBroker, accountID string, brokerAccountID *int64, nowTS string) (int, error) {
+func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.TradingBroker, accountID string, brokerAccountID *int64, nowTS string) (int, error) {
+	st := e.store
 	brokerOrders, err := client.GetOrders(ctx, accountID)
 	if err != nil {
 		return 0, err
@@ -1076,7 +1087,7 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 						}
 					}
 					lo.BrokerOrderID = bo.ID
-					if err := syncTradeGroupOnFill(st, lo, lo.Status, newStatus, filledQty, bo.AvgFillPrice, nowTS); err != nil {
+					if err := syncTradeGroupOnFill(st, lo, lo.Status, newStatus, filledQty, bo.AvgFillPrice, nowTS, e.commissionPerContract); err != nil {
 						return updated, err
 					}
 					updated++
@@ -1096,7 +1107,7 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 		bo, ok := byBrokerID[lo.BrokerOrderID]
 		if !ok {
 			if strings.EqualFold(lo.Status, "filled") || ((strings.EqualFold(lo.Status, "canceled") || strings.EqualFold(lo.Status, "expired")) && lo.FilledQuantity > 0) {
-				if err := syncTradeGroupOnFill(st, lo, lo.Status, lo.Status, lo.FilledQuantity, lo.AvgFillPrice, nowTS); err != nil {
+				if err := syncTradeGroupOnFill(st, lo, lo.Status, lo.Status, lo.FilledQuantity, lo.AvgFillPrice, nowTS, e.commissionPerContract); err != nil {
 					return updated, err
 				}
 			}
@@ -1144,7 +1155,7 @@ func syncOrdersWithBroker(ctx context.Context, st store.Store, client broker.Tra
 			}
 			updated++
 		}
-		if err := syncTradeGroupOnFill(st, lo, prevStatus, newStatus, filledQty, avgFill, nowTS); err != nil {
+		if err := syncTradeGroupOnFill(st, lo, prevStatus, newStatus, filledQty, avgFill, nowTS, e.commissionPerContract); err != nil {
 			return updated, err
 		}
 	}

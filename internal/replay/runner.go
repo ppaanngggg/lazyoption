@@ -121,6 +121,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	sc.SetClock(r.clock.Now)
 	ex.SetClock(r.clock.Now)
 	ex.SetMarketHoursOnly(false)
+	ex.SetCommissionPerContract(r.cfg.CommissionPerContract)
 	mdFactory := func(broker.Credentials) (broker.MarketDataProvider, error) {
 		return r.md, nil
 	}

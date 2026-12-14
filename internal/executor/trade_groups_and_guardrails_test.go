@@ -481,3 +481,74 @@ func TestIsUSRegularMarketHours_Boundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncTradeGroupOnFill_DeductsCommission(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	nowTS := "2026-05-04T14:00:00Z"
+	legs := []store.SignalLegRecord{
+		{LegIndex: 0, Action: "sell", OptionType: "put", Strike: 500, Expiration: "2026-05-04", ContractSymbol: "SPY   260504P00500000", Quantity: 1},
+		{LegIndex: 1, Action: "buy", OptionType: "put", Strike: 495, Expiration: "2026-05-04", ContractSymbol: "SPY   260504P00495000", Quantity: 1},
+	}
+
+	// Open 2-contract vertical spread (4 option contracts total) @ $1.00 credit, $0.65/contract commission -> openComm = $2.60.
+	openOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		Symbol:       "SPY",
+		Structure:    "bull_put_spread",
+		Expiration:   "2026-05-04",
+		Legs:         legs,
+		Quantity:     2,
+		LimitPrice:   1.00,
+		Collateral:   800,
+		OrderIntent:  "open",
+		Status:       "open",
+		CreatedAt:    nowTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(open): %v", err)
+	}
+	if err := syncTradeGroupOnFill(st, openOrd, "open", "filled", 2, 1.00, nowTS, 0.65); err != nil {
+		t.Fatalf("syncTradeGroupOnFill(open): %v", err)
+	}
+
+	tg, err := st.GetTradeGroupByOpenOrderID(openOrd.ID)
+	if err != nil || tg == nil {
+		t.Fatalf("GetTradeGroupByOpenOrderID: tg=%v err=%v", tg, err)
+	}
+	if math.Abs(tg.RealizedPL-(-2.60)) > 1e-6 {
+		t.Fatalf("after open fill: RealizedPL=%.4f, want -2.6000", tg.RealizedPL)
+	}
+
+	// Partial close 1 of 2 spreads (2 option contracts) @ $0.40 debit -> gross +$60.00 - closeComm $1.30 = +$58.70; cumulative = +$56.10.
+	closeOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		TradeGroupID:  &tg.ID,
+		Symbol:        "SPY",
+		Structure:     "bull_put_spread",
+		Expiration:    "2026-05-04",
+		Legs:          legs,
+		Quantity:      1,
+		LimitPrice:    0.40,
+		OrderIntent:   "close",
+		TriggerSource: "auto_tp",
+		Status:        "open",
+		CreatedAt:     nowTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(close): %v", err)
+	}
+	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 0.40, nowTS, 0.65); err != nil {
+		t.Fatalf("syncTradeGroupOnFill(close): %v", err)
+	}
+
+	updated, err := st.GetTradeGroup(tg.ID)
+	if err != nil || updated == nil {
+		t.Fatalf("GetTradeGroup: %v", err)
+	}
+	wantNet := -2.60 + (1.00-0.40)*100.0 - 1.30 // +56.10
+	if math.Abs(updated.RealizedPL-wantNet) > 1e-6 {
+		t.Fatalf("after partial close: RealizedPL=%.4f, want %.4f", updated.RealizedPL, wantNet)
+	}
+}

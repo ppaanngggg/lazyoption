@@ -83,7 +83,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 			}
 
 			// Double-fill guard: reconcile broker order statuses before any cancel.
-			if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, accIDPtr, nowTS); err != nil {
+			if _, err := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); err != nil {
 				res.Errors++
 				log.Printf("supervisor: pre-check order sync failed: %v", err)
 				return
@@ -129,7 +129,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 							log.Printf("supervisor: update pending_cancel order #%d status failed: %v", ord.ID, err)
 							continue
 						}
-						if _, sErr := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, accIDPtr, nowTS); sErr != nil {
+						if _, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); sErr != nil {
 							log.Printf("supervisor: post-TTL-cancel sync for order #%d failed (will retry): %v", ord.ID, sErr)
 						}
 						res.Canceled++
@@ -350,7 +350,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				return
 			}
 
-			if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, accIDPtr, nowTS); err != nil {
+			if _, err := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); err != nil {
 				res.Errors++
 				log.Printf("supervisor: exit rules pre-check order sync failed: %v", err)
 				return
@@ -585,7 +585,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		return res, true, nil
 	}
 
-	if _, err := syncOrdersWithBroker(ctx, e.store, client, creds.AccountID, accIDPtr, nowTS); err != nil {
+	if _, err := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); err != nil {
 		res.Errors++
 		log.Printf("supervisor: trade group #%d pre-check order sync failed: %v", groupID, err)
 		return res, true, err
