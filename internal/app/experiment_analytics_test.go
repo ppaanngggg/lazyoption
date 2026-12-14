@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -453,6 +454,43 @@ func TestAssessAssignmentRisk(t *testing.T) {
 				t.Fatalf("expected non-empty summary for %+v", got)
 			}
 		})
+	}
+}
+
+func TestAssessAssignmentRisk_StrangleAssignedLegSelection(t *testing.T) {
+	strangleLegs := []store.SignalLegRecord{
+		{Action: "sell", OptionType: "put", Strike: 585},
+		{Action: "sell", OptionType: "call", Strike: 591},
+	}
+
+	// Call leg assigned, put leg expired OTM (BUG-04 exact repro).
+	tg := store.TradeGroupRecord{Status: "assigned", Legs: strangleLegs}
+	ledger := []store.LedgerEventRecord{
+		{EventType: "expire_otm", UnderlyingPrice: 591.90},
+		{EventType: "assign_call", UnderlyingPrice: 591.90},
+	}
+	got := assessAssignmentRisk(tg, nil, ledger)
+	if got == nil || got.Level != "assigned" {
+		t.Fatalf("expected assigned risk, got %+v", got)
+	}
+	if got.BreachedStrike != 591 {
+		t.Fatalf("expected breached_strike=591 (short call), got %.2f (summary=%q)", got.BreachedStrike, got.Summary)
+	}
+	if got.DistanceToShort != 0.90 {
+		t.Fatalf("expected distance_to_short=0.90, got %.2f", got.DistanceToShort)
+	}
+	if !strings.Contains(got.Summary, "$591.00C") {
+		t.Fatalf("expected summary to reference $591.00C, got %q", got.Summary)
+	}
+
+	// Put leg assigned, call leg expired OTM.
+	ledgerPut := []store.LedgerEventRecord{
+		{EventType: "assign_put", UnderlyingPrice: 583.50},
+		{EventType: "expire_otm", UnderlyingPrice: 583.50},
+	}
+	gotPut := assessAssignmentRisk(tg, nil, ledgerPut)
+	if gotPut == nil || gotPut.BreachedStrike != 585 || gotPut.DistanceToShort != 1.50 || !strings.Contains(gotPut.Summary, "$585.00P") {
+		t.Fatalf("unexpected put assignment result: %+v", gotPut)
 	}
 }
 

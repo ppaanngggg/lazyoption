@@ -228,15 +228,19 @@ func assessAssignmentRisk(
 	}
 
 	var spot float64
+	var assignedPut, assignedCall bool
 	for _, ev := range ledgerEvents {
-		switch strings.ToLower(strings.TrimSpace(ev.EventType)) {
+		et := strings.ToLower(strings.TrimSpace(ev.EventType))
+		switch et {
 		case "spread_settle", "expire_otm", "assign_put", "assign_call":
-			if ev.UnderlyingPrice > 0 {
+			if spot == 0 && ev.UnderlyingPrice > 0 {
 				spot = ev.UnderlyingPrice
 			}
-		}
-		if spot > 0 {
-			break
+			if et == "assign_put" {
+				assignedPut = true
+			} else if et == "assign_call" {
+				assignedCall = true
+			}
 		}
 	}
 
@@ -284,9 +288,22 @@ func assessAssignmentRisk(
 	}
 
 	if status == "assigned" {
-		breached := shortPut
-		side := "P"
-		if !hasShortPut && hasShortCall {
+		var breached float64
+		var side string
+		switch {
+		case assignedCall && !assignedPut && hasShortCall:
+			breached = shortCall
+			side = "C"
+		case assignedPut && !assignedCall && hasShortPut:
+			breached = shortPut
+			side = "P"
+		case hasShortCall && (!hasShortPut || (spot > 0 && spot > shortCall && !(spot < shortPut))):
+			breached = shortCall
+			side = "C"
+		case hasShortPut:
+			breached = shortPut
+			side = "P"
+		case hasShortCall:
 			breached = shortCall
 			side = "C"
 		}
