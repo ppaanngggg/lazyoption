@@ -284,3 +284,47 @@ func TestReplayProvider_OptionQuoteTTL(t *testing.T) {
 		t.Fatalf("with TTL=0 expected 2 contracts at 10:03, got len=%d err=%v", len(chain), err)
 	}
 }
+
+func TestReplayProvider_GetIntradayBars_PriorDayDoesNotEvictCurrentDay(t *testing.T) {
+	loc := NYLocation()
+	prevDate := "2026-05-01"
+	currDate := "2026-05-04"
+	prev1559 := time.Date(2026, 5, 1, 15, 59, 0, 0, loc)
+	curr0930 := time.Date(2026, 5, 4, 9, 30, 0, 0, loc)
+	curr1000 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+
+	cache := &memCacheStore{
+		bars: map[string][]UnderlyingBar{
+			"SPY|" + prevDate: {
+				{TsNs: prev1559.UnixNano(), Open: 499.5, High: 500.2, Low: 499.4, Close: 500.0, Volume: 1000},
+			},
+			"SPY|" + currDate: {
+				{TsNs: curr0930.UnixNano(), Open: 501.0, High: 501.5, Low: 500.8, Close: 501.2, Volume: 1200},
+			},
+		},
+	}
+
+	ctx := context.Background()
+	clock := sim.NewClock(curr1000)
+	prov := NewReplayProvider(cache, clock)
+
+	// Load current day bars first.
+	todayBars, err := prov.GetIntradayBars(ctx, "SPY", curr0930, curr1000)
+	if err != nil || len(todayBars) != 1 {
+		t.Fatalf("today GetIntradayBars: len=%d err=%v", len(todayBars), err)
+	}
+	if prov.loadedDate != currDate {
+		t.Fatalf("loadedDate = %q, want %q", prov.loadedDate, currDate)
+	}
+
+	// Query prior trading day bars: must return prior close WITHOUT evicting current day state.
+	prevOpen := time.Date(2026, 5, 1, 9, 30, 0, 0, loc)
+	prevEnd := time.Date(2026, 5, 1, 16, 5, 0, 0, loc)
+	prevBars, err := prov.GetIntradayBars(ctx, "SPY", prevOpen, prevEnd)
+	if err != nil || len(prevBars) != 1 || prevBars[0].Close != 500.0 {
+		t.Fatalf("prior day GetIntradayBars: bars=%+v err=%v", prevBars, err)
+	}
+	if prov.loadedDate != currDate {
+		t.Fatalf("prior-day GetIntradayBars evicted current loadedDate: got %q, want %q", prov.loadedDate, currDate)
+	}
+}

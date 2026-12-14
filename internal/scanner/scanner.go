@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -51,6 +52,8 @@ type Scanner struct {
 	tradingFactory    broker.TradingBrokerFactory
 	treasuryBaseURL   string
 	nowFunc           func() time.Time
+	priorCloseMu      sync.Mutex
+	priorCloseCache   map[string]float64
 }
 
 // New constructs a Scanner backed by the given store and settings manager.
@@ -388,9 +391,10 @@ func (sc *Scanner) evaluateStrategy(
 	minDTE, maxDTE := strat.Spec.DTEBounds()
 	var out []store.SignalRecord
 	for _, sym := range symbols {
-		needsBars, needsVol := filterRequirements(strat.Spec.Filters)
+		needsBars, needsGap, needsVol := filterRequirements(strat.Spec.Filters)
 		var snapBars []engine.IntradayBar
 		var openET time.Time
+		var priorClose float64
 		if needsBars {
 			loc := scannerNYLocation()
 			nowET := now.In(loc)
@@ -416,11 +420,14 @@ func (sc *Scanner) evaluateStrategy(
 					Volume:    b.Volume,
 				}
 			}
+			if needsGap {
+				priorClose = sc.resolvePriorClose(ctx, barProvider, sym, nowET)
+			}
 		}
 
 		// Evaluate non-vol_regime filters before fetching option chains to avoid wasted chain reads.
 		if len(strat.Spec.Filters) > 0 && !needsVol {
-			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], 0, openET, snapBars, nil, rateForDTE(minDTE))
+			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], priorClose, openET, snapBars, nil, rateForDTE(minDTE))
 			if ok, _ := engine.EvaluateFilters(strat.Spec.Filters, snap); !ok {
 				continue
 			}
@@ -459,7 +466,7 @@ func (sc *Scanner) evaluateStrategy(
 		}
 
 		if len(strat.Spec.Filters) > 0 && needsVol {
-			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], 0, openET, snapBars, chains, lastRate)
+			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], priorClose, openET, snapBars, chains, lastRate)
 			if ok, _ := engine.EvaluateFilters(strat.Spec.Filters, snap); !ok {
 				continue
 			}
@@ -487,16 +494,58 @@ func (sc *Scanner) evaluateStrategy(
 	return out, nil
 }
 
-func filterRequirements(filters []engine.FilterSpec) (needsBars bool, needsVol bool) {
+func filterRequirements(filters []engine.FilterSpec) (needsBars bool, needsGap bool, needsVol bool) {
 	for _, f := range filters {
 		switch f.Type {
-		case "orb", "trend", "gap":
+		case "orb", "trend":
 			needsBars = true
+		case "gap":
+			needsBars = true
+			needsGap = true
 		case "vol_regime":
 			needsVol = true
 		}
 	}
-	return needsBars, needsVol
+	return needsBars, needsGap, needsVol
+}
+
+func (sc *Scanner) resolvePriorClose(ctx context.Context, barProvider broker.IntradayBarProvider, sym string, nowET time.Time) float64 {
+	cacheKey := sym + "|" + nowET.Format("2006-01-02")
+	sc.priorCloseMu.Lock()
+	if sc.priorCloseCache != nil {
+		if v, ok := sc.priorCloseCache[cacheKey]; ok {
+			sc.priorCloseMu.Unlock()
+			return v
+		}
+	}
+	sc.priorCloseMu.Unlock()
+
+	loc := nowET.Location()
+	var priorClose float64
+	for d := 1; d <= 10; d++ {
+		prevDay := nowET.AddDate(0, 0, -d)
+		if prevDay.Weekday() == time.Saturday || prevDay.Weekday() == time.Sunday {
+			continue
+		}
+		prevOpen := time.Date(prevDay.Year(), prevDay.Month(), prevDay.Day(), 9, 30, 0, 0, loc)
+		prevEnd := time.Date(prevDay.Year(), prevDay.Month(), prevDay.Day(), 16, 5, 0, 0, loc)
+		prevBars, err := barProvider.GetIntradayBars(ctx, sym, prevOpen, prevEnd)
+		if err != nil || len(prevBars) == 0 {
+			continue
+		}
+		if closePx := prevBars[len(prevBars)-1].Close; closePx > 0 {
+			priorClose = closePx
+			break
+		}
+	}
+
+	sc.priorCloseMu.Lock()
+	if sc.priorCloseCache == nil {
+		sc.priorCloseCache = make(map[string]float64)
+	}
+	sc.priorCloseCache[cacheKey] = priorClose
+	sc.priorCloseMu.Unlock()
+	return priorClose
 }
 
 func scannerNYLocation() *time.Location {

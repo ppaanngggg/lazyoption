@@ -410,3 +410,102 @@ func TestScanner_ResolveRateForDTE_ModesAndFallback(t *testing.T) {
 		t.Fatalf("fallback mode: got=%.6f want=0.049", got)
 	}
 }
+
+func TestScanner_GapFilter_UsesPriorTradingDayClose(t *testing.T) {
+	sc, st, _ := setupScannerTest(t)
+	ctx := context.Background()
+	loc := scannerNYLocation()
+
+	// Monday 2026-05-04 at 10:00 ET; prior trading day is Friday 2026-05-01.
+	now := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	sc.SetClock(func() time.Time { return now })
+
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Gap Sandbox",
+		Provider:  "tradier",
+		Env:       "sandbox",
+		AccountID: "VA-GAP",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	spec, err := engine.BuildPreset("bull_put_spread", engine.PresetOptions{
+		Symbols:   []string{"SPY"},
+		MinDTE:    0,
+		MaxDTE:    0,
+		MinDelta:  0.05,
+		MaxDelta:  0.49,
+		WingWidth: 5,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	spec.Filters = []engine.FilterSpec{
+		{Type: "gap", Min: -0.005, Max: 0.005},
+	}
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:            "spy-gap-test",
+		BrokerAccountID: &acc.ID,
+		Enabled:         true,
+		Spec:            spec,
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	exp := "2026-05-04"
+	fake := &scanFakeBroker{
+		quotes:      map[string]float64{"SPY": 501.0},
+		expirations: map[string][]string{"SPY": {exp}},
+		chains: map[string]map[string][]broker.OptionContract{
+			"SPY": {
+				exp: {
+					{Symbol: "SPY260504P00495000", Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: exp, Bid: 0.90, Ask: 1.00, Volume: 100, OpenInterest: 500},
+					{Symbol: "SPY260504P00490000", Underlying: "SPY", OptionType: "put", Strike: 490, ExpirationDate: exp, Bid: 0.30, Ask: 0.40, Volume: 100, OpenInterest: 500},
+				},
+			},
+		},
+		intradayBars: map[string][]broker.UnderlyingBar{
+			"SPY": {
+				// Friday close = 500.0
+				{Timestamp: time.Date(2026, 5, 1, 15, 59, 0, 0, loc), Open: 499.8, High: 500.1, Low: 499.7, Close: 500.0, Volume: 1000},
+				// Monday open = 501.0 -> gap = +0.002 (+0.2%, within [-0.5%, +0.5%])
+				{Timestamp: time.Date(2026, 5, 4, 9, 30, 0, 0, loc), Open: 501.0, High: 501.2, Low: 500.8, Close: 501.0, Volume: 1000},
+			},
+		},
+		balance: broker.Balance{TotalEquity: 50000, TotalCash: 50000, OptionBP: 50000},
+	}
+	sc.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return fake, "sandbox", nil
+	})
+
+	outcome, err := sc.Scan(ctx, "manual", &strat.ID)
+	if err != nil {
+		t.Fatalf("Scan (in-range gap): %v", err)
+	}
+	sigs, err := st.ListSignals(store.SignalFilter{RunID: &outcome.Run.ID})
+	if err != nil {
+		t.Fatalf("ListSignals: %v", err)
+	}
+	if len(sigs) == 0 {
+		t.Fatalf("expected >=1 signal when gap=+0.2%% is within [-0.5%%, +0.5%%], got 0")
+	}
+
+	// Now simulate a +2.0% gap (510.0 vs prior close 500.0): must be filtered out (0 signals).
+	fake.intradayBars["SPY"][1].Open = 510.0
+	outcome2, err := sc.Scan(ctx, "manual", &strat.ID)
+	if err != nil {
+		t.Fatalf("Scan (out-of-range gap): %v", err)
+	}
+	sigs2, err := st.ListSignals(store.SignalFilter{RunID: &outcome2.Run.ID})
+	if err != nil {
+		t.Fatalf("ListSignals(2): %v", err)
+	}
+	if len(sigs2) != 0 {
+		t.Fatalf("expected 0 signals when gap=+2.0%% is outside [-0.5%%, +0.5%%], got %d", len(sigs2))
+	}
+}

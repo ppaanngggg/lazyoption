@@ -224,7 +224,20 @@ func (p *ReplayProvider) GetIntradayBars(_ context.Context, symbol string, from,
 
 	loc := NYLocation()
 	dateStr := from.In(loc).Format("2006-01-02")
-	bars, err := p.loadUnderlyingBars(sym, dateStr)
+	nowDateStr := now.In(loc).Format("2006-01-02")
+	var bars []UnderlyingBar
+	var err error
+	if dateStr == nowDateStr {
+		bars, err = p.loadUnderlyingBars(sym, dateStr)
+	} else {
+		if p.cache == nil {
+			return nil, fmt.Errorf("marketdata cache store is nil")
+		}
+		bars, err = p.cache.ReadUnderlyingBars(sym, dateStr)
+		if err == nil && len(bars) > 1 {
+			sort.Slice(bars, func(i, j int) bool { return bars[i].TsNs < bars[j].TsNs })
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
