@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"lazyoption/internal/app"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/store"
@@ -175,36 +176,43 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		t.Fatalf("expected 0 live orders (strict experiment_id isolation), got %d err=%v", len(liveOrders), err)
 	}
 
-	oRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/orders", created.ID), nil)
+	oRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/orders?limit=50&offset=0", created.ID), nil)
 	if oRec.Code != http.StatusOK {
 		t.Fatalf("GET orders: %d", oRec.Code)
 	}
-	var orders []store.TradeOrderRecord
-	if err := json.Unmarshal(oRec.Body.Bytes(), &orders); err != nil || len(orders) != 1 {
-		t.Fatalf("expected 1 order, got %d err=%v", len(orders), err)
+	var ordersPage app.ExperimentOrdersPage
+	if err := json.Unmarshal(oRec.Body.Bytes(), &ordersPage); err != nil || len(ordersPage.Items) != 1 || ordersPage.Total != 1 || ordersPage.HasMore {
+		t.Fatalf("expected 1 order page, got %+v err=%v", ordersPage, err)
 	}
 
-	lRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/ledger", created.ID), nil)
+	lRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/ledger?limit=50&offset=0", created.ID), nil)
 	if lRec.Code != http.StatusOK {
 		t.Fatalf("GET ledger: %d", lRec.Code)
 	}
-	var ledger []store.LedgerEventRecord
-	if err := json.Unmarshal(lRec.Body.Bytes(), &ledger); err != nil || len(ledger) != 2 {
-		t.Fatalf("expected 2 ledger events (fill + expire_otm), got %d err=%v", len(ledger), err)
+	var ledgerPage app.ExperimentLedgerPage
+	if err := json.Unmarshal(lRec.Body.Bytes(), &ledgerPage); err != nil || len(ledgerPage.Items) != 2 || ledgerPage.Total != 2 {
+		t.Fatalf("expected 2 ledger events (fill + expire_otm), got %+v err=%v", ledgerPage, err)
 	}
-	if ledger[0].EventType != "fill" || ledger[1].EventType != "expire_otm" {
-		t.Fatalf("unexpected ledger event types: %+v", ledger)
+	if ledgerPage.Items[0].EventType != "fill" || ledgerPage.Items[1].EventType != "expire_otm" {
+		t.Fatalf("unexpected ledger event types: %+v", ledgerPage.Items)
 	}
 
-	sRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/signals", created.ID), nil)
+	sRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/signals?limit=50&offset=0", created.ID), nil)
 	if sRec.Code != http.StatusOK {
 		t.Fatalf("GET signals: %d", sRec.Code)
 	}
-	var sigResp struct {
-		Signals []store.SignalRecord `json:"signals"`
+	var sigPage app.ExperimentSignalsPage
+	if err := json.Unmarshal(sRec.Body.Bytes(), &sigPage); err != nil || len(sigPage.Items) != 1 || sigPage.Total != 1 {
+		t.Fatalf("expected 1 signal page, got %+v err=%v", sigPage, err)
 	}
-	if err := json.Unmarshal(sRec.Body.Bytes(), &sigResp); err != nil || len(sigResp.Signals) != 1 {
-		t.Fatalf("expected 1 signal, got %d err=%v", len(sigResp.Signals), err)
+
+	tRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/timeline?limit=50&offset=0&include_chart_trades=true", created.ID), nil)
+	if tRec.Code != http.StatusOK {
+		t.Fatalf("GET timeline: %d", tRec.Code)
+	}
+	var tlPage app.ExperimentTimeline
+	if err := json.Unmarshal(tRec.Body.Bytes(), &tlPage); err != nil || tlPage.Total < 1 || len(tlPage.Items) < 1 || len(tlPage.ChartTrades) != 1 {
+		t.Fatalf("unexpected timeline page: %+v err=%v", tlPage, err)
 	}
 
 	// 7. List experiments before deleting.

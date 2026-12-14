@@ -291,17 +291,17 @@ func TestIsolation_ExperimentDoesNotPolluteLiveData(t *testing.T) {
 	}
 
 	// Experiment has its own orders, signals, and ledger.
-	expOrders, err := svc.ListExperimentOrders(done.ID, 100)
-	if err != nil || len(expOrders) == 0 {
-		t.Fatalf("expected experiment orders, got len=%d err=%v", len(expOrders), err)
+	expOrders, err := svc.ListExperimentOrders(done.ID, app.ExperimentOrdersQuery{Limit: 100})
+	if err != nil || len(expOrders.Items) == 0 {
+		t.Fatalf("expected experiment orders, got len=%d err=%v", len(expOrders.Items), err)
 	}
-	expSignals, err := svc.ListExperimentSignals(done.ID)
-	if err != nil || len(expSignals.Runs) == 0 || len(expSignals.Signals) == 0 {
-		t.Fatalf("expected experiment runs & signals, got runs=%d signals=%d err=%v", len(expSignals.Runs), len(expSignals.Signals), err)
+	expSignals, err := svc.ListExperimentSignals(done.ID, app.ExperimentSignalsQuery{})
+	if err != nil || len(expSignals.Items) == 0 {
+		t.Fatalf("expected experiment signals, got signals=%d err=%v", len(expSignals.Items), err)
 	}
-	expLedger, err := svc.ListExperimentLedger(done.ID)
-	if err != nil || len(expLedger) == 0 {
-		t.Fatalf("expected experiment ledger events, got len=%d err=%v", len(expLedger), err)
+	expLedger, err := svc.ListExperimentLedger(done.ID, app.ExperimentLedgerQuery{})
+	if err != nil || len(expLedger.Items) == 0 {
+		t.Fatalf("expected experiment ledger events, got len=%d err=%v", len(expLedger.Items), err)
 	}
 
 	// Live tables must remain completely untouched.

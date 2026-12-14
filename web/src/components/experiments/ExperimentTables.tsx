@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BookmarkPlus, Check, ChevronRight } from 'lucide-react'
+import { BookmarkPlus, Check, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import {
   api,
@@ -48,81 +48,207 @@ function QueryErrorBanner({
   )
 }
 
+export function PaginationBar({
+  total,
+  limit,
+  offset,
+  hasMore,
+  itemLabel = 'items',
+  onOffsetChange,
+}: {
+  total: number
+  limit: number
+  offset: number
+  hasMore: boolean
+  itemLabel?: string
+  onOffsetChange: (nextOffset: number) => void
+}) {
+  if (total <= limit && offset === 0) return null
+  const pageSize = Math.max(1, limit)
+  const currentPage = Math.floor(offset / pageSize) + 1
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const start = total === 0 ? 0 : offset + 1
+  const end = Math.min(total, offset + pageSize)
+
+  return (
+    <div className="mt-4 pt-3 border-t border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
+      <span className="font-mono-num text-xs text-(--e-muted)">
+        Showing {start}–{end} of {total} {itemLabel}
+      </span>
+      <div className="inline-flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={offset <= 0}
+          onClick={() => onOffsetChange(Math.max(0, offset - pageSize))}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-ink) hover:border-(--e-hairline-strong) disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+          <span>Prev</span>
+        </button>
+        <span className="font-mono-num text-xs text-(--e-secondary) px-2">
+          Page {currentPage} / {totalPages}
+        </span>
+        <button
+          type="button"
+          disabled={!hasMore}
+          onClick={() => onOffsetChange(offset + pageSize)}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-ink) hover:border-(--e-hairline-strong) disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+        >
+          <span>Next</span>
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function ExperimentOrdersTable({
   loading,
   error,
   onRetry,
   orders,
+  total,
+  limit,
+  offset,
+  hasMore,
+  statusFilter,
+  sortDir,
+  onStatusFilterChange,
+  onSortDirChange,
+  onOffsetChange,
 }: {
   loading: boolean
   error?: unknown
   onRetry?: () => void
   orders: TradeOrder[]
+  total: number
+  limit: number
+  offset: number
+  hasMore: boolean
+  statusFilter: string
+  sortDir: 'asc' | 'desc'
+  onStatusFilterChange: (status: string) => void
+  onSortDirChange: (dir: 'asc' | 'desc') => void
+  onOffsetChange: (offset: number) => void
 }) {
-  if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading orders...</div>
-  if (error) return <QueryErrorBanner label="orders" error={error} onRetry={onRetry} />
-  if (orders.length === 0) {
-    return <div className="text-sm text-(--e-muted) py-4">No orders placed in this experiment.</div>
-  }
   return (
-    <table className="w-full text-left text-sm border-collapse">
-      <thead>
-        <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-          <th className="py-2 pr-3 font-medium">Time (UTC)</th>
-          <th className="py-2 pr-3 font-medium">Strategy</th>
-          <th className="py-2 pr-3 font-medium">Symbol / Legs</th>
-          <th className="py-2 pr-3 font-medium">Exp</th>
-          <th className="py-2 pr-3 font-medium text-right">Price / Fill</th>
-          <th className="py-2 pr-3 font-medium text-right">Collateral</th>
-          <th className="py-2 font-medium">Status</th>
-        </tr>
-      </thead>
-      <tbody className="divide-y divide-(--e-hairline)">
-        {orders.map((o) => (
-          <tr key={o.id} className="hover:bg-(--e-row-active)">
-            <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-              {o.created_at}
-            </td>
-            <td className="py-2 pr-3 text-(--e-ink)">{o.strategy_name || '—'}</td>
-            <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
-              {o.symbol} · {formatLegsSummary(o.legs)}
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">{o.expiration}</td>
-            <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink) whitespace-nowrap">
-              {(() => {
-                const cfTag =
-                  o.order_intent === 'close' || o.order_type?.toLowerCase() === 'debit'
-                    ? 'DB'
-                    : 'CR'
-                const isMarket = o.order_type?.toLowerCase() === 'market'
-                return (
-                  <>
-                    <span>{isMarket ? 'Market' : `$${o.limit_price.toFixed(2)} ${cfTag}`}</span>
-                    {o.avg_fill_price > 0 && (
-                      <span className="text-(--e-profit) ml-1.5">
-                        / ${o.avg_fill_price.toFixed(2)} {cfTag}
-                      </span>
-                    )}
-                  </>
-                )
-              })()}
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-right text-(--e-secondary)">
-              {formatCurrency(o.collateral)}
-            </td>
-            <td className="py-2">
-              <span
-                className={`inline-block px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
-                  o.status,
-                )}`}
-              >
-                {o.status}
-              </span>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
+          {(
+            [
+              ['all', 'All'],
+              ['filled', 'Filled'],
+              ['canceled', 'Canceled'],
+              ['expired', 'Expired'],
+              ['rejected', 'Rejected'],
+            ] as [string, string][]
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => onStatusFilterChange(val)}
+              className={`px-2.5 py-1 rounded-(--r-sm) text-xs transition-colors ${
+                statusFilter === val
+                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                  : 'text-(--e-secondary) hover:text-(--e-ink)'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="inline-flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onSortDirChange(sortDir === 'desc' ? 'asc' : 'desc')}
+            className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+          >
+            Time: {sortDir === 'desc' ? 'Newest ↓' : 'Oldest ↑'}
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="text-sm text-(--e-muted) py-4">Loading orders...</div>
+      ) : error ? (
+        <QueryErrorBanner label="orders" error={error} onRetry={onRetry} />
+      ) : orders.length === 0 ? (
+        <div className="text-sm text-(--e-muted) py-4">No orders match this filter.</div>
+      ) : (
+        <>
+          <table className="w-full text-left text-sm border-collapse">
+            <thead>
+              <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
+                <th className="py-2 pr-3 font-medium">Time (UTC)</th>
+                <th className="py-2 pr-3 font-medium">Strategy</th>
+                <th className="py-2 pr-3 font-medium">Symbol / Legs</th>
+                <th className="py-2 pr-3 font-medium">Exp</th>
+                <th className="py-2 pr-3 font-medium text-right">Price / Fill</th>
+                <th className="py-2 pr-3 font-medium text-right">Collateral</th>
+                <th className="py-2 font-medium">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-(--e-hairline)">
+              {orders.map((o) => (
+                <tr key={o.id} className="hover:bg-(--e-row-active)">
+                  <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
+                    {o.created_at}
+                  </td>
+                  <td className="py-2 pr-3 text-(--e-ink)">{o.strategy_name || '—'}</td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
+                    {o.symbol} · {formatLegsSummary(o.legs)}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">{o.expiration}</td>
+                  <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink) whitespace-nowrap">
+                    {(() => {
+                      const cfTag =
+                        o.order_intent === 'close' || o.order_type?.toLowerCase() === 'debit'
+                          ? 'DB'
+                          : 'CR'
+                      const isMarket = o.order_type?.toLowerCase() === 'market'
+                      return (
+                        <>
+                          <span>
+                            {isMarket ? 'Market' : `$${o.limit_price.toFixed(2)} ${cfTag}`}
+                          </span>
+                          {o.avg_fill_price > 0 && (
+                            <span className="text-(--e-profit) ml-1.5">
+                              / ${o.avg_fill_price.toFixed(2)} {cfTag}
+                            </span>
+                          )}
+                        </>
+                      )
+                    })()}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-right text-(--e-secondary)">
+                    {formatCurrency(o.collateral)}
+                  </td>
+                  <td className="py-2">
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
+                        o.status,
+                      )}`}
+                    >
+                      {o.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <PaginationBar
+            total={total}
+            limit={limit}
+            offset={offset}
+            hasMore={hasMore}
+            itemLabel="orders"
+            onOffsetChange={onOffsetChange}
+          />
+        </>
+      )}
+    </div>
   )
 }
 
@@ -131,61 +257,126 @@ export function ExperimentSignalsTable({
   error,
   onRetry,
   signals,
+  total,
+  limit,
+  offset,
+  hasMore,
+  sortBy,
+  sortDir,
+  onSortByChange,
+  onSortDirChange,
+  onOffsetChange,
 }: {
   loading: boolean
   error?: unknown
   onRetry?: () => void
   signals: Signal[]
+  total: number
+  limit: number
+  offset: number
+  hasMore: boolean
+  sortBy: 'time' | 'annual_return' | 'net_credit'
+  sortDir: 'asc' | 'desc'
+  onSortByChange: (sortBy: 'time' | 'annual_return' | 'net_credit') => void
+  onSortDirChange: (dir: 'asc' | 'desc') => void
+  onOffsetChange: (offset: number) => void
 }) {
-  if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading signals...</div>
-  if (error) return <QueryErrorBanner label="signals" error={error} onRetry={onRetry} />
-  if (signals.length === 0) {
-    return (
-      <div className="text-sm text-(--e-muted) py-4">No signals generated in this experiment.</div>
-    )
-  }
   return (
-    <table className="w-full text-left text-sm border-collapse">
-      <thead>
-        <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-          <th className="py-2 pr-3 font-medium">Time (UTC)</th>
-          <th className="py-2 pr-3 font-medium">Symbol</th>
-          <th className="py-2 pr-3 font-medium">Structure</th>
-          <th className="py-2 pr-3 font-medium">Legs</th>
-          <th className="py-2 pr-3 font-medium">Exp (DTE)</th>
-          <th className="py-2 pr-3 font-medium text-right">Credit</th>
-          <th className="py-2 font-medium text-right">Ann. Return</th>
-        </tr>
-      </thead>
-      <tbody className="divide-y divide-(--e-hairline)">
-        {signals.map((sig) => (
-          <tr key={sig.id} className="hover:bg-(--e-row-active)">
-            <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-              {sig.created_at}
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
-              {sig.symbol}{' '}
-              <span className="text-(--e-muted)">@ ${sig.underlying_price.toFixed(2)}</span>
-            </td>
-            <td className="py-2 pr-3 text-(--e-secondary)">
-              {STRATEGY_META[sig.structure]?.label ?? sig.structure}
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
-              {formatLegsSummary(sig.legs)}
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">
-              {sig.expiration} ({sig.dte}d)
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
-              ${sig.net_credit.toFixed(2)}
-            </td>
-            <td className="py-2 font-mono-num text-right text-(--e-profit)">
-              {formatPct(sig.annual_return)}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
+          {(
+            [
+              ['time', 'Time'],
+              ['net_credit', 'Credit'],
+              ['annual_return', 'Ann. Return'],
+            ] as ['time' | 'annual_return' | 'net_credit', string][]
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => onSortByChange(val)}
+              className={`px-2.5 py-1 rounded-(--r-sm) text-xs transition-colors ${
+                sortBy === val
+                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                  : 'text-(--e-secondary) hover:text-(--e-ink)'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => onSortDirChange(sortDir === 'desc' ? 'asc' : 'desc')}
+          className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+        >
+          {sortDir === 'desc' ? 'Desc ↓' : 'Asc ↑'}
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="text-sm text-(--e-muted) py-4">Loading signals...</div>
+      ) : error ? (
+        <QueryErrorBanner label="signals" error={error} onRetry={onRetry} />
+      ) : signals.length === 0 ? (
+        <div className="text-sm text-(--e-muted) py-4">
+          No signals generated in this experiment.
+        </div>
+      ) : (
+        <>
+          <table className="w-full text-left text-sm border-collapse">
+            <thead>
+              <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
+                <th className="py-2 pr-3 font-medium">Time (UTC)</th>
+                <th className="py-2 pr-3 font-medium">Symbol</th>
+                <th className="py-2 pr-3 font-medium">Structure</th>
+                <th className="py-2 pr-3 font-medium">Legs</th>
+                <th className="py-2 pr-3 font-medium">Exp (DTE)</th>
+                <th className="py-2 pr-3 font-medium text-right">Credit</th>
+                <th className="py-2 font-medium text-right">Ann. Return</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-(--e-hairline)">
+              {signals.map((sig) => (
+                <tr key={sig.id} className="hover:bg-(--e-row-active)">
+                  <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
+                    {sig.created_at}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
+                    {sig.symbol}{' '}
+                    <span className="text-(--e-muted)">@ ${sig.underlying_price.toFixed(2)}</span>
+                  </td>
+                  <td className="py-2 pr-3 text-(--e-secondary)">
+                    {STRATEGY_META[sig.structure]?.label ?? sig.structure}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
+                    {formatLegsSummary(sig.legs)}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-secondary)">
+                    {sig.expiration} ({sig.dte}d)
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
+                    ${sig.net_credit.toFixed(2)}
+                  </td>
+                  <td className="py-2 font-mono-num text-right text-(--e-profit)">
+                    {formatPct(sig.annual_return)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <PaginationBar
+            total={total}
+            limit={limit}
+            offset={offset}
+            hasMore={hasMore}
+            itemLabel="signals"
+            onOffsetChange={onOffsetChange}
+          />
+        </>
+      )}
+    </div>
   )
 }
 
@@ -458,22 +649,30 @@ export function ExperimentLedgerTable({
   error,
   onRetry,
   events,
+  total,
+  limit,
+  offset,
+  hasMore,
+  eventTypeFilter,
+  sortDir,
+  onEventTypeFilterChange,
+  onSortDirChange,
+  onOffsetChange,
 }: {
   loading: boolean
   error?: unknown
   onRetry?: () => void
   events: LedgerEvent[]
+  total: number
+  limit: number
+  offset: number
+  hasMore: boolean
+  eventTypeFilter: string
+  sortDir: 'asc' | 'desc'
+  onEventTypeFilterChange: (eventType: string) => void
+  onSortDirChange: (dir: 'asc' | 'desc') => void
+  onOffsetChange: (offset: number) => void
 }) {
-  if (loading) return <div className="text-sm text-(--e-muted) py-4">Loading ledger...</div>
-  if (error) return <QueryErrorBanner label="ledger" error={error} onRetry={onRetry} />
-  if (events.length === 0) {
-    return (
-      <div className="text-sm text-(--e-muted) py-4">
-        No settlement or cashflow events recorded in this experiment.
-      </div>
-    )
-  }
-
   const eventPill = (eventType: string) => {
     switch (eventType) {
       case 'expire_otm':
@@ -493,69 +692,127 @@ export function ExperimentLedgerTable({
   }
 
   return (
-    <table className="w-full text-left text-sm border-collapse">
-      <thead>
-        <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-          <th className="py-2 pr-3 font-medium">Time (UTC)</th>
-          <th className="py-2 pr-3 font-medium">Event</th>
-          <th className="py-2 pr-3 font-medium">Contract</th>
-          <th className="py-2 pr-3 font-medium text-right">Spot</th>
-          <th className="py-2 pr-3 font-medium text-right">Cash Δ</th>
-          <th className="py-2 pr-3 font-medium text-right">Realized P&amp;L Δ</th>
-          <th className="py-2 pr-3 font-medium text-right">Cash After</th>
-          <th className="py-2 font-medium">Note</th>
-        </tr>
-      </thead>
-      <tbody className="divide-y divide-(--e-hairline)">
-        {events.map((ev) => (
-          <tr key={ev.id} className="hover:bg-(--e-row-active)">
-            <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-              {ev.timestamp}
-            </td>
-            <td className="py-2.5 pr-3">
-              <span
-                className={`inline-block px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${eventPill(
-                  ev.event_type,
-                )}`}
-              >
-                {ev.event_type}
-              </span>
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-(--e-ink) whitespace-nowrap">
-              {ev.contract_symbol || ev.symbol}
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-right text-(--e-secondary)">
-              {ev.underlying_price > 0 ? `$${ev.underlying_price.toFixed(2)}` : '—'}
-            </td>
-            <td
-              className={`py-2 pr-3 font-mono-num text-right ${
-                ev.cash_delta > 0
-                  ? 'text-(--e-profit)'
-                  : ev.cash_delta < 0
-                    ? 'text-(--e-loss)'
-                    : 'text-(--e-muted)'
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
+          {(
+            [
+              ['all', 'All'],
+              ['fill', 'Fill'],
+              ['spread_settle', 'Spread Settle'],
+              ['expire_otm', 'Expire OTM'],
+              ['assign_put', 'Assign Put'],
+              ['assign_call', 'Assign Call'],
+            ] as [string, string][]
+          ).map(([val, label]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => onEventTypeFilterChange(val)}
+              className={`px-2.5 py-1 rounded-(--r-sm) text-xs transition-colors ${
+                eventTypeFilter === val
+                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                  : 'text-(--e-secondary) hover:text-(--e-ink)'
               }`}
             >
-              {formatSignedCurrency(ev.cash_delta)}
-            </td>
-            <td
-              className={`py-2 pr-3 font-mono-num text-right ${
-                ev.realized_pl_delta > 0
-                  ? 'text-(--e-profit)'
-                  : ev.realized_pl_delta < 0
-                    ? 'text-(--e-loss)'
-                    : 'text-(--e-muted)'
-              }`}
-            >
-              {formatSignedCurrency(ev.realized_pl_delta)}
-            </td>
-            <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
-              {formatCurrency(ev.cash_after)}
-            </td>
-            <td className="py-2.5 text-xs text-(--e-secondary)">{ev.note}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onSortDirChange(sortDir === 'desc' ? 'asc' : 'desc')}
+          className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+        >
+          Time: {sortDir === 'desc' ? 'Newest ↓' : 'Oldest ↑'}
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="text-sm text-(--e-muted) py-4">Loading ledger...</div>
+      ) : error ? (
+        <QueryErrorBanner label="ledger" error={error} onRetry={onRetry} />
+      ) : events.length === 0 ? (
+        <div className="text-sm text-(--e-muted) py-4">
+          No settlement or cashflow events match this filter.
+        </div>
+      ) : (
+        <>
+          <table className="w-full text-left text-sm border-collapse">
+            <thead>
+              <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
+                <th className="py-2 pr-3 font-medium">Time (UTC)</th>
+                <th className="py-2 pr-3 font-medium">Event</th>
+                <th className="py-2 pr-3 font-medium">Contract</th>
+                <th className="py-2 pr-3 font-medium text-right">Spot</th>
+                <th className="py-2 pr-3 font-medium text-right">Cash Δ</th>
+                <th className="py-2 pr-3 font-medium text-right">Realized P&amp;L Δ</th>
+                <th className="py-2 pr-3 font-medium text-right">Cash After</th>
+                <th className="py-2 font-medium">Note</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-(--e-hairline)">
+              {events.map((ev) => (
+                <tr key={ev.id} className="hover:bg-(--e-row-active)">
+                  <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
+                    {ev.timestamp}
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${eventPill(
+                        ev.event_type,
+                      )}`}
+                    >
+                      {ev.event_type}
+                    </span>
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-(--e-ink) whitespace-nowrap">
+                    {ev.contract_symbol || ev.symbol}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-right text-(--e-secondary)">
+                    {ev.underlying_price > 0 ? `$${ev.underlying_price.toFixed(2)}` : '—'}
+                  </td>
+                  <td
+                    className={`py-2 pr-3 font-mono-num text-right ${
+                      ev.cash_delta > 0
+                        ? 'text-(--e-profit)'
+                        : ev.cash_delta < 0
+                          ? 'text-(--e-loss)'
+                          : 'text-(--e-muted)'
+                    }`}
+                  >
+                    {formatSignedCurrency(ev.cash_delta)}
+                  </td>
+                  <td
+                    className={`py-2 pr-3 font-mono-num text-right ${
+                      ev.realized_pl_delta > 0
+                        ? 'text-(--e-profit)'
+                        : ev.realized_pl_delta < 0
+                          ? 'text-(--e-loss)'
+                          : 'text-(--e-muted)'
+                    }`}
+                  >
+                    {formatSignedCurrency(ev.realized_pl_delta)}
+                  </td>
+                  <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
+                    {formatCurrency(ev.cash_after)}
+                  </td>
+                  <td className="py-2.5 text-xs text-(--e-secondary)">{ev.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <PaginationBar
+            total={total}
+            limit={limit}
+            offset={offset}
+            hasMore={hasMore}
+            itemLabel="events"
+            onOffsetChange={onOffsetChange}
+          />
+        </>
+      )}
+    </div>
   )
 }

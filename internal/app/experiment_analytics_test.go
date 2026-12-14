@@ -146,18 +146,21 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tl, err := svc.GetExperimentTimeline(expRec.ID)
+	tl, err := svc.GetExperimentTimeline(expRec.ID, ExperimentTimelineQuery{IncludeChartTrades: true})
 	if err != nil {
 		t.Fatalf("GetExperimentTimeline: %v", err)
 	}
 	if tl.Summary.TotalScans != 1 || tl.Summary.TotalSignals != 2 || tl.Summary.Wins != 1 || tl.Summary.WinRate != 1.0 {
 		t.Fatalf("unexpected timeline summary: %+v", tl.Summary)
 	}
-	if len(tl.Entries) != 1 || len(tl.Entries[0].Signals) != 2 || len(tl.Entries[0].SelectedSignalIDs) != 1 || tl.Entries[0].SelectedSignalIDs[0] != sigs[0].ID {
-		t.Fatalf("unexpected timeline entries: %+v", tl.Entries)
+	if len(tl.Items) != 1 || tl.Total != 1 || tl.TotalAll != 1 || tl.HasMore || len(tl.Items[0].Signals) != 2 || len(tl.Items[0].SelectedSignalIDs) != 1 || tl.Items[0].SelectedSignalIDs[0] != sigs[0].ID {
+		t.Fatalf("unexpected timeline items: %+v", tl.Items)
 	}
-	if len(tl.Trades) != 1 || len(tl.Trades[0].CloseOrders) != 1 || tl.Trades[0].HoldMinutes != 20 {
-		t.Fatalf("unexpected trades: %+v", tl.Trades)
+	if len(tl.Items[0].TradeGroups) != 1 || len(tl.Items[0].TradeGroups[0].CloseOrders) != 1 || tl.Items[0].TradeGroups[0].HoldMinutes != 20 {
+		t.Fatalf("unexpected trade groups: %+v", tl.Items[0].TradeGroups)
+	}
+	if len(tl.ChartTrades) != 1 || tl.ChartTrades[0].TradeGroupID != tg.ID || tl.ChartTrades[0].RealizedPL != 30 {
+		t.Fatalf("unexpected chart trades: %+v", tl.ChartTrades)
 	}
 
 	track, err := svc.GetExperimentTradeGroupTrack(expRec.ID, tg.ID)
@@ -190,7 +193,7 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 	}
 
 	// Invalid IDs return clean domain errors.
-	if _, err := svc.GetExperimentTimeline(9999); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.GetExperimentTimeline(9999, ExperimentTimelineQuery{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for missing experiment timeline, got %v", err)
 	}
 	if _, err := svc.GetExperimentTradeGroupTrack(expRec.ID, 9999); !errors.Is(err, ErrNotFound) {
@@ -297,7 +300,7 @@ func TestExperimentTimeline_ExpiredAssignedAndMultiLegLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tl, err := svc.GetExperimentTimeline(expRec.ID)
+	tl, err := svc.GetExperimentTimeline(expRec.ID, ExperimentTimelineQuery{IncludeChartTrades: true})
 	if err != nil {
 		t.Fatalf("GetExperimentTimeline: %v", err)
 	}
@@ -307,17 +310,144 @@ func TestExperimentTimeline_ExpiredAssignedAndMultiLegLedger(t *testing.T) {
 	if tl.Summary.Wins != 1 || tl.Summary.Losses != 1 || math.Abs(tl.Summary.WinRate-0.5) > 1e-6 {
 		t.Fatalf("expected 1 win / 1 loss / 0.5 winRate, got %+v", tl.Summary)
 	}
-	if len(tl.Trades) != 2 {
-		t.Fatalf("expected 2 trades, got %d", len(tl.Trades))
+	if len(tl.ChartTrades) != 2 {
+		t.Fatalf("expected 2 chart trades, got %d", len(tl.ChartTrades))
 	}
-	// Find the bull_put_spread trade and verify its multi-leg ledger events are linked.
+	// Find the bull_put_spread trade inside Items and verify its multi-leg ledger events are linked.
 	var bpsTrade *ExperimentTradeItem
-	for i := range tl.Trades {
-		if tl.Trades[i].TradeGroup.Structure == "bull_put_spread" {
-			bpsTrade = &tl.Trades[i]
+	for i := range tl.Items {
+		for j := range tl.Items[i].TradeGroups {
+			if tl.Items[i].TradeGroups[j].TradeGroup.Structure == "bull_put_spread" {
+				bpsTrade = &tl.Items[i].TradeGroups[j]
+			}
 		}
 	}
 	if bpsTrade == nil || len(bpsTrade.LedgerEvents) != 2 {
 		t.Fatalf("expected 2 linked multi-leg ledger events for BPS trade, got %+v", bpsTrade)
+	}
+
+	// Verify backend pagination, filtering, sorting, and trade_group_id jump.
+	page1, err := svc.GetExperimentTimeline(expRec.ID, ExperimentTimelineQuery{
+		SortBy:  "realized_pl",
+		SortDir: "desc",
+		Limit:   1,
+		Offset:  0,
+	})
+	if err != nil {
+		t.Fatalf("GetExperimentTimeline page1: %v", err)
+	}
+	if len(page1.Items) != 1 || page1.Total != 2 || page1.TotalAll != 2 || !page1.HasMore || len(page1.ChartTrades) != 0 {
+		t.Fatalf("unexpected page1 metadata: len=%d total=%d totalAll=%d hasMore=%v chartTrades=%d",
+			len(page1.Items), page1.Total, page1.TotalAll, page1.HasMore, len(page1.ChartTrades))
+	}
+	if page1.Items[0].TradeGroups[0].TradeGroup.RealizedPL <= 0 {
+		t.Fatalf("expected highest realized_pl first on desc sort, got %+v", page1.Items[0].TradeGroups[0].TradeGroup.RealizedPL)
+	}
+
+	losersOnly, err := svc.GetExperimentTimeline(expRec.ID, ExperimentTimelineQuery{Filter: "losers"})
+	if err != nil {
+		t.Fatalf("GetExperimentTimeline losers: %v", err)
+	}
+	if losersOnly.Total != 1 || losersOnly.TotalAll != 2 || len(losersOnly.Items) != 1 || losersOnly.Items[0].TradeGroups[0].TradeGroup.RealizedPL >= 0 {
+		t.Fatalf("unexpected losers filter result: total=%d totalAll=%d items=%d", losersOnly.Total, losersOnly.TotalAll, len(losersOnly.Items))
+	}
+
+	jumped, err := svc.GetExperimentTimeline(expRec.ID, ExperimentTimelineQuery{TradeGroupID: bpsTrade.TradeGroup.ID})
+	if err != nil {
+		t.Fatalf("GetExperimentTimeline trade_group_id jump: %v", err)
+	}
+	if jumped.Total != 1 || len(jumped.Items) != 1 || jumped.Items[0].TradeGroups[0].TradeGroup.ID != bpsTrade.TradeGroup.ID {
+		t.Fatalf("unexpected trade_group_id jump result: %+v", jumped)
+	}
+}
+
+func TestAssessAssignmentRisk(t *testing.T) {
+	icLegs := []store.SignalLegRecord{
+		{Action: "buy", OptionType: "put", Strike: 575, ContractSymbol: "SPY   250102P00575000"},
+		{Action: "sell", OptionType: "put", Strike: 580, ContractSymbol: "SPY   250102P00580000"},
+		{Action: "sell", OptionType: "call", Strike: 585, ContractSymbol: "SPY   250102C00585000"},
+		{Action: "buy", OptionType: "call", Strike: 590, ContractSymbol: "SPY   250102C00590000"},
+	}
+
+	cases := []struct {
+		name      string
+		status    string
+		spot      float64
+		legs      []store.SignalLegRecord
+		wantLevel string // "" means nil
+	}{
+		{
+			name:      "intraday closed has no assignment risk",
+			status:    "closed",
+			spot:      582.0,
+			legs:      icLegs,
+			wantLevel: "",
+		},
+		{
+			name:      "expired safe OTM beyond $1",
+			status:    "expired",
+			spot:      582.50,
+			legs:      icLegs,
+			wantLevel: "",
+		},
+		{
+			name:      "expired near pin within $1 of short call",
+			status:    "expired",
+			spot:      584.64,
+			legs:      icLegs,
+			wantLevel: "near_pin",
+		},
+		{
+			name:      "expired pin risk between short put and long put",
+			status:    "expired",
+			spot:      578.20,
+			legs:      icLegs,
+			wantLevel: "pin_risk",
+		},
+		{
+			name:      "expired pin risk between short call and long call",
+			status:    "expired",
+			spot:      587.10,
+			legs:      icLegs,
+			wantLevel: "pin_risk",
+		},
+		{
+			name:      "expired full ITM below long put",
+			status:    "expired",
+			spot:      573.50,
+			legs:      icLegs,
+			wantLevel: "full_itm",
+		},
+		{
+			name:      "single-leg assigned CSP",
+			status:    "assigned",
+			spot:      579.10,
+			legs:      []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 580}},
+			wantLevel: "assigned",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tg := store.TradeGroupRecord{Status: tc.status, Legs: tc.legs}
+			evType := "spread_settle"
+			if tc.status == "assigned" {
+				evType = "assign_put"
+			}
+			ledger := []store.LedgerEventRecord{{EventType: evType, UnderlyingPrice: tc.spot}}
+			got := assessAssignmentRisk(tg, nil, ledger)
+			if tc.wantLevel == "" {
+				if got != nil {
+					t.Fatalf("expected nil assignment risk, got %+v", got)
+				}
+				return
+			}
+			if got == nil || got.Level != tc.wantLevel {
+				t.Fatalf("expected level=%q, got %+v", tc.wantLevel, got)
+			}
+			if got.Summary == "" {
+				t.Fatalf("expected non-empty summary for %+v", got)
+			}
+		})
 	}
 }

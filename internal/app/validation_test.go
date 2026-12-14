@@ -267,22 +267,22 @@ func TestValidation_ExperimentsMarketDataAndSystem(t *testing.T) {
 	if _, err := svc.GetExperiment(9999); !errors.Is(err, app.ErrNotFound) {
 		t.Fatalf("GetExperiment(9999) err=%v, want ErrNotFound", err)
 	}
-	if _, err := svc.ListExperimentOrders(0, 10); !errors.Is(err, app.ErrInvalidInput) {
+	if _, err := svc.ListExperimentOrders(0, app.ExperimentOrdersQuery{Limit: 10}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListExperimentOrders(0) err=%v, want ErrInvalidInput", err)
 	}
-	if _, err := svc.ListExperimentOrders(9999, 10); !errors.Is(err, app.ErrNotFound) {
+	if _, err := svc.ListExperimentOrders(9999, app.ExperimentOrdersQuery{Limit: 10}); !errors.Is(err, app.ErrNotFound) {
 		t.Fatalf("ListExperimentOrders(9999) err=%v, want ErrNotFound", err)
 	}
-	if _, err := svc.ListExperimentSignals(0); !errors.Is(err, app.ErrInvalidInput) {
+	if _, err := svc.ListExperimentSignals(0, app.ExperimentSignalsQuery{}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListExperimentSignals(0) err=%v, want ErrInvalidInput", err)
 	}
-	if _, err := svc.ListExperimentSignals(9999); !errors.Is(err, app.ErrNotFound) {
+	if _, err := svc.ListExperimentSignals(9999, app.ExperimentSignalsQuery{}); !errors.Is(err, app.ErrNotFound) {
 		t.Fatalf("ListExperimentSignals(9999) err=%v, want ErrNotFound", err)
 	}
-	if _, err := svc.ListExperimentLedger(0); !errors.Is(err, app.ErrInvalidInput) {
+	if _, err := svc.ListExperimentLedger(0, app.ExperimentLedgerQuery{}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListExperimentLedger(0) err=%v, want ErrInvalidInput", err)
 	}
-	if _, err := svc.ListExperimentLedger(9999); !errors.Is(err, app.ErrNotFound) {
+	if _, err := svc.ListExperimentLedger(9999, app.ExperimentLedgerQuery{}); !errors.Is(err, app.ErrNotFound) {
 		t.Fatalf("ListExperimentLedger(9999) err=%v, want ErrNotFound", err)
 	}
 	if err := svc.DeleteExperiment(0); !errors.Is(err, app.ErrInvalidInput) {

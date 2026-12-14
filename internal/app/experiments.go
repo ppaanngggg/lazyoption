@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,6 +19,103 @@ import (
 // DefaultMaxConcurrentExperiments is the maximum number of replay experiments
 // allowed to execute simultaneously; additional experiments wait in "queued" state.
 const DefaultMaxConcurrentExperiments = 4
+
+const (
+	// DefaultExperimentPageLimit is the default page size for experiment sub-resource lists.
+	DefaultExperimentPageLimit = 50
+	// MaxExperimentPageLimit is the maximum page size accepted for experiment sub-resource lists.
+	MaxExperimentPageLimit = 200
+	// maxExperimentInternalFetch is an internal upper bound when loading experiment records from SQLite
+	// prior to backend filtering, sorting, and pagination.
+	maxExperimentInternalFetch = 100000
+)
+
+func normalizeExperimentPage(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = DefaultExperimentPageLimit
+	} else if limit > MaxExperimentPageLimit {
+		limit = MaxExperimentPageLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+func paginateExperimentSlice[T any](items []T, limit, offset int) ([]T, int, int, int, bool) {
+	limit, offset = normalizeExperimentPage(limit, offset)
+	total := len(items)
+	if offset >= total {
+		return []T{}, total, limit, offset, false
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	page := items[offset:end]
+	if page == nil {
+		page = []T{}
+	}
+	return page, total, limit, offset, end < total
+}
+
+// ExperimentOrdersQuery configures backend filtering, sorting, and pagination for experiment orders.
+type ExperimentOrdersQuery struct {
+	Status     string `json:"status,omitempty"`
+	Symbol     string `json:"symbol,omitempty"`
+	StrategyID *int64 `json:"strategy_id,omitempty"`
+	SortDir    string `json:"sort_dir,omitempty"` // desc (default) or asc
+	Limit      int    `json:"limit,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+}
+
+// ExperimentOrdersPage is a paginated list of simulated experiment orders.
+type ExperimentOrdersPage struct {
+	Items   []store.TradeOrderRecord `json:"items"`
+	Total   int                      `json:"total"`
+	Limit   int                      `json:"limit"`
+	Offset  int                      `json:"offset"`
+	HasMore bool                     `json:"has_more"`
+}
+
+// ExperimentSignalsQuery configures backend filtering, sorting, and pagination for experiment signals.
+type ExperimentSignalsQuery struct {
+	Symbol     string `json:"symbol,omitempty"`
+	Structure  string `json:"structure,omitempty"`
+	StrategyID *int64 `json:"strategy_id,omitempty"`
+	RunID      *int64 `json:"run_id,omitempty"`
+	SortBy     string `json:"sort_by,omitempty"`  // time (default), annual_return, net_credit
+	SortDir    string `json:"sort_dir,omitempty"` // desc (default) or asc
+	Limit      int    `json:"limit,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+}
+
+// ExperimentSignalsPage is a paginated list of signals generated during an experiment.
+type ExperimentSignalsPage struct {
+	Items   []store.SignalRecord `json:"items"`
+	Total   int                  `json:"total"`
+	Limit   int                  `json:"limit"`
+	Offset  int                  `json:"offset"`
+	HasMore bool                 `json:"has_more"`
+}
+
+// ExperimentLedgerQuery configures backend filtering, sorting, and pagination for experiment ledger events.
+type ExperimentLedgerQuery struct {
+	EventType string `json:"event_type,omitempty"`
+	Symbol    string `json:"symbol,omitempty"`
+	SortDir   string `json:"sort_dir,omitempty"` // asc (default) or desc
+	Limit     int    `json:"limit,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+}
+
+// ExperimentLedgerPage is a paginated list of cash and PnL ledger events for an experiment.
+type ExperimentLedgerPage struct {
+	Items   []store.LedgerEventRecord `json:"items"`
+	Total   int                       `json:"total"`
+	Limit   int                       `json:"limit"`
+	Offset  int                       `json:"offset"`
+	HasMore bool                      `json:"has_more"`
+}
 
 // MaxConcurrentExperiments returns the current concurrency limit for replay experiments.
 func (s *Service) MaxConcurrentExperiments() int {
@@ -567,73 +665,171 @@ func (s *Service) executeExperimentAsync(
 	s.publish(TopicExperiments, "completed", rec.ID, fmt.Sprintf("Experiment completed: %s", rec.Name))
 }
 
-// ListExperimentOrders returns simulated orders placed during an experiment.
-func (s *Service) ListExperimentOrders(id int64, limit int) ([]store.TradeOrderRecord, error) {
+// ListExperimentOrders returns filtered, sorted, and paginated simulated orders for an experiment.
+func (s *Service) ListExperimentOrders(id int64, q ExperimentOrdersQuery) (ExperimentOrdersPage, error) {
 	if id <= 0 {
-		return nil, invalidInput("invalid experiment id")
+		return ExperimentOrdersPage{}, invalidInput("invalid experiment id")
 	}
 	rec, err := s.store.GetExperiment(id)
 	if err != nil {
-		return nil, err
+		return ExperimentOrdersPage{}, err
 	}
 	if rec == nil {
-		return nil, ErrNotFound
+		return ExperimentOrdersPage{}, ErrNotFound
 	}
 	sq, err := s.sqliteStore()
 	if err != nil {
-		return nil, err
-	}
-	if limit <= 0 {
-		limit = 1000
+		return ExperimentOrdersPage{}, err
 	}
 	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
-	return scoped.ListTradeOrders(store.TradeOrderFilter{Limit: limit})
-}
+	all, err := scoped.ListTradeOrders(store.TradeOrderFilter{
+		StrategyID: q.StrategyID,
+		Status:     q.Status,
+		Limit:      maxExperimentInternalFetch,
+	})
+	if err != nil {
+		return ExperimentOrdersPage{}, err
+	}
 
-// ListExperimentSignals returns scan runs and signals generated during an experiment.
-func (s *Service) ListExperimentSignals(id int64) (ExperimentSignalsResult, error) {
-	if id <= 0 {
-		return ExperimentSignalsResult{}, invalidInput("invalid experiment id")
+	symFilter := strings.ToUpper(strings.TrimSpace(q.Symbol))
+	filtered := make([]store.TradeOrderRecord, 0, len(all))
+	for _, o := range all {
+		if symFilter != "" && !strings.EqualFold(strings.TrimSpace(o.Symbol), symFilter) {
+			continue
+		}
+		filtered = append(filtered, o)
 	}
-	rec, err := s.store.GetExperiment(id)
-	if err != nil {
-		return ExperimentSignalsResult{}, err
-	}
-	if rec == nil {
-		return ExperimentSignalsResult{}, ErrNotFound
-	}
-	sq, err := s.sqliteStore()
-	if err != nil {
-		return ExperimentSignalsResult{}, err
-	}
-	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
-	runs, err := scoped.ListScanRuns(500)
-	if err != nil {
-		return ExperimentSignalsResult{}, err
-	}
-	signals, err := scoped.ListSignals(store.SignalFilter{})
-	if err != nil {
-		return ExperimentSignalsResult{}, err
-	}
-	return ExperimentSignalsResult{
-		Runs:    runs,
-		Signals: signals,
+
+	sortAsc := strings.EqualFold(strings.TrimSpace(q.SortDir), "asc")
+	sort.Slice(filtered, func(i, j int) bool {
+		if sortAsc {
+			return filtered[i].ID < filtered[j].ID
+		}
+		return filtered[i].ID > filtered[j].ID
+	})
+
+	items, total, limit, offset, hasMore := paginateExperimentSlice(filtered, q.Limit, q.Offset)
+	return ExperimentOrdersPage{
+		Items:   items,
+		Total:   total,
+		Limit:   limit,
+		Offset:  offset,
+		HasMore: hasMore,
 	}, nil
 }
 
-// ListExperimentLedger returns cash and PnL ledger events for an experiment.
-func (s *Service) ListExperimentLedger(id int64) ([]store.LedgerEventRecord, error) {
+// ListExperimentSignals returns filtered, sorted, and paginated signals generated during an experiment.
+func (s *Service) ListExperimentSignals(id int64, q ExperimentSignalsQuery) (ExperimentSignalsPage, error) {
 	if id <= 0 {
-		return nil, invalidInput("invalid experiment id")
+		return ExperimentSignalsPage{}, invalidInput("invalid experiment id")
 	}
 	rec, err := s.store.GetExperiment(id)
 	if err != nil {
-		return nil, err
+		return ExperimentSignalsPage{}, err
 	}
 	if rec == nil {
-		return nil, ErrNotFound
+		return ExperimentSignalsPage{}, ErrNotFound
 	}
-	return s.store.ListExperimentLedger(id)
+	sq, err := s.sqliteStore()
+	if err != nil {
+		return ExperimentSignalsPage{}, err
+	}
+	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
+	signals, err := scoped.ListSignals(store.SignalFilter{
+		RunID:      q.RunID,
+		StrategyID: q.StrategyID,
+		Structure:  q.Structure,
+		Symbol:     q.Symbol,
+	})
+	if err != nil {
+		return ExperimentSignalsPage{}, err
+	}
+
+	sortBy := strings.ToLower(strings.TrimSpace(q.SortBy))
+	sortAsc := strings.EqualFold(strings.TrimSpace(q.SortDir), "asc")
+	sort.Slice(signals, func(i, j int) bool {
+		var less bool
+		switch sortBy {
+		case "annual_return":
+			if signals[i].AnnualReturn != signals[j].AnnualReturn {
+				less = signals[i].AnnualReturn < signals[j].AnnualReturn
+			} else {
+				less = signals[i].ID < signals[j].ID
+			}
+		case "net_credit":
+			if signals[i].NetCredit != signals[j].NetCredit {
+				less = signals[i].NetCredit < signals[j].NetCredit
+			} else {
+				less = signals[i].ID < signals[j].ID
+			}
+		default:
+			less = signals[i].ID < signals[j].ID
+		}
+		if sortAsc {
+			return less
+		}
+		return !less
+	})
+
+	items, total, limit, offset, hasMore := paginateExperimentSlice(signals, q.Limit, q.Offset)
+	return ExperimentSignalsPage{
+		Items:   items,
+		Total:   total,
+		Limit:   limit,
+		Offset:  offset,
+		HasMore: hasMore,
+	}, nil
+}
+
+// ListExperimentLedger returns filtered, sorted, and paginated cash and PnL ledger events for an experiment.
+func (s *Service) ListExperimentLedger(id int64, q ExperimentLedgerQuery) (ExperimentLedgerPage, error) {
+	if id <= 0 {
+		return ExperimentLedgerPage{}, invalidInput("invalid experiment id")
+	}
+	rec, err := s.store.GetExperiment(id)
+	if err != nil {
+		return ExperimentLedgerPage{}, err
+	}
+	if rec == nil {
+		return ExperimentLedgerPage{}, ErrNotFound
+	}
+	all, err := s.store.ListExperimentLedger(id)
+	if err != nil {
+		return ExperimentLedgerPage{}, err
+	}
+
+	evFilter := strings.ToLower(strings.TrimSpace(q.EventType))
+	if evFilter == "all" {
+		evFilter = ""
+	}
+	symFilter := strings.ToUpper(strings.TrimSpace(q.Symbol))
+	filtered := make([]store.LedgerEventRecord, 0, len(all))
+	for _, ev := range all {
+		if evFilter != "" && !strings.EqualFold(strings.TrimSpace(ev.EventType), evFilter) {
+			continue
+		}
+		if symFilter != "" && !strings.EqualFold(strings.TrimSpace(ev.Symbol), symFilter) {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+
+	sortDesc := strings.EqualFold(strings.TrimSpace(q.SortDir), "desc")
+	sort.Slice(filtered, func(i, j int) bool {
+		if sortDesc {
+			return filtered[i].ID > filtered[j].ID
+		}
+		return filtered[i].ID < filtered[j].ID
+	})
+
+	items, total, limit, offset, hasMore := paginateExperimentSlice(filtered, q.Limit, q.Offset)
+	return ExperimentLedgerPage{
+		Items:   items,
+		Total:   total,
+		Limit:   limit,
+		Offset:  offset,
+		HasMore: hasMore,
+	}, nil
 }
 
 // DeleteExperiment removes an experiment and its scoped records.

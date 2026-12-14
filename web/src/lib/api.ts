@@ -572,9 +572,50 @@ export interface CreateExperimentPayload {
   auto_download?: boolean
 }
 
-export interface ExperimentSignalsResponse {
-  runs: ScanRun[]
-  signals: Signal[]
+export interface PaginatedResponse<T> {
+  items: T[]
+  total: number
+  limit: number
+  offset: number
+  has_more: boolean
+}
+
+export interface ExperimentOrdersQuery {
+  status?: string
+  symbol?: string
+  strategy_id?: number
+  sort_dir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface ExperimentSignalsQuery {
+  symbol?: string
+  structure?: string
+  strategy_id?: number
+  run_id?: number
+  sort_by?: 'time' | 'annual_return' | 'net_credit'
+  sort_dir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface ExperimentLedgerQuery {
+  event_type?: string
+  symbol?: string
+  sort_dir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export interface ExperimentTimelineQuery {
+  filter?: string
+  sort_by?: 'time' | 'realized_pl' | 'pl_pct' | 'hold_minutes'
+  sort_dir?: 'asc' | 'desc'
+  trade_group_id?: number
+  limit?: number
+  offset?: number
+  include_chart_trades?: boolean
 }
 
 export interface LedgerEvent {
@@ -599,6 +640,14 @@ export interface ExperimentExitStat {
   total_pl: number
 }
 
+export interface AssignmentRiskInfo {
+  level: 'assigned' | 'pin_risk' | 'full_itm' | 'near_pin' | string
+  settlement_spot?: number
+  breached_strike?: number
+  distance_to_short?: number
+  summary?: string
+}
+
 export interface ExperimentTradeSummary {
   total_scans: number
   total_signals: number
@@ -614,7 +663,24 @@ export interface ExperimentTradeSummary {
   avg_win: number
   avg_loss: number
   avg_hold_minutes: number
+  pin_risk_trades?: number
+  near_pin_trades?: number
+  full_itm_trades?: number
+  pin_risk_runs?: number
   exit_breakdown: ExperimentExitStat[]
+}
+
+export interface ExperimentChartTrade {
+  trade_group_id: number
+  symbol: string
+  expiration: string
+  legs_summary: string
+  realized_pl: number
+  pl_pct: number
+  close_reason: string
+  hold_minutes: number
+  status: string
+  assignment_risk_level?: string
 }
 
 export interface ExperimentTradeItem {
@@ -625,6 +691,7 @@ export interface ExperimentTradeItem {
   ledger_events: LedgerEvent[]
   hold_minutes: number
   pl_pct: number
+  assignment_risk?: AssignmentRiskInfo | null
 }
 
 export interface ExperimentLifecycleEntry {
@@ -639,8 +706,13 @@ export interface ExperimentLifecycleEntry {
 export interface ExperimentTimeline {
   experiment_id: number
   summary: ExperimentTradeSummary
-  trades: ExperimentTradeItem[]
-  entries: ExperimentLifecycleEntry[]
+  chart_trades?: ExperimentChartTrade[]
+  items: ExperimentLifecycleEntry[]
+  total: number
+  total_all: number
+  limit: number
+  offset: number
+  has_more: boolean
 }
 
 export interface TradeTrackPoint {
@@ -908,12 +980,60 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getExperiment: (id: number) => request<Experiment>(`/api/experiments/${id}`),
-  getExperimentOrders: (id: number) => request<TradeOrder[]>(`/api/experiments/${id}/orders`),
-  getExperimentSignals: (id: number) =>
-    request<ExperimentSignalsResponse>(`/api/experiments/${id}/signals`),
-  getExperimentLedger: (id: number) => request<LedgerEvent[]>(`/api/experiments/${id}/ledger`),
-  getExperimentTimeline: (id: number) =>
-    request<ExperimentTimeline>(`/api/experiments/${id}/timeline`),
+  getExperimentOrders: (id: number, params?: ExperimentOrdersQuery) => {
+    const query = new URLSearchParams()
+    if (params?.status && params.status !== 'all') query.set('status', params.status)
+    if (params?.symbol) query.set('symbol', params.symbol)
+    if (params?.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
+    if (params?.sort_dir) query.set('sort_dir', params.sort_dir)
+    if (params?.limit != null) query.set('limit', String(params.limit))
+    if (params?.offset != null) query.set('offset', String(params.offset))
+    const qs = query.toString()
+    return request<PaginatedResponse<TradeOrder>>(
+      `/api/experiments/${id}/orders${qs ? `?${qs}` : ''}`,
+    )
+  },
+  getExperimentSignals: (id: number, params?: ExperimentSignalsQuery) => {
+    const query = new URLSearchParams()
+    if (params?.symbol) query.set('symbol', params.symbol)
+    if (params?.structure && params.structure !== 'all') query.set('structure', params.structure)
+    if (params?.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
+    if (params?.run_id != null) query.set('run_id', String(params.run_id))
+    if (params?.sort_by) query.set('sort_by', params.sort_by)
+    if (params?.sort_dir) query.set('sort_dir', params.sort_dir)
+    if (params?.limit != null) query.set('limit', String(params.limit))
+    if (params?.offset != null) query.set('offset', String(params.offset))
+    const qs = query.toString()
+    return request<PaginatedResponse<Signal>>(`/api/experiments/${id}/signals${qs ? `?${qs}` : ''}`)
+  },
+  getExperimentLedger: (id: number, params?: ExperimentLedgerQuery) => {
+    const query = new URLSearchParams()
+    if (params?.event_type && params.event_type !== 'all') {
+      query.set('event_type', params.event_type)
+    }
+    if (params?.symbol) query.set('symbol', params.symbol)
+    if (params?.sort_dir) query.set('sort_dir', params.sort_dir)
+    if (params?.limit != null) query.set('limit', String(params.limit))
+    if (params?.offset != null) query.set('offset', String(params.offset))
+    const qs = query.toString()
+    return request<PaginatedResponse<LedgerEvent>>(
+      `/api/experiments/${id}/ledger${qs ? `?${qs}` : ''}`,
+    )
+  },
+  getExperimentTimeline: (id: number, params?: ExperimentTimelineQuery) => {
+    const query = new URLSearchParams()
+    if (params?.filter && params.filter !== 'all') query.set('filter', params.filter)
+    if (params?.sort_by) query.set('sort_by', params.sort_by)
+    if (params?.sort_dir) query.set('sort_dir', params.sort_dir)
+    if (params?.trade_group_id != null && params.trade_group_id > 0) {
+      query.set('trade_group_id', String(params.trade_group_id))
+    }
+    if (params?.limit != null) query.set('limit', String(params.limit))
+    if (params?.offset != null) query.set('offset', String(params.offset))
+    if (params?.include_chart_trades) query.set('include_chart_trades', 'true')
+    const qs = query.toString()
+    return request<ExperimentTimeline>(`/api/experiments/${id}/timeline${qs ? `?${qs}` : ''}`)
+  },
   getExperimentTradeGroupTrack: (expId: number, groupId: number) =>
     request<TradeGroupTrack>(`/api/experiments/${expId}/trade-groups/${groupId}/track`),
   deleteExperiment: (id: number) =>

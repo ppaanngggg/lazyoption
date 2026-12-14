@@ -19,6 +19,16 @@ type ExperimentExitStat struct {
 	TotalPL float64 `json:"total_pl"`
 }
 
+// AssignmentRiskInfo captures expiration assignment / pin-risk exposure for a trade group
+// held to expiration or assigned.
+type AssignmentRiskInfo struct {
+	Level           string  `json:"level"`                       // "assigned", "pin_risk", "full_itm", "near_pin"
+	SettlementSpot  float64 `json:"settlement_spot,omitempty"`   // Underlying spot at expiration settlement
+	BreachedStrike  float64 `json:"breached_strike,omitempty"`   // Breached or nearest short strike
+	DistanceToShort float64 `json:"distance_to_short,omitempty"` // Distance in USD from spot to nearest short strike
+	Summary         string  `json:"summary,omitempty"`           // Human-readable explanation
+}
+
 // ExperimentTradeSummary aggregates trade-level statistics for an experiment.
 type ExperimentTradeSummary struct {
 	TotalScans     int                  `json:"total_scans"`
@@ -35,18 +45,49 @@ type ExperimentTradeSummary struct {
 	AvgWin         float64              `json:"avg_win"`
 	AvgLoss        float64              `json:"avg_loss"`
 	AvgHoldMinutes float64              `json:"avg_hold_minutes"`
+	PinRiskTrades  int                  `json:"pin_risk_trades"`
+	NearPinTrades  int                  `json:"near_pin_trades"`
+	FullITMTrades  int                  `json:"full_itm_trades"`
+	PinRiskRuns    int                  `json:"pin_risk_runs"`
 	ExitBreakdown  []ExperimentExitStat `json:"exit_breakdown"`
+}
+
+// ExperimentChartTrade is a compact per-trade summary used to render overview P&L charts
+// without duplicating full multi-leg orders and ledger histories in the timeline payload.
+type ExperimentChartTrade struct {
+	TradeGroupID        int64   `json:"trade_group_id"`
+	Symbol              string  `json:"symbol"`
+	Expiration          string  `json:"expiration"`
+	LegsSummary         string  `json:"legs_summary"`
+	RealizedPL          float64 `json:"realized_pl"`
+	PLPct               float64 `json:"pl_pct"`
+	CloseReason         string  `json:"close_reason"`
+	HoldMinutes         float64 `json:"hold_minutes"`
+	Status              string  `json:"status"`
+	AssignmentRiskLevel string  `json:"assignment_risk_level,omitempty"`
+}
+
+// ExperimentTimelineQuery configures backend filtering, sorting, and pagination for an experiment timeline.
+type ExperimentTimelineQuery struct {
+	Filter             string `json:"filter,omitempty"` // all (default), filled, missed, winners, losers, pin_risk, take_profit, stop_loss, time_exit
+	SortBy             string `json:"sort_by,omitempty"` // time (default), realized_pl, pl_pct, hold_minutes
+	SortDir            string `json:"sort_dir,omitempty"` // asc or desc
+	TradeGroupID       int64  `json:"trade_group_id,omitempty"`
+	Limit              int    `json:"limit,omitempty"`
+	Offset             int    `json:"offset,omitempty"`
+	IncludeChartTrades bool   `json:"include_chart_trades,omitempty"`
 }
 
 // ExperimentTradeItem links a trade group to its originating signal, entry/close orders, and ledger events.
 type ExperimentTradeItem struct {
-	TradeGroup   store.TradeGroupRecord    `json:"trade_group"`
-	Signal       *store.SignalRecord       `json:"signal,omitempty"`
-	EntryOrder   *store.TradeOrderRecord   `json:"entry_order,omitempty"`
-	CloseOrders  []store.TradeOrderRecord  `json:"close_orders"`
-	LedgerEvents []store.LedgerEventRecord `json:"ledger_events"`
-	HoldMinutes  float64                   `json:"hold_minutes"`
-	PLPct        float64                   `json:"pl_pct"`
+	TradeGroup     store.TradeGroupRecord    `json:"trade_group"`
+	Signal         *store.SignalRecord       `json:"signal,omitempty"`
+	EntryOrder     *store.TradeOrderRecord   `json:"entry_order,omitempty"`
+	CloseOrders    []store.TradeOrderRecord  `json:"close_orders"`
+	LedgerEvents   []store.LedgerEventRecord `json:"ledger_events"`
+	HoldMinutes    float64                   `json:"hold_minutes"`
+	PLPct          float64                   `json:"pl_pct"`
+	AssignmentRisk *AssignmentRiskInfo       `json:"assignment_risk,omitempty"`
 }
 
 // ExperimentLifecycleEntry represents one scan run and the full causal chain of signals, orders, and trades it produced.
@@ -59,12 +100,17 @@ type ExperimentLifecycleEntry struct {
 	TradeGroups       []ExperimentTradeItem    `json:"trade_groups"`
 }
 
-// ExperimentTimeline is the unified causal view of an experiment.
+// ExperimentTimeline is the unified causal view of an experiment with backend filtering, sorting, and pagination.
 type ExperimentTimeline struct {
 	ExperimentID int64                      `json:"experiment_id"`
 	Summary      ExperimentTradeSummary     `json:"summary"`
-	Trades       []ExperimentTradeItem      `json:"trades"`
-	Entries      []ExperimentLifecycleEntry `json:"entries"`
+	ChartTrades  []ExperimentChartTrade     `json:"chart_trades,omitempty"`
+	Items        []ExperimentLifecycleEntry `json:"items"`
+	Total        int                        `json:"total"`
+	TotalAll     int                        `json:"total_all"`
+	Limit        int                        `json:"limit"`
+	Offset       int                        `json:"offset"`
+	HasMore      bool                       `json:"has_more"`
 }
 
 // TradeTrackPoint is one point-in-time snapshot of a position's mark-to-market PnL and underlying price.
@@ -145,6 +191,188 @@ func parseFlexibleTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+const nearPinThresholdUSD = 1.0
+
+// assessAssignmentRisk evaluates expiration assignment / pin-risk exposure for a settled trade group.
+// Returns nil when the position was closed intraday or expired safely OTM beyond nearPinThresholdUSD.
+func assessAssignmentRisk(
+	tg store.TradeGroupRecord,
+	entryOrder *store.TradeOrderRecord,
+	ledgerEvents []store.LedgerEventRecord,
+) *AssignmentRiskInfo {
+	status := strings.ToLower(strings.TrimSpace(tg.Status))
+	if status != "expired" && status != "assigned" {
+		return nil
+	}
+
+	var spot float64
+	for _, ev := range ledgerEvents {
+		switch strings.ToLower(strings.TrimSpace(ev.EventType)) {
+		case "spread_settle", "expire_otm", "assign_put", "assign_call":
+			if ev.UnderlyingPrice > 0 {
+				spot = ev.UnderlyingPrice
+			}
+		}
+		if spot > 0 {
+			break
+		}
+	}
+
+	legs := tg.Legs
+	if len(legs) == 0 && entryOrder != nil {
+		legs = entryOrder.Legs
+	}
+
+	var (
+		hasShortPut, hasLongPut   bool
+		hasShortCall, hasLongCall bool
+		shortPut, longPut         float64
+		shortCall, longCall       float64
+	)
+	for _, leg := range legs {
+		ot := strings.ToLower(strings.TrimSpace(leg.OptionType))
+		act := strings.ToLower(strings.TrimSpace(leg.Action))
+		isSell := strings.HasPrefix(act, "sell")
+		switch ot {
+		case "put":
+			if isSell {
+				if !hasShortPut || leg.Strike > shortPut {
+					shortPut = leg.Strike
+					hasShortPut = true
+				}
+			} else {
+				if !hasLongPut || leg.Strike < longPut {
+					longPut = leg.Strike
+					hasLongPut = true
+				}
+			}
+		case "call":
+			if isSell {
+				if !hasShortCall || leg.Strike < shortCall {
+					shortCall = leg.Strike
+					hasShortCall = true
+				}
+			} else {
+				if !hasLongCall || leg.Strike > longCall {
+					longCall = leg.Strike
+					hasLongCall = true
+				}
+			}
+		}
+	}
+
+	if status == "assigned" {
+		breached := shortPut
+		side := "P"
+		if !hasShortPut && hasShortCall {
+			breached = shortCall
+			side = "C"
+		}
+		dist := 0.0
+		if spot > 0 && breached > 0 {
+			dist = math.Round(math.Abs(spot-breached)*100) / 100
+		}
+		summary := fmt.Sprintf("Short $%.2f%s assigned at $%.2f spot (100 shares/contract)", breached, side, spot)
+		if spot <= 0 || breached <= 0 {
+			summary = "Short option assigned at expiration"
+		}
+		return &AssignmentRiskInfo{
+			Level:           "assigned",
+			SettlementSpot:  spot,
+			BreachedStrike:  breached,
+			DistanceToShort: dist,
+			Summary:         summary,
+		}
+	}
+
+	if spot <= 0 {
+		return nil
+	}
+
+	// 1. Pin Risk: short leg ITM while protective long wing is OTM (or naked short ITM).
+	if hasShortPut && spot < shortPut && (!hasLongPut || spot >= longPut) {
+		dist := math.Round((shortPut-spot)*100) / 100
+		summary := fmt.Sprintf("Pin Risk: spot $%.2f settled between short $%.0fP and long $%.0fP (short ITM by $%.2f, long OTM — ETF assignment exposure)", spot, shortPut, longPut, dist)
+		if !hasLongPut {
+			summary = fmt.Sprintf("Pin Risk: spot $%.2f settled below short $%.0fP by $%.2f (assignment exposure)", spot, shortPut, dist)
+		}
+		return &AssignmentRiskInfo{
+			Level:           "pin_risk",
+			SettlementSpot:  spot,
+			BreachedStrike:  shortPut,
+			DistanceToShort: dist,
+			Summary:         summary,
+		}
+	}
+	if hasShortCall && spot > shortCall && (!hasLongCall || spot <= longCall) {
+		dist := math.Round((spot-shortCall)*100) / 100
+		summary := fmt.Sprintf("Pin Risk: spot $%.2f settled between short $%.0fC and long $%.0fC (short ITM by $%.2f, long OTM — ETF assignment exposure)", spot, shortCall, longCall, dist)
+		if !hasLongCall {
+			summary = fmt.Sprintf("Pin Risk: spot $%.2f settled above short $%.0fC by $%.2f (assignment exposure)", spot, shortCall, dist)
+		}
+		return &AssignmentRiskInfo{
+			Level:           "pin_risk",
+			SettlementSpot:  spot,
+			BreachedStrike:  shortCall,
+			DistanceToShort: dist,
+			Summary:         summary,
+		}
+	}
+
+	// 2. Full ITM: both short and long legs ITM (auto-offsetting exercise/assignment).
+	if hasShortPut && hasLongPut && spot < longPut {
+		dist := math.Round((shortPut-spot)*100) / 100
+		return &AssignmentRiskInfo{
+			Level:           "full_itm",
+			SettlementSpot:  spot,
+			BreachedStrike:  shortPut,
+			DistanceToShort: dist,
+			Summary:         fmt.Sprintf("Full ITM: spot $%.2f breached both short $%.0fP and long $%.0fP (offsetting exercise/assignment)", spot, shortPut, longPut),
+		}
+	}
+	if hasShortCall && hasLongCall && spot > longCall {
+		dist := math.Round((spot-shortCall)*100) / 100
+		return &AssignmentRiskInfo{
+			Level:           "full_itm",
+			SettlementSpot:  spot,
+			BreachedStrike:  shortCall,
+			DistanceToShort: dist,
+			Summary:         fmt.Sprintf("Full ITM: spot $%.2f breached both short $%.0fC and long $%.0fC (offsetting exercise/assignment)", spot, shortCall, longCall),
+		}
+	}
+
+	// 3. Near Pin: expired OTM at 16:00 ET, but within $1.00 of nearest short strike (after-hours exercise window).
+	nearestDist := math.MaxFloat64
+	nearestStrike := 0.0
+	nearestSide := ""
+	if hasShortPut {
+		if d := spot - shortPut; d >= 0 && d < nearestDist {
+			nearestDist = d
+			nearestStrike = shortPut
+			nearestSide = "P"
+		}
+	}
+	if hasShortCall {
+		if d := shortCall - spot; d >= 0 && d < nearestDist {
+			nearestDist = d
+			nearestStrike = shortCall
+			nearestSide = "C"
+		}
+	}
+	if nearestDist <= nearPinThresholdUSD {
+		dist := math.Round(nearestDist*100) / 100
+		return &AssignmentRiskInfo{
+			Level:           "near_pin",
+			SettlementSpot:  spot,
+			BreachedStrike:  nearestStrike,
+			DistanceToShort: dist,
+			Summary:         fmt.Sprintf("Near Pin: spot $%.2f closed only $%.2f from short $%.0f%s (after-hours 16:00–17:30 ET exercise risk)", spot, dist, nearestStrike, nearestSide),
+		}
+	}
+
+	return nil
+}
+
 func isSettledTradeGroupStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "closed", "expired", "assigned":
@@ -191,9 +419,117 @@ func ledgerContractMatchesLegs(contractSymbol string, legSyms map[string]bool) b
 	return matched > 0
 }
 
+func formatChartLegsSummary(legs []store.SignalLegRecord) string {
+	if len(legs) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(legs))
+	for _, l := range legs {
+		side := "B"
+		if strings.Contains(strings.ToLower(l.Action), "sell") {
+			side = "S"
+		}
+		cp := "C"
+		if strings.EqualFold(l.OptionType, "put") {
+			cp = "P"
+		}
+		strikeStr := fmt.Sprintf("%.0f", l.Strike)
+		if l.Strike != math.Trunc(l.Strike) {
+			strikeStr = fmt.Sprintf("%.2f", l.Strike)
+		}
+		parts = append(parts, fmt.Sprintf("%s %s%s", side, strikeStr, cp))
+	}
+	return strings.Join(parts, " / ")
+}
+
+func matchesTimelineFilter(entry ExperimentLifecycleEntry, filter string, tradeGroupID int64) bool {
+	if tradeGroupID > 0 {
+		for _, t := range entry.TradeGroups {
+			if t.TradeGroup.ID == tradeGroupID {
+				return true
+			}
+		}
+		return false
+	}
+
+	hasFilledTrade := len(entry.TradeGroups) > 0
+	hasMissedOrder := false
+	if !hasFilledTrade {
+		for _, o := range entry.EntryOrders {
+			switch strings.ToLower(strings.TrimSpace(o.Status)) {
+			case "canceled", "expired", "rejected":
+				hasMissedOrder = true
+			}
+		}
+	}
+	totalPL := 0.0
+	for _, t := range entry.TradeGroups {
+		totalPL += t.TradeGroup.RealizedPL
+	}
+
+	switch filter {
+	case "", "all":
+		return true
+	case "filled":
+		return hasFilledTrade
+	case "missed":
+		return hasMissedOrder
+	case "winners":
+		return hasFilledTrade && totalPL > 0
+	case "losers":
+		return hasFilledTrade && totalPL < 0
+	case "pin_risk":
+		for _, t := range entry.TradeGroups {
+			if t.AssignmentRisk != nil {
+				return true
+			}
+		}
+		return false
+	case "take_profit", "stop_loss", "time_exit", "dte_exit", "expired", "assigned":
+		for _, t := range entry.TradeGroups {
+			if strings.EqualFold(normalizeExitReason(t.TradeGroup), filter) {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+func timelineEntryMetric(entry ExperimentLifecycleEntry, sortBy string) float64 {
+	if len(entry.TradeGroups) == 0 {
+		return 0
+	}
+	switch sortBy {
+	case "realized_pl":
+		sum := 0.0
+		for _, t := range entry.TradeGroups {
+			sum += t.TradeGroup.RealizedPL
+		}
+		return sum
+	case "pl_pct":
+		sum := 0.0
+		for _, t := range entry.TradeGroups {
+			sum += t.PLPct
+		}
+		return sum / float64(len(entry.TradeGroups))
+	case "hold_minutes":
+		maxHold := 0.0
+		for _, t := range entry.TradeGroups {
+			if t.HoldMinutes > maxHold {
+				maxHold = t.HoldMinutes
+			}
+		}
+		return maxHold
+	default:
+		return float64(entry.ScanRun.ID)
+	}
+}
+
 // GetExperimentTimeline builds the end-to-end causal chain (ScanRun -> Signals -> Orders -> TradeGroups -> Ledger)
-// along with trade-level performance statistics for an experiment.
-func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
+// along with trade-level performance statistics, backend filtering, sorting, and pagination.
+func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (ExperimentTimeline, error) {
 	if id <= 0 {
 		return ExperimentTimeline{}, invalidInput("invalid experiment id")
 	}
@@ -210,7 +546,7 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 	}
 
 	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
-	runs, err := scoped.ListScanRuns(2000)
+	runs, err := scoped.ListScanRuns(maxExperimentInternalFetch)
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
@@ -218,11 +554,11 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
-	orders, err := scoped.ListTradeOrders(store.TradeOrderFilter{Limit: 5000})
+	orders, err := scoped.ListTradeOrders(store.TradeOrderFilter{Limit: maxExperimentInternalFetch})
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
-	groups, err := scoped.ListTradeGroups(store.TradeGroupFilter{Limit: 2000})
+	groups, err := scoped.ListTradeGroups(store.TradeGroupFilter{Limit: maxExperimentInternalFetch})
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
@@ -297,6 +633,9 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 		grossLoss    float64
 		holdMinSum   float64
 		holdCount    int
+		pinRiskCount int
+		nearPinCount int
+		fullITMCount int
 	)
 	exitStatsMap := make(map[string]*ExperimentExitStat)
 
@@ -361,6 +700,18 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 			item.PLPct = tg.RealizedPL / denom
 		}
 
+		item.AssignmentRisk = assessAssignmentRisk(tg, item.EntryOrder, item.LedgerEvents)
+		if item.AssignmentRisk != nil {
+			switch item.AssignmentRisk.Level {
+			case "pin_risk", "assigned":
+				pinRiskCount++
+			case "near_pin":
+				nearPinCount++
+			case "full_itm":
+				fullITMCount++
+			}
+		}
+
 		reason := normalizeExitReason(tg)
 		stat := exitStatsMap[reason]
 		if stat == nil {
@@ -412,6 +763,9 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 		OpenTrades:    openTrades,
 		Wins:          wins,
 		Losses:        losses,
+		PinRiskTrades: pinRiskCount,
+		NearPinTrades: nearPinCount,
+		FullITMTrades: fullITMCount,
 		ExitBreakdown: exitBreakdown,
 	}
 	if closedTrades > 0 {
@@ -433,6 +787,7 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 	// Build ScanRun-grouped lifecycle entries in chronological order.
 	sort.Slice(runs, func(i, j int) bool { return runs[i].ID < runs[j].ID })
 	entries := make([]ExperimentLifecycleEntry, 0, len(runs))
+	attachedTradeIDs := make(map[int64]bool, len(trades))
 	for _, run := range runs {
 		runSigs := sigsByRun[run.ID]
 		if runSigs == nil {
@@ -452,6 +807,7 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 			}
 			if item, ok := tradeByOpenOrder[o.ID]; ok {
 				runTrades = append(runTrades, item)
+				attachedTradeIDs[item.TradeGroup.ID] = true
 			}
 		}
 
@@ -472,12 +828,110 @@ func (s *Service) GetExperimentTimeline(id int64) (ExperimentTimeline, error) {
 			TradeGroups:       runTrades,
 		})
 	}
+	// Preserve any trade groups without an associated scan run so timeline items never drop trades.
+	for _, item := range trades {
+		if attachedTradeIDs[item.TradeGroup.ID] {
+			continue
+		}
+		entries = append(entries, ExperimentLifecycleEntry{
+			ScanRun: store.ScanRunRecord{
+				ID:         -item.TradeGroup.ID,
+				StrategyID: item.TradeGroup.StrategyID,
+				Status:     item.TradeGroup.Status,
+				StartedAt:  item.TradeGroup.OpenedAt,
+			},
+			StrategyName:      item.TradeGroup.StrategyName,
+			Signals:           []store.SignalRecord{},
+			SelectedSignalIDs: []int64{},
+			EntryOrders:       []store.TradeOrderRecord{},
+			TradeGroups:       []ExperimentTradeItem{item},
+		})
+	}
+
+	pinRiskRuns := 0
+	for _, entry := range entries {
+		for _, t := range entry.TradeGroups {
+			if t.AssignmentRisk != nil {
+				pinRiskRuns++
+				break
+			}
+		}
+	}
+	summary.PinRiskRuns = pinRiskRuns
+
+	filter := strings.ToLower(strings.TrimSpace(q.Filter))
+	filteredEntries := make([]ExperimentLifecycleEntry, 0, len(entries))
+	for _, entry := range entries {
+		if matchesTimelineFilter(entry, filter, q.TradeGroupID) {
+			filteredEntries = append(filteredEntries, entry)
+		}
+	}
+
+	sortBy := strings.ToLower(strings.TrimSpace(q.SortBy))
+	sortDir := strings.ToLower(strings.TrimSpace(q.SortDir))
+	if sortDir != "asc" && sortDir != "desc" {
+		if sortBy == "" || sortBy == "time" {
+			sortDir = "asc"
+		} else {
+			sortDir = "desc"
+		}
+	}
+	sort.Slice(filteredEntries, func(i, j int) bool {
+		if sortBy == "" || sortBy == "time" {
+			if sortDir == "desc" {
+				return filteredEntries[i].ScanRun.ID > filteredEntries[j].ScanRun.ID
+			}
+			return filteredEntries[i].ScanRun.ID < filteredEntries[j].ScanRun.ID
+		}
+		vi := timelineEntryMetric(filteredEntries[i], sortBy)
+		vj := timelineEntryMetric(filteredEntries[j], sortBy)
+		if vi == vj {
+			if sortDir == "desc" {
+				return filteredEntries[i].ScanRun.ID > filteredEntries[j].ScanRun.ID
+			}
+			return filteredEntries[i].ScanRun.ID < filteredEntries[j].ScanRun.ID
+		}
+		if sortDir == "desc" {
+			return vi > vj
+		}
+		return vi < vj
+	})
+
+	pageItems, total, limit, offset, hasMore := paginateExperimentSlice(filteredEntries, q.Limit, q.Offset)
+
+	var chartTrades []ExperimentChartTrade
+	if q.IncludeChartTrades {
+		chartTrades = make([]ExperimentChartTrade, 0, len(trades))
+		for _, t := range trades {
+			riskLvl := ""
+			if t.AssignmentRisk != nil {
+				riskLvl = t.AssignmentRisk.Level
+			}
+			chartTrades = append(chartTrades, ExperimentChartTrade{
+				TradeGroupID:        t.TradeGroup.ID,
+				Symbol:              t.TradeGroup.Symbol,
+				Expiration:          t.TradeGroup.Expiration,
+				LegsSummary:         formatChartLegsSummary(t.TradeGroup.Legs),
+				RealizedPL:          t.TradeGroup.RealizedPL,
+				PLPct:               t.PLPct,
+				CloseReason:         normalizeExitReason(t.TradeGroup),
+				HoldMinutes:         t.HoldMinutes,
+				Status:              t.TradeGroup.Status,
+				AssignmentRiskLevel: riskLvl,
+			})
+		}
+	}
 
 	return ExperimentTimeline{
 		ExperimentID: id,
 		Summary:      summary,
-		Trades:       trades,
-		Entries:      entries,
+		ChartTrades:  chartTrades,
+		Items:        pageItems,
+		Total:        total,
+		TotalAll:     len(entries),
+		Limit:        limit,
+		Offset:       offset,
+		HasMore:      hasMore,
 	}, nil
 }
 

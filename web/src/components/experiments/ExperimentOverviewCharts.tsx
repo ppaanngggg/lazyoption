@@ -1,7 +1,7 @@
 import type { EChartsOption } from 'echarts'
 import { useMemo } from 'react'
-import type { ExperimentExitStat, ExperimentTradeItem } from '../../lib/api'
-import { formatCurrency, formatLegsSummary } from '../../lib/format'
+import type { ExperimentChartTrade, ExperimentExitStat } from '../../lib/api'
+import { formatCurrency } from '../../lib/format'
 import { getChartPalette, useTheme } from '../../lib/theme'
 import { EChart } from '../EChart'
 
@@ -34,7 +34,7 @@ export function formatHoldMinutes(mins: number): string {
 }
 
 interface ExperimentOverviewChartsProps {
-  trades: ExperimentTradeItem[]
+  trades: ExperimentChartTrade[]
   exitBreakdown: ExperimentExitStat[]
   onSelectTrade?: (tradeGroupId: number) => void
 }
@@ -51,11 +51,11 @@ export function ExperimentOverviewCharts({
     if (trades.length === 0) return {}
 
     const labels = trades.map((t, idx) => {
-      const exp = t.trade_group.expiration
+      const exp = t.expiration
       return exp ? exp.slice(5) : `#${idx + 1}`
     })
     const values = trades.map((t) => {
-      const pl = Number(t.trade_group.realized_pl.toFixed(2))
+      const pl = Number(t.realized_pl.toFixed(2))
       return {
         value: pl,
         itemStyle: {
@@ -81,15 +81,14 @@ export function ExperimentOverviewCharts({
           const first = list[0] as { dataIndex?: number } | undefined
           const item = trades[first?.dataIndex ?? -1]
           if (!item) return ''
-          const tg = item.trade_group
-          const pl = tg.realized_pl
+          const pl = item.realized_pl
           const color = pl >= 0 ? palette.profit : palette.loss
           const sign = pl >= 0 ? '+' : ''
           return [
             `<div style="font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.55;">`,
-            `<div style="color:${palette.muted};margin-bottom:3px;">${tg.expiration} · ${tg.symbol} ${formatLegsSummary(tg.legs)}</div>`,
+            `<div style="color:${palette.muted};margin-bottom:3px;">${item.expiration} · ${item.symbol} ${item.legs_summary}</div>`,
             `<div>P&amp;L: <b style="color:${color};">${sign}${formatCurrency(pl)}</b> (${(item.pl_pct * 100).toFixed(1)}%)</div>`,
-            `<div>Exit: ${formatExitReason(tg.close_reason)} · Hold: ${formatHoldMinutes(item.hold_minutes)}</div>`,
+            `<div>Exit: ${formatExitReason(item.close_reason)} · Hold: ${formatHoldMinutes(item.hold_minutes)}</div>`,
             `<div style="color:${palette.muted};margin-top:3px;">Click bar to inspect lifecycle</div>`,
             `</div>`,
           ].join('')
@@ -162,7 +161,7 @@ export function ExperimentOverviewCharts({
             height={220}
             onClick={({ dataIndex }) => {
               if (dataIndex !== undefined && trades[dataIndex]) {
-                onSelectTrade?.(trades[dataIndex].trade_group.id)
+                onSelectTrade?.(trades[dataIndex].trade_group_id)
               }
             }}
           />

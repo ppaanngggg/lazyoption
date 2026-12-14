@@ -213,31 +213,50 @@ type getExperimentInput struct {
 	IncludeStrategiesSnapshot bool  `json:"include_strategies_snapshot,omitempty" jsonschema:"Include full strategy snapshots (default false)"`
 }
 
-type experimentSubListInput struct {
-	ID     int64 `json:"id" jsonschema:"Experiment ID"`
-	Limit  int   `json:"limit,omitempty" jsonschema:"Maximum items to return (default 50, max 200)"`
-	Offset int   `json:"offset,omitempty" jsonschema:"Pagination offset"`
+type experimentOrdersInput struct {
+	ID         int64  `json:"id" jsonschema:"Experiment ID"`
+	Status     string `json:"status,omitempty" jsonschema:"Optional order status filter: all, filled, canceled, expired, rejected, or open"`
+	Symbol     string `json:"symbol,omitempty" jsonschema:"Optional underlying ticker symbol filter (e.g. SPY)"`
+	StrategyID *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID filter"`
+	SortDir    string `json:"sort_dir,omitempty" jsonschema:"Sort direction by order ID/time: desc (default) or asc"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum items to return (default 50, max 200)"`
+	Offset     int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
+}
+
+type experimentSignalsInput struct {
+	ID         int64  `json:"id" jsonschema:"Experiment ID"`
+	Symbol     string `json:"symbol,omitempty" jsonschema:"Optional underlying ticker symbol filter (e.g. SPY)"`
+	Structure  string `json:"structure,omitempty" jsonschema:"Optional option structure filter: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
+	StrategyID *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID filter"`
+	RunID      *int64 `json:"run_id,omitempty" jsonschema:"Optional scan run ID filter"`
+	SortBy     string `json:"sort_by,omitempty" jsonschema:"Sort field: time (default), annual_return, or net_credit"`
+	SortDir    string `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum items to return (default 50, max 200)"`
+	Offset     int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
+}
+
+type experimentLedgerInput struct {
+	ID        int64  `json:"id" jsonschema:"Experiment ID"`
+	EventType string `json:"event_type,omitempty" jsonschema:"Optional event type filter (e.g. fill, spread_settle, expire_otm, assign_put, assign_call)"`
+	Symbol    string `json:"symbol,omitempty" jsonschema:"Optional underlying ticker symbol filter (e.g. SPY)"`
+	SortDir   string `json:"sort_dir,omitempty" jsonschema:"Sort direction by event ID/time: asc (default) or desc"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"Maximum items to return (default 50, max 200)"`
+	Offset    int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
+}
+
+type experimentTimelineInput struct {
+	ID                 int64  `json:"id" jsonschema:"Experiment ID"`
+	Filter             string `json:"filter,omitempty" jsonschema:"Optional lifecycle filter: all (default), filled, missed, winners, losers, pin_risk, take_profit, stop_loss, time_exit, dte_exit, expired, or assigned"`
+	SortBy             string `json:"sort_by,omitempty" jsonschema:"Sort field: time (default), realized_pl, pl_pct, or hold_minutes"`
+	SortDir            string `json:"sort_dir,omitempty" jsonschema:"Sort direction: asc (default for time) or desc (default for realized_pl/pl_pct/hold_minutes)"`
+	TradeGroupID       int64  `json:"trade_group_id,omitempty" jsonschema:"Optional trade group ID to locate its exact lifecycle entry"`
+	Limit              int    `json:"limit,omitempty" jsonschema:"Maximum lifecycle entries per page (default 50, max 200)"`
+	Offset             int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
+	IncludeChartTrades bool   `json:"include_chart_trades,omitempty" jsonschema:"Include compact per-trade chart summaries for all trades (default false to save context)"`
 }
 
 type experimentIDInput struct {
 	ID int64 `json:"id" jsonschema:"Experiment ID"`
-}
-
-type experimentSignalsOutput struct {
-	Runs    []store.ScanRunRecord `json:"runs"`
-	Signals []store.SignalRecord  `json:"signals"`
-	Total   int                   `json:"total"`
-	Limit   int                   `json:"limit"`
-	Offset  int                   `json:"offset"`
-	HasMore bool                  `json:"has_more"`
-}
-
-type experimentLedgerOutput struct {
-	Events  []store.LedgerEventRecord `json:"events"`
-	Total   int                       `json:"total"`
-	Limit   int                       `json:"limit"`
-	Offset  int                       `json:"offset"`
-	HasMore bool                      `json:"has_more"`
 }
 
 func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
@@ -278,72 +297,76 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_orders",
-		Description: "List simulated orders placed during a backtest experiment with pagination.",
+		Description: "List simulated orders placed during a backtest experiment with backend filtering, sorting, and pagination (default 50/page, max 200).",
 		Annotations: readOnlyAnn("List Experiment Orders", false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentSubListInput) (*mcp.CallToolResult, listOrdersOutput, error) {
-		orders, err := svc.ListExperimentOrders(in.ID, 1000)
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentOrdersInput) (*mcp.CallToolResult, app.ExperimentOrdersPage, error) {
+		page, err := svc.ListExperimentOrders(in.ID, app.ExperimentOrdersQuery{
+			Status:     in.Status,
+			Symbol:     in.Symbol,
+			StrategyID: in.StrategyID,
+			SortDir:    in.SortDir,
+			Limit:      in.Limit,
+			Offset:     in.Offset,
+		})
 		if err != nil {
-			return nil, listOrdersOutput{}, wrapToolError("experiment_orders", err)
+			return nil, app.ExperimentOrdersPage{}, wrapToolError("experiment_orders", err)
 		}
-		page, total, limit, offset, hasMore := paginateSlice(orders, in.Limit, in.Offset, 50, 200)
-		return nil, listOrdersOutput{
-			Orders:  page,
-			Total:   total,
-			Limit:   limit,
-			Offset:  offset,
-			HasMore: hasMore,
-		}, nil
+		return nil, page, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_signals",
-		Description: "List scan runs and signals generated during a backtest experiment (signals are paginated).",
+		Description: "List signals generated during a backtest experiment with backend filtering, sorting, and pagination (default 50/page, max 200).",
 		Annotations: readOnlyAnn("List Experiment Signals", false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentSubListInput) (*mcp.CallToolResult, experimentSignalsOutput, error) {
-		res, err := svc.ListExperimentSignals(in.ID)
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentSignalsInput) (*mcp.CallToolResult, app.ExperimentSignalsPage, error) {
+		page, err := svc.ListExperimentSignals(in.ID, app.ExperimentSignalsQuery{
+			Symbol:     in.Symbol,
+			Structure:  in.Structure,
+			StrategyID: in.StrategyID,
+			RunID:      in.RunID,
+			SortBy:     in.SortBy,
+			SortDir:    in.SortDir,
+			Limit:      in.Limit,
+			Offset:     in.Offset,
+		})
 		if err != nil {
-			return nil, experimentSignalsOutput{}, wrapToolError("experiment_signals", err)
+			return nil, app.ExperimentSignalsPage{}, wrapToolError("experiment_signals", err)
 		}
-		page, total, limit, offset, hasMore := paginateSlice(res.Signals, in.Limit, in.Offset, 50, 200)
-		runs := res.Runs
-		if runs == nil {
-			runs = []store.ScanRunRecord{}
-		}
-		return nil, experimentSignalsOutput{
-			Runs:    runs,
-			Signals: page,
-			Total:   total,
-			Limit:   limit,
-			Offset:  offset,
-			HasMore: hasMore,
-		}, nil
+		return nil, page, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_ledger",
-		Description: "List cash and realized PnL ledger events (fills, expirations, assignments, commissions) for a backtest experiment with pagination.",
+		Description: "List cash and realized PnL ledger events (fills, expirations, assignments, commissions) for a backtest experiment with backend filtering, sorting, and pagination (default 50/page, max 200).",
 		Annotations: readOnlyAnn("List Experiment Ledger", false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentSubListInput) (*mcp.CallToolResult, experimentLedgerOutput, error) {
-		events, err := svc.ListExperimentLedger(in.ID)
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentLedgerInput) (*mcp.CallToolResult, app.ExperimentLedgerPage, error) {
+		page, err := svc.ListExperimentLedger(in.ID, app.ExperimentLedgerQuery{
+			EventType: in.EventType,
+			Symbol:    in.Symbol,
+			SortDir:   in.SortDir,
+			Limit:     in.Limit,
+			Offset:    in.Offset,
+		})
 		if err != nil {
-			return nil, experimentLedgerOutput{}, wrapToolError("experiment_ledger", err)
+			return nil, app.ExperimentLedgerPage{}, wrapToolError("experiment_ledger", err)
 		}
-		page, total, limit, offset, hasMore := paginateSlice(events, in.Limit, in.Offset, 50, 200)
-		return nil, experimentLedgerOutput{
-			Events:  page,
-			Total:   total,
-			Limit:   limit,
-			Offset:  offset,
-			HasMore: hasMore,
-		}, nil
+		return nil, page, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_timeline",
-		Description: "Get the unified causal lifecycle timeline (scan runs -> candidate signals -> entry orders -> trade groups -> close orders & ledger) plus trade-level summary stats (win rate, profit factor, avg win/loss, exit breakdown) for a backtest experiment.",
+		Description: "Get the unified causal lifecycle timeline (scan runs -> candidate signals -> entry orders -> trade groups -> close orders & ledger) plus trade-level summary stats with backend filtering, sorting, and pagination (default 50/page, max 200). Use trade_group_id to jump directly to a specific trade group, or include_chart_trades=true for compact per-trade chart summaries.",
 		Annotations: readOnlyAnn("Get Experiment Timeline", false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentIDInput) (*mcp.CallToolResult, app.ExperimentTimeline, error) {
-		tl, err := svc.GetExperimentTimeline(in.ID)
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentTimelineInput) (*mcp.CallToolResult, app.ExperimentTimeline, error) {
+		tl, err := svc.GetExperimentTimeline(in.ID, app.ExperimentTimelineQuery{
+			Filter:             in.Filter,
+			SortBy:             in.SortBy,
+			SortDir:            in.SortDir,
+			TradeGroupID:       in.TradeGroupID,
+			Limit:              in.Limit,
+			Offset:             in.Offset,
+			IncludeChartTrades: in.IncludeChartTrades,
+		})
 		if err != nil {
 			return nil, app.ExperimentTimeline{}, wrapToolError("experiment_timeline", err)
 		}

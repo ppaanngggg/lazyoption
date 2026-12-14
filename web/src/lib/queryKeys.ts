@@ -26,14 +26,26 @@ export const queryKeys = {
   marketDataJobs: ['market-data-jobs'] as const,
   experiments: ['experiments'] as const,
   experiment: (id: number) => ['experiment', id] as const,
-  experimentOrders: (id: number | undefined, status: string | undefined) =>
-    ['experiment-orders', id, status] as const,
-  experimentSignals: (id: number | undefined, status: string | undefined) =>
-    ['experiment-signals', id, status] as const,
-  experimentLedger: (id: number | undefined, status: string | undefined) =>
-    ['experiment-ledger', id, status] as const,
-  experimentTimeline: (id: number | undefined, status: string | undefined) =>
-    ['experiment-timeline', id, status] as const,
+  experimentOrders: (
+    id: number | undefined,
+    status: string | undefined,
+    params?: Record<string, unknown>,
+  ) => ['experiment-orders', id, status, params ?? {}] as const,
+  experimentSignals: (
+    id: number | undefined,
+    status: string | undefined,
+    params?: Record<string, unknown>,
+  ) => ['experiment-signals', id, status, params ?? {}] as const,
+  experimentLedger: (
+    id: number | undefined,
+    status: string | undefined,
+    params?: Record<string, unknown>,
+  ) => ['experiment-ledger', id, status, params ?? {}] as const,
+  experimentTimeline: (
+    id: number | undefined,
+    status: string | undefined,
+    params?: Record<string, unknown>,
+  ) => ['experiment-timeline', id, status, params ?? {}] as const,
   experimentTradeTrack: (expId: number, groupId: number) =>
     ['experiment-trade-track', expId, groupId] as const,
 }

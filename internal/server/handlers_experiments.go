@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"lazyoption/internal/app"
 )
@@ -153,18 +155,67 @@ func (s *Server) handleGetExperiment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, exp)
 }
 
+func parseQueryInt(r *http.Request, key string) int {
+	raw := strings.TrimSpace(r.URL.Query().Get(key))
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func parseQueryInt64(r *http.Request, key string) int64 {
+	raw := strings.TrimSpace(r.URL.Query().Get(key))
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+func parseQueryInt64Ptr(r *http.Request, key string) *int64 {
+	raw := strings.TrimSpace(r.URL.Query().Get(key))
+	if raw == "" {
+		return nil
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return nil
+	}
+	return &v
+}
+
+func parseQueryBool(r *http.Request, key string) bool {
+	raw := strings.ToLower(strings.TrimSpace(r.URL.Query().Get(key)))
+	return raw == "1" || raw == "true" || raw == "yes"
+}
+
 func (s *Server) handleListExperimentOrders(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid experiment id")
 		return
 	}
-	orders, err := s.svc.ListExperimentOrders(id, 1000)
+	q := app.ExperimentOrdersQuery{
+		Status:     r.URL.Query().Get("status"),
+		Symbol:     r.URL.Query().Get("symbol"),
+		StrategyID: parseQueryInt64Ptr(r, "strategy_id"),
+		SortDir:    r.URL.Query().Get("sort_dir"),
+		Limit:      parseQueryInt(r, "limit"),
+		Offset:     parseQueryInt(r, "offset"),
+	}
+	page, err := s.svc.ListExperimentOrders(id, q)
 	if err != nil {
 		writeAppError(w, err, "experiment not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, orders)
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handleListExperimentSignals(w http.ResponseWriter, r *http.Request) {
@@ -173,12 +224,22 @@ func (s *Server) handleListExperimentSignals(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid experiment id")
 		return
 	}
-	res, err := s.svc.ListExperimentSignals(id)
+	q := app.ExperimentSignalsQuery{
+		Symbol:     r.URL.Query().Get("symbol"),
+		Structure:  r.URL.Query().Get("structure"),
+		StrategyID: parseQueryInt64Ptr(r, "strategy_id"),
+		RunID:      parseQueryInt64Ptr(r, "run_id"),
+		SortBy:     r.URL.Query().Get("sort_by"),
+		SortDir:    r.URL.Query().Get("sort_dir"),
+		Limit:      parseQueryInt(r, "limit"),
+		Offset:     parseQueryInt(r, "offset"),
+	}
+	page, err := s.svc.ListExperimentSignals(id, q)
 	if err != nil {
 		writeAppError(w, err, "experiment not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handleListExperimentLedger(w http.ResponseWriter, r *http.Request) {
@@ -187,12 +248,19 @@ func (s *Server) handleListExperimentLedger(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid experiment id")
 		return
 	}
-	events, err := s.svc.ListExperimentLedger(id)
+	q := app.ExperimentLedgerQuery{
+		EventType: r.URL.Query().Get("event_type"),
+		Symbol:    r.URL.Query().Get("symbol"),
+		SortDir:   r.URL.Query().Get("sort_dir"),
+		Limit:     parseQueryInt(r, "limit"),
+		Offset:    parseQueryInt(r, "offset"),
+	}
+	page, err := s.svc.ListExperimentLedger(id, q)
 	if err != nil {
 		writeAppError(w, err, "experiment not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, events)
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handleGetExperimentTimeline(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +269,16 @@ func (s *Server) handleGetExperimentTimeline(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid experiment id")
 		return
 	}
-	tl, err := s.svc.GetExperimentTimeline(id)
+	q := app.ExperimentTimelineQuery{
+		Filter:             r.URL.Query().Get("filter"),
+		SortBy:             r.URL.Query().Get("sort_by"),
+		SortDir:            r.URL.Query().Get("sort_dir"),
+		TradeGroupID:       parseQueryInt64(r, "trade_group_id"),
+		Limit:              parseQueryInt(r, "limit"),
+		Offset:             parseQueryInt(r, "offset"),
+		IncludeChartTrades: parseQueryBool(r, "include_chart_trades"),
+	}
+	tl, err := s.svc.GetExperimentTimeline(id, q)
 	if err != nil {
 		writeAppError(w, err, "experiment not found")
 		return

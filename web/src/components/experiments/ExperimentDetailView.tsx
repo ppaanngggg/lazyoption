@@ -17,11 +17,12 @@ import {
   ExperimentOrdersTable,
   ExperimentSignalsTable,
 } from './ExperimentTables'
-import { ExperimentTimeline } from './ExperimentTimeline'
+import { ExperimentTimeline, type TimelineFilter, type TimelineSortBy } from './ExperimentTimeline'
 import { NewExperimentModal } from './NewExperimentModal'
 
 const DETAIL_TABS = ['timeline', 'orders', 'ledger', 'signals'] as const
 type DetailTab = (typeof DETAIL_TABS)[number]
+const PAGE_SIZE = 50
 
 export function ExperimentDetailView() {
   const queryClient = useQueryClient()
@@ -32,6 +33,26 @@ export function ExperimentDetailView() {
   const detailTab = parseEnumParam<DetailTab>(searchParams.get('tab'), DETAIL_TABS, 'timeline')
   const [cloneOpen, setCloneOpen] = useState(false)
   const [focusedTradeGroupId, setFocusedTradeGroupId] = useState<number | null>(null)
+
+  // Backend filter/sort/pagination state per tab (50 rows/page)
+  const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all')
+  const [timelineSortBy, setTimelineSortBy] = useState<TimelineSortBy>('time')
+  const [timelineSortDir, setTimelineSortDir] = useState<'asc' | 'desc'>('asc')
+  const [timelineOffset, setTimelineOffset] = useState(0)
+
+  const [ordersStatus, setOrdersStatus] = useState('all')
+  const [ordersSortDir, setOrdersSortDir] = useState<'asc' | 'desc'>('desc')
+  const [ordersOffset, setOrdersOffset] = useState(0)
+
+  const [signalsSortBy, setSignalsSortBy] = useState<'time' | 'annual_return' | 'net_credit'>(
+    'time',
+  )
+  const [signalsSortDir, setSignalsSortDir] = useState<'asc' | 'desc'>('desc')
+  const [signalsOffset, setSignalsOffset] = useState(0)
+
+  const [ledgerEventType, setLedgerEventType] = useState('all')
+  const [ledgerSortDir, setLedgerSortDir] = useState<'asc' | 'desc'>('asc')
+  const [ledgerOffset, setLedgerOffset] = useState(0)
 
   const setDetailTab = (tab: DetailTab) => {
     setSearchParams((prev) => mergeSearchParams(prev, { tab: tab === 'timeline' ? null : tab }), {
@@ -48,27 +69,54 @@ export function ExperimentDetailView() {
   const experiment = expQuery.data ?? null
   const expCompleted = Boolean(expId && experiment?.status === 'completed')
 
+  const timelineParams = {
+    filter: focusedTradeGroupId ? undefined : timelineFilter,
+    sort_by: timelineSortBy,
+    sort_dir: timelineSortDir,
+    trade_group_id: focusedTradeGroupId ?? undefined,
+    limit: PAGE_SIZE,
+    offset: focusedTradeGroupId ? 0 : timelineOffset,
+    include_chart_trades: true,
+  }
   const timelineQuery = useQuery({
-    queryKey: queryKeys.experimentTimeline(expId ?? undefined, experiment?.status),
-    queryFn: () => api.getExperimentTimeline(expId as number),
+    queryKey: queryKeys.experimentTimeline(expId ?? undefined, experiment?.status, timelineParams),
+    queryFn: () => api.getExperimentTimeline(expId as number, timelineParams),
     enabled: expCompleted,
   })
 
+  const ordersParams = {
+    status: ordersStatus,
+    sort_dir: ordersSortDir,
+    limit: PAGE_SIZE,
+    offset: ordersOffset,
+  }
   const expOrdersQuery = useQuery({
-    queryKey: queryKeys.experimentOrders(expId ?? undefined, experiment?.status),
-    queryFn: () => api.getExperimentOrders(expId as number),
+    queryKey: queryKeys.experimentOrders(expId ?? undefined, experiment?.status, ordersParams),
+    queryFn: () => api.getExperimentOrders(expId as number, ordersParams),
     enabled: expCompleted && detailTab === 'orders',
   })
 
+  const signalsParams = {
+    sort_by: signalsSortBy,
+    sort_dir: signalsSortDir,
+    limit: PAGE_SIZE,
+    offset: signalsOffset,
+  }
   const expSignalsQuery = useQuery({
-    queryKey: queryKeys.experimentSignals(expId ?? undefined, experiment?.status),
-    queryFn: () => api.getExperimentSignals(expId as number),
+    queryKey: queryKeys.experimentSignals(expId ?? undefined, experiment?.status, signalsParams),
+    queryFn: () => api.getExperimentSignals(expId as number, signalsParams),
     enabled: expCompleted && detailTab === 'signals',
   })
 
+  const ledgerParams = {
+    event_type: ledgerEventType,
+    sort_dir: ledgerSortDir,
+    limit: PAGE_SIZE,
+    offset: ledgerOffset,
+  }
   const expLedgerQuery = useQuery({
-    queryKey: queryKeys.experimentLedger(expId ?? undefined, experiment?.status),
-    queryFn: () => api.getExperimentLedger(expId as number),
+    queryKey: queryKeys.experimentLedger(expId ?? undefined, experiment?.status, ledgerParams),
+    queryFn: () => api.getExperimentLedger(expId as number, ledgerParams),
     enabled: expCompleted && detailTab === 'ledger',
   })
 
@@ -297,7 +345,7 @@ export function ExperimentDetailView() {
           {/* Secondary Charts: Trade-by-Trade P&L + Exit Attribution */}
           {timeline && (
             <ExperimentOverviewCharts
-              trades={timeline.trades}
+              trades={timeline.chart_trades ?? []}
               exitBreakdown={timeline.summary.exit_breakdown}
               onSelectTrade={handleSelectTradeFromChart}
             />
@@ -310,9 +358,9 @@ export function ExperimentDetailView() {
         <div className="px-4 border-b border-(--e-hairline) flex items-center gap-5 overflow-x-auto">
           {(
             [
-              ['timeline', 'Lifecycle Timeline', timeline?.entries.length],
+              ['timeline', 'Lifecycle Timeline', timeline?.total_all],
               ['orders', 'Raw Orders', experiment.orders_placed],
-              ['ledger', 'Raw Ledger', undefined],
+              ['ledger', 'Raw Ledger', expLedgerQuery.data?.total],
               ['signals', 'Raw Signals', experiment.total_signals],
             ] as [DetailTab, string, number | undefined][]
           ).map(([tabId, label, count]) => {
@@ -358,8 +406,31 @@ export function ExperimentDetailView() {
             ) : (
               <ExperimentTimeline
                 experimentId={experiment.id}
-                entries={timeline?.entries ?? []}
+                entries={timeline?.items ?? []}
+                total={timeline?.total ?? 0}
+                totalAll={timeline?.total_all ?? 0}
+                limit={timeline?.limit ?? PAGE_SIZE}
+                offset={timeline?.offset ?? 0}
+                hasMore={timeline?.has_more ?? false}
+                pinRiskRuns={timeline?.summary.pin_risk_runs ?? 0}
+                filter={timelineFilter}
+                sortBy={timelineSortBy}
+                sortDir={timelineSortDir}
                 focusedTradeGroupId={focusedTradeGroupId}
+                onFilterChange={(next) => {
+                  setTimelineFilter(next)
+                  setTimelineOffset(0)
+                }}
+                onSortByChange={(next) => {
+                  setTimelineSortBy(next)
+                  setTimelineSortDir(next === 'time' ? 'asc' : 'desc')
+                  setTimelineOffset(0)
+                }}
+                onSortDirChange={(next) => {
+                  setTimelineSortDir(next)
+                  setTimelineOffset(0)
+                }}
+                onOffsetChange={setTimelineOffset}
                 onClearFocus={() => setFocusedTradeGroupId(null)}
               />
             ))}
@@ -368,7 +439,22 @@ export function ExperimentDetailView() {
               loading={expOrdersQuery.isLoading}
               error={expOrdersQuery.isError ? expOrdersQuery.error : undefined}
               onRetry={() => void expOrdersQuery.refetch()}
-              orders={expOrdersQuery.data ?? []}
+              orders={expOrdersQuery.data?.items ?? []}
+              total={expOrdersQuery.data?.total ?? 0}
+              limit={expOrdersQuery.data?.limit ?? PAGE_SIZE}
+              offset={expOrdersQuery.data?.offset ?? 0}
+              hasMore={expOrdersQuery.data?.has_more ?? false}
+              statusFilter={ordersStatus}
+              sortDir={ordersSortDir}
+              onStatusFilterChange={(next) => {
+                setOrdersStatus(next)
+                setOrdersOffset(0)
+              }}
+              onSortDirChange={(next) => {
+                setOrdersSortDir(next)
+                setOrdersOffset(0)
+              }}
+              onOffsetChange={setOrdersOffset}
             />
           )}
           {detailTab === 'ledger' && (
@@ -376,7 +462,22 @@ export function ExperimentDetailView() {
               loading={expLedgerQuery.isLoading}
               error={expLedgerQuery.isError ? expLedgerQuery.error : undefined}
               onRetry={() => void expLedgerQuery.refetch()}
-              events={expLedgerQuery.data ?? []}
+              events={expLedgerQuery.data?.items ?? []}
+              total={expLedgerQuery.data?.total ?? 0}
+              limit={expLedgerQuery.data?.limit ?? PAGE_SIZE}
+              offset={expLedgerQuery.data?.offset ?? 0}
+              hasMore={expLedgerQuery.data?.has_more ?? false}
+              eventTypeFilter={ledgerEventType}
+              sortDir={ledgerSortDir}
+              onEventTypeFilterChange={(next) => {
+                setLedgerEventType(next)
+                setLedgerOffset(0)
+              }}
+              onSortDirChange={(next) => {
+                setLedgerSortDir(next)
+                setLedgerOffset(0)
+              }}
+              onOffsetChange={setLedgerOffset}
             />
           )}
           {detailTab === 'signals' && (
@@ -384,7 +485,22 @@ export function ExperimentDetailView() {
               loading={expSignalsQuery.isLoading}
               error={expSignalsQuery.isError ? expSignalsQuery.error : undefined}
               onRetry={() => void expSignalsQuery.refetch()}
-              signals={expSignalsQuery.data?.signals ?? []}
+              signals={expSignalsQuery.data?.items ?? []}
+              total={expSignalsQuery.data?.total ?? 0}
+              limit={expSignalsQuery.data?.limit ?? PAGE_SIZE}
+              offset={expSignalsQuery.data?.offset ?? 0}
+              hasMore={expSignalsQuery.data?.has_more ?? false}
+              sortBy={signalsSortBy}
+              sortDir={signalsSortDir}
+              onSortByChange={(next) => {
+                setSignalsSortBy(next)
+                setSignalsOffset(0)
+              }}
+              onSortDirChange={(next) => {
+                setSignalsSortDir(next)
+                setSignalsOffset(0)
+              }}
+              onOffsetChange={setSignalsOffset}
             />
           )}
         </div>

@@ -357,17 +357,17 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].ID != done.ID {
 		t.Fatalf("ListExperiments: got %+v err=%v", list, err)
 	}
-	orders, err := svc.ListExperimentOrders(done.ID, 50)
-	if err != nil || len(orders) != 1 || orders[0].Status != "filled" {
+	orders, err := svc.ListExperimentOrders(done.ID, app.ExperimentOrdersQuery{Limit: 50})
+	if err != nil || len(orders.Items) != 1 || orders.Total != 1 || orders.Items[0].Status != "filled" {
 		t.Fatalf("ListExperimentOrders: got %+v err=%v", orders, err)
 	}
-	sigs, err := svc.ListExperimentSignals(done.ID)
-	if err != nil || len(sigs.Runs) != 2 || len(sigs.Signals) == 0 {
-		t.Fatalf("ListExperimentSignals: runs=%d signals=%d err=%v", len(sigs.Runs), len(sigs.Signals), err)
+	sigs, err := svc.ListExperimentSignals(done.ID, app.ExperimentSignalsQuery{})
+	if err != nil || len(sigs.Items) == 0 || sigs.Total != len(sigs.Items) {
+		t.Fatalf("ListExperimentSignals: items=%d total=%d err=%v", len(sigs.Items), sigs.Total, err)
 	}
-	ledger, err := svc.ListExperimentLedger(done.ID)
-	if err != nil || len(ledger) == 0 {
-		t.Fatalf("ListExperimentLedger: len=%d err=%v", len(ledger), err)
+	ledger, err := svc.ListExperimentLedger(done.ID, app.ExperimentLedgerQuery{})
+	if err != nil || len(ledger.Items) == 0 || ledger.Total != len(ledger.Items) {
+		t.Fatalf("ListExperimentLedger: len=%d total=%d err=%v", len(ledger.Items), ledger.Total, err)
 	}
 
 	// 5. DownloadMarketData against an erroring Databento endpoint returns ErrInvalidInput.
