@@ -414,6 +414,61 @@ func TestGetStrategyPerformance_UncappedOver1000Orders(t *testing.T) {
 	}
 }
 
+func TestForExperiment_IsolatesBrokerAccounts(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	sq := st.(*SQLiteStore)
+
+	exp, err := st.CreateExperiment(ExperimentRecord{
+		Name: "Isolation Test", FromDate: "2026-05-04", ToDate: "2026-05-04", Status: "running", InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+
+	// Live broker account created before/mid-experiment must never leak into scoped experiment view.
+	acc, err := st.CreateBrokerAccount(BrokerAccountRecord{
+		Name:      "Alpaca Paper #1",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PA123",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	accID := acc.ID
+	expView := sq.ForExperiment(exp.ID, nil, []StrategyRecord{
+		{ID: -1, Name: "Replay Strat", Structure: "iron_condor", BrokerAccountID: &accID, Enabled: true},
+	})
+
+	if accs, err := expView.ListBrokerAccounts(); err != nil || len(accs) != 0 {
+		t.Fatalf("expView.ListBrokerAccounts() = (%+v, %v), want empty slice", accs, err)
+	}
+	if def, err := expView.GetDefaultBrokerAccount(); err != nil || def != nil {
+		t.Fatalf("expView.GetDefaultBrokerAccount() = (%+v, %v), want (nil, nil)", def, err)
+	}
+	if got, err := expView.GetBrokerAccount(acc.ID); err != nil || got != nil {
+		t.Fatalf("expView.GetBrokerAccount(%d) = (%+v, %v), want (nil, nil)", acc.ID, got, err)
+	}
+	strats, err := expView.ListStrategies()
+	if err != nil || len(strats) != 1 {
+		t.Fatalf("expView.ListStrategies() = (%+v, %v)", strats, err)
+	}
+	if strats[0].BrokerAccountID != nil {
+		t.Fatalf("expView strategy BrokerAccountID = %v, want nil", *strats[0].BrokerAccountID)
+	}
+	// Live store still sees the live broker account unaffected.
+	if liveAccs, err := st.ListBrokerAccounts(); err != nil || len(liveAccs) != 1 {
+		t.Fatalf("live ListBrokerAccounts = (%+v, %v), want 1 account", liveAccs, err)
+	}
+}
+
 func TestTreasuryYieldCurvesHistory(t *testing.T) {
 	dir := t.TempDir()
 	st, err := Open(dir)

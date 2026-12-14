@@ -76,6 +76,10 @@ func (s *SQLiteStore) ForExperiment(experimentID int64, clock func() time.Time, 
 	if strategiesSnapshot != nil {
 		snap = make([]StrategyRecord, len(strategiesSnapshot))
 		copy(snap, strategiesSnapshot)
+		for i := range snap {
+			// Experiments always run against the isolated sim broker, never live broker_accounts.
+			snap[i].BrokerAccountID = nil
+		}
 	}
 	return &SQLiteStore{
 		db:                 s.db,
@@ -454,6 +458,9 @@ func scanBrokerAccount(sc rowScanner) (BrokerAccountRecord, error) {
 
 // ListBrokerAccounts returns all configured broker accounts ordered by default-first then ID ascending.
 func (s *SQLiteStore) ListBrokerAccounts() ([]BrokerAccountRecord, error) {
+	if s.experimentID != nil {
+		return []BrokerAccountRecord{}, nil
+	}
 	rows, err := s.db.Query(`SELECT ` + brokerAccountSelectCols + ` FROM broker_accounts ORDER BY is_default DESC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -473,6 +480,9 @@ func (s *SQLiteStore) ListBrokerAccounts() ([]BrokerAccountRecord, error) {
 
 // GetBrokerAccount returns a broker account by ID, or nil if not found.
 func (s *SQLiteStore) GetBrokerAccount(id int64) (*BrokerAccountRecord, error) {
+	if s.experimentID != nil {
+		return nil, nil
+	}
 	row := s.db.QueryRow(`SELECT `+brokerAccountSelectCols+` FROM broker_accounts WHERE id = ?`, id)
 	rec, err := scanBrokerAccount(row)
 	if err == sql.ErrNoRows {
@@ -486,6 +496,9 @@ func (s *SQLiteStore) GetBrokerAccount(id int64) (*BrokerAccountRecord, error) {
 
 // GetDefaultBrokerAccount returns the default broker account (or first account if none marked), or nil if none exist.
 func (s *SQLiteStore) GetDefaultBrokerAccount() (*BrokerAccountRecord, error) {
+	if s.experimentID != nil {
+		return nil, nil
+	}
 	row := s.db.QueryRow(`SELECT ` + brokerAccountSelectCols + ` FROM broker_accounts ORDER BY is_default DESC, id ASC LIMIT 1`)
 	rec, err := scanBrokerAccount(row)
 	if err == sql.ErrNoRows {
