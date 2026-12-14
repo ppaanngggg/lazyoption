@@ -648,3 +648,173 @@ func TestSyncTradeGroupOnFill_MapsAllAutoExitReasons(t *testing.T) {
 		}
 	}
 }
+
+func TestSuperviseExitRules_UrgentExitSupersedesRestingLimitClose(t *testing.T) {
+	ctx := context.Background()
+	nowMarket := time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	putSym := "SPY   260501P00500000"
+
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	*nowPtr = nowMarket
+
+	accs, err := st.ListBrokerAccounts()
+	if err != nil || len(accs) == 0 {
+		t.Fatalf("ListBrokerAccounts: %v", err)
+	}
+	accID := accs[0].ID
+
+	// Start with TP triggered (markCost = 0.95 <= 50% of 2.00 entry credit -> +52.5% profit).
+	mock.quotes["SPY"] = 505.0
+	mock.chains["SPY|2026-05-01"] = []broker.OptionContract{
+		{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-01", Bid: 0.90, Ask: 1.00},
+	}
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:            "TP+SL Preempt",
+		BrokerAccountID: &accID,
+		Structure:       "csp",
+		Enabled:         true,
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+				{Name: "SL", Trigger: engine.ExitTrigger{Type: "loss_pct", Value: 1.00}, OrderType: "market"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+	_, err = st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   &accID,
+		BrokerAccountName: accs[0].Name,
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-01",
+		Legs:              []store.SignalLegRecord{{Action: "sell_to_open", OptionType: "put", Strike: 500, Expiration: "2026-05-01", ContractSymbol: putSym, Quantity: 1}},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       2.00,
+		Collateral:        50000,
+		Status:            "open",
+		Source:            "order",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	// 1. TP limit close order placed and rests unfilled.
+	res1, err := exec.SuperviseExitRules(ctx)
+	if err != nil || res1.ExitsTriggered != 1 {
+		t.Fatalf("step 1 (TP): res=%+v err=%v, want ExitsTriggered=1", res1, err)
+	}
+
+	// 2. Market reverses sharply -> SL triggers (markCost = 4.50 -> -125% loss >= 100% SL).
+	// Resting TP limit order MUST be canceled and superseded by SL market close!
+	mock.chains["SPY|2026-05-01"] = []broker.OptionContract{
+		{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-01", Bid: 4.40, Ask: 4.60},
+	}
+	res2, err := exec.SuperviseExitRules(ctx)
+	if err != nil {
+		t.Fatalf("step 2 (SL preempt): err=%v", err)
+	}
+	if res2.ExitsTriggered != 1 {
+		t.Fatalf("step 2 (SL preempt): ExitsTriggered=%d, want 1 (resting TP limit must not block SL)", res2.ExitsTriggered)
+	}
+
+	orders, err := st.ListTradeOrders(store.TradeOrderFilter{StrategyID: &strat.ID})
+	if err != nil {
+		t.Fatalf("ListTradeOrders: %v", err)
+	}
+	if len(orders) != 2 {
+		t.Fatalf("expected 2 close orders (1 canceled TP, 1 active SL), got %d: %+v", len(orders), orders)
+	}
+	var sawCanceledTP, sawActiveSL bool
+	for _, o := range orders {
+		if o.TriggerSource == "auto_tp" && (o.Status == "canceled" || o.Status == "pending_cancel") {
+			sawCanceledTP = true
+		}
+		if o.TriggerSource == "auto_sl" && o.OrderType == "market" && o.Status == "open" {
+			sawActiveSL = true
+		}
+	}
+	if !sawCanceledTP || !sawActiveSL {
+		t.Fatalf("expected canceled auto_tp + open market auto_sl, got %+v", orders)
+	}
+
+	// 3. Subsequent tick with active market SL must NOT submit duplicate SL.
+	res3, err := exec.SuperviseExitRules(ctx)
+	if err != nil || res3.ExitsTriggered != 0 {
+		t.Fatalf("step 3 (no dup SL): res=%+v err=%v, want ExitsTriggered=0", res3, err)
+	}
+}
+
+func TestSuperviseExitRules_ShortDeltaOverwritesStaleGreeksAndMatchesSellToOpen(t *testing.T) {
+	ctx := context.Background()
+	nowMarket := time.Date(2026, 5, 1, 13, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	putSym := "SPY   260501P00500000"
+
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	*nowPtr = nowMarket
+
+	accs, err := st.ListBrokerAccounts()
+	if err != nil || len(accs) == 0 {
+		t.Fatalf("ListBrokerAccounts: %v", err)
+	}
+	accID := accs[0].ID
+
+	// Spot at 498 -> 500 put is ITM (~0.70+ abs delta), but pre-populated stale Greeks claim Delta = -0.10.
+	mock.quotes["SPY"] = 498.0
+	mock.chains["SPY|2026-05-01"] = []broker.OptionContract{
+		{
+			Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-01",
+			Bid: 2.50, Ask: 2.60,
+			Greeks: broker.Greeks{Delta: -0.10, MidIV: 0.20}, // stale Greeks!
+		},
+	}
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:            "Delta Exit",
+		BrokerAccountID: &accID,
+		Structure:       "csp",
+		Enabled:         true,
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "DeltaCap", Trigger: engine.ExitTrigger{Type: "short_delta_gte", Value: 0.50}, OrderType: "market"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+	_, err = st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   &accID,
+		BrokerAccountName: accs[0].Name,
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-01",
+		Legs:              []store.SignalLegRecord{{Action: "sell_to_open", OptionType: "put", Strike: 500, Expiration: "2026-05-01", ContractSymbol: putSym, Quantity: 1}},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       1.00,
+		Collateral:        50000,
+		Status:            "open",
+		Source:            "order",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	res, err := exec.SuperviseExitRules(ctx)
+	if err != nil {
+		t.Fatalf("SuperviseExitRules: %v", err)
+	}
+	if res.ExitsTriggered != 1 {
+		t.Fatalf("short_delta_gte with stale Greeks + sell_to_open: ExitsTriggered=%d, want 1", res.ExitsTriggered)
+	}
+}

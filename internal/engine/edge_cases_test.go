@@ -126,3 +126,31 @@ func TestComputeCandidatePOP_IronCondorAndEdgeCases(t *testing.T) {
 		t.Fatalf("expected POP=0 for unsupported strategy, got %v", got)
 	}
 }
+
+func TestTrailingStop_ArmAtZeroRequiresPositivePeak(t *testing.T) {
+	rules := []ExitRuleSpec{
+		{Name: "Trail", Trigger: ExitTrigger{Type: "trailing_stop", ArmAt: 0, Value: 0.15}, OrderType: "market"},
+	}
+	// At entry with immediate spread-induced loss (EntryCredit=1.00, MarkCost=1.20 -> plFrac=-0.20, peak=0):
+	// must NOT trigger because peakPL is not > 0.
+	dec := EvaluateExitRules(rules, ExitState{
+		EntryNetCredit: 1.00,
+		CloseCost:      1.20,
+		HasCloseQuote:  true,
+		PeakProfitFrac: 0,
+	})
+	if dec.Triggered {
+		t.Fatalf("trailing_stop with ArmAt=0 triggered on negative PnL with peak=0: %+v", dec)
+	}
+
+	// Once peak > 0 (e.g. +0.25) and it pulls back by >= 0.15 (to +0.08): MUST trigger.
+	dec2 := EvaluateExitRules(rules, ExitState{
+		EntryNetCredit: 1.00,
+		CloseCost:      0.92,
+		HasCloseQuote:  true,
+		PeakProfitFrac: 0.25,
+	})
+	if !dec2.Triggered || dec2.CloseReason != "auto_trailing" {
+		t.Fatalf("trailing_stop with ArmAt=0 should trigger after positive peak pullback, got %+v", dec2)
+	}
+}

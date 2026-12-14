@@ -80,7 +80,8 @@ func EvaluateExitRules(rules []ExitRuleSpec, state ExitState) ExitDecision {
 			}
 
 		case "trailing_stop":
-			if hasPL && peak >= t.ArmAt-1e-9 && (peak-plFrac) >= t.Value-1e-9 {
+			armed := (t.ArmAt > 0 && peak >= t.ArmAt-1e-9) || (t.ArmAt <= 0 && peak > 1e-9)
+			if hasPL && armed && (peak-plFrac) >= t.Value-1e-9 {
 				return ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,

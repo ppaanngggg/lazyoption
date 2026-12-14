@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"math"
 	"strings"
@@ -367,13 +368,13 @@ func (e *Executor) evaluateTradeGroupExit(
 	var maxShortAbsDelta float64
 	if needsDelta && spot > 0 && len(matchedChain) > 0 && tg.Expiration != "" {
 		if tYears, err := engine.TimeToExpirationYears(tg.Expiration, now); err == nil && tYears > 0 {
-			enriched := engine.EnrichChainGreeksWithTime(matchedChain, spot, tYears, e.settings.Get().RiskFreeRateManual, false)
+			enriched := engine.EnrichChainGreeksWithTime(matchedChain, spot, tYears, e.settings.Get().RiskFreeRateManual, true)
 			bySym := make(map[string]broker.OptionContract, len(enriched))
 			for _, c := range enriched {
 				bySym[normalizeOCCContract(c.Symbol)] = c
 			}
 			for _, leg := range tg.Legs {
-				if !strings.EqualFold(leg.Action, "sell") {
+				if !isShortOpeningLegAction(leg.Action) {
 					continue
 				}
 				if c, ok := bySym[normalizeOCCContract(leg.ContractSymbol)]; ok {
@@ -388,7 +389,7 @@ func (e *Executor) evaluateTradeGroupExit(
 
 	var shortPuts, shortCalls []float64
 	for _, leg := range tg.Legs {
-		if !strings.EqualFold(leg.Action, "sell") {
+		if !isShortOpeningLegAction(leg.Action) {
 			continue
 		}
 		if strings.EqualFold(leg.OptionType, "put") {
@@ -531,10 +532,10 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				log.Printf("supervisor: exit rules list active orders failed: %v", err)
 				return
 			}
-			activeCloseGroupIDs := make(map[int64]bool)
+			activeCloseByGroup := make(map[int64][]store.TradeOrderRecord)
 			for _, ord := range activeOrders {
 				if strings.EqualFold(ord.OrderIntent, "close") && ord.TradeGroupID != nil {
-					activeCloseGroupIDs[*ord.TradeGroupID] = true
+					activeCloseByGroup[*ord.TradeGroupID] = append(activeCloseByGroup[*ord.TradeGroupID], ord)
 				}
 			}
 
@@ -562,8 +563,19 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				if isTradeGroupExpired(tg.Expiration, now) {
 					continue
 				}
-				if activeCloseGroupIDs[tg.ID] {
-					continue
+				restingCloses := activeCloseByGroup[tg.ID]
+				if len(restingCloses) > 0 {
+					hasNonPreemptable := false
+					for _, rc := range restingCloses {
+						stLower := strings.ToLower(strings.TrimSpace(rc.Status))
+						if strings.EqualFold(rc.OrderType, "market") || stLower == "pending_cancel" || stLower == "submitting" {
+							hasNonPreemptable = true
+							break
+						}
+					}
+					if hasNonPreemptable {
+						continue
+					}
 				}
 				if tg.StrategyID == nil || len(tg.Legs) == 0 {
 					continue
@@ -588,9 +600,66 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					continue
 				}
 
+				if len(restingCloses) > 0 {
+					shouldPreempt := true
+					for _, rc := range restingCloses {
+						if !shouldPreemptRestingClose(rc, dec) {
+							shouldPreempt = false
+							break
+						}
+					}
+					if !shouldPreempt {
+						continue
+					}
+					// Cancel resting limit close order(s) before submitting the more urgent exit.
+					cancelFailed := false
+					for _, rc := range restingCloses {
+						if rc.BrokerOrderID != "" {
+							if cErr := client.CancelOrder(ctx, creds.AccountID, rc.BrokerOrderID); cErr != nil {
+								res.Errors++
+								log.Printf("supervisor: cancel resting close order #%d (%s) for %s failed: %v", rc.ID, rc.BrokerOrderID, dec.CloseReason, cErr)
+								cancelFailed = true
+								break
+							}
+						}
+						if uErr := e.store.UpdateTradeOrderStatus(rc.ID, "pending_cancel", rc.FilledQuantity, rc.AvgFillPrice, fmt.Sprintf("superseded by %s exit", dec.CloseReason)); uErr != nil {
+							res.Errors++
+							log.Printf("supervisor: mark pending_cancel on order #%d failed: %v", rc.ID, uErr)
+							cancelFailed = true
+							break
+						}
+						res.Canceled++
+					}
+					if cancelFailed {
+						continue
+					}
+					if _, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); sErr != nil {
+						log.Printf("supervisor: post-preempt cancel sync for trade group #%d failed: %v", tg.ID, sErr)
+						continue
+					}
+					// Confirm all canceled resting orders are terminal and TradeGroup is still open before placing urgent close.
+					stillActive := false
+					for _, rc := range restingCloses {
+						if curOrd, gErr := e.store.GetTradeOrder(rc.ID); gErr == nil && curOrd != nil {
+							stLower := strings.ToLower(strings.TrimSpace(curOrd.Status))
+							if stLower != "canceled" && stLower != "expired" && stLower != "rejected" && stLower != "filled" {
+								stillActive = true
+								break
+							}
+						}
+					}
+					if stillActive {
+						continue
+					}
+					tg, err = e.store.GetTradeGroup(item.ID)
+					if err != nil || tg == nil || !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+						continue
+					}
+				}
+
 				limitPx := signedCloseLimitPrice(markCost)
 
-				_, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
+				createdOrd, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
 					Quantity:      tg.RemainingQuantity,
 					OrderType:     dec.OrderType,
 					LimitPrice:    limitPx,
@@ -603,7 +672,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					continue
 				}
 				e.clearPeakProfit(tg.ID)
-				activeCloseGroupIDs[tg.ID] = true
+				activeCloseByGroup[tg.ID] = []store.TradeOrderRecord{createdOrd}
 				res.ExitsTriggered++
 			}
 		}()
@@ -613,6 +682,41 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 		return res, ctx.Err()
 	}
 	return res, nil
+}
+
+func isShortOpeningLegAction(action string) bool {
+	act := strings.ToLower(strings.TrimSpace(action))
+	return act == "sell" || act == "sell_to_open"
+}
+
+func exitTriggerUrgency(triggerSource string) int {
+	switch strings.ToLower(strings.TrimSpace(triggerSource)) {
+	case "auto_tp":
+		return 1
+	case "auto_breakeven", "auto_trailing":
+		return 2
+	case "auto_sl", "auto_breach", "auto_delta":
+		return 3
+	case "auto_time", "auto_dte":
+		return 4
+	default:
+		return 0
+	}
+}
+
+// shouldPreemptRestingClose returns true if a newly triggered exit decision should cancel
+// and replace an unfilled resting limit close order (e.g. SL/breach/EOD/market superseding TP limit).
+func shouldPreemptRestingClose(resting store.TradeOrderRecord, dec engine.ExitDecision) bool {
+	if strings.EqualFold(resting.OrderType, "market") {
+		return false
+	}
+	if strings.EqualFold(dec.OrderType, "market") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(resting.TriggerSource), strings.TrimSpace(dec.CloseReason)) {
+		return false
+	}
+	return exitTriggerUrgency(dec.CloseReason) > exitTriggerUrgency(resting.TriggerSource)
 }
 
 func nyLocation() *time.Location {

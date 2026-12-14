@@ -21,6 +21,7 @@ type supervisorMockBroker struct {
 	nextBrokerID      int
 	replaceIDs        bool
 	pendingCancelMode bool
+	quotes            map[string]float64
 	chains            map[string][]broker.OptionContract
 }
 
@@ -28,6 +29,7 @@ func newSupervisorMockBroker(replaceIDs bool) *supervisorMockBroker {
 	return &supervisorMockBroker{
 		orders:     make(map[string]broker.BrokerOrder),
 		replaceIDs: replaceIDs,
+		quotes:     make(map[string]float64),
 		chains:     make(map[string][]broker.OptionContract),
 	}
 }
@@ -117,7 +119,13 @@ func (m *supervisorMockBroker) CancelOrder(_ context.Context, _ string, orderID 
 }
 
 func (m *supervisorMockBroker) GetQuotes(_ context.Context, _ []string) (map[string]float64, error) {
-	return map[string]float64{}, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]float64, len(m.quotes))
+	for k, v := range m.quotes {
+		out[k] = v
+	}
+	return out, nil
 }
 
 func (m *supervisorMockBroker) GetExpirations(_ context.Context, _ string) ([]string, error) {

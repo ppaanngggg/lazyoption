@@ -297,7 +297,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 	}
 
 	cfg := e.settings.Get()
-	today := e.now().Format("2006-01-02")
+	today := e.now().In(nyLocation()).Format("2006-01-02")
 	totalPlaced := 0
 	var warnings []string
 
@@ -453,6 +453,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 
 			allGroups, tgErr := e.store.ListTradeGroups(store.TradeGroupFilter{
 				StrategyID: &strat.ID,
+				Status:     "open",
 				Limit:      500,
 			})
 			if tgErr != nil {
