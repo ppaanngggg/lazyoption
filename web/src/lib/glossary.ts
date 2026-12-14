@@ -205,6 +205,11 @@ export const GLOSSARY = {
     description:
       'Forces open positions closed N minutes before NYSE session close (16:00 ET regular / 13:00 ET early close) on expiration day (DTE 0), or on the Close at DTE day when Close at DTE > 0.',
   },
+  pin_risk: {
+    title: 'Assignment & Pin Risk',
+    description:
+      'Expiration assignment exposure on physically settled ETF options (e.g., SPY). Pin Risk: spot settles between short (ITM) and long (OTM) strikes. Near Pin: OTM within $1 of short strike (after-hours exercise risk). Full ITM: both legs ITM (auto-offsetting). Assigned: single short leg assigned.',
+  },
   exit_order_type: {
     title: 'Exit Order Type',
     description:
