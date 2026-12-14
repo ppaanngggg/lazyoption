@@ -44,7 +44,7 @@ type StrategyPatch struct {
 	ExitMinutesBeforeClose *int      `json:"exit_minutes_before_close,omitempty" jsonschema:"Force close N minutes before NYSE session close on expiration day (dte=0), or on the exit_dte day when exit_dte > 0 (e.g. 15 -> 15:45 ET regular, 12:45 ET early close; 0 disables)"`
 	ExitOrderType          *string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
 	ORBFilter             *string   `json:"orb_filter,omitempty" jsonschema:"Opening Range Breakout filter: none, breakout_up, breakout_down, or inside_range"`
-	ORBWindowMin          *int      `json:"orb_window_min,omitempty" jsonschema:"Opening Range Breakout window in minutes (default 15)"`
+	ORBWindowMin          *int      `json:"orb_window_min,omitempty" jsonschema:"Opening Range Breakout window in minutes (default 30)"`
 	ScheduleMode          *string   `json:"schedule_mode,omitempty" jsonschema:"Schedule mode: manual, interval (uses schedule_interval_min), or fixed_times (uses schedule_fixed_times)"`
 	ScheduleIntervalMin   *int      `json:"schedule_interval_min,omitempty" jsonschema:"Scan interval in minutes when schedule_mode=interval"`
 	ScheduleFixedTimes    *[]string `json:"schedule_fixed_times,omitempty" jsonschema:"Fixed scan times in 24h US Eastern HH:MM when schedule_mode=fixed_times (e.g. [\"09:45\", \"14:30\"])"`

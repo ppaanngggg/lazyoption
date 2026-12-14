@@ -1299,3 +1299,43 @@ func TestSimBroker_HalfSpreadSlippageLimitCrossing(t *testing.T) {
 		t.Fatalf("market sell must ignore slippage and use Bid 0.90, got %.4f ok=%v", px, ok)
 	}
 }
+
+func TestApplyOptionFill_PartialCloseRealizesImmediately(t *testing.T) {
+	b := New(NewClock(time.Now()), nil, Config{InitialCash: 100000})
+	sym := "SPY   260515P00500000"
+	occ := OCCContract{Underlying: "SPY", Expiration: "2026-05-15", OptionType: "put", Strike: 500}
+
+	// 1. Sell 2 contracts @ $1.00 each -> costBasis = -200, realizedPL = 0.
+	if pl := b.applyOptionFillLocked(sym, occ, -2, -200, "2026-05-04"); pl != 0 {
+		t.Fatalf("open fill pl=%.2f, want 0", pl)
+	}
+
+	// 2. Partial buy-to-close 1 of 2 @ $0.40 -> immediately realize +$60, remaining qty=-1, costBasis=-100.
+	pl1 := b.applyOptionFillLocked(sym, occ, 1, 40, "2026-05-05")
+	if math.Abs(pl1-60) > 1e-6 || math.Abs(b.realizedPL-60) > 1e-6 {
+		t.Fatalf("partial close pl=%.2f broker.realizedPL=%.2f, want 60", pl1, b.realizedPL)
+	}
+	pos := b.options[sym]
+	if pos == nil || pos.quantity != -1 || math.Abs(pos.costBasis-(-100)) > 1e-6 {
+		t.Fatalf("after partial close: pos=%+v, want qty=-1 costBasis=-100", pos)
+	}
+
+	// 3. Position flip: buy 3 @ $0.50 (+150) -> closes remaining -1 (+50 -> total realized 110), opens +2 @ costBasis +100.
+	pl2 := b.applyOptionFillLocked(sym, occ, 3, 150, "2026-05-06")
+	if math.Abs(pl2-50) > 1e-6 || math.Abs(b.realizedPL-110) > 1e-6 {
+		t.Fatalf("flip close pl=%.2f broker.realizedPL=%.2f, want 50 / 110", pl2, b.realizedPL)
+	}
+	pos = b.options[sym]
+	if pos == nil || pos.quantity != 2 || math.Abs(pos.costBasis-100) > 1e-6 || pos.dateAcq != "2026-05-06" {
+		t.Fatalf("after flip: pos=%+v, want qty=2 costBasis=100 dateAcq=2026-05-06", pos)
+	}
+
+	// 4. Exact full close: sell 2 @ $0.80 (-160) -> realizes +60 -> total realized 170, position deleted.
+	pl3 := b.applyOptionFillLocked(sym, occ, -2, -160, "2026-05-07")
+	if math.Abs(pl3-60) > 1e-6 || math.Abs(b.realizedPL-170) > 1e-6 {
+		t.Fatalf("full close pl=%.2f broker.realizedPL=%.2f, want 60 / 170", pl3, b.realizedPL)
+	}
+	if _, exists := b.options[sym]; exists {
+		t.Fatalf("expected position deleted after full close")
+	}
+}

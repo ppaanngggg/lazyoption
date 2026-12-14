@@ -1262,6 +1262,9 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 }
 
 func (b *Broker) applyOptionFillLocked(symbol string, occ OCCContract, deltaQty int, deltaBasis float64, dateAcq string) float64 {
+	if deltaQty == 0 {
+		return 0
+	}
 	pos, ok := b.options[symbol]
 	if !ok {
 		b.options[symbol] = &optionPos{
@@ -1276,15 +1279,51 @@ func (b *Broker) applyOptionFillLocked(symbol string, occ OCCContract, deltaQty 
 		}
 		return 0
 	}
-	pos.quantity += deltaQty
-	pos.costBasis += deltaBasis
-	if pos.quantity == 0 {
-		closedPL := -pos.costBasis
+
+	// Same direction: add to existing position.
+	if (pos.quantity > 0 && deltaQty > 0) || (pos.quantity < 0 && deltaQty < 0) {
+		pos.quantity += deltaQty
+		pos.costBasis += deltaBasis
+		return 0
+	}
+
+	// Opposite direction: realize P&L immediately using average cost.
+	oldAbs := pos.quantity
+	if oldAbs < 0 {
+		oldAbs = -oldAbs
+	}
+	deltaAbs := deltaQty
+	if deltaAbs < 0 {
+		deltaAbs = -deltaAbs
+	}
+
+	switch {
+	case deltaAbs < oldAbs:
+		// Partial close: slice proportional original cost basis and realize immediately.
+		closedOrigBasis := pos.costBasis * (float64(deltaAbs) / float64(oldAbs))
+		closedPL := -(closedOrigBasis + deltaBasis)
+		pos.quantity += deltaQty
+		pos.costBasis -= closedOrigBasis
+		b.realizedPL += closedPL
+		return closedPL
+
+	case deltaAbs == oldAbs:
+		// Exact full close.
+		closedPL := -(pos.costBasis + deltaBasis)
 		b.realizedPL += closedPL
 		delete(b.options, symbol)
 		return closedPL
+
+	default:
+		// Position flip: close entire existing position, open remainder in opposite direction.
+		closeDeltaBasis := deltaBasis * (float64(oldAbs) / float64(deltaAbs))
+		closedPL := -(pos.costBasis + closeDeltaBasis)
+		b.realizedPL += closedPL
+		pos.quantity += deltaQty
+		pos.costBasis = deltaBasis - closeDeltaBasis
+		pos.dateAcq = dateAcq
+		return closedPL
 	}
-	return 0
 }
 
 func (b *Broker) expireDayOrdersLocked(t time.Time, strictlyAfter bool) bool {
