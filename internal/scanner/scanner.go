@@ -385,15 +385,45 @@ func (sc *Scanner) evaluateStrategy(
 		return nil, fmt.Errorf("get quotes: %w", err)
 	}
 
+	minDTE, maxDTE := strat.Spec.DTEBounds()
 	var out []store.SignalRecord
 	for _, sym := range symbols {
-		passORB, err := checkORBFilter(ctx, client, strat, sym, quotes[sym], now)
-		if err != nil {
-			log.Printf("scanner: ORB filter for %s failed: %v", sym, err)
-			continue
+		needsBars, needsVol := filterRequirements(strat.Spec.Filters)
+		var snapBars []engine.IntradayBar
+		var openET time.Time
+		if needsBars {
+			loc := scannerNYLocation()
+			nowET := now.In(loc)
+			openET = time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, loc)
+			barProvider, ok := client.(broker.IntradayBarProvider)
+			if !ok {
+				log.Printf("scanner: bar-based filter for %s requires intraday bars (unsupported by %s)", sym, client.Name())
+				continue
+			}
+			rawBars, bErr := barProvider.GetIntradayBars(ctx, sym, openET, nowET)
+			if bErr != nil {
+				log.Printf("scanner: get intraday bars for %s failed: %v", sym, bErr)
+				continue
+			}
+			snapBars = make([]engine.IntradayBar, len(rawBars))
+			for i, b := range rawBars {
+				snapBars[i] = engine.IntradayBar{
+					Timestamp: b.Timestamp,
+					Open:      b.Open,
+					High:      b.High,
+					Low:       b.Low,
+					Close:     b.Close,
+					Volume:    b.Volume,
+				}
+			}
 		}
-		if !passORB {
-			continue
+
+		// Evaluate non-vol_regime filters before fetching option chains to avoid wasted chain reads.
+		if len(strat.Spec.Filters) > 0 && !needsVol {
+			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], 0, openET, snapBars, nil, rateForDTE(minDTE))
+			if ok, _ := engine.EvaluateFilters(strat.Spec.Filters, snap); !ok {
+				continue
+			}
 		}
 
 		expirations, err := client.GetExpirations(ctx, sym)
@@ -410,13 +440,7 @@ func (sc *Scanner) evaluateStrategy(
 				continue
 			}
 			dte, err := engine.DaysToExpiration(exp, now)
-			if err != nil || dte < 0 {
-				continue
-			}
-			if dte < strat.MinDTE {
-				continue
-			}
-			if (strat.MaxDTE > 0 || (strat.MinDTE == 0 && strat.MaxDTE == 0)) && dte > strat.MaxDTE {
+			if err != nil || dte < minDTE || dte > maxDTE {
 				continue
 			}
 
@@ -434,24 +458,11 @@ func (sc *Scanner) evaluateStrategy(
 			continue
 		}
 
-		cfg := engine.StrategyConfig{
-			ID:              fmt.Sprintf("%d", strat.ID),
-			Name:            strat.Name,
-			Symbol:          sym,
-			Strategy:        engine.StrategyType(strat.Structure),
-			MinDTE:          strat.MinDTE,
-			MaxDTE:          strat.MaxDTE,
-			MinDelta:        strat.MinDelta,
-			MaxDelta:        strat.MaxDelta,
-			LongMinDelta:    strat.LongMinDelta,
-			LongMaxDelta:    strat.LongMaxDelta,
-			WingMode:        engine.WingMode(strat.WingMode),
-			WingWidth:       strat.WingWidth,
-			PricingMode:     engine.PricingMode(strat.PricingMode),
-			MinAnnualReturn: strat.MinAnnualReturn,
-			MaxSpreadPct:    strat.MaxSpreadPct,
-			FilterByBP:      strat.FilterByBP,
-			RankBy:          engine.RankBy(strat.RankBy),
+		if len(strat.Spec.Filters) > 0 && needsVol {
+			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], 0, openET, snapBars, chains, lastRate)
+			if ok, _ := engine.EvaluateFilters(strat.Spec.Filters, snap); !ok {
+				continue
+			}
 		}
 
 		mktCtx := engine.MarketContext{
@@ -463,17 +474,29 @@ func (sc *Scanner) evaluateStrategy(
 			Now:             now,
 		}
 
-		candidates, err := engine.EvaluateStrategy(cfg, mktCtx, chains)
+		candidates, err := engine.EvaluateStrategySpec(strat.Spec, sym, mktCtx, chains)
 		if err != nil {
 			return nil, err
 		}
 
 		for _, cand := range candidates {
-			out = append(out, candidateToSignalRecord(strat.ID, runID, cand, mktCtx, cfg.PricingMode))
+			out = append(out, candidateToSignalRecord(strat.ID, runID, cand, mktCtx, strat.Spec.Entry.PricingMode))
 		}
 	}
 
 	return out, nil
+}
+
+func filterRequirements(filters []engine.FilterSpec) (needsBars bool, needsVol bool) {
+	for _, f := range filters {
+		switch f.Type {
+		case "orb", "trend", "gap":
+			needsBars = true
+		case "vol_regime":
+			needsVol = true
+		}
+	}
+	return needsBars, needsVol
 }
 
 func scannerNYLocation() *time.Location {
@@ -482,73 +505,6 @@ func scannerNYLocation() *time.Location {
 		return time.FixedZone("EST", -5*3600)
 	}
 	return loc
-}
-
-func checkORBFilter(
-	ctx context.Context,
-	client broker.MarketDataProvider,
-	strat store.StrategyRecord,
-	sym string,
-	spot float64,
-	now time.Time,
-) (bool, error) {
-	filter := store.NormalizeORBFilter(strat.ORBFilter)
-	if filter == "" {
-		return true, nil
-	}
-	if spot <= 0 {
-		return false, nil
-	}
-
-	loc := scannerNYLocation()
-	nowET := now.In(loc)
-	openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, loc)
-	windowMin := strat.ORBWindowMin
-	if windowMin <= 0 {
-		windowMin = 30
-	}
-	orbEndET := openET.Add(time.Duration(windowMin) * time.Minute)
-	if nowET.Before(orbEndET) {
-		return false, nil
-	}
-
-	barProvider, ok := client.(broker.IntradayBarProvider)
-	if !ok {
-		return false, fmt.Errorf("ORB filter %q requires 1-minute intraday bars (unsupported by %s)", filter, client.Name())
-	}
-
-	bars, err := barProvider.GetIntradayBars(ctx, sym, openET, orbEndET)
-	if err != nil {
-		return false, err
-	}
-	if len(bars) == 0 {
-		return false, nil
-	}
-
-	orbHigh := 0.0
-	orbLow := 0.0
-	for _, b := range bars {
-		if b.High > 0 && (orbHigh == 0 || b.High > orbHigh) {
-			orbHigh = b.High
-		}
-		if b.Low > 0 && (orbLow == 0 || b.Low < orbLow) {
-			orbLow = b.Low
-		}
-	}
-	if orbHigh <= 0 || orbLow <= 0 {
-		return false, nil
-	}
-
-	switch filter {
-	case "breakout_up":
-		return spot > orbHigh, nil
-	case "breakout_down":
-		return spot < orbLow, nil
-	case "inside_range":
-		return spot >= orbLow && spot <= orbHigh, nil
-	default:
-		return true, nil
-	}
 }
 
 func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Config, now time.Time) func(dte int) float64 {
@@ -644,7 +600,7 @@ func resolveStrategyTargets(strat store.StrategyRecord, positions []broker.Posit
 		return sym
 	}
 
-	for _, s := range strat.Symbols {
+	for _, s := range strat.Spec.Symbols {
 		addSymbol(s)
 	}
 

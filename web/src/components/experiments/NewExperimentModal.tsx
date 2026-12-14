@@ -10,6 +10,7 @@ import {
 } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
 import { StrategyDrawer } from '../signals/StrategyDrawer'
+import { formatSpecSchedule } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
 
@@ -19,56 +20,16 @@ interface NewExperimentModalProps {
   onClose: () => void
 }
 
-function formatScheduleBadge(st: Strategy): string {
-  if (st.schedule_mode === 'fixed_times' && st.schedule_fixed_times?.length > 0) {
-    return `${st.schedule_fixed_times.join(', ')} ET`
-  }
-  if (st.schedule_mode === 'interval') {
-    return `Every ${st.schedule_interval_min || 15}m`
-  }
-  return 'Manual (10:00 ET)'
-}
-
 function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strategy {
   return {
     id,
     name: payload.name,
     broker_account_id: null,
-    structure: payload.structure,
-    symbols: payload.symbols,
-    min_dte: payload.min_dte,
-    max_dte: payload.max_dte,
-    min_delta: payload.min_delta,
-    max_delta: payload.max_delta,
-    min_annual_return: payload.min_annual_return,
-    pricing_mode: payload.pricing_mode,
-    max_spread_pct: payload.max_spread_pct,
-    wing_mode: payload.wing_mode,
-    wing_width: payload.wing_width,
-    long_min_delta: payload.long_min_delta,
-    long_max_delta: payload.long_max_delta,
-    auto_cc_positions: payload.auto_cc_positions,
-    filter_by_bp: payload.filter_by_bp,
-    rank_by: payload.rank_by,
+    structure: payload.structure ?? 'custom',
     enabled: true,
     auto_execute: payload.auto_execute,
-    order_quantity: payload.order_quantity,
-    max_open_positions: payload.max_open_positions,
-    max_orders_per_run: payload.max_orders_per_run,
-    max_positions_per_symbol: payload.max_positions_per_symbol,
-    order_type: payload.order_type,
-    cancel_after_min: payload.cancel_after_min,
-    exit_enabled: payload.exit_enabled,
-    take_profit_pct: payload.take_profit_pct,
-    stop_loss_pct: payload.stop_loss_pct,
-    exit_dte: payload.exit_dte,
-    exit_minutes_before_close: payload.exit_minutes_before_close,
-    exit_order_type: payload.exit_order_type,
-    orb_filter: payload.orb_filter,
-    orb_window_min: payload.orb_window_min,
-    schedule_mode: payload.schedule_mode,
-    schedule_interval_min: payload.schedule_interval_min,
-    schedule_fixed_times: payload.schedule_fixed_times,
+    auto_cc_positions: Boolean(payload.auto_cc_positions),
+    spec: payload.spec,
     created_at: '',
     updated_at: '',
   }
@@ -101,6 +62,12 @@ export function NewExperimentModal({
   const [slippage, setSlippage] = useState(String(initialExperiment?.slippage ?? 0))
   const [riskFreePct, setRiskFreePct] = useState(
     ((initialExperiment?.risk_free_rate ?? 0.045) * 100).toFixed(2),
+  )
+  const [maxOpenPositions, setMaxOpenPositions] = useState(
+    String(initialExperiment?.risk_policy?.max_open_positions ?? 0),
+  )
+  const [maxTradesPerDay, setMaxTradesPerDay] = useState(
+    String(initialExperiment?.risk_policy?.max_trades_per_day ?? 0),
   )
   const [snapshotStrategies, setSnapshotStrategies] = useState<Strategy[]>(() => {
     const init = initialExperiment?.strategies_snapshot ?? []
@@ -171,6 +138,8 @@ export function NewExperimentModal({
     e.preventDefault()
     if (snapshotStrategies.length === 0) return
     const ratePct = parseFloat(riskFreePct)
+    const maxOpen = Math.max(0, Number.parseInt(maxOpenPositions, 10) || 0)
+    const maxDaily = Math.max(0, Number.parseInt(maxTradesPerDay, 10) || 0)
     createMutation.mutate({
       name: name.trim() || undefined,
       from_date: fromDate,
@@ -179,6 +148,10 @@ export function NewExperimentModal({
       commission: parseFloat(commission) || 0,
       slippage: Number.isFinite(parseFloat(slippage)) ? parseFloat(slippage) : 0,
       risk_free_rate: Number.isFinite(ratePct) ? ratePct / 100 : 0.045,
+      risk_policy:
+        maxOpen > 0 || maxDaily > 0
+          ? { max_open_positions: maxOpen, max_trades_per_day: maxDaily }
+          : undefined,
       strategies_snapshot: snapshotStrategies,
     })
   }
@@ -277,9 +250,9 @@ export function NewExperimentModal({
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-xs text-(--e-muted)">
-                        <span>{st.symbols.join(', ') || 'Auto CC'}</span>
+                        <span>{(st.spec?.symbols ?? []).join(', ') || 'Auto CC'}</span>
                         <span>·</span>
-                        <span>{formatScheduleBadge(st)}</span>
+                        <span>{formatSpecSchedule(st.spec)}</span>
                         <span>·</span>
                         <span
                           className={st.auto_execute ? 'text-(--e-profit)' : 'text-(--e-caution)'}
@@ -350,7 +323,7 @@ export function NewExperimentModal({
                           </span>
                         </span>
                         <span className="font-mono-num text-xs text-(--e-secondary) shrink-0">
-                          {st.symbols.join(', ') || 'Auto CC'}
+                          {(st.spec?.symbols ?? []).join(', ') || 'Auto CC'}
                         </span>
                       </label>
                     )
@@ -413,6 +386,34 @@ export function NewExperimentModal({
                 max="1"
                 value={slippage}
                 onChange={(e) => setSlippage(e.target.value)}
+                className={`${inputClass} font-mono-num`}
+              />
+            </label>
+          </div>
+
+          {/* Portfolio Risk Caps */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-(--e-hairline)">
+            <label className="block text-sm">
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Portfolio Max Open Positions (0 = ∞) <InfoTip term="portfolio_risk" />
+              </span>
+              <input
+                type="number"
+                min="0"
+                value={maxOpenPositions}
+                onChange={(e) => setMaxOpenPositions(e.target.value)}
+                className={`${inputClass} font-mono-num`}
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                Portfolio Max Trades / Day (0 = ∞)
+              </span>
+              <input
+                type="number"
+                min="0"
+                value={maxTradesPerDay}
+                onChange={(e) => setMaxTradesPerDay(e.target.value)}
                 className={`${inputClass} font-mono-num`}
               />
             </label>

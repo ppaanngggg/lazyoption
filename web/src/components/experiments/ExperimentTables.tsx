@@ -18,6 +18,14 @@ import {
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { StrategyDrawer } from '../signals/StrategyDrawer'
+import {
+  formatExitChip,
+  formatFilterChip,
+  formatSpecDTE,
+  formatSpecSchedule,
+  formatSpecShortDelta,
+  formatSpecSizing,
+} from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
 
 function QueryErrorBanner({
@@ -380,35 +388,6 @@ export function ExperimentSignalsTable({
   )
 }
 
-function formatStrategySchedule(st: Strategy): string {
-  if (st.schedule_mode === 'fixed_times' && st.schedule_fixed_times?.length > 0) {
-    return `${st.schedule_fixed_times.join(', ')} ET`
-  }
-  if (st.schedule_mode === 'interval') {
-    return `Every ${st.schedule_interval_min || 15}m`
-  }
-  return '10:00 ET (default)'
-}
-
-function formatStrategyWing(st: Strategy): string {
-  if (st.structure === 'csp' || st.structure === 'cc') return 'Single-leg'
-  if (st.wing_mode === 'delta') {
-    return `Long Δ ${st.long_min_delta.toFixed(2)}–${st.long_max_delta.toFixed(2)}`
-  }
-  return `$${st.wing_width} wide`
-}
-
-function formatStrategyExits(st: Strategy): string {
-  if (!st.exit_enabled) return 'Manual'
-  const parts = [
-    st.take_profit_pct > 0 ? `TP ${Math.round(st.take_profit_pct * 100)}%` : null,
-    st.stop_loss_pct > 0 ? `SL ${Math.round(st.stop_loss_pct * 100)}%` : null,
-    st.exit_dte > 0 ? `≤${st.exit_dte}d` : null,
-    st.exit_minutes_before_close > 0 ? `-${st.exit_minutes_before_close}m close` : null,
-  ].filter(Boolean)
-  return parts.length > 0 ? parts.join(' · ') : 'Enabled (no thresholds)'
-}
-
 export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
   const queryClient = useQueryClient()
   const [savedKeys, setSavedKeys] = useState<Record<string, boolean>>({})
@@ -420,40 +399,10 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
         name: st.name,
         broker_account_id: null,
         structure: st.structure,
-        symbols: st.symbols,
-        min_dte: st.min_dte,
-        max_dte: st.max_dte,
-        min_delta: st.min_delta,
-        max_delta: st.max_delta,
-        min_annual_return: st.min_annual_return,
-        pricing_mode: st.pricing_mode,
-        max_spread_pct: st.max_spread_pct,
-        wing_mode: st.wing_mode,
-        wing_width: st.wing_width,
-        long_min_delta: st.long_min_delta,
-        long_max_delta: st.long_max_delta,
         auto_cc_positions: st.auto_cc_positions,
-        filter_by_bp: st.filter_by_bp,
-        rank_by: st.rank_by,
         enabled: false,
         auto_execute: false,
-        order_quantity: st.order_quantity,
-        max_open_positions: st.max_open_positions,
-        max_orders_per_run: st.max_orders_per_run,
-        max_positions_per_symbol: st.max_positions_per_symbol,
-        order_type: st.order_type,
-        cancel_after_min: st.cancel_after_min,
-        exit_enabled: st.exit_enabled,
-        take_profit_pct: st.take_profit_pct,
-        stop_loss_pct: st.stop_loss_pct,
-        exit_dte: st.exit_dte,
-        exit_minutes_before_close: st.exit_minutes_before_close,
-        exit_order_type: st.exit_order_type,
-        orb_filter: st.orb_filter,
-        orb_window_min: st.orb_window_min,
-        schedule_mode: st.schedule_mode,
-        schedule_interval_min: st.schedule_interval_min,
-        schedule_fixed_times: st.schedule_fixed_times,
+        spec: st.spec,
       })
       return key
     },
@@ -509,6 +458,25 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
               </strong>
               <InfoTip term="risk_free_rate" />
             </span>
+            {((exp.risk_policy?.max_open_positions ?? 0) > 0 ||
+              (exp.risk_policy?.max_trades_per_day ?? 0) > 0) && (
+              <span className="inline-flex items-center gap-1">
+                <span>Portfolio Caps</span>
+                <strong className="text-(--e-ink) font-medium">
+                  {[
+                    exp.risk_policy?.max_open_positions
+                      ? `Max ${exp.risk_policy.max_open_positions} open`
+                      : null,
+                    exp.risk_policy?.max_trades_per_day
+                      ? `${exp.risk_policy.max_trades_per_day}/day`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </strong>
+                <InfoTip term="portfolio_risk" />
+              </span>
+            )}
           </div>
         </div>
 
@@ -537,20 +505,21 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
                       {STRATEGY_META[st.structure]?.label ?? st.structure}
                     </span>
                     <span className="font-mono-num text-xs text-(--e-ink)">
-                      {st.symbols.join(', ') || 'Auto CC'}
+                      {(st.spec?.symbols ?? []).join(', ') || 'Auto CC'}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-num text-xs text-(--e-muted)">
-                    <span>
-                      DTE {st.min_dte}–{st.max_dte}d
-                    </span>
-                    <span>
-                      Δ {st.min_delta.toFixed(2)}–{st.max_delta.toFixed(2)}
-                    </span>
-                    <span>{formatStrategyWing(st)}</span>
-                    <span>{formatStrategySchedule(st)}</span>
-                    {st.orb_filter && <span>ORB {st.orb_filter}</span>}
-                    <span>Exit: {formatStrategyExits(st)}</span>
+                    <span>{formatSpecDTE(st.spec)}</span>
+                    <span>{formatSpecShortDelta(st.spec)}</span>
+                    <span>{formatSpecSizing(st.spec)}</span>
+                    <span>{formatSpecSchedule(st.spec)}</span>
+                    {(st.spec?.filters ?? []).map((f) => {
+                      const label = formatFilterChip(f)
+                      return <span key={label}>{label}</span>
+                    })}
+                    {(st.spec?.exits?.length ?? 0) > 0 && (
+                      <span>Exits: {(st.spec.exits ?? []).map(formatExitChip).join(' · ')}</span>
+                    )}
                   </div>
                 </button>
 

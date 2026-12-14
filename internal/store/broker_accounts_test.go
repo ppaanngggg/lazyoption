@@ -2,6 +2,8 @@ package store
 
 import (
 	"testing"
+
+	"lazyoption/internal/engine"
 )
 
 func TestBrokerAccountsCRUDAndDefaultPromotion(t *testing.T) {
@@ -68,8 +70,8 @@ func TestBrokerAccountsCRUDAndDefaultPromotion(t *testing.T) {
 		Name:            "Test CSP",
 		BrokerAccountID: &acc2.ID,
 		Structure:       "csp",
-		Symbols:         []string{"SPY"},
 		Enabled:         true,
+		Spec:            engine.StrategySpec{Symbols: []string{"SPY"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

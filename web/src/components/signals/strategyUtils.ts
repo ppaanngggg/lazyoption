@@ -1,4 +1,13 @@
-import type { Signal, Strategy, StrategyPayload, TradeGroup, TradeOrder } from '../../lib/api'
+import type {
+  ExitRuleSpec,
+  FilterSpec,
+  Signal,
+  Strategy,
+  StrategyPayload,
+  StrategySpec,
+  TradeGroup,
+  TradeOrder,
+} from '../../lib/api'
 
 export interface SignalExecutionLink {
   openOrders: TradeOrder[]
@@ -15,41 +24,194 @@ export function strategyToPayload(
     name: strat.name,
     broker_account_id: strat.broker_account_id ?? null,
     structure: strat.structure,
-    symbols: strat.symbols,
-    min_dte: strat.min_dte,
-    max_dte: strat.max_dte,
-    min_delta: strat.min_delta,
-    max_delta: strat.max_delta,
-    min_annual_return: strat.min_annual_return,
-    pricing_mode: strat.pricing_mode,
-    max_spread_pct: strat.max_spread_pct,
-    wing_mode: strat.wing_mode,
-    wing_width: strat.wing_width,
-    long_min_delta: strat.long_min_delta,
-    long_max_delta: strat.long_max_delta,
-    auto_cc_positions: strat.auto_cc_positions,
-    filter_by_bp: strat.filter_by_bp,
-    rank_by: strat.rank_by,
     enabled: strat.enabled,
     auto_execute: strat.auto_execute,
-    order_quantity: strat.order_quantity,
-    max_open_positions: strat.max_open_positions,
-    max_orders_per_run: strat.max_orders_per_run,
-    max_positions_per_symbol: strat.max_positions_per_symbol ?? 0,
-    order_type: strat.order_type,
-    cancel_after_min: strat.cancel_after_min ?? 0,
-    exit_enabled: Boolean(strat.exit_enabled),
-    take_profit_pct: strat.take_profit_pct ?? 0,
-    stop_loss_pct: strat.stop_loss_pct ?? 0,
-    exit_dte: strat.exit_dte ?? 0,
-    exit_minutes_before_close: strat.exit_minutes_before_close ?? 0,
-    exit_order_type: strat.exit_order_type === 'market' ? 'market' : 'limit',
-    orb_filter: strat.orb_filter ?? '',
-    orb_window_min: strat.orb_window_min ?? 30,
-    schedule_mode: strat.schedule_mode ?? 'manual',
-    schedule_interval_min: strat.schedule_interval_min ?? 15,
-    schedule_fixed_times: strat.schedule_fixed_times ?? [],
+    auto_cc_positions: strat.auto_cc_positions,
+    spec: strat.spec,
     ...overrides,
+  }
+}
+
+export function getSpecDTEBounds(spec: StrategySpec | undefined): { min: number; max: number } {
+  const legs = spec?.legs ?? []
+  if (legs.length === 0) return { min: 0, max: 0 }
+  let min = legs[0].dte?.min ?? 0
+  let max = legs[0].dte?.max ?? 0
+  for (let i = 1; i < legs.length; i++) {
+    const lmin = legs[i].dte?.min ?? 0
+    const lmax = legs[i].dte?.max ?? 0
+    if (lmin < min) min = lmin
+    if (lmax > max) max = lmax
+  }
+  return { min, max }
+}
+
+export function formatSpecDTE(spec: StrategySpec | undefined): string {
+  const legs = spec?.legs ?? []
+  if (legs.length === 0) return '—'
+  const unique = new Set(legs.map((l) => `${l.dte?.min ?? 0}-${l.dte?.max ?? 0}`))
+  if (unique.size > 1) {
+    return legs
+      .map((l) => (l.dte.min === l.dte.max ? `${l.dte.min}d` : `${l.dte.min}–${l.dte.max}d`))
+      .join(' / ')
+  }
+  const { min, max } = getSpecDTEBounds(spec)
+  return min === max ? `${min}DTE` : `${min}–${max}d`
+}
+
+export function formatSpecShortDelta(spec: StrategySpec | undefined): string {
+  const legs = spec?.legs ?? []
+  const deltaLeg =
+    legs.find((l) => l.side === 'sell' && l.selector.mode === 'delta') ??
+    legs.find((l) => l.selector.mode === 'delta')
+  if (!deltaLeg) {
+    const hasAtm = legs.some((l) => l.selector.mode === 'atm')
+    return hasAtm ? 'ATM' : '—'
+  }
+  const minD = deltaLeg.selector.min_delta ?? 0
+  const maxD = deltaLeg.selector.max_delta ?? 0
+  return `Δ ${minD.toFixed(2)}–${maxD.toFixed(2)}`
+}
+
+const WEEKDAY_SHORT = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri']
+
+export function formatSpecSchedule(spec: StrategySpec | undefined): string {
+  const sched = spec?.schedule
+  if (!sched) return 'Manual'
+  let base = 'Manual'
+  if (sched.mode === 'interval') {
+    base = `Every ${sched.interval_min || 15}m`
+    if (sched.entry_window?.start || sched.entry_window?.end) {
+      base += ` (${sched.entry_window.start || '09:30'}–${sched.entry_window.end || '16:00'})`
+    }
+  } else if (sched.mode === 'fixed_times') {
+    const times = sched.fixed_times ?? []
+    base = times.length > 0 ? times.join(', ') : 'Fixed Times'
+  }
+  if (sched.weekdays && sched.weekdays.length > 0 && sched.weekdays.length < 5) {
+    const days = sched.weekdays.map((d) => WEEKDAY_SHORT[d] || String(d)).join('/')
+    base += ` · ${days}`
+  }
+  return base
+}
+
+export function formatFilterChip(f: FilterSpec): string {
+  if (f.type === 'orb') {
+    const modeLabel =
+      f.mode === 'breakout_up'
+        ? 'Up'
+        : f.mode === 'breakout_down'
+          ? 'Down'
+          : f.mode === 'inside_range'
+            ? 'Inside'
+            : f.mode || ''
+    return `ORB ${f.window_min || 15}m ${modeLabel}`.trim()
+  }
+  if (f.type === 'trend') {
+    const ind = f.indicator === 'ema' ? `EMA(${f.period || 20})` : 'VWAP'
+    return `${f.relation === 'below' ? 'Below' : 'Above'} ${ind}`
+  }
+  if (f.type === 'gap') {
+    const parts: string[] = []
+    if (f.has_min) parts.push(`≥${((f.min ?? 0) * 100).toFixed(2)}%`)
+    if (f.has_max) parts.push(`≤${((f.max ?? 0) * 100).toFixed(2)}%`)
+    return `Gap ${parts.join(' & ') || 'Any'}`
+  }
+  if (f.type === 'vol_regime') {
+    const label = f.metric === 'expected_move_pct' ? 'EM%' : 'ATM IV'
+    const parts: string[] = []
+    if (f.has_min) parts.push(`≥${((f.min ?? 0) * 100).toFixed(1)}%`)
+    if (f.has_max) parts.push(`≤${((f.max ?? 0) * 100).toFixed(1)}%`)
+    return `${label} ${parts.join(' & ') || 'Any'}`
+  }
+  return f.type
+}
+
+export function formatExitChip(rule: ExitRuleSpec): string {
+  const t = rule.trigger
+  const ord = rule.order_type === 'market' ? 'MKT' : 'LMT'
+  switch (t.type) {
+    case 'profit_pct':
+      return `TP ${Math.round(t.value * 100)}% (${ord})`
+    case 'loss_pct':
+      return `SL ${Math.round(t.value * 100)}% (${ord})`
+    case 'trailing_stop':
+      return `Trail ${Math.round(t.value * 100)}%${t.arm_at ? ` @${Math.round(t.arm_at * 100)}%` : ''} (${ord})`
+    case 'breakeven':
+      return `BE @${Math.round((t.arm_at || t.value) * 100)}% (${ord})`
+    case 'underlying_breach':
+      return `Breach${t.buffer ? ` ±$${t.buffer}` : ''} (${ord})`
+    case 'short_delta_gte':
+      return `Δ≥${t.value.toFixed(2)} (${ord})`
+    case 'dte_lte':
+      return `DTE≤${t.value} (${ord})`
+    case 'time_before_close':
+      return `EOD -${t.value}m (${ord})`
+    default:
+      return `${t.type} (${ord})`
+  }
+}
+
+export function formatSpecSizing(spec: StrategySpec | undefined): string {
+  const s = spec?.sizing
+  if (!s) return '1x'
+  if (s.mode === 'risk_pct') {
+    const pct = ((s.risk_pct ?? 0) * 100).toFixed(1)
+    return `${pct}% Risk`
+  }
+  return `${s.quantity || 1}x`
+}
+
+export function createDefaultStrategySpec(): StrategySpec {
+  return {
+    symbols: ['SPY'],
+    schedule: {
+      mode: 'fixed_times',
+      fixed_times: ['10:00'],
+    },
+    filters: [],
+    legs: [
+      {
+        id: 'short_put',
+        side: 'sell',
+        right: 'put',
+        qty_ratio: 1,
+        dte: { min: 0, max: 0 },
+        selector: { mode: 'delta', min_delta: 0.1, max_delta: 0.2 },
+        liquidity: { max_spread_pct: 0.25 },
+      },
+      {
+        id: 'long_put',
+        side: 'buy',
+        right: 'put',
+        qty_ratio: 1,
+        dte: { min: 0, max: 0 },
+        selector: { mode: 'offset_from', anchor_leg_id: 'short_put', strike_offset: -5 },
+        liquidity: { max_spread_pct: 0.35 },
+      },
+    ],
+    constraints: {
+      rank_by: 'risk_adjusted',
+    },
+    sizing: {
+      mode: 'fixed',
+      quantity: 1,
+    },
+    entry: {
+      order_type: 'limit',
+      pricing_mode: 'mid',
+      cancel_after_min: 5,
+    },
+    exits: [
+      { name: 'Take Profit', trigger: { type: 'profit_pct', value: 0.5 }, order_type: 'limit' },
+      { name: 'Stop Loss', trigger: { type: 'loss_pct', value: 2.0 }, order_type: 'market' },
+      {
+        name: 'EOD Close',
+        trigger: { type: 'time_before_close', value: 15 },
+        order_type: 'market',
+      },
+    ],
+    max_open_positions: 1,
   }
 }
 

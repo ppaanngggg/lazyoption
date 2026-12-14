@@ -8,6 +8,7 @@ export const queryKeys = {
     ['trade-groups', accountId, strategyId, status] as const,
   tradeGroupsAll: ['trade-groups'] as const,
   strategies: ['strategies'] as const,
+  strategyPresets: ['strategy-presets'] as const,
   strategyPerformance: ['strategy-performance'] as const,
   scanRuns: ['scan-runs'] as const,
   signals: (

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -62,11 +63,11 @@ func TestHandleEvents_SSEStream(t *testing.T) {
 	}
 
 	// Trigger an out-of-band mutation directly on app.Service (as MCP does).
+	icSpec, _ := engine.BuildPreset("iron_condor", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0})
 	created, err := svc.CreateStrategy(store.StrategyRecord{
-		Name:      "MCP Created IC",
-		Structure: "iron_condor",
-		Symbols:   []string{"SPY"},
-		Enabled:   true,
+		Name:    "MCP Created IC",
+		Enabled: true,
+		Spec:    icSpec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

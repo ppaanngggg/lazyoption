@@ -44,24 +44,38 @@ type orderIDInput struct {
 func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "order_list",
-		Description: "List persisted broker trade orders with optional filtering by account, strategy, or status, and pagination.",
+		Description: "List persisted broker trade orders with SQL-backed filtering by account, strategy, or status, and pagination (default 50/page, max 200).",
+		InputSchema: schemaWithEnums[listOrdersInput](map[string][]any{
+			"status": {"all", "active", "submitting", "pending", "open", "partially_filled", "filled", "pending_cancel", "canceled", "expired", "rejected"},
+		}),
 		Annotations: readOnlyAnn("List Orders", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listOrdersInput) (*mcp.CallToolResult, listOrdersOutput, error) {
-		orders, err := svc.ListOrders(store.TradeOrderFilter{
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 50
+		} else if limit > 200 {
+			limit = 200
+		}
+		offset := in.Offset
+		if offset < 0 {
+			offset = 0
+		}
+		orders, total, err := svc.ListOrdersPage(store.TradeOrderFilter{
 			BrokerAccountID: in.BrokerAccountID,
 			StrategyID:      in.StrategyID,
 			Status:          in.Status,
+			Limit:           limit,
+			Offset:          offset,
 		})
 		if err != nil {
 			return nil, listOrdersOutput{}, err
 		}
-		page, total, limit, offset, hasMore := paginateSlice(orders, in.Limit, in.Offset, 50, 200)
 		return nil, listOrdersOutput{
-			Orders:  page,
+			Orders:  orders,
 			Total:   total,
 			Limit:   limit,
 			Offset:  offset,
-			HasMore: hasMore,
+			HasMore: offset+len(orders) < total,
 		}, nil
 	})
 

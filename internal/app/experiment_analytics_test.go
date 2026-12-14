@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/store"
@@ -49,13 +50,16 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 		FromDate: "2026-05-04",
 		ToDate:   "2026-05-04",
 		StrategiesSnapshot: []store.StrategyRecord{{
-			ID:            stratID,
-			Name:          "SPY 0DTE BPS",
-			Structure:     "bull_put_spread",
-			Symbols:       []string{"SPY"},
-			ExitEnabled:   true,
-			TakeProfitPct: 0.50,
-			StopLossPct:   2.0,
+			ID:        stratID,
+			Name:      "SPY 0DTE BPS",
+			Structure: "bull_put_spread",
+			Spec: engine.StrategySpec{
+				Symbols: []string{"SPY"},
+				Exits: []engine.ExitRuleSpec{
+					{Name: "tp", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "market"},
+					{Name: "sl", Trigger: engine.ExitTrigger{Type: "loss_pct", Value: 2.0}, OrderType: "market"},
+				},
+			},
 		}},
 	})
 	if err != nil {
@@ -218,7 +222,7 @@ func TestExperimentTimeline_ExpiredAssignedAndMultiLegLedger(t *testing.T) {
 			ID:        stratID,
 			Name:      "SPY 0DTE",
 			Structure: "bull_put_spread",
-			Symbols:   []string{"SPY"},
+			Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 		}},
 	})
 	if err != nil {
@@ -449,5 +453,82 @@ func TestAssessAssignmentRisk(t *testing.T) {
 				t.Fatalf("expected non-empty summary for %+v", got)
 			}
 		})
+	}
+}
+
+func TestDownsampleTrackPoints_PreservesExtremes(t *testing.T) {
+	pts := make([]TradeTrackPoint, 100)
+	for i := range pts {
+		pts[i] = TradeTrackPoint{
+			Timestamp:    time.Date(2026, 5, 4, 10, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Minute).Format(time.RFC3339),
+			UnrealizedPL: float64(i % 10),
+		}
+	}
+	pts[17].UnrealizedPL = -420.5 // global min
+	pts[63].UnrealizedPL = 310.25 // global max
+
+	sampled := downsampleTrackPoints(pts, 20)
+	if len(sampled) > 24 || len(sampled) < 4 {
+		t.Fatalf("unexpected sampled len=%d", len(sampled))
+	}
+	if sampled[0].Timestamp != pts[0].Timestamp || sampled[len(sampled)-1].Timestamp != pts[99].Timestamp {
+		t.Fatalf("first/last points not preserved")
+	}
+	hasMin, hasMax := false, false
+	for _, p := range sampled {
+		if p.UnrealizedPL == -420.5 {
+			hasMin = true
+		}
+		if p.UnrealizedPL == 310.25 {
+			hasMax = true
+		}
+	}
+	if !hasMin || !hasMax {
+		t.Fatalf("expected min and max PnL extremes preserved, hasMin=%v hasMax=%v", hasMin, hasMax)
+	}
+}
+
+func TestMatchesTimelineFilter_DateStrategyAndAssignmentRisk(t *testing.T) {
+	loc := nyLocation()
+	sid1 := int64(-1)
+	sid2 := int64(-2)
+
+	entryNearPin := ExperimentLifecycleEntry{
+		ScanRun: store.ScanRunRecord{ID: 1, StrategyID: &sid1, StartedAt: "2026-06-10T14:30:00Z"},
+		TradeGroups: []ExperimentTradeItem{
+			{
+				TradeGroup:     store.TradeGroupRecord{ID: 10, StrategyID: &sid1, Expiration: "2026-06-10", Status: "expired"},
+				AssignmentRisk: &AssignmentRiskInfo{Level: "near_pin"},
+			},
+		},
+	}
+	entryPin := ExperimentLifecycleEntry{
+		ScanRun: store.ScanRunRecord{ID: 2, StrategyID: &sid2, StartedAt: "2026-07-02T14:30:00Z"},
+		TradeGroups: []ExperimentTradeItem{
+			{
+				TradeGroup:     store.TradeGroupRecord{ID: 11, StrategyID: &sid2, Expiration: "2026-07-02", Status: "expired"},
+				AssignmentRisk: &AssignmentRiskInfo{Level: "pin_risk"},
+			},
+		},
+	}
+
+	if !matchesTimelineFilter(entryNearPin, ExperimentTimelineQuery{Filter: "assignment_risk"}, loc) {
+		t.Fatalf("assignment_risk should match near_pin")
+	}
+	if matchesTimelineFilter(entryNearPin, ExperimentTimelineQuery{Filter: "pin_risk"}, loc) {
+		t.Fatalf("strict pin_risk should NOT match near_pin")
+	}
+	if !matchesTimelineFilter(entryPin, ExperimentTimelineQuery{Filter: "pin_risk"}, loc) {
+		t.Fatalf("strict pin_risk should match pin_risk")
+	}
+	if !matchesTimelineFilter(entryNearPin, ExperimentTimelineQuery{FromDate: "2026-06-01", ToDate: "2026-06-30"}, loc) {
+		t.Fatalf("date range 2026-06 should match entryNearPin")
+	}
+	if matchesTimelineFilter(entryPin, ExperimentTimelineQuery{FromDate: "2026-06-01", ToDate: "2026-06-30"}, loc) {
+		t.Fatalf("date range 2026-06 should exclude 2026-07 entryPin")
+	}
+	if !matchesTimelineFilter(entryPin, ExperimentTimelineQuery{StrategyID: &sid2}, loc) ||
+		matchesTimelineFilter(entryNearPin, ExperimentTimelineQuery{StrategyID: &sid2}, loc) {
+		t.Fatalf("strategy_id filter mismatch")
 	}
 }

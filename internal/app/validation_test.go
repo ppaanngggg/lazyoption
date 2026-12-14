@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -41,11 +42,19 @@ func TestValidation_Strategies(t *testing.T) {
 			mutate func(*store.StrategyRecord)
 		}{
 			{"empty name", func(s *store.StrategyRecord) { s.Name = "   " }},
-			{"unsupported structure", func(s *store.StrategyRecord) { s.Structure = "strangle" }},
-			{"invalid exit_minutes_before_close", func(s *store.StrategyRecord) { s.ExitMinutesBeforeClose = 500 }},
-			{"invalid orb_filter", func(s *store.StrategyRecord) { s.ORBFilter = "moon_rocket" }},
-			{"invalid schedule_mode", func(s *store.StrategyRecord) { s.ScheduleMode = "cron_magic" }},
-			{"invalid schedule_fixed_times", func(s *store.StrategyRecord) { s.ScheduleFixedTimes = []string{"10:00", "99:00"} }},
+			{"no legs", func(s *store.StrategyRecord) { s.Spec.Legs = nil }},
+			{"invalid exit order_type", func(s *store.StrategyRecord) {
+				s.Spec.Exits = []engine.ExitRuleSpec{{Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}}}
+			}},
+			{"schedule vs exit conflict", func(s *store.StrategyRecord) {
+				s.Spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"15:50"}}
+				s.Spec.Exits = []engine.ExitRuleSpec{{Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
+			}},
+			{"invalid orb filter mode", func(s *store.StrategyRecord) {
+				s.Spec.Filters = []engine.FilterSpec{{Type: "orb", WindowMin: 15, Mode: "moon_rocket"}}
+			}},
+			{"invalid schedule.mode", func(s *store.StrategyRecord) { s.Spec.Schedule.Mode = "cron_magic" }},
+			{"invalid schedule.fixed_times", func(s *store.StrategyRecord) { s.Spec.Schedule.FixedTimes = []string{"10:00", "99:00"} }},
 			{"nonexistent broker_account_id", func(s *store.StrategyRecord) { s.BrokerAccountID = int64Ptr(4242) }},
 		}
 		for _, tc := range cases {
@@ -75,25 +84,26 @@ func TestValidation_Strategies(t *testing.T) {
 			t.Fatalf("CreateStrategy: %v", err)
 		}
 
+		newSpec := created.Spec
+		newSpec.Legs[0].DTE = engine.DTERange{Min: 7, Max: 30}
+		newSpec.Filters = []engine.FilterSpec{{Type: "orb", WindowMin: 15, Mode: "breakout_up"}}
+		newSpec.Exits = []engine.ExitRuleSpec{{Name: "eod", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
+		newSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00", "14:30"}}
+
 		patched, err := svc.PatchStrategy(created.ID, app.StrategyPatch{
 			Name:               strPtr("Patched"),
 			ClearBrokerAccount: true,
-			MinDTE:             intPtr(7),
-			MaxDTE:             intPtr(30),
-			ORBFilter:          strPtr("breakout_up"),
-			ORBWindowMin:       intPtr(15),
-			ExitMinutesBeforeClose: intPtr(15),
-			ScheduleMode:       strPtr("fixed_times"),
-			ScheduleFixedTimes: &[]string{"10:00", "14:30"},
 			Enabled:            boolPtr(false),
+			Spec:               &newSpec,
 		})
 		if err != nil {
 			t.Fatalf("PatchStrategy: %v", err)
 		}
-		if patched.Name != "Patched" || patched.BrokerAccountID != nil || patched.MinDTE != 7 || patched.MaxDTE != 30 {
+		if patched.Name != "Patched" || patched.BrokerAccountID != nil || patched.Spec.Legs[0].DTE.Min != 7 || patched.Spec.Legs[0].DTE.Max != 30 {
 			t.Fatalf("unexpected patched strategy: %+v", patched)
 		}
-		if patched.ORBFilter != "breakout_up" || patched.ExitMinutesBeforeClose != 15 || patched.Enabled {
+		eod := patched.Spec.ExitMinutesBeforeClose()
+		if len(patched.Spec.Filters) != 1 || patched.Spec.Filters[0].Mode != "breakout_up" || len(eod) != 1 || eod[0] != 15 || patched.Enabled {
 			t.Fatalf("unexpected patched fields: %+v", patched)
 		}
 

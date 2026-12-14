@@ -80,12 +80,38 @@ func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httpte
 	return rec
 }
 
+func mustPreset(t *testing.T, id string, symbols ...string) engine.StrategySpec {
+	t.Helper()
+	spec, err := engine.BuildPreset(id, engine.PresetOptions{
+		Symbols:   symbols,
+		MinDTE:    14,
+		MaxDTE:    45,
+		MinDelta:  0.15,
+		MaxDelta:  0.35,
+		WingWidth: 5.0,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset(%s): %v", id, err)
+	}
+	return spec
+}
+
 func TestStrategiesCRUD(t *testing.T) {
 	srv, _ := setupTestServer(t)
 	h := srv.Handler()
 
+	// Strategy presets endpoint
+	rec := doJSON(t, h, http.MethodGet, "/api/strategy-presets", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/strategy-presets status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var presets []engine.PresetInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &presets); err != nil || len(presets) < 10 {
+		t.Fatalf("expected >=10 presets, got %d err=%v", len(presets), err)
+	}
+
 	// Initially empty
-	rec := doJSON(t, h, http.MethodGet, "/api/strategies", nil)
+	rec = doJSON(t, h, http.MethodGet, "/api/strategies", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/strategies status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -98,23 +124,19 @@ func TestStrategiesCRUD(t *testing.T) {
 	}
 
 	// Create strategy
+	spec := mustPreset(t, "csp", "aapl", "nvda")
+	spec.Legs[0].Liquidity.MaxSpreadPct = 0.25
+	spec.Constraints.MinAnnualReturn = 0.05
+	spec.Entry.PricingMode = engine.PricingMid
+	spec.Entry.OrderType = "limit"
+	spec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 2}
+	spec.MaxOpenPositions = 3
+
 	createPayload := map[string]any{
-		"name":               "AAPL CSP",
-		"structure":          "csp",
-		"symbols":            []string{"aapl", "nvda"},
-		"min_dte":            14,
-		"max_dte":            45,
-		"min_delta":          0.15,
-		"max_delta":          0.35,
-		"min_annual_return":  0.05,
-		"pricing_mode":       "mid",
-		"max_spread_pct":     0.25,
-		"enabled":            true,
-		"auto_execute":       true,
-		"order_quantity":     2,
-		"max_open_positions": 3,
-		"max_orders_per_run": 1,
-		"order_type":         "limit",
+		"name":         "AAPL CSP",
+		"enabled":      true,
+		"auto_execute": true,
+		"spec":         spec,
 	}
 	rec = doJSON(t, h, http.MethodPost, "/api/strategies", createPayload)
 	if rec.Code != http.StatusCreated {
@@ -124,8 +146,8 @@ func TestStrategiesCRUD(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal created strategy: %v", err)
 	}
-	if created.ID == 0 || created.Name != "AAPL CSP" || len(created.Symbols) != 2 || created.Symbols[0] != "AAPL" ||
-		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 {
+	if created.ID == 0 || created.Name != "AAPL CSP" || len(created.Spec.Symbols) != 2 || created.Spec.Symbols[0] != "AAPL" ||
+		!created.AutoExecute || created.Spec.Sizing.Quantity != 2 || created.Spec.MaxOpenPositions != 3 {
 		t.Fatalf("unexpected created strategy: %+v", created)
 	}
 
@@ -317,79 +339,24 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 	})
 	h := srv.Handler()
 
+	mkSpec := func(preset string, symbols ...string) engine.StrategySpec {
+		s := mustPreset(t, preset, symbols...)
+		for i := range s.Legs {
+			s.Legs[i].Liquidity.MaxSpreadPct = 0.50
+		}
+		s.Constraints.MinAnnualReturn = 0.01
+		s.Entry.PricingMode = engine.PricingMid
+		return s
+	}
+	ccSpec := mkSpec("cc")
+	ccSpec.Symbols = []string{}
+
 	strategiesToCreate := []map[string]any{
-		{
-			"name":              "Demo CSP",
-			"structure":         "csp",
-			"symbols":           []string{"AAPL"},
-			"min_dte":           14,
-			"max_dte":           45,
-			"min_delta":         0.15,
-			"max_delta":         0.35,
-			"min_annual_return": 0.01,
-			"pricing_mode":      "mid",
-			"max_spread_pct":    0.50,
-			"enabled":           true,
-		},
-		{
-			"name":              "Demo CC Auto",
-			"structure":         "cc",
-			"symbols":           []string{},
-			"min_dte":           14,
-			"max_dte":           45,
-			"min_delta":         0.15,
-			"max_delta":         0.35,
-			"min_annual_return": 0.01,
-			"pricing_mode":      "mid",
-			"max_spread_pct":    0.50,
-			"auto_cc_positions": true,
-			"enabled":           true,
-		},
-		{
-			"name":              "Demo Bull Put",
-			"structure":         "bull_put_spread",
-			"symbols":           []string{"NVDA"},
-			"min_dte":           14,
-			"max_dte":           45,
-			"min_delta":         0.15,
-			"max_delta":         0.35,
-			"wing_mode":         "width",
-			"wing_width":        5.0,
-			"min_annual_return": 0.01,
-			"pricing_mode":      "mid",
-			"max_spread_pct":    0.50,
-			"enabled":           true,
-		},
-		{
-			"name":              "Demo Bear Call",
-			"structure":         "bear_call_spread",
-			"symbols":           []string{"SPY"},
-			"min_dte":           14,
-			"max_dte":           45,
-			"min_delta":         0.15,
-			"max_delta":         0.35,
-			"wing_mode":         "width",
-			"wing_width":        5.0,
-			"min_annual_return": 0.01,
-			"pricing_mode":      "mid",
-			"max_spread_pct":    0.50,
-			"enabled":           true,
-		},
-		{
-			"name":              "Demo Iron Condor",
-			"structure":         "iron_condor",
-			"symbols":           []string{"TSLA"},
-			"min_dte":           14,
-			"max_dte":           45,
-			"min_delta":         0.15,
-			"max_delta":         0.35,
-			"wing_mode":         "width",
-			"wing_width":        5.0,
-			"min_annual_return": 0.01,
-			"pricing_mode":      "mid",
-			"max_spread_pct":    0.50,
-			"enabled":           true,
-		},
+		{"name": "Demo CSP", "enabled": true, "spec": mkSpec("csp", "AAPL")},
+		{"name": "Demo CC Auto", "enabled": true, "auto_cc_positions": true, "spec": ccSpec},
+		{"name": "Demo Bull Put", "enabled": true, "spec": mkSpec("bull_put_spread", "NVDA")},
+		{"name": "Demo Bear Call", "enabled": true, "spec": mkSpec("bear_call_spread", "SPY")},
+		{"name": "Demo Iron Condor", "enabled": true, "spec": mkSpec("iron_condor", "TSLA")},
 	}
 
 	for _, r := range strategiesToCreate {
@@ -482,37 +449,35 @@ func TestScheduleSettingsUpdate(t *testing.T) {
 	srv, _ := setupTestServer(t)
 	h := srv.Handler()
 
-	// Invalid schedule_mode on strategy -> 400
+	// Invalid schedule.mode on strategy -> 400
+	badMode := mustPreset(t, "csp", "SPY")
+	badMode.Schedule = engine.ScheduleSpec{Mode: "cron"}
 	rec := doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
-		"name":          "Bad Schedule",
-		"structure":     "csp",
-		"symbols":       []string{"SPY"},
-		"schedule_mode": "cron",
+		"name": "Bad Schedule",
+		"spec": badMode,
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid schedule_mode, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for invalid schedule.mode, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Invalid fixed time -> 400
+	badTime := mustPreset(t, "csp", "SPY")
+	badTime.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"25:99"}}
 	rec = doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
-		"name":                 "Bad Fixed Time",
-		"structure":            "csp",
-		"symbols":              []string{"SPY"},
-		"schedule_mode":        "fixed_times",
-		"schedule_fixed_times": []string{"25:99"},
+		"name": "Bad Fixed Time",
+		"spec": badTime,
 	})
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid schedule_fixed_times, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for invalid schedule.fixed_times, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Valid fixed_times strategy -> 201
+	goodSched := mustPreset(t, "csp", "SPY")
+	goodSched.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"14:30", "10:00"}}
 	rec = doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
-		"name":                    "Scheduled CSP",
-		"structure":               "csp",
-		"symbols":                 []string{"SPY"},
-		"enabled":                 true,
-		"schedule_mode":        "fixed_times",
-		"schedule_fixed_times": []string{"14:30", "10:00"},
+		"name":    "Scheduled CSP",
+		"enabled": true,
+		"spec":    goodSched,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/strategies status=%d body=%s", rec.Code, rec.Body.String())
@@ -521,8 +486,8 @@ func TestScheduleSettingsUpdate(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal strategy: %v", err)
 	}
-	if created.ScheduleMode != "fixed_times" || len(created.ScheduleFixedTimes) != 2 ||
-		created.ScheduleFixedTimes[0] != "10:00" || created.ScheduleFixedTimes[1] != "14:30" {
+	if created.Spec.Schedule.Mode != "fixed_times" || len(created.Spec.Schedule.FixedTimes) != 2 ||
+		created.Spec.Schedule.FixedTimes[0] != "10:00" || created.Spec.Schedule.FixedTimes[1] != "14:30" {
 		t.Fatalf("unexpected created strategy schedule: %+v", created)
 	}
 }
@@ -619,26 +584,21 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 	h := srv.Handler()
 
 	// Strategy A: auto_execute = true
+	specA := mustPreset(t, "bull_put_spread", "NVDA")
+	for i := range specA.Legs {
+		specA.Legs[i].Liquidity.MaxSpreadPct = 0.50
+	}
+	specA.Constraints.MinAnnualReturn = 0.01
+	specA.Entry.PricingMode = engine.PricingMid
+	specA.Entry.OrderType = "limit"
+	specA.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
+	specA.MaxOpenPositions = 2
+
 	stratA := map[string]any{
-		"name":               "Auto Bull Put",
-		"structure":          "bull_put_spread",
-		"symbols":            []string{"NVDA"},
-		"min_dte":            14,
-		"max_dte":            45,
-		"min_delta":          0.15,
-		"max_delta":          0.35,
-		"wing_mode":          "width",
-		"wing_width":         5.0,
-		"min_annual_return":  0.01,
-		"pricing_mode":       "mid",
-		"max_spread_pct":     0.50,
-		"enabled":            true,
-		"auto_execute":       true,
-		"order_quantity":     1,
-		"max_open_positions": 2,
-		"max_orders_per_run": 1,
-		"order_type":         "limit",
-		"order_duration":     "day",
+		"name":         "Auto Bull Put",
+		"enabled":      true,
+		"auto_execute": true,
+		"spec":         specA,
 	}
 	rec := doJSON(t, h, http.MethodPost, "/api/strategies", stratA)
 	if rec.Code != http.StatusCreated {
@@ -646,19 +606,16 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 	}
 
 	// Strategy B: auto_execute = false
+	specB := mustPreset(t, "csp", "AAPL")
+	specB.Legs[0].Liquidity.MaxSpreadPct = 0.50
+	specB.Constraints.MinAnnualReturn = 0.01
+	specB.Entry.PricingMode = engine.PricingMid
+
 	stratB := map[string]any{
-		"name":              "Manual CSP",
-		"structure":         "csp",
-		"symbols":           []string{"AAPL"},
-		"min_dte":           14,
-		"max_dte":           45,
-		"min_delta":         0.15,
-		"max_delta":         0.35,
-		"min_annual_return": 0.01,
-		"pricing_mode":      "mid",
-		"max_spread_pct":    0.50,
-		"enabled":           true,
-		"auto_execute":      false,
+		"name":         "Manual CSP",
+		"enabled":      true,
+		"auto_execute": false,
+		"spec":         specB,
 	}
 	rec = doJSON(t, h, http.MethodPost, "/api/strategies", stratB)
 	if rec.Code != http.StatusCreated {
@@ -825,22 +782,18 @@ func TestSplitMarketDataAndTradingBroker(t *testing.T) {
 	})
 	h := srv.Handler()
 
+	splitSpec := mustPreset(t, "csp", "AAPL")
+	splitSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
+	splitSpec.Constraints.MinAnnualReturn = 0.01
+	splitSpec.Entry.PricingMode = engine.PricingMid
+	splitSpec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
+	splitSpec.MaxOpenPositions = 1
+
 	rec := doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
-		"name":               "Split Provider CSP",
-		"structure":          "csp",
-		"symbols":            []string{"AAPL"},
-		"min_dte":            14,
-		"max_dte":            45,
-		"min_delta":          0.15,
-		"max_delta":          0.35,
-		"min_annual_return":  0.01,
-		"pricing_mode":       "mid",
-		"max_spread_pct":     0.50,
-		"enabled":            true,
-		"auto_execute":       true,
-		"order_quantity":     1,
-		"max_open_positions": 1,
-		"max_orders_per_run": 1,
+		"name":         "Split Provider CSP",
+		"enabled":      true,
+		"auto_execute": true,
+		"spec":         splitSpec,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create strategy status=%d body=%s", rec.Code, rec.Body.String())
@@ -1014,8 +967,8 @@ func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 		Name:            "SPY CSP #1",
 		BrokerAccountID: &acc.ID,
 		Structure:       "csp",
-		Symbols:         []string{"SPY"},
 		Enabled:         true,
+		Spec:            mustPreset(t, "csp", "SPY"),
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy strat1: %v", err)
@@ -1024,8 +977,8 @@ func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 		Name:            "SPY CSP #2",
 		BrokerAccountID: &acc.ID,
 		Structure:       "csp",
-		Symbols:         []string{"SPY"},
 		Enabled:         true,
+		Spec:            mustPreset(t, "csp", "SPY"),
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy strat2: %v", err)

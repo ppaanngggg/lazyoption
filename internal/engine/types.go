@@ -3,8 +3,6 @@ package engine
 import (
 	"strings"
 	"time"
-
-	"lazyoption/internal/broker"
 )
 
 // StrategyType identifies an option income strategy.
@@ -24,14 +22,6 @@ type PricingMode string
 const (
 	PricingMid     PricingMode = "mid"
 	PricingNatural PricingMode = "natural"
-)
-
-// WingMode determines how protective long legs are selected for spreads.
-type WingMode string
-
-const (
-	WingWidth WingMode = "width"
-	WingDelta WingMode = "delta"
 )
 
 // RankBy determines how qualified signal candidates are ranked within a strategy.
@@ -64,27 +54,6 @@ func NormalizeRankBy(raw string, strategy StrategyType) RankBy {
 	default:
 		return DefaultRankBy(strategy)
 	}
-}
-
-// StrategyConfig configures screening and strategy parameters for evaluation.
-type StrategyConfig struct {
-	ID              string       `json:"id,omitempty"`
-	Name            string       `json:"name,omitempty"`
-	Symbol          string       `json:"symbol"`
-	Strategy        StrategyType `json:"strategy"`
-	MinDTE          int          `json:"min_dte"`
-	MaxDTE          int          `json:"max_dte"`
-	MinDelta        float64      `json:"min_delta"`
-	MaxDelta        float64      `json:"max_delta"`
-	LongMinDelta    float64      `json:"long_min_delta,omitempty"`
-	LongMaxDelta    float64      `json:"long_max_delta,omitempty"`
-	WingMode        WingMode     `json:"wing_mode,omitempty"`
-	WingWidth       float64      `json:"wing_width,omitempty"`
-	PricingMode     PricingMode  `json:"pricing_mode,omitempty"`
-	MinAnnualReturn float64      `json:"min_annual_return"`
-	MaxSpreadPct    float64      `json:"max_spread_pct"`
-	FilterByBP      bool         `json:"filter_by_bp"`
-	RankBy          RankBy       `json:"rank_by,omitempty"`
 }
 
 // MarketContext provides underlying, position, and account context for evaluation.
@@ -136,10 +105,4 @@ type SignalCandidate struct {
 	POP              float64       `json:"pop"`
 	SufficientBP     bool          `json:"sufficient_bp"`
 	Payoff           []PayoffPoint `json:"payoff,omitempty"`
-}
-
-// StrategyEvaluator evaluates a single expiration's option chain for a strategy.
-type StrategyEvaluator interface {
-	Strategy() StrategyType
-	Evaluate(cfg StrategyConfig, ctx MarketContext, dte int, expiration string, chain []broker.OptionContract) []SignalCandidate
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -180,39 +181,29 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
 
+	cspSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY", "AAPL", "BAD"}, MinDTE: 5, MaxDTE: 45, MinDelta: 0.05, MaxDelta: 0.45})
+	cspSpec.Constraints.MinAnnualReturn = 0.01
+	cspSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
 	cspStrat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:            "Affordable CSP",
 		BrokerAccountID: &acc.ID,
-		Structure:       "csp",
-		Symbols:         []string{"SPY", "AAPL", "BAD"},
-		MinDTE:          5,
-		MaxDTE:          45,
-		MinDelta:        0.05,
-		MaxDelta:        0.45,
-		MinAnnualReturn: 0.01,
-		PricingMode:     "mid",
-		MaxSpreadPct:    0.30,
-		FilterByBP:      true,
 		Enabled:         true,
+		Spec:            cspSpec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy(csp): %v", err)
 	}
 
+	ccSpec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{}, MinDTE: 5, MaxDTE: 45, MinDelta: 0.05, MaxDelta: 0.45})
+	ccSpec.Symbols = nil
+	ccSpec.Constraints.MinAnnualReturn = 0.01
+	ccSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
 	ccStrat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:            "Auto CC",
 		BrokerAccountID: &acc.ID,
-		Structure:       "cc",
-		Symbols:         []string{},
 		AutoCCPositions: true,
-		MinDTE:          5,
-		MaxDTE:          45,
-		MinDelta:        0.05,
-		MaxDelta:        0.45,
-		MinAnnualReturn: 0.01,
-		PricingMode:     "mid",
-		MaxSpreadPct:    0.30,
 		Enabled:         true,
+		Spec:            ccSpec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy(cc): %v", err)
@@ -232,12 +223,15 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 		t.Fatalf("ListSignals: %v", err)
 	}
 
-	// Expect AAPL CSP (affordable, SPY filtered out by FilterByBP) + NVDA CC (from AutoCCPositions with cost basis 120).
-	var gotAAPLCSP, gotNVDACC, gotSPY bool
+	// Expect SPY CSP marked SufficientBP=false (scanner never hides unaffordable signals), AAPL CSP SufficientBP=true, and NVDA Auto-CC.
+	var gotAAPLCSP, gotNVDACC, gotSPYUnaffordable bool
 	for _, s := range sigs {
 		switch {
 		case s.Symbol == "SPY":
-			gotSPY = true
+			if s.SufficientBP {
+				t.Fatalf("expected SPY 500P ($50k collateral > $25k BP) to be marked SufficientBP=false")
+			}
+			gotSPYUnaffordable = true
 		case s.Symbol == "AAPL" && s.Structure == "csp":
 			gotAAPLCSP = true
 			if !s.SufficientBP {
@@ -250,11 +244,8 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 			}
 		}
 	}
-	if gotSPY {
-		t.Fatalf("expected SPY 500P ($50k collateral > $25k BP) to be filtered out by FilterByBP")
-	}
-	if !gotAAPLCSP || !gotNVDACC {
-		t.Fatalf("expected AAPL CSP and NVDA Auto-CC signals, got %+v", sigs)
+	if !gotSPYUnaffordable || !gotAAPLCSP || !gotNVDACC {
+		t.Fatalf("expected SPY(SufficientBP=false), AAPL CSP, and NVDA Auto-CC signals, got %+v", sigs)
 	}
 
 	// Strategy-scoped scan only evaluates ccStrat.
@@ -312,20 +303,14 @@ func TestScanner_Scan_ORBFilterIntegration(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
+	orbSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 5, MaxDTE: 45, MinDelta: 0.05, MaxDelta: 0.45})
+	orbSpec.Constraints.MinAnnualReturn = 0.01
+	orbSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
+	orbSpec.Filters = []engine.FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_up"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "ORB Breakout CSP",
-		Structure:       "csp",
-		Symbols:         []string{"SPY"},
-		MinDTE:          5,
-		MaxDTE:          45,
-		MinDelta:        0.05,
-		MaxDelta:        0.45,
-		MinAnnualReturn: 0.01,
-		PricingMode:     "mid",
-		MaxSpreadPct:    0.30,
-		ORBFilter:       "breakout_up",
-		ORBWindowMin:    30,
-		Enabled:         true,
+		Name:    "ORB Breakout CSP",
+		Enabled: true,
+		Spec:    orbSpec,
 	}); err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}

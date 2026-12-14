@@ -1,0 +1,318 @@
+package engine
+
+import (
+	"fmt"
+	"math"
+	"testing"
+	"time"
+
+	"lazyoption/internal/broker"
+)
+
+func TestValidateSpec_RulesAndDecisions(t *testing.T) {
+	validBPS, err := BuildPreset("bull_put_spread", PresetOptions{MinDTE: 0, MaxDTE: 0, MinDelta: 0.15, MaxDelta: 0.25, WingWidth: 5})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	if err := ValidateSpec(validBPS); err != nil {
+		t.Fatalf("expected valid preset, got %v", err)
+	}
+
+	// Decision #5: exit rule MUST specify explicit order_type (no outer default override).
+	noOrderType := validBPS
+	noOrderType.Exits = []ExitRuleSpec{{Name: "TP", Trigger: ExitTrigger{Type: "profit_pct", Value: 0.50}}}
+	if err := ValidateSpec(noOrderType); err == nil {
+		t.Fatal("expected error when exit rule omits order_type")
+	}
+
+	// Decision #6: fixed_times >= close - time_before_close must be rejected.
+	badFixedTime := validBPS
+	badFixedTime.Schedule = ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"15:45"}}
+	badFixedTime.Exits = []ExitRuleSpec{{Name: "EOD", Trigger: ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
+	if err := ValidateSpec(badFixedTime); err == nil {
+		t.Fatal("expected error when fixed_time == close - time_before_close")
+	}
+
+	// Decision #6: entry_window.end >= close - time_before_close must be rejected.
+	badWindow := validBPS
+	badWindow.Schedule = ScheduleSpec{
+		Mode:        "interval",
+		IntervalMin: 15,
+		EntryWindow: &TimeWindow{Start: "10:00", End: "15:50"},
+	}
+	badWindow.Exits = []ExitRuleSpec{{Name: "EOD", Trigger: ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
+	if err := ValidateSpec(badWindow); err == nil {
+		t.Fatal("expected error when entry_window.end >= close - time_before_close")
+	}
+
+	// Valid entry_window strictly before cutoff passes.
+	goodWindow := badWindow
+	goodWindow.Schedule.EntryWindow = &TimeWindow{Start: "10:00", End: "15:30"}
+	if err := ValidateSpec(goodWindow); err != nil {
+		t.Fatalf("expected valid entry_window before cutoff, got %v", err)
+	}
+
+	// Circular anchor dependency must be rejected.
+	circular := validBPS
+	circular.Legs = []LegSpec{
+		{ID: "a", Side: "sell", Right: "put", DTE: DTERange{0, 0}, Selector: LegSelector{Mode: "offset_from", AnchorLegID: "b", StrikeOffset: 5}},
+		{ID: "b", Side: "buy", Right: "put", DTE: DTERange{0, 0}, Selector: LegSelector{Mode: "offset_from", AnchorLegID: "a", StrikeOffset: -5}},
+	}
+	if err := ValidateSpec(circular); err == nil {
+		t.Fatal("expected error for circular leg anchor dependency")
+	}
+
+	// All built-in presets must pass ValidateSpec.
+	for _, p := range ListPresets() {
+		if err := ValidateSpec(p.DefaultSpec); err != nil {
+			t.Errorf("preset %q failed ValidateSpec: %v", p.Name, err)
+		}
+		if got := p.DefaultSpec.InferStructure(); got != p.Name {
+			t.Errorf("preset %q InferStructure() = %q, want %q", p.Name, got, p.Name)
+		}
+	}
+}
+
+func buildSyntheticBSChain(t *testing.T, symbol, exp string, spot float64, now time.Time, strikes []float64, iv float64, spread float64) []broker.OptionContract {
+	t.Helper()
+	tYears, err := TimeToExpirationYears(exp, now)
+	if err != nil || tYears <= 0 {
+		t.Fatalf("TimeToExpirationYears(%s): t=%v err=%v", exp, tYears, err)
+	}
+	r := 0.045
+	var out []broker.OptionContract
+	for _, k := range strikes {
+		for _, optType := range []string{"put", "call"} {
+			theo := BSPrice(optType, spot, k, tYears, r, iv)
+			bid := math.Max(0.01, math.Round((theo-spread/2)*100)/100)
+			ask := math.Round((bid+spread)*100) / 100
+			out = append(out, broker.OptionContract{
+				Symbol:     fmt.Sprintf("%s_%s_%s_%.0f", symbol, exp, optType[:1], k),
+				Underlying: symbol,
+				OptionType: optType,
+				Strike:     k,
+				Bid:        bid,
+				Ask:        ask,
+				Volume:     500,
+			})
+		}
+	}
+	return out
+}
+
+func TestEvaluateStrategySpec_AsymmetricIC_Butterfly_Debit_Calendar_AndTolerance(t *testing.T) {
+	loc := nyLocation()
+	now := time.Date(2026, 6, 10, 10, 30, 0, 0, loc)
+	exp0 := "2026-06-10"
+	exp7 := "2026-06-17"
+	spot := 600.0
+	strikes := []float64{585, 590, 592, 595, 597, 598, 600, 602, 603, 605, 608, 610, 615}
+
+	chains := map[string][]broker.OptionContract{
+		exp0: buildSyntheticBSChain(t, "SPY", exp0, spot, now, strikes, 0.22, 0.04),
+		exp7: buildSyntheticBSChain(t, "SPY", exp7, spot, now, strikes, 0.20, 0.06),
+	}
+	// Intentionally set OptionBP=0 to verify engine NEVER filters by BP (decision #2).
+	ctx := MarketContext{
+		UnderlyingPrice: spot,
+		RiskFreeRate:    0.045,
+		OptionBP:        0,
+		HasAccountBP:    true,
+		Now:             now,
+	}
+
+	// 1. Asymmetric Iron Condor (Put 20-35d, Call 10-25d, exact $5w tolerance=0).
+	asymIC, err := BuildPreset("iron_condor", PresetOptions{
+		Symbols:      []string{"SPY"},
+		MinDTE:       0,
+		MaxDTE:       0,
+		MinDelta:     0.15,
+		MaxDelta:     0.40,
+		CallMinDelta: 0.05,
+		CallMaxDelta: 0.25,
+		WingWidth:    5,
+		MaxTolerance: 0,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset asymIC: %v", err)
+	}
+	cands, err := EvaluateStrategySpec(asymIC, "SPY", ctx, chains)
+	if err != nil || len(cands) == 0 {
+		t.Fatalf("expected asymmetric IC candidates even with OptionBP=0, got len=%d err=%v", len(cands), err)
+	}
+	top := cands[0]
+	if len(top.Legs) != 4 || top.NetCredit <= 0 || top.Collateral <= 0 {
+		t.Fatalf("unexpected asymIC top candidate: %+v", top)
+	}
+	if top.SufficientBP {
+		t.Fatal("expected SufficientBP=false when OptionBP=0, yet candidate still returned")
+	}
+	// Verify exact $5 wing width on both sides.
+	if math.Abs((top.Legs[0].Strike-top.Legs[1].Strike)-5.0) > 1e-6 || math.Abs((top.Legs[3].Strike-top.Legs[2].Strike)-5.0) > 1e-6 {
+		t.Fatalf("expected exact $5 wings, got legs: %+v", top.Legs)
+	}
+
+	// 2. Iron Butterfly (ATM shortPut == shortCall == 600, $5 wings).
+	fly, err := BuildPreset("iron_butterfly", PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, WingWidth: 5})
+	if err != nil {
+		t.Fatalf("BuildPreset iron_butterfly: %v", err)
+	}
+	flyCands, err := EvaluateStrategySpec(fly, "SPY", ctx, chains)
+	if err != nil || len(flyCands) == 0 {
+		t.Fatalf("expected iron_butterfly candidates, got len=%d err=%v", len(flyCands), err)
+	}
+	if flyCands[0].Legs[0].Strike != 600 || flyCands[0].Legs[2].Strike != 600 {
+		t.Fatalf("expected ATM short strikes at 600, got put=%.1f call=%.1f", flyCands[0].Legs[0].Strike, flyCands[0].Legs[2].Strike)
+	}
+
+	// 3. Debit Bull Call Spread (net_credit < 0, MaxLoss == debit*100).
+	debitBCS, err := BuildPreset("bull_call_spread", PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, WingWidth: 5})
+	if err != nil {
+		t.Fatalf("BuildPreset bull_call_spread: %v", err)
+	}
+	debitCands, err := EvaluateStrategySpec(debitBCS, "SPY", ctx, chains)
+	if err != nil || len(debitCands) == 0 {
+		t.Fatalf("expected bull_call_spread candidates, got len=%d err=%v", len(debitCands), err)
+	}
+	if debitCands[0].NetCredit >= 0 {
+		t.Fatalf("expected negative NetCredit for debit spread, got %.2f", debitCands[0].NetCredit)
+	}
+	if math.Abs(debitCands[0].MaxLoss-(-debitCands[0].NetCredit*100.0)) > 1.0 {
+		t.Fatalf("expected MaxLoss ~= debit*100, got MaxLoss=%.2f NetCredit=%.2f", debitCands[0].MaxLoss, debitCands[0].NetCredit)
+	}
+
+	// 4. Calendar Spread (cross-DTE: near 0DTE short call + far 7DTE long call).
+	cal, err := BuildPreset("calendar_spread", PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, FarMinDTE: 5, FarMaxDTE: 10})
+	if err != nil {
+		t.Fatalf("BuildPreset calendar_spread: %v", err)
+	}
+	calCands, err := EvaluateStrategySpec(cal, "SPY", ctx, chains)
+	if err != nil || len(calCands) == 0 {
+		t.Fatalf("expected calendar_spread candidates, got len=%d err=%v", len(calCands), err)
+	}
+	if calCands[0].Legs[0].Expiration != exp0 || calCands[0].Legs[1].Expiration != exp7 {
+		t.Fatalf("expected cross-expiration %s/%s, got %s/%s", exp0, exp7, calCands[0].Legs[0].Expiration, calCands[0].Legs[1].Expiration)
+	}
+
+	// 5. Strict MaxTolerance=0 rejects missing exact wing strike (removing 590P & 592P when short is 597P -> 592P missing).
+	sparseStrikes := []float64{585, 597, 600, 605}
+	sparseChains := map[string][]broker.OptionContract{
+		exp0: buildSyntheticBSChain(t, "SPY", exp0, spot, now, sparseStrikes, 0.22, 0.04),
+	}
+	strictBPS, _ := BuildPreset("bull_put_spread", PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.10, MaxDelta: 0.45, WingWidth: 5, MaxTolerance: 0})
+	sparseCands, err := EvaluateStrategySpec(strictBPS, "SPY", ctx, sparseChains)
+	if err != nil {
+		t.Fatalf("EvaluateStrategySpec sparse: %v", err)
+	}
+	for _, c := range sparseCands {
+		if math.Abs((c.Legs[0].Strike-c.Legs[1].Strike)-5.0) > 1e-6 {
+			t.Fatalf("strict tolerance=0 violated: got width %.2f", c.Legs[0].Strike-c.Legs[1].Strike)
+		}
+	}
+
+	// 6. Per-leg MaxSpreadAbs protects cheap wings ($0.04/$0.06 = 40% pct spread, but $0.02 abs spread).
+	cheapChain := buildSyntheticBSChain(t, "SPY", exp0, spot, now, []float64{590, 595, 600}, 0.22, 0.02)
+	for i := range cheapChain {
+		if cheapChain[i].Strike == 590 && cheapChain[i].OptionType == "put" {
+			cheapChain[i].Bid = 0.04
+			cheapChain[i].Ask = 0.06
+		}
+	}
+	absSpec, _ := BuildPreset("bull_put_spread", PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.05, MaxDelta: 0.45, WingWidth: 5})
+	absSpec.Legs[1].Liquidity = LegLiquidity{MaxSpreadAbs: 0.03}
+	absCands, err := EvaluateStrategySpec(absSpec, "SPY", ctx, map[string][]broker.OptionContract{exp0: cheapChain})
+	if err != nil || len(absCands) == 0 {
+		t.Fatalf("expected cheap wing with $0.02 abs spread to pass MaxSpreadAbs=0.03, got len=%d err=%v", len(absCands), err)
+	}
+}
+
+func TestMarketSnapshot_AndEvaluateFilters(t *testing.T) {
+	loc := nyLocation()
+	openT := time.Date(2026, 6, 10, 9, 30, 0, 0, loc)
+	now := time.Date(2026, 6, 10, 10, 5, 0, 0, loc)
+
+	bars := make([]IntradayBar, 0, 35)
+	for i := 0; i < 35; i++ {
+		px := 600.0 + float64(i)*0.1
+		bars = append(bars, IntradayBar{
+			Timestamp: openT.Add(time.Duration(i) * time.Minute),
+			Open:      px,
+			High:      px + 0.2,
+			Low:       px - 0.2,
+			Close:     px + 0.05,
+			Volume:    1000,
+		})
+	}
+	chain := buildSyntheticBSChain(t, "SPY", "2026-06-10", 604.0, now, []float64{600, 604, 608}, 0.25, 0.04)
+	snap := NewMarketSnapshot("SPY", now, 604.0, 598.0, openT, bars, map[string][]broker.OptionContract{"2026-06-10": chain}, 0.045)
+
+	filters := []FilterSpec{
+		{Type: "orb", WindowMin: 30, Mode: "breakout_up"},
+		{Type: "trend", Indicator: "vwap", Relation: "above"},
+		{Type: "trend", Indicator: "ema", Period: 10, Relation: "above"},
+		{Type: "gap", Min: 0.001, Max: 0.02, HasMin: true, HasMax: true},
+		{Type: "vol_regime", Metric: "atm_iv", Min: 0.15, Max: 0.40, HasMin: true, HasMax: true},
+	}
+	if ok, reason := EvaluateFilters(filters, snap); !ok {
+		t.Fatalf("expected all filters to pass, failed with: %s", reason)
+	}
+
+	// Failing filter returns clear reason.
+	if ok, _ := EvaluateFilters([]FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_down"}}, snap); ok {
+		t.Fatal("expected orb breakout_down to fail when spot is above ORB high")
+	}
+}
+
+func TestEvaluateExitRules_AllTriggersAndFastSkip(t *testing.T) {
+	rules := []ExitRuleSpec{
+		{Name: "TP", Trigger: ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+		{Name: "Trail", Trigger: ExitTrigger{Type: "trailing_stop", Value: 0.20, ArmAt: 0.30}, OrderType: "market"},
+		{Name: "BE", Trigger: ExitTrigger{Type: "breakeven", Value: 0.0, ArmAt: 0.25}, OrderType: "market"},
+		{Name: "SL", Trigger: ExitTrigger{Type: "loss_pct", Value: 2.0}, OrderType: "market"},
+		{Name: "Breach", Trigger: ExitTrigger{Type: "underlying_breach", Buffer: 0.50}, OrderType: "market"},
+		{Name: "Delta", Trigger: ExitTrigger{Type: "short_delta_gte", Value: 0.50}, OrderType: "market"},
+		{Name: "EOD", Trigger: ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"},
+	}
+
+	// 1. TP triggers with its own "limit" order_type.
+	dec := EvaluateExitRules(rules, ExitState{EntryNetCredit: 1.00, CloseCost: 0.48, HasCloseQuote: true})
+	if !dec.Triggered || dec.TriggerType != "profit_pct" || dec.OrderType != "limit" || dec.CloseReason != "auto_tp" {
+		t.Fatalf("unexpected TP decision: %+v", dec)
+	}
+
+	// 2. Trailing stop triggers after peak 0.45 drops to 0.20 (drawdown 0.25 >= 0.20).
+	dec = EvaluateExitRules(rules, ExitState{EntryNetCredit: 1.00, CloseCost: 0.80, HasCloseQuote: true, PeakProfitFrac: 0.45})
+	if !dec.Triggered || dec.TriggerType != "trailing_stop" || dec.OrderType != "market" {
+		t.Fatalf("unexpected trailing_stop decision: %+v", dec)
+	}
+
+	// 3. Breakeven triggers after peak 0.28 drops to 0.00 (drawdown 0.28 >= 0.20 -> trail not armed since peak < 0.30, BE armed since peak >= 0.25).
+	dec = EvaluateExitRules(rules, ExitState{EntryNetCredit: 1.00, CloseCost: 1.00, HasCloseQuote: true, PeakProfitFrac: 0.28})
+	if !dec.Triggered || dec.TriggerType != "breakeven" {
+		t.Fatalf("unexpected breakeven decision: %+v", dec)
+	}
+
+	// 4. Underlying breach triggers when spot <= shortPut + buffer.
+	dec = EvaluateExitRules(rules, ExitState{EntryNetCredit: 1.00, CloseCost: 1.20, HasCloseQuote: true, UnderlyingSpot: 595.4, ShortPutStrikes: []float64{595.0}})
+	if !dec.Triggered || dec.TriggerType != "underlying_breach" {
+		t.Fatalf("unexpected underlying_breach decision: %+v", dec)
+	}
+
+	// 5. Short delta >= 0.50 triggers.
+	dec = EvaluateExitRules(rules, ExitState{EntryNetCredit: 1.00, CloseCost: 1.20, HasCloseQuote: true, MaxShortAbsDelta: 0.52})
+	if !dec.Triggered || dec.TriggerType != "short_delta_gte" {
+		t.Fatalf("unexpected short_delta_gte decision: %+v", dec)
+	}
+
+	// 6. Time-only exits report HasIntradayPriceExits() == false for replay fast-skip.
+	timeOnlySpec := StrategySpec{
+		Exits: []ExitRuleSpec{{Name: "EOD15", Trigger: ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}},
+	}
+	if timeOnlySpec.HasIntradayPriceExits() {
+		t.Fatal("expected time_before_close-only spec to have HasIntradayPriceExits() == false")
+	}
+	priceSpec := StrategySpec{Exits: rules}
+	if !priceSpec.HasIntradayPriceExits() {
+		t.Fatal("expected price-exit spec to have HasIntradayPriceExits() == true")
+	}
+}

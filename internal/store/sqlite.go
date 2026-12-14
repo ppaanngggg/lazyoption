@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS broker_accounts (
 	token TEXT NOT NULL,
 	is_default INTEGER NOT NULL DEFAULT 0,
 	quote_delay_min INTEGER NOT NULL DEFAULT 15,
+	risk_policy_json TEXT NOT NULL DEFAULT '{}',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -136,7 +137,7 @@ CREATE TABLE IF NOT EXISTS strategies (
 	broker_account_id INTEGER,
 	structure TEXT NOT NULL,
 	enabled INTEGER NOT NULL DEFAULT 1,
-	config_json TEXT NOT NULL DEFAULT '{}',
+	spec_json TEXT NOT NULL DEFAULT '{}',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -229,6 +230,7 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 CREATE INDEX IF NOT EXISTS idx_trade_orders_strategy_id ON trade_orders(strategy_id);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_broker_order_id ON trade_orders(broker_order_id);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_exp_id ON trade_orders(experiment_id, id);
+CREATE INDEX IF NOT EXISTS idx_trade_orders_group_id ON trade_orders(experiment_id, trade_group_id);
 
 CREATE TABLE IF NOT EXISTS trade_groups (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -401,23 +403,27 @@ func (s *SQLiteStore) GetAllSettings() (map[string]string, error) {
 
 // --- Broker Accounts CRUD ---
 
-const brokerAccountSelectCols = `id, name, provider, env, account_id, token, is_default, quote_delay_min, created_at, updated_at`
+const brokerAccountSelectCols = `id, name, provider, env, account_id, token, is_default, quote_delay_min, risk_policy_json, created_at, updated_at`
 
 func scanBrokerAccount(sc rowScanner) (BrokerAccountRecord, error) {
 	var (
-		rec       BrokerAccountRecord
-		isDefault int
-		updatedAt sql.NullString
+		rec            BrokerAccountRecord
+		isDefault      int
+		riskPolicyJSON string
+		updatedAt      sql.NullString
 	)
 	err := sc.Scan(
 		&rec.ID, &rec.Name, &rec.Provider, &rec.Env, &rec.AccountID, &rec.Token,
-		&isDefault, &rec.QuoteDelayMin, &rec.CreatedAt, &updatedAt,
+		&isDefault, &rec.QuoteDelayMin, &riskPolicyJSON, &rec.CreatedAt, &updatedAt,
 	)
 	if err != nil {
 		return BrokerAccountRecord{}, err
 	}
 	rec.IsDefault = isDefault != 0
 	rec.TokenSet = strings.TrimSpace(rec.Token) != ""
+	if strings.TrimSpace(riskPolicyJSON) != "" {
+		_ = json.Unmarshal([]byte(riskPolicyJSON), &rec.RiskPolicy)
+	}
 	if updatedAt.Valid {
 		rec.UpdatedAt = updatedAt.String
 	} else {
@@ -503,11 +509,12 @@ func (s *SQLiteStore) CreateBrokerAccount(a BrokerAccountRecord) (BrokerAccountR
 	if delayMin < 0 {
 		delayMin = 0
 	}
+	riskBytes, _ := json.Marshal(a.RiskPolicy)
 
 	res, err := tx.Exec(
-		`INSERT INTO broker_accounts (name, provider, env, account_id, token, is_default, quote_delay_min, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), strings.TrimSpace(a.Token), boolToInt(isDefault), delayMin,
+		`INSERT INTO broker_accounts (name, provider, env, account_id, token, is_default, quote_delay_min, risk_policy_json, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), strings.TrimSpace(a.Token), boolToInt(isDefault), delayMin, string(riskBytes),
 	)
 	if err != nil {
 		return BrokerAccountRecord{}, err
@@ -569,12 +576,13 @@ func (s *SQLiteStore) UpdateBrokerAccount(a BrokerAccountRecord) (BrokerAccountR
 	if delayMin < 0 {
 		delayMin = 0
 	}
+	riskBytes, _ := json.Marshal(a.RiskPolicy)
 
 	if _, err := tx.Exec(
 		`UPDATE broker_accounts SET
-			name = ?, provider = ?, env = ?, account_id = ?, token = ?, is_default = ?, quote_delay_min = ?, updated_at = CURRENT_TIMESTAMP
+			name = ?, provider = ?, env = ?, account_id = ?, token = ?, is_default = ?, quote_delay_min = ?, risk_policy_json = ?, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ?`,
-		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), tok, boolToInt(isDefault), delayMin, a.ID,
+		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), tok, boolToInt(isDefault), delayMin, string(riskBytes), a.ID,
 	); err != nil {
 		return BrokerAccountRecord{}, err
 	}
@@ -700,66 +708,16 @@ func NormalizeStrategyRecord(r StrategyRecord) StrategyRecord {
 }
 
 func normalizeStrategyDefaults(r *StrategyRecord) {
-	r.Symbols = splitSymbols(normalizeSymbols(r.Symbols))
-	if r.PricingMode == "" {
-		r.PricingMode = "mid"
+	r.Spec = engine.NormalizeSpec(r.Spec)
+	r.Spec.Schedule.FixedTimes = NormalizeClockHHMMList(r.Spec.Schedule.FixedTimes)
+	if len(r.Spec.Legs) > 0 {
+		r.Structure = r.Spec.InferStructure()
+	} else if strings.TrimSpace(r.Structure) == "" {
+		r.Structure = "custom"
 	}
-	if r.WingMode == "" {
-		r.WingMode = "width"
+	if r.Spec.MaxOpenPositions < 0 {
+		r.Spec.MaxOpenPositions = 0
 	}
-	r.RankBy = string(engine.NormalizeRankBy(r.RankBy, engine.StrategyType(r.Structure)))
-	if r.OrderQuantity < 1 {
-		r.OrderQuantity = 1
-	}
-	if r.MaxOpenPositions < 1 {
-		r.MaxOpenPositions = 1
-	}
-	if r.MaxOrdersPerRun < 1 {
-		r.MaxOrdersPerRun = 1
-	}
-	if r.MaxPositionsPerSymbol < 0 {
-		r.MaxPositionsPerSymbol = 0
-	}
-	if !strings.EqualFold(r.OrderType, "market") {
-		r.OrderType = "limit"
-	} else {
-		r.OrderType = "market"
-	}
-	if r.CancelAfterMin < 0 {
-		r.CancelAfterMin = 0
-	}
-	if r.TakeProfitPct < 0 {
-		r.TakeProfitPct = 0
-	} else if r.TakeProfitPct > 1 {
-		r.TakeProfitPct = 1
-	}
-	if r.StopLossPct < 0 {
-		r.StopLossPct = 0
-	}
-	if r.ExitDTE < 0 {
-		r.ExitDTE = 0
-	}
-	if r.ExitMinutesBeforeClose < 0 {
-		r.ExitMinutesBeforeClose = 0
-	}
-	if strings.EqualFold(strings.TrimSpace(r.ExitOrderType), "market") {
-		r.ExitOrderType = "market"
-	} else {
-		r.ExitOrderType = "limit"
-	}
-	r.ORBFilter = NormalizeORBFilter(r.ORBFilter)
-	if r.ORBWindowMin <= 0 {
-		r.ORBWindowMin = 30
-	} else if r.ORBWindowMin > 390 {
-		r.ORBWindowMin = 390
-	}
-	r.ScheduleMode = NormalizeScheduleMode(r.ScheduleMode)
-	if r.ScheduleIntervalMin <= 0 {
-		r.ScheduleIntervalMin = 15
-	} else if r.ScheduleIntervalMin > 390 {
-		r.ScheduleIntervalMin = 390
-	}
-	r.ScheduleFixedTimes = NormalizeClockHHMMList(r.ScheduleFixedTimes)
 }
 
 // NormalizeScheduleMode normalizes a strategy schedule mode to "manual", "interval", or "fixed_times".
@@ -834,127 +792,36 @@ func NormalizeORBFilter(raw string) string {
 	}
 }
 
-// strategyConfigPayload holds the extensible strategy configuration serialized into strategies.config_json.
-type strategyConfigPayload struct {
-	Symbols               []string `json:"symbols"`
-	MinDTE                int      `json:"min_dte"`
-	MaxDTE                int      `json:"max_dte"`
-	MinDelta              float64  `json:"min_delta"`
-	MaxDelta              float64  `json:"max_delta"`
-	MinAnnualReturn       float64  `json:"min_annual_return"`
-	PricingMode           string   `json:"pricing_mode"`
-	MaxSpreadPct          float64  `json:"max_spread_pct"`
-	WingMode              string   `json:"wing_mode"`
-	WingWidth             float64  `json:"wing_width"`
-	LongMinDelta          float64  `json:"long_min_delta"`
-	LongMaxDelta          float64  `json:"long_max_delta"`
-	AutoCCPositions       bool     `json:"auto_cc_positions"`
-	FilterByBP            bool     `json:"filter_by_bp"`
-	RankBy                string   `json:"rank_by"`
-	AutoExecute           bool     `json:"auto_execute"`
-	OrderQuantity         int      `json:"order_quantity"`
-	MaxOpenPositions      int      `json:"max_open_positions"`
-	MaxOrdersPerRun       int      `json:"max_orders_per_run"`
-	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol"`
-	OrderType             string   `json:"order_type"`
-	CancelAfterMin        int      `json:"cancel_after_min"`
-	ExitEnabled           bool     `json:"exit_enabled"`
-	TakeProfitPct         float64  `json:"take_profit_pct"`
-	StopLossPct           float64  `json:"stop_loss_pct"`
-	ExitDTE                int      `json:"exit_dte"`
-	ExitMinutesBeforeClose int      `json:"exit_minutes_before_close"`
-	ExitOrderType          string   `json:"exit_order_type"`
-	ORBFilter             string   `json:"orb_filter"`
-	ORBWindowMin          int      `json:"orb_window_min"`
-	ScheduleMode          string   `json:"schedule_mode"`
-	ScheduleIntervalMin   int      `json:"schedule_interval_min"`
-	ScheduleFixedTimes    []string `json:"schedule_fixed_times"`
+// strategySpecPayload holds the strategy specification serialized into strategies.spec_json.
+type strategySpecPayload struct {
+	AutoExecute     bool                `json:"auto_execute"`
+	AutoCCPositions bool                `json:"auto_cc_positions"`
+	Spec            engine.StrategySpec `json:"spec"`
 }
 
-func marshalStrategyConfig(r StrategyRecord) (string, error) {
-	p := strategyConfigPayload{
-		Symbols:               r.Symbols,
-		MinDTE:                r.MinDTE,
-		MaxDTE:                r.MaxDTE,
-		MinDelta:              r.MinDelta,
-		MaxDelta:              r.MaxDelta,
-		MinAnnualReturn:       r.MinAnnualReturn,
-		PricingMode:           r.PricingMode,
-		MaxSpreadPct:          r.MaxSpreadPct,
-		WingMode:              r.WingMode,
-		WingWidth:             r.WingWidth,
-		LongMinDelta:          r.LongMinDelta,
-		LongMaxDelta:          r.LongMaxDelta,
-		AutoCCPositions:       r.AutoCCPositions,
-		FilterByBP:            r.FilterByBP,
-		RankBy:                r.RankBy,
-		AutoExecute:           r.AutoExecute,
-		OrderQuantity:         r.OrderQuantity,
-		MaxOpenPositions:      r.MaxOpenPositions,
-		MaxOrdersPerRun:       r.MaxOrdersPerRun,
-		MaxPositionsPerSymbol: r.MaxPositionsPerSymbol,
-		OrderType:             r.OrderType,
-		CancelAfterMin:        r.CancelAfterMin,
-		ExitEnabled:           r.ExitEnabled,
-		TakeProfitPct:         r.TakeProfitPct,
-		StopLossPct:           r.StopLossPct,
-		ExitDTE:                r.ExitDTE,
-		ExitMinutesBeforeClose: r.ExitMinutesBeforeClose,
-		ExitOrderType:          r.ExitOrderType,
-		ORBFilter:             r.ORBFilter,
-		ORBWindowMin:          r.ORBWindowMin,
-		ScheduleMode:          r.ScheduleMode,
-		ScheduleIntervalMin:   r.ScheduleIntervalMin,
-		ScheduleFixedTimes:    r.ScheduleFixedTimes,
-	}
-	b, err := json.Marshal(p)
+func marshalStrategySpec(r StrategyRecord) (string, error) {
+	b, err := json.Marshal(strategySpecPayload{
+		AutoExecute:     r.AutoExecute,
+		AutoCCPositions: r.AutoCCPositions,
+		Spec:            r.Spec,
+	})
 	if err != nil {
 		return "", err
 	}
 	return string(b), nil
 }
 
-func applyStrategyConfigJSON(r *StrategyRecord, raw string) error {
+func applyStrategySpecJSON(r *StrategyRecord, raw string) error {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	var p strategyConfigPayload
+	var p strategySpecPayload
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return err
 	}
-	r.Symbols = p.Symbols
-	r.MinDTE = p.MinDTE
-	r.MaxDTE = p.MaxDTE
-	r.MinDelta = p.MinDelta
-	r.MaxDelta = p.MaxDelta
-	r.MinAnnualReturn = p.MinAnnualReturn
-	r.PricingMode = p.PricingMode
-	r.MaxSpreadPct = p.MaxSpreadPct
-	r.WingMode = p.WingMode
-	r.WingWidth = p.WingWidth
-	r.LongMinDelta = p.LongMinDelta
-	r.LongMaxDelta = p.LongMaxDelta
-	r.AutoCCPositions = p.AutoCCPositions
-	r.FilterByBP = p.FilterByBP
-	r.RankBy = p.RankBy
 	r.AutoExecute = p.AutoExecute
-	r.OrderQuantity = p.OrderQuantity
-	r.MaxOpenPositions = p.MaxOpenPositions
-	r.MaxOrdersPerRun = p.MaxOrdersPerRun
-	r.MaxPositionsPerSymbol = p.MaxPositionsPerSymbol
-	r.OrderType = p.OrderType
-	r.CancelAfterMin = p.CancelAfterMin
-	r.ExitEnabled = p.ExitEnabled
-	r.TakeProfitPct = p.TakeProfitPct
-	r.StopLossPct = p.StopLossPct
-	r.ExitDTE = p.ExitDTE
-	r.ExitMinutesBeforeClose = p.ExitMinutesBeforeClose
-	r.ExitOrderType = p.ExitOrderType
-	r.ORBFilter = p.ORBFilter
-	r.ORBWindowMin = p.ORBWindowMin
-	r.ScheduleMode = p.ScheduleMode
-	r.ScheduleIntervalMin = p.ScheduleIntervalMin
-	r.ScheduleFixedTimes = p.ScheduleFixedTimes
+	r.AutoCCPositions = p.AutoCCPositions
+	r.Spec = p.Spec
 	return nil
 }
 
@@ -963,11 +830,11 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 		r               StrategyRecord
 		brokerAccountID sql.NullInt64
 		enabled         int
-		configJSON      string
+		specJSON        string
 		updatedAt       sql.NullString
 	)
 	err := sc.Scan(
-		&r.ID, &r.Name, &brokerAccountID, &r.Structure, &enabled, &configJSON,
+		&r.ID, &r.Name, &brokerAccountID, &r.Structure, &enabled, &specJSON,
 		&r.CreatedAt, &updatedAt,
 	)
 	if err != nil {
@@ -978,8 +845,8 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 		r.BrokerAccountID = &v
 	}
 	r.Enabled = enabled != 0
-	if err := applyStrategyConfigJSON(&r, configJSON); err != nil {
-		return StrategyRecord{}, fmt.Errorf("unmarshal strategy %d config_json: %w", r.ID, err)
+	if err := applyStrategySpecJSON(&r, specJSON); err != nil {
+		return StrategyRecord{}, fmt.Errorf("unmarshal strategy %d spec_json: %w", r.ID, err)
 	}
 	normalizeStrategyDefaults(&r)
 	if updatedAt.Valid {
@@ -990,7 +857,7 @@ func scanStrategy(sc rowScanner) (StrategyRecord, error) {
 	return r, nil
 }
 
-const strategySelectCols = `id, name, broker_account_id, structure, enabled, config_json, created_at, updated_at`
+const strategySelectCols = `id, name, broker_account_id, structure, enabled, spec_json, created_at, updated_at`
 
 // ListStrategies returns all configured strategies ordered by ID ascending.
 func (s *SQLiteStore) ListStrategies() ([]StrategyRecord, error) {
@@ -1041,7 +908,7 @@ func (s *SQLiteStore) GetStrategy(id int64) (*StrategyRecord, error) {
 // CreateStrategy inserts a new strategy and returns the persisted record.
 func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	normalizeStrategyDefaults(&r)
-	cfgJSON, err := marshalStrategyConfig(r)
+	specJSON, err := marshalStrategySpec(r)
 	if err != nil {
 		return StrategyRecord{}, err
 	}
@@ -1051,9 +918,9 @@ func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	}
 	res, err := s.db.Exec(
 		`INSERT INTO strategies (
-			name, broker_account_id, structure, enabled, config_json, updated_at
+			name, broker_account_id, structure, enabled, spec_json, updated_at
 		) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		r.Name, brokerAccArg, r.Structure, boolToInt(r.Enabled), cfgJSON,
+		r.Name, brokerAccArg, r.Structure, boolToInt(r.Enabled), specJSON,
 	)
 	if err != nil {
 		return StrategyRecord{}, err
@@ -1075,7 +942,7 @@ func (s *SQLiteStore) CreateStrategy(r StrategyRecord) (StrategyRecord, error) {
 // UpdateStrategy updates an existing strategy and returns the persisted record.
 func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	normalizeStrategyDefaults(&r)
-	cfgJSON, err := marshalStrategyConfig(r)
+	specJSON, err := marshalStrategySpec(r)
 	if err != nil {
 		return StrategyRecord{}, err
 	}
@@ -1085,10 +952,10 @@ func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	}
 	res, err := s.db.Exec(
 		`UPDATE strategies SET
-			name = ?, broker_account_id = ?, structure = ?, enabled = ?, config_json = ?,
+			name = ?, broker_account_id = ?, structure = ?, enabled = ?, spec_json = ?,
 			updated_at = CURRENT_TIMESTAMP
 		WHERE id = ?`,
-		r.Name, brokerAccArg, r.Structure, boolToInt(r.Enabled), cfgJSON,
+		r.Name, brokerAccArg, r.Structure, boolToInt(r.Enabled), specJSON,
 		r.ID,
 	)
 	if err != nil {
@@ -1139,9 +1006,10 @@ func scanScanRun(sc rowScanner) (ScanRunRecord, error) {
 		sr.StrategyID = &v
 	}
 	if finishedAt.Valid {
-		v := finishedAt.String
+		v := normalizeTimestampRFC3339(finishedAt.String)
 		sr.FinishedAt = &v
 	}
+	sr.StartedAt = normalizeTimestampRFC3339(sr.StartedAt)
 	return sr, nil
 }
 
@@ -1361,6 +1229,7 @@ func scanSignal(sc rowScanner) (SignalRecord, error) {
 		sig.RunID = runID.Int64
 	}
 	sig.SufficientBP = sufficientBP != 0
+	sig.CreatedAt = normalizeTimestampRFC3339(sig.CreatedAt)
 	sig.Breakevens = []float64{}
 	if strings.TrimSpace(beJSON) != "" {
 		if err := json.Unmarshal([]byte(beJSON), &sig.Breakevens); err != nil {
@@ -1382,8 +1251,7 @@ func scanSignal(sc rowScanner) (SignalRecord, error) {
 	return sig, nil
 }
 
-// ListSignals queries signals matching the filter, preserving persisted strategy rank order.
-func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
+func (s *SQLiteStore) buildSignalWhere(f SignalFilter) ([]string, []any) {
 	whereExp, expArgs := s.expWhere("experiment_id")
 	clauses := []string{whereExp}
 	args := append([]any{}, expArgs...)
@@ -1406,19 +1274,61 @@ func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 	if f.OnlyAffordable {
 		clauses = append(clauses, "sufficient_bp = 1")
 	}
+	return clauses, args
+}
+
+// CountSignals returns the total number of signals matching the filter.
+func (s *SQLiteStore) CountSignals(f SignalFilter) (int, error) {
+	clauses, args := s.buildSignalWhere(f)
+	query := `SELECT COUNT(*) FROM signals`
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, " AND ")
+	}
+	var total int
+	if err := s.db.QueryRow(query, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// ListSignals queries signals matching the filter, preserving persisted strategy rank order
+// unless SortBy/SortDir is explicitly specified.
+func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
+	clauses, args := s.buildSignalWhere(f)
 
 	query := `SELECT ` + signalSelectCols + ` FROM signals`
 	if len(clauses) > 0 {
 		query += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
-	if f.RunID != nil {
-		query += ` ORDER BY id ASC`
-	} else {
-		query += ` ORDER BY run_id DESC, id ASC`
+	sortBy := strings.ToLower(strings.TrimSpace(f.SortBy))
+	sortDir := strings.ToLower(strings.TrimSpace(f.SortDir))
+	dirSQL := "DESC"
+	if sortDir == "asc" {
+		dirSQL = "ASC"
+	}
+	switch sortBy {
+	case "annual_return":
+		query += ` ORDER BY annual_return ` + dirSQL + `, id ` + dirSQL
+	case "net_credit":
+		query += ` ORDER BY net_credit ` + dirSQL + `, id ` + dirSQL
+	case "time":
+		query += ` ORDER BY id ` + dirSQL
+	default:
+		if sortDir == "asc" || sortDir == "desc" {
+			query += ` ORDER BY id ` + dirSQL
+		} else if f.RunID != nil {
+			query += ` ORDER BY id ASC`
+		} else {
+			query += ` ORDER BY run_id DESC, id ASC`
+		}
 	}
 	if f.Limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, f.Limit)
+		if f.Offset > 0 {
+			query += ` OFFSET ?`
+			args = append(args, f.Offset)
+		}
 	}
 
 	rows, err := s.db.Query(query, args...)
@@ -1497,6 +1407,8 @@ func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 		v := tradeGroupID.Int64
 		rec.TradeGroupID = &v
 	}
+	rec.CreatedAt = normalizeTimestampRFC3339(rec.CreatedAt)
+	rec.UpdatedAt = normalizeTimestampRFC3339(rec.UpdatedAt)
 	rec.Legs = []SignalLegRecord{}
 	if strings.TrimSpace(legsJSON) != "" {
 		if err := json.Unmarshal([]byte(legsJSON), &rec.Legs); err != nil {
@@ -1598,8 +1510,7 @@ func (s *SQLiteStore) GetTradeOrder(id int64) (*TradeOrderRecord, error) {
 	return &rec, nil
 }
 
-// ListTradeOrders returns trade orders matching the filter, newest first.
-func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error) {
+func (s *SQLiteStore) buildTradeOrderWhere(f TradeOrderFilter) ([]string, []any) {
 	whereExp, expArgs := s.expWhere("experiment_id")
 	clauses := []string{whereExp}
 	args := append([]any{}, expArgs...)
@@ -1611,6 +1522,10 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 		clauses = append(clauses, "strategy_id = ?")
 		args = append(args, *f.StrategyID)
 	}
+	if f.TradeGroupID != nil {
+		clauses = append(clauses, "trade_group_id = ?")
+		args = append(args, *f.TradeGroupID)
+	}
 	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
 		if st == "active" {
 			clauses = append(clauses, "LOWER(status) IN ('submitting', 'pending', 'open', 'partially_filled', 'pending_cancel')")
@@ -1619,6 +1534,30 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 			args = append(args, st)
 		}
 	}
+	if sym := strings.ToUpper(strings.TrimSpace(f.Symbol)); sym != "" {
+		clauses = append(clauses, "UPPER(symbol) = ?")
+		args = append(args, sym)
+	}
+	return clauses, args
+}
+
+// CountTradeOrders returns the total number of trade orders matching the filter.
+func (s *SQLiteStore) CountTradeOrders(f TradeOrderFilter) (int, error) {
+	clauses, args := s.buildTradeOrderWhere(f)
+	query := `SELECT COUNT(*) FROM trade_orders`
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, " AND ")
+	}
+	var total int
+	if err := s.db.QueryRow(query, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// ListTradeOrders returns trade orders matching the filter, newest first by default.
+func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error) {
+	clauses, args := s.buildTradeOrderWhere(f)
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 200
@@ -1628,8 +1567,16 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 	if len(clauses) > 0 {
 		query += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
-	query += ` ORDER BY id DESC LIMIT ?`
+	dirSQL := "DESC"
+	if strings.EqualFold(strings.TrimSpace(f.SortDir), "asc") {
+		dirSQL = "ASC"
+	}
+	query += ` ORDER BY id ` + dirSQL + ` LIMIT ?`
 	args = append(args, limit)
+	if f.Offset > 0 {
+		query += ` OFFSET ?`
+		args = append(args, f.Offset)
+	}
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -1703,6 +1650,65 @@ func (s *SQLiteStore) CountActiveOrdersForStrategy(strategyID int64, today strin
 		       )
 		     ))
 		   )`,
+		args...,
+	).Scan(&count)
+	return count, err
+}
+
+// CountActiveOrdersForAccount counts active opening orders or still-open TradeGroups across all strategies
+// belonging to the given brokerAccountID (or all strategies in the scoped experiment if brokerAccountID == nil).
+func (s *SQLiteStore) CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error) {
+	whereExp, args := s.expWhere("o.experiment_id")
+	accClause := ""
+	if brokerAccountID != nil {
+		accClause = " AND o.broker_account_id = ?"
+		args = append(args, *brokerAccountID)
+	}
+	args = append(args, today, today, today)
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM trade_orders o
+		 WHERE `+whereExp+accClause+`
+		   AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
+		   AND (
+		     (LOWER(o.status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel')
+		       AND (o.expiration = '' OR o.expiration >= ?))
+		     OR
+		     (LOWER(o.status) = 'filled' AND (
+		       EXISTS (
+		         SELECT 1 FROM trade_groups tg
+		         WHERE tg.open_order_id = o.id
+		           AND LOWER(tg.status) = 'open'
+		           AND tg.remaining_quantity > 0
+		           AND (tg.expiration = '' OR tg.expiration >= ?)
+		       )
+		       OR (
+		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)
+		         AND (o.expiration = '' OR o.expiration >= ?)
+		       )
+		     ))
+		   )`,
+		args...,
+	).Scan(&count)
+	return count, err
+}
+
+// CountOpeningOrdersBetween counts non-rejected, non-canceled opening orders created within [startUTC, endUTC).
+func (s *SQLiteStore) CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error) {
+	whereExp, args := s.expWhere("experiment_id")
+	accClause := ""
+	if brokerAccountID != nil {
+		accClause = " AND broker_account_id = ?"
+		args = append(args, *brokerAccountID)
+	}
+	args = append(args, startUTC, endUTC)
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM trade_orders
+		 WHERE `+whereExp+accClause+`
+		   AND LOWER(COALESCE(NULLIF(order_intent, ''), 'open')) != 'close'
+		   AND LOWER(status) NOT IN ('rejected', 'canceled', 'cancelled', 'error')
+		   AND created_at >= ? AND created_at < ?`,
 		args...,
 	).Scan(&count)
 	return count, err
@@ -1840,9 +1846,11 @@ func scanTradeGroup(sc rowScanner) (TradeGroupRecord, error) {
 		rec.OpenOrderID = &v
 	}
 	if closedAt.Valid {
-		v := closedAt.String
+		v := normalizeTimestampRFC3339(closedAt.String)
 		rec.ClosedAt = &v
 	}
+	rec.OpenedAt = normalizeTimestampRFC3339(rec.OpenedAt)
+	rec.UpdatedAt = normalizeTimestampRFC3339(rec.UpdatedAt)
 	rec.Legs = []SignalLegRecord{}
 	if strings.TrimSpace(legsJSON) != "" {
 		if err := json.Unmarshal([]byte(legsJSON), &rec.Legs); err != nil {
@@ -1957,8 +1965,7 @@ func (s *SQLiteStore) GetTradeGroupByOpenOrderID(openOrderID int64) (*TradeGroup
 	return &rec, nil
 }
 
-// ListTradeGroups returns trade groups matching the filter, newest first.
-func (s *SQLiteStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, error) {
+func (s *SQLiteStore) buildTradeGroupWhere(f TradeGroupFilter) ([]string, []any) {
 	whereExp, expArgs := s.expWhere("experiment_id")
 	clauses := []string{whereExp}
 	args := append([]any{}, expArgs...)
@@ -1978,6 +1985,26 @@ func (s *SQLiteStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, e
 			args = append(args, st)
 		}
 	}
+	return clauses, args
+}
+
+// CountTradeGroups returns the total number of trade groups matching the filter.
+func (s *SQLiteStore) CountTradeGroups(f TradeGroupFilter) (int, error) {
+	clauses, args := s.buildTradeGroupWhere(f)
+	query := `SELECT COUNT(*) FROM trade_groups`
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, " AND ")
+	}
+	var total int
+	if err := s.db.QueryRow(query, args...).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// ListTradeGroups returns trade groups matching the filter, newest first.
+func (s *SQLiteStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, error) {
+	clauses, args := s.buildTradeGroupWhere(f)
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 200
@@ -1989,6 +2016,10 @@ func (s *SQLiteStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, e
 	}
 	query += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit)
+	if f.Offset > 0 {
+		query += ` OFFSET ?`
+		args = append(args, f.Offset)
+	}
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -2092,9 +2123,10 @@ type experimentConfigPayload struct {
 	InitialCash        float64          `json:"initial_cash"`
 	Commission         float64          `json:"commission"`
 	Slippage           float64          `json:"slippage"`
-	RiskFreeRate       float64          `json:"risk_free_rate"`
-	StrategyIDs        []int64          `json:"strategy_ids"`
-	StrategiesSnapshot []StrategyRecord `json:"strategies_snapshot"`
+	RiskFreeRate       float64                  `json:"risk_free_rate"`
+	StrategyIDs        []int64                  `json:"strategy_ids"`
+	StrategiesSnapshot []StrategyRecord         `json:"strategies_snapshot"`
+	RiskPolicy         engine.PortfolioRiskSpec `json:"risk_policy"`
 }
 
 type experimentSummaryPayload struct {
@@ -2136,6 +2168,7 @@ func marshalExperimentConfig(e ExperimentRecord) (string, error) {
 		RiskFreeRate:       e.RiskFreeRate,
 		StrategyIDs:        ids,
 		StrategiesSnapshot: snap,
+		RiskPolicy:         e.RiskPolicy,
 	})
 	if err != nil {
 		return "", err
@@ -2195,9 +2228,10 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		return ExperimentRecord{}, err
 	}
 	if finishedAt.Valid {
-		v := finishedAt.String
+		v := normalizeTimestampRFC3339(finishedAt.String)
 		rec.FinishedAt = &v
 	}
+	rec.CreatedAt = normalizeTimestampRFC3339(rec.CreatedAt)
 
 	if strings.TrimSpace(configJSON) != "" {
 		var cfg experimentConfigPayload
@@ -2212,6 +2246,7 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		rec.RiskFreeRate = cfg.RiskFreeRate
 		rec.StrategyIDs = cfg.StrategyIDs
 		rec.StrategiesSnapshot = cfg.StrategiesSnapshot
+		rec.RiskPolicy = cfg.RiskPolicy
 	}
 	if rec.StrategyIDs == nil {
 		rec.StrategyIDs = []int64{}
@@ -2326,12 +2361,29 @@ func (s *SQLiteStore) GetExperiment(id int64) (*ExperimentRecord, error) {
 	return &rec, nil
 }
 
+// CountExperiments returns the total number of persisted experiments.
+func (s *SQLiteStore) CountExperiments() (int, error) {
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM experiments`).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 // ListExperiments returns persisted experiments ordered newest first.
 func (s *SQLiteStore) ListExperiments(limit int) ([]ExperimentRecord, error) {
+	return s.ListExperimentsPage(limit, 0)
+}
+
+// ListExperimentsPage returns a paginated slice of persisted experiments ordered newest first.
+func (s *SQLiteStore) ListExperimentsPage(limit, offset int) ([]ExperimentRecord, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT `+experimentSelectCols+` FROM experiments ORDER BY id DESC LIMIT ?`, limit)
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := s.db.Query(`SELECT `+experimentSelectCols+` FROM experiments ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -2403,6 +2455,24 @@ func (s *SQLiteStore) SaveExperimentLedger(experimentID int64, events []LedgerEv
 	return tx.Commit()
 }
 
+func normalizeTimestampRFC3339(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+	} {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.UTC().Format(time.RFC3339)
+		}
+	}
+	return trimmed
+}
+
 // ListExperimentLedger returns chronological ledger events for an experiment.
 func (s *SQLiteStore) ListExperimentLedger(experimentID int64) ([]LedgerEventRecord, error) {
 	rows, err := s.db.Query(
@@ -2427,9 +2497,69 @@ func (s *SQLiteStore) ListExperimentLedger(experimentID int64) ([]LedgerEventRec
 		); err != nil {
 			return nil, err
 		}
+		r.Timestamp = normalizeTimestampRFC3339(r.Timestamp)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// QueryExperimentLedger returns filtered, sorted, and paginated ledger events plus the total match count.
+func (s *SQLiteStore) QueryExperimentLedger(experimentID int64, f LedgerEventFilter) ([]LedgerEventRecord, int, error) {
+	clauses := []string{"experiment_id = ?"}
+	args := []any{experimentID}
+	if ev := strings.ToLower(strings.TrimSpace(f.EventType)); ev != "" && ev != "all" {
+		clauses = append(clauses, "LOWER(event_type) = ?")
+		args = append(args, ev)
+	}
+	if sym := strings.ToUpper(strings.TrimSpace(f.Symbol)); sym != "" {
+		clauses = append(clauses, "UPPER(symbol) = ?")
+		args = append(args, sym)
+	}
+	whereSQL := strings.Join(clauses, " AND ")
+
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM experiment_ledger WHERE `+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	dirSQL := "ASC"
+	if strings.EqualFold(strings.TrimSpace(f.SortDir), "desc") {
+		dirSQL = "DESC"
+	}
+	query := `SELECT id, experiment_id, ts, event_type, symbol, contract_symbol,
+		        underlying_price, quantity, cash_delta, realized_pl_delta, cash_after, note
+		 FROM experiment_ledger
+		 WHERE ` + whereSQL + `
+		 ORDER BY id ` + dirSQL
+	qArgs := append([]any{}, args...)
+	if f.Limit > 0 {
+		query += ` LIMIT ?`
+		qArgs = append(qArgs, f.Limit)
+		if f.Offset > 0 {
+			query += ` OFFSET ?`
+			qArgs = append(qArgs, f.Offset)
+		}
+	}
+
+	rows, err := s.db.Query(query, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := []LedgerEventRecord{}
+	for rows.Next() {
+		var r LedgerEventRecord
+		if err := rows.Scan(
+			&r.ID, &r.ExperimentID, &r.Timestamp, &r.EventType, &r.Symbol, &r.ContractSymbol,
+			&r.UnderlyingPrice, &r.Quantity, &r.CashDelta, &r.RealizedPLDelta, &r.CashAfter, &r.Note,
+		); err != nil {
+			return nil, 0, err
+		}
+		r.Timestamp = normalizeTimestampRFC3339(r.Timestamp)
+		out = append(out, r)
+	}
+	return out, total, rows.Err()
 }
 
 // SaveExperimentEquityPoints replaces and persists daily equity curve snapshots for an experiment.
@@ -2490,7 +2620,36 @@ func (s *SQLiteStore) ListExperimentEquityPoints(experimentID int64) ([]EquityPo
 	return out, rows.Err()
 }
 
-// SaveTreasuryCurves upserts daily US Treasury yield curve snapshots.
+// CountExperimentEquityPoints returns equity curve point counts for the requested experiment IDs in a single query.
+func (s *SQLiteStore) CountExperimentEquityPoints(experimentIDs []int64) (map[int64]int, error) {
+	counts := make(map[int64]int, len(experimentIDs))
+	if len(experimentIDs) == 0 {
+		return counts, nil
+	}
+	placeholders := make([]string, len(experimentIDs))
+	args := make([]any, len(experimentIDs))
+	for i, id := range experimentIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.db.Query(
+		`SELECT experiment_id, COUNT(*) FROM experiment_equity_points WHERE experiment_id IN (`+strings.Join(placeholders, ",")+`) GROUP BY experiment_id`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var expID int64
+		var cnt int
+		if err := rows.Scan(&expID, &cnt); err != nil {
+			return nil, err
+		}
+		counts[expID] = cnt
+	}
+	return counts, rows.Err()
+}
 // Scoped experiment views are no-ops so replay runs do not mutate global reference data.
 func (s *SQLiteStore) SaveTreasuryCurves(curves []TreasuryCurveRecord) error {
 	if len(curves) == 0 || s.experimentID != nil {
@@ -2664,9 +2823,10 @@ func scanMarketDataJob(sc rowScanner) (MarketDataJobRecord, error) {
 		rec.StartedAt = &v
 	}
 	if finishedAt.Valid {
-		v := finishedAt.String
+		v := normalizeTimestampRFC3339(finishedAt.String)
 		rec.FinishedAt = &v
 	}
+	rec.CreatedAt = normalizeTimestampRFC3339(rec.CreatedAt)
 	if strings.TrimSpace(configJSON) != "" {
 		var cfg marketDataJobConfigPayload
 		if err := json.Unmarshal([]byte(configJSON), &cfg); err != nil {

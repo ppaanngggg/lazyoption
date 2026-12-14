@@ -3,8 +3,9 @@ import { Clock, Copy, FlaskConical, Loader2, Plus, Search, Trash2 } from 'lucide
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { api, type Experiment } from '../../lib/api'
-import { formatCurrency, STRATEGY_META, statusBadgeClass } from '../../lib/format'
+import { formatCurrency, getStrategyMeta, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import { formatSpecDTE } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
 import { NewExperimentModal } from './NewExperimentModal'
 
@@ -22,7 +23,7 @@ function summarizeStrategies(exp: Experiment): { symbols: string; detail: string
 
   const symSet = new Set<string>()
   for (const st of snaps) {
-    for (const sym of st.symbols ?? []) {
+    for (const sym of st.spec?.symbols ?? []) {
       if (sym) symSet.add(sym)
     }
   }
@@ -30,8 +31,8 @@ function summarizeStrategies(exp: Experiment): { symbols: string; detail: string
 
   if (snaps.length === 1) {
     const st = snaps[0]
-    const label = STRATEGY_META[st.structure]?.label ?? st.structure
-    const dte = st.min_dte === st.max_dte ? `${st.min_dte}DTE` : `${st.min_dte}–${st.max_dte}DTE`
+    const label = getStrategyMeta(st.structure).label
+    const dte = formatSpecDTE(st.spec)
     return { symbols, detail: `${label} · ${dte}` }
   }
   return { symbols, detail: `${snaps.length} strategies` }
@@ -72,7 +73,7 @@ export function ExperimentsView() {
         (st) =>
           st.name.toLowerCase().includes(q) ||
           st.structure.toLowerCase().includes(q) ||
-          (st.symbols ?? []).some((sym) => sym.toLowerCase().includes(q)),
+          (st.spec?.symbols ?? []).some((sym) => sym.toLowerCase().includes(q)),
       )
     })
   }, [experiments, search, statusFilter])

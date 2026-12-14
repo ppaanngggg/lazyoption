@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -49,16 +50,16 @@ func TestExecuteAuto_MaxPositionsPerSymbolAndRankOrder(t *testing.T) {
 	}
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                  "Multi-Symbol CSP",
-		Structure:             "csp",
-		Symbols:               []string{"SPY", "QQQ"},
-		Enabled:               true,
-		AutoExecute:           true,
-		OrderQuantity:         1,
-		MaxOpenPositions:      5,
-		MaxOrdersPerRun:       3,
-		MaxPositionsPerSymbol: 1,
-		OrderType:             "limit",
+		Name:        "Multi-Symbol CSP",
+		Structure:   "csp",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY", "QQQ"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -93,7 +94,11 @@ func TestExecuteAuto_MaxPositionsPerSymbolAndRankOrder(t *testing.T) {
 
 	stub := &stubTradingBroker{}
 	exec := New(st, cfgMgr)
-	exec.SetClock(func() time.Time { return time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) })
+	clk := func() time.Time { return time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) }
+	exec.SetClock(clk)
+	if sq, ok := st.(*store.SQLiteStore); ok {
+		sq.SetClock(clk)
+	}
 	exec.SetTradingBrokerFactory(func(broker.Credentials) (broker.TradingBroker, string, error) {
 		return stub, "sandbox", nil
 	})
@@ -108,17 +113,14 @@ func TestExecuteAuto_MaxPositionsPerSymbolAndRankOrder(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
 	}
-	if placed != 2 {
-		t.Fatalf("placed = %d, want 2 (1 SPY + 1 QQQ)", placed)
+	if placed != 1 {
+		t.Fatalf("placed = %d, want 1 (top ranked signal per scan run)", placed)
 	}
-	if len(stub.placed) != 2 {
-		t.Fatalf("stub.placed = %d, want 2", len(stub.placed))
+	if len(stub.placed) != 1 {
+		t.Fatalf("stub.placed = %d, want 1", len(stub.placed))
 	}
 	if stub.placed[0].Legs[0].OptionSymbol != "SPY270115P00500000" {
 		t.Fatalf("first placed order = %s, want first ranked SPY signal SPY270115P00500000", stub.placed[0].Legs[0].OptionSymbol)
-	}
-	if stub.placed[1].Legs[0].OptionSymbol != "QQQ270115P00400000" {
-		t.Fatalf("second placed order = %s, want QQQ270115P00400000", stub.placed[1].Legs[0].OptionSymbol)
 	}
 }
 
@@ -137,7 +139,11 @@ func setupExecutorTestEnv(t *testing.T) (store.Store, *Executor, *stubTradingBro
 
 	stub := &stubTradingBroker{}
 	exec := New(st, cfgMgr)
-	exec.SetClock(func() time.Time { return time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) })
+	clk := func() time.Time { return time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) }
+	exec.SetClock(clk)
+	if sq, ok := st.(*store.SQLiteStore); ok {
+		sq.SetClock(clk)
+	}
 	exec.SetTradingBrokerFactory(func(broker.Credentials) (broker.TradingBroker, string, error) {
 		return stub, "sandbox", nil
 	})
@@ -148,15 +154,16 @@ func TestExecuteAuto_SameDirectionSharedLegAllowed(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "Bull Put Spread",
-		Structure:        "bull_put_spread",
-		Symbols:          []string{"SPY"},
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 5,
-		MaxOrdersPerRun:  2,
-		OrderType:        "limit",
+		Name:        "Bull Put Spread",
+		Structure:   "bull_put_spread",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -204,15 +211,16 @@ func TestExecuteAuto_OppositeDirectionBlockedAndZeroQtyIgnored(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "Bull Put Spread",
-		Structure:        "bull_put_spread",
-		Symbols:          []string{"SPY"},
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 5,
-		MaxOrdersPerRun:  3,
-		OrderType:        "limit",
+		Name:        "Bull Put Spread",
+		Structure:   "bull_put_spread",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -273,29 +281,31 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 	st, exec, stub := setupExecutorTestEnv(t)
 
 	stratA, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "CSP Strategy A",
-		Structure:        "csp",
-		Symbols:          []string{"SPY"},
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 5,
-		MaxOrdersPerRun:  2,
-		OrderType:        "limit",
+		Name:        "CSP Strategy A",
+		Structure:   "csp",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy A: %v", err)
 	}
 	stratB, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "CSP Strategy B",
-		Structure:        "csp",
-		Symbols:          []string{"SPY"},
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 5,
-		MaxOrdersPerRun:  2,
-		OrderType:        "limit",
+		Name:        "CSP Strategy B",
+		Structure:   "csp",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy B: %v", err)
@@ -366,29 +376,31 @@ func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
 
 	stratA, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "Short Put",
-		Structure:        "csp",
-		Symbols:          []string{"SPY"},
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 5,
-		MaxOrdersPerRun:  1,
-		OrderType:        "limit",
+		Name:        "Short Put",
+		Structure:   "csp",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy A: %v", err)
 	}
 	stratB, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "Bull Put Spread",
-		Structure:        "bull_put_spread",
-		Symbols:          []string{"SPY"},
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 5,
-		MaxOrdersPerRun:  1,
-		OrderType:        "limit",
+		Name:        "Bull Put Spread",
+		Structure:   "bull_put_spread",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy B: %v", err)
@@ -469,16 +481,16 @@ func TestExecuteAuto_MaxPositionsPerSymbol_AllowsReEntryAfterIntradayClose(t *te
 	st, exec, stub := setupExecutorTestEnv(t)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                  "SPY 0DTE Re-entry",
-		Structure:             "csp",
-		Symbols:               []string{"SPY"},
-		Enabled:               true,
-		AutoExecute:           true,
-		OrderQuantity:         1,
-		MaxOpenPositions:      2,
-		MaxOrdersPerRun:       1,
-		MaxPositionsPerSymbol: 1,
-		OrderType:             "limit",
+		Name:        "SPY 0DTE Re-entry",
+		Structure:   "csp",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 2,
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -546,6 +558,89 @@ func TestExecuteAuto_MaxPositionsPerSymbol_AllowsReEntryAfterIntradayClose(t *te
 		t.Fatalf("unexpected warnings: %v", warnings)
 	}
 	if placed != 1 || len(stub.placed) != 1 {
-		t.Fatalf("expected intraday-closed TradeGroup not to block MaxPositionsPerSymbol=1 re-entry; placed=%d", placed)
+		t.Fatalf("expected intraday-closed TradeGroup not to block re-entry; placed=%d", placed)
+	}
+}
+
+func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
+	st, exec, stub := setupExecutorTestEnv(t)
+
+	stratA, err := st.CreateStrategy(store.StrategyRecord{
+		Name:        "RiskPct BPS A",
+		Structure:   "bull_put_spread",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "risk_pct", RiskPct: 0.02, MinQty: 1, MaxQty: 10},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy A: %v", err)
+	}
+	stratB, err := st.CreateStrategy(store.StrategyRecord{
+		Name:        "RiskPct BCS B",
+		Structure:   "bear_call_spread",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy B: %v", err)
+	}
+
+	run, err := st.CreateScanRun("manual", nil, "sandbox")
+	if err != nil {
+		t.Fatalf("CreateScanRun: %v", err)
+	}
+	err = st.SaveScanSignals(run.ID, []store.SignalRecord{
+		{
+			StrategyID: &stratA.ID, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2027-01-15",
+			DTE: 30, NetCredit: 1.0, Collateral: 400, MaxLoss: 400, AnnualReturn: 0.25, SufficientBP: true,
+			Legs: []store.SignalLegRecord{
+				{Action: "sell", OptionType: "put", Strike: 495, ContractSymbol: "SPY270115P00495000", Quantity: 1},
+				{Action: "buy", OptionType: "put", Strike: 490, ContractSymbol: "SPY270115P00490000", Quantity: 1},
+			},
+		},
+		{
+			StrategyID: &stratB.ID, Symbol: "SPY", Structure: "bear_call_spread", Expiration: "2027-01-15",
+			DTE: 30, NetCredit: 1.0, Collateral: 400, MaxLoss: 400, AnnualReturn: 0.25, SufficientBP: true,
+			Legs: []store.SignalLegRecord{
+				{Action: "sell", OptionType: "call", Strike: 515, ContractSymbol: "SPY270115C00515000", Quantity: 1},
+				{Action: "buy", OptionType: "call", Strike: 520, ContractSymbol: "SPY270115C00520000", Quantity: 1},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveScanSignals: %v", err)
+	}
+
+	// Equity $100k * 2% = $2,000 / $400 max loss -> 5 contracts for stratA.
+	// PortfolioRisk.MaxTradesPerDay = 1 -> stratB must be blocked after stratA places!
+	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
+		RunID:         run.ID,
+		Mode:          "sandbox",
+		AccountID:     "VA-TEST",
+		Strategies:    []store.StrategyRecord{stratA, stratB},
+		OptionBP:      50000,
+		HasAccountBP:  true,
+		AccountEquity: 100000,
+		PortfolioRisk: engine.PortfolioRiskSpec{MaxOpenPositions: 5, MaxTradesPerDay: 1},
+	})
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	if placed != 1 || len(stub.placed) != 1 {
+		t.Fatalf("expected PortfolioRisk.MaxTradesPerDay=1 to cap total placed orders to 1, got placed=%d", placed)
+	}
+	if stub.placed[0].Legs[0].Quantity != 5 {
+		t.Fatalf("expected risk_pct sizing = 5 contracts ($100k*2%%/$400), got %d", stub.placed[0].Legs[0].Quantity)
 	}
 }

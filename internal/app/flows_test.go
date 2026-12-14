@@ -9,6 +9,7 @@ import (
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
@@ -43,10 +44,28 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateStrategy(csp): %v", err)
 	}
-	bpsInput := validCSPStrategy("SPY BPS E2E", &acc.ID)
-	bpsInput.Structure = "bull_put_spread"
-	bpsInput.WingMode = "width"
-	bpsInput.WingWidth = 10
+	bpsSpec, err := engine.BuildPreset("bull_put_spread", engine.PresetOptions{
+		Symbols:   []string{"SPY"},
+		MinDTE:    1,
+		MaxDTE:    45,
+		MinDelta:  0.05,
+		MaxDelta:  0.45,
+		WingWidth: 10,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset(bps): %v", err)
+	}
+	bpsSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
+	bpsSpec.Legs[1].Liquidity.MaxSpreadPct = 0.30
+	bpsSpec.Constraints.MinAnnualReturn = 0.01
+	bpsSpec.Entry.PricingMode = engine.PricingMid
+	bpsInput := store.StrategyRecord{
+		Name:            "SPY BPS E2E",
+		BrokerAccountID: &acc.ID,
+		Structure:       "bull_put_spread",
+		Enabled:         true,
+		Spec:            bpsSpec,
+	}
 	bpsStrat, err := svc.CreateStrategy(bpsInput)
 	if err != nil {
 		t.Fatalf("CreateStrategy(bps): %v", err)
@@ -317,7 +336,7 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 	strat := validCSPStrategy("Disabled CSP For Replay", nil)
 	strat.Enabled = false
 	strat.AutoExecute = true
-	strat.OrderType = "market"
+	strat.Spec.Entry.OrderType = "market"
 	stratRec, err := svc.CreateStrategy(strat)
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

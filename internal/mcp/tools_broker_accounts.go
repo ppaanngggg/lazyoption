@@ -6,6 +6,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
@@ -25,19 +26,21 @@ type createBrokerAccountInput struct {
 	Env           string `json:"env,omitempty" jsonschema:"Environment: sandbox (default) or production"`
 	AccountID     string `json:"account_id" jsonschema:"Broker account identifier (for Alpaca, API Key ID)"`
 	Token         string `json:"token" jsonschema:"Broker API token or secret key (write-only)"`
-	IsDefault     bool   `json:"is_default,omitempty" jsonschema:"Set as the default broker account"`
-	QuoteDelayMin *int   `json:"quote_delay_min,omitempty" jsonschema:"Quote delay in minutes (defaults to 15 for sandbox, 0 for production)"`
+	IsDefault     bool                     `json:"is_default,omitempty" jsonschema:"Set as the default broker account"`
+	QuoteDelayMin *int                     `json:"quote_delay_min,omitempty" jsonschema:"Quote delay in minutes (defaults to 15 for sandbox, 0 for production)"`
+	RiskPolicy    engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Account-level portfolio risk limits (max_open_positions, max_trades_per_day)"`
 }
 
 type updateBrokerAccountInput struct {
-	ID            int64   `json:"id" jsonschema:"Broker account ID to update"`
-	Name          *string `json:"name,omitempty" jsonschema:"New display name"`
-	Provider      *string `json:"provider,omitempty" jsonschema:"Broker provider: tradier or alpaca"`
-	Env           *string `json:"env,omitempty" jsonschema:"Environment: sandbox or production"`
-	AccountID     *string `json:"account_id,omitempty" jsonschema:"Broker account identifier"`
-	Token         *string `json:"token,omitempty" jsonschema:"New API token (omit to keep existing token)"`
-	IsDefault     *bool   `json:"is_default,omitempty" jsonschema:"Whether this account is default"`
-	QuoteDelayMin *int    `json:"quote_delay_min,omitempty" jsonschema:"Quote delay in minutes"`
+	ID            int64                     `json:"id" jsonschema:"Broker account ID to update"`
+	Name          *string                   `json:"name,omitempty" jsonschema:"New display name"`
+	Provider      *string                   `json:"provider,omitempty" jsonschema:"Broker provider: tradier or alpaca"`
+	Env           *string                   `json:"env,omitempty" jsonschema:"Environment: sandbox or production"`
+	AccountID     *string                   `json:"account_id,omitempty" jsonschema:"Broker account identifier"`
+	Token         *string                   `json:"token,omitempty" jsonschema:"New API token (omit to keep existing token)"`
+	IsDefault     *bool                     `json:"is_default,omitempty" jsonschema:"Whether this account is default"`
+	QuoteDelayMin *int                      `json:"quote_delay_min,omitempty" jsonschema:"Quote delay in minutes"`
+	RiskPolicy    *engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Updated account-level portfolio risk limits"`
 }
 
 func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
@@ -89,6 +92,7 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Token:         in.Token,
 			IsDefault:     in.IsDefault,
 			QuoteDelayMin: in.QuoteDelayMin,
+			RiskPolicy:    in.RiskPolicy,
 		})
 		if err != nil {
 			return nil, store.BrokerAccountRecord{}, wrapToolError("broker_account_create", err)
@@ -113,6 +117,7 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Token:         in.Token,
 			IsDefault:     in.IsDefault,
 			QuoteDelayMin: in.QuoteDelayMin,
+			RiskPolicy:    in.RiskPolicy,
 		})
 		if err != nil {
 			return nil, store.BrokerAccountRecord{}, wrapToolError("broker_account_update", err)

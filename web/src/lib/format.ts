@@ -1,34 +1,37 @@
 import type { RankBy, SignalLeg, StrategyType } from './api'
 
+const BADGE_CLASS = 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)'
+
 export const STRATEGY_META: Record<
-  StrategyType,
+  string,
   { label: string; shortLabel: string; badgeClass: string }
 > = {
-  csp: {
-    label: 'Cash-Secured Put',
-    shortLabel: 'CSP',
-    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
-  },
-  cc: {
-    label: 'Covered Call',
-    shortLabel: 'CC',
-    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
-  },
-  bull_put_spread: {
-    label: 'Bull Put Spread',
-    shortLabel: 'Bull Put',
-    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
-  },
-  bear_call_spread: {
-    label: 'Bear Call Spread',
-    shortLabel: 'Bear Call',
-    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
-  },
-  iron_condor: {
-    label: 'Iron Condor',
-    shortLabel: 'Iron Condor',
-    badgeClass: 'bg-(--e-subtle) text-(--e-secondary) border-(--e-hairline)',
-  },
+  csp: { label: 'Cash-Secured Put', shortLabel: 'CSP', badgeClass: BADGE_CLASS },
+  cc: { label: 'Covered Call', shortLabel: 'CC', badgeClass: BADGE_CLASS },
+  bull_put_spread: { label: 'Bull Put Spread', shortLabel: 'Bull Put', badgeClass: BADGE_CLASS },
+  bear_call_spread: { label: 'Bear Call Spread', shortLabel: 'Bear Call', badgeClass: BADGE_CLASS },
+  iron_condor: { label: 'Iron Condor', shortLabel: 'Iron Condor', badgeClass: BADGE_CLASS },
+  iron_butterfly: { label: 'Iron Butterfly', shortLabel: 'Iron Fly', badgeClass: BADGE_CLASS },
+  bull_call_spread: { label: 'Bull Call Spread', shortLabel: 'Bull Call', badgeClass: BADGE_CLASS },
+  bear_put_spread: { label: 'Bear Put Spread', shortLabel: 'Bear Put', badgeClass: BADGE_CLASS },
+  strangle: { label: 'Short Strangle', shortLabel: 'Strangle', badgeClass: BADGE_CLASS },
+  straddle: { label: 'Short Straddle', shortLabel: 'Straddle', badgeClass: BADGE_CLASS },
+  calendar_spread: { label: 'Calendar Spread', shortLabel: 'Calendar', badgeClass: BADGE_CLASS },
+  custom: { label: 'Custom Structure', shortLabel: 'Custom', badgeClass: BADGE_CLASS },
+}
+
+export function getStrategyMeta(structure: string): {
+  label: string
+  shortLabel: string
+  badgeClass: string
+} {
+  return (
+    STRATEGY_META[structure] ?? {
+      label: structure || 'Custom',
+      shortLabel: structure || 'Custom',
+      badgeClass: BADGE_CLASS,
+    }
+  )
 }
 
 export const STRATEGY_OPTIONS: StrategyType[] = [
@@ -37,6 +40,12 @@ export const STRATEGY_OPTIONS: StrategyType[] = [
   'bull_put_spread',
   'bear_call_spread',
   'iron_condor',
+  'iron_butterfly',
+  'bull_call_spread',
+  'bear_put_spread',
+  'strangle',
+  'straddle',
+  'calendar_spread',
 ]
 
 export const DEFAULT_RANK_BY_BY_STRUCTURE: Record<StrategyType, RankBy> = {
@@ -78,7 +87,13 @@ export const RANK_BY_OPTIONS: RankBy[] = ['risk_adjusted', 'target_fit', 'pop', 
 
 export function isSpreadStrategy(strategy: StrategyType): boolean {
   return (
-    strategy === 'bull_put_spread' || strategy === 'bear_call_spread' || strategy === 'iron_condor'
+    strategy === 'bull_put_spread' ||
+    strategy === 'bear_call_spread' ||
+    strategy === 'bull_call_spread' ||
+    strategy === 'bear_put_spread' ||
+    strategy === 'iron_condor' ||
+    strategy === 'iron_butterfly' ||
+    strategy === 'calendar_spread'
   )
 }
 

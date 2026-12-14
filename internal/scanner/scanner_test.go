@@ -49,8 +49,8 @@ func TestResolveStrategyTargets(t *testing.T) {
 	t.Run("CC with AutoCCPositions merges >=100 equity positions and deduplicates", func(t *testing.T) {
 		strat := store.StrategyRecord{
 			Structure:       "cc",
-			Symbols:         []string{"aapl", "QQQ"},
 			AutoCCPositions: true,
+			Spec:            engine.StrategySpec{Symbols: []string{"aapl", "QQQ"}},
 		}
 		syms, cb := resolveStrategyTargets(strat, positions)
 		if len(syms) != 3 {
@@ -70,8 +70,8 @@ func TestResolveStrategyTargets(t *testing.T) {
 	t.Run("CC with AutoCCPositions false keeps only strategy symbols but populates costBasis", func(t *testing.T) {
 		strat := store.StrategyRecord{
 			Structure:       "cc",
-			Symbols:         []string{"AAPL"},
 			AutoCCPositions: false,
+			Spec:            engine.StrategySpec{Symbols: []string{"AAPL"}},
 		}
 		syms, cb := resolveStrategyTargets(strat, positions)
 		if len(syms) != 1 || syms[0] != "AAPL" {
@@ -85,8 +85,8 @@ func TestResolveStrategyTargets(t *testing.T) {
 	t.Run("Non-CC strategy uses only strategy symbols", func(t *testing.T) {
 		strat := store.StrategyRecord{
 			Structure:       "iron_condor",
-			Symbols:         []string{"SPY", "QQQ"},
 			AutoCCPositions: true,
+			Spec:            engine.StrategySpec{Symbols: []string{"SPY", "QQQ"}},
 		}
 		syms, _ := resolveStrategyTargets(strat, positions)
 		if len(syms) != 2 || syms[0] != "SPY" || syms[1] != "QQQ" {
@@ -210,16 +210,23 @@ func TestCheckORBFilter(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			strat := store.StrategyRecord{
-				ORBFilter:    tc.filter,
-				ORBWindowMin: 30,
-			}
-			got, err := checkORBFilter(ctx, prov, strat, "SPY", tc.spot, tc.now)
+			openET := time.Date(tc.now.Year(), tc.now.Month(), tc.now.Day(), 9, 30, 0, 0, loc)
+			rawBars, err := prov.GetIntradayBars(ctx, "SPY", openET, tc.now)
 			if err != nil {
-				t.Fatalf("checkORBFilter error: %v", err)
+				t.Fatalf("GetIntradayBars error: %v", err)
 			}
+			snapBars := make([]engine.IntradayBar, len(rawBars))
+			for i, b := range rawBars {
+				snapBars[i] = engine.IntradayBar{Timestamp: b.Timestamp, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
+			}
+			snap := engine.NewMarketSnapshot("SPY", tc.now, tc.spot, 0, openET, snapBars, nil, 0.045)
+			var filters []engine.FilterSpec
+			if tc.filter != "" && tc.filter != "none" {
+				filters = []engine.FilterSpec{{Type: "orb", WindowMin: 30, Mode: tc.filter}}
+			}
+			got, _ := engine.EvaluateFilters(filters, snap)
 			if got != tc.want {
-				t.Fatalf("checkORBFilter(%s, spot=%.2f) = %v, want %v", tc.filter, tc.spot, got, tc.want)
+				t.Fatalf("EvaluateFilters(orb=%s, spot=%.2f) = %v, want %v", tc.filter, tc.spot, got, tc.want)
 			}
 		})
 	}
@@ -257,15 +264,20 @@ func TestCheckORBFilter_ReplayProvider_NoLookahead(t *testing.T) {
 		t.Fatalf("spot at 10:00 = %v, want 502.0 (bar Open, not 10:01 Close 515.0)", quotes["SPY"])
 	}
 
-	strat := store.StrategyRecord{
-		ORBFilter:    "breakout_up",
-		ORBWindowMin: 30,
+	evalORBAt := func(at time.Time, spot float64) bool {
+		rawBars, err := prov.GetIntradayBars(ctx, "SPY", t0930, at)
+		if err != nil {
+			t.Fatalf("GetIntradayBars(%v): %v", at, err)
+		}
+		snapBars := make([]engine.IntradayBar, len(rawBars))
+		for i, b := range rawBars {
+			snapBars[i] = engine.IntradayBar{Timestamp: b.Timestamp, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
+		}
+		snap := engine.NewMarketSnapshot("SPY", at, spot, 0, t0930, snapBars, nil, 0.045)
+		pass, _ := engine.EvaluateFilters([]engine.FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_up"}}, snap)
+		return pass
 	}
-	pass, err := checkORBFilter(ctx, prov, strat, "SPY", quotes["SPY"], t1000)
-	if err != nil {
-		t.Fatalf("checkORBFilter at 10:00: %v", err)
-	}
-	if pass {
+	if evalORBAt(t1000, quotes["SPY"]) {
 		t.Fatalf("expected breakout_up=false at 10:00 (spot 502.0 <= ORB high 504.0), got true (lookahead!)")
 	}
 
@@ -275,11 +287,7 @@ func TestCheckORBFilter_ReplayProvider_NoLookahead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetQuotes at 10:01: %v", err)
 	}
-	pass, err = checkORBFilter(ctx, prov, strat, "SPY", quotes["SPY"], t1000.Add(time.Minute))
-	if err != nil {
-		t.Fatalf("checkORBFilter at 10:01: %v", err)
-	}
-	if !pass {
+	if !evalORBAt(t1000.Add(time.Minute), quotes["SPY"]) {
 		t.Fatalf("expected breakout_up=true at 10:01 (spot %.2f > ORB high 504.0), got false", quotes["SPY"])
 	}
 }

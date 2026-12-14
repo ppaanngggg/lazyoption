@@ -116,8 +116,8 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 				createdAt, hasCreatedAt := parseOrderTimestamp(ord.CreatedAt)
 
 				// Order TTL auto-cancel check (async pending_cancel + immediate sync).
-				if strat.CancelAfterMin > 0 && hasCreatedAt {
-					ttl := time.Duration(strat.CancelAfterMin) * time.Minute
+				if strat.Spec.Entry.CancelAfterMin > 0 && hasCreatedAt {
+					ttl := time.Duration(strat.Spec.Entry.CancelAfterMin) * time.Minute
 					if now.Sub(createdAt) >= ttl {
 						if err := client.CancelOrder(ctx, creds.AccountID, ord.BrokerOrderID); err != nil {
 							res.Errors++
@@ -248,44 +248,176 @@ func computeTradeGroupCloseCost(tg store.TradeGroupRecord, chain []broker.Option
 	return closeMid, closeNatural, true
 }
 
-// evaluateTimeExitTrigger checks exit_dte and exit_minutes_before_close in a unified, orthogonal way:
-//   - exit_dte == 0 && exit_minutes_before_close > 0: close N minutes before NYSE close on expiration day (dte == 0).
-//   - exit_dte > 0  && exit_minutes_before_close == 0: close immediately once remaining DTE <= exit_dte.
-//   - exit_dte > 0  && exit_minutes_before_close > 0: close N minutes before NYSE close on the exit_dte day
-//     (or immediately if already past it, i.e. dte < exit_dte).
-func evaluateTimeExitTrigger(strat *store.StrategyRecord, expiration string, now time.Time) string {
-	if strat == nil || (strat.ExitDTE <= 0 && strat.ExitMinutesBeforeClose <= 0) {
-		return ""
+func (e *Executor) updatePeakProfit(groupID int64, plFrac float64) float64 {
+	e.peakProfitMu.Lock()
+	defer e.peakProfitMu.Unlock()
+	if e.peakProfit == nil {
+		e.peakProfit = make(map[int64]float64)
 	}
-	if expiration == "" {
-		// Defensive fallback for imported trade groups without an expiration date.
-		if strat.ExitMinutesBeforeClose > 0 && scheduler.IsPastMinutesBeforeClose(now, strat.ExitMinutesBeforeClose) {
-			return "auto_time"
-		}
-		return ""
+	prev, ok := e.peakProfit[groupID]
+	if !ok || plFrac > prev {
+		e.peakProfit[groupID] = plFrac
+		return plFrac
 	}
-	dte, err := engine.DaysToExpiration(expiration, now)
-	if err != nil {
-		return ""
+	return prev
+}
+
+func (e *Executor) clearPeakProfit(groupID int64) {
+	e.peakProfitMu.Lock()
+	delete(e.peakProfit, groupID)
+	e.peakProfitMu.Unlock()
+}
+
+func exitRulesNeedQuotes(rules []engine.ExitRuleSpec) (needsChain, needsSpot, needsDelta bool) {
+	for _, r := range rules {
+		switch r.Trigger.Type {
+		case "profit_pct", "loss_pct", "trailing_stop", "breakeven":
+			needsChain = true
+		case "short_delta_gte":
+			needsChain = true
+			needsSpot = true
+			needsDelta = true
+		case "underlying_breach":
+			needsSpot = true
+		}
+		if strings.EqualFold(r.OrderType, "limit") {
+			needsChain = true
+		}
 	}
-	switch {
-	case strat.ExitDTE > 0 && strat.ExitMinutesBeforeClose > 0:
-		if dte < strat.ExitDTE {
-			return "auto_dte"
-		}
-		if dte == strat.ExitDTE && scheduler.IsPastMinutesBeforeClose(now, strat.ExitMinutesBeforeClose) {
-			return "auto_time"
-		}
-	case strat.ExitDTE > 0:
-		if dte <= strat.ExitDTE {
-			return "auto_dte"
-		}
-	case strat.ExitMinutesBeforeClose > 0:
-		if dte == 0 && scheduler.IsPastMinutesBeforeClose(now, strat.ExitMinutesBeforeClose) {
-			return "auto_time"
+	return needsChain, needsSpot, needsDelta
+}
+
+func (e *Executor) evaluateTradeGroupExit(
+	ctx context.Context,
+	tg *store.TradeGroupRecord,
+	strat *store.StrategyRecord,
+	mdClient broker.MarketDataProvider,
+	now time.Time,
+	chainCache map[string][]broker.OptionContract,
+) (engine.ExitDecision, float64, bool) {
+	if strat == nil || len(strat.Spec.Exits) == 0 {
+		return engine.ExitDecision{}, 0, false
+	}
+
+	needsChain, needsSpot, needsDelta := exitRulesNeedQuotes(strat.Spec.Exits)
+
+	var closeMid, closeNatural float64
+	var hasQuote bool
+	var matchedChain []broker.OptionContract
+	if needsChain && mdClient != nil && tg.Symbol != "" && tg.Expiration != "" {
+		if lookup, ok := mdClient.(broker.OptionContractLookup); ok {
+			legSyms := make([]string, 0, len(tg.Legs))
+			for _, leg := range tg.Legs {
+				if sym := strings.TrimSpace(leg.ContractSymbol); sym != "" {
+					legSyms = append(legSyms, sym)
+				}
+			}
+			if fetched, cErr := lookup.GetOptionContracts(ctx, tg.Symbol, tg.Expiration, legSyms); cErr == nil && len(fetched) > 0 {
+				matchedChain = fetched
+				closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, fetched)
+			}
+		} else {
+			cacheKey := strings.ToUpper(tg.Symbol) + "|" + tg.Expiration
+			chain, cached := chainCache[cacheKey]
+			if !cached {
+				if fetched, cErr := mdClient.GetOptionChain(ctx, tg.Symbol, tg.Expiration); cErr == nil && len(fetched) > 0 {
+					chain = fetched
+					if chainCache != nil {
+						chainCache[cacheKey] = fetched
+					}
+				}
+			}
+			if len(chain) > 0 {
+				matchedChain = chain
+				closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, chain)
+			}
 		}
 	}
-	return ""
+
+	var spot float64
+	if needsSpot && mdClient != nil && tg.Symbol != "" {
+		if quotes, qErr := mdClient.GetQuotes(ctx, []string{tg.Symbol}); qErr == nil {
+			spot = quotes[strings.ToUpper(tg.Symbol)]
+			if spot == 0 {
+				spot = quotes[tg.Symbol]
+			}
+		}
+	}
+
+	var maxShortAbsDelta float64
+	if needsDelta && spot > 0 && len(matchedChain) > 0 && tg.Expiration != "" {
+		if tYears, err := engine.TimeToExpirationYears(tg.Expiration, now); err == nil && tYears > 0 {
+			enriched := engine.EnrichChainGreeksWithTime(matchedChain, spot, tYears, e.settings.Get().RiskFreeRateManual, false)
+			bySym := make(map[string]broker.OptionContract, len(enriched))
+			for _, c := range enriched {
+				bySym[normalizeOCCContract(c.Symbol)] = c
+			}
+			for _, leg := range tg.Legs {
+				if !strings.EqualFold(leg.Action, "sell") {
+					continue
+				}
+				if c, ok := bySym[normalizeOCCContract(leg.ContractSymbol)]; ok {
+					ad := math.Abs(c.Greeks.Delta)
+					if ad > maxShortAbsDelta {
+						maxShortAbsDelta = ad
+					}
+				}
+			}
+		}
+	}
+
+	var shortPuts, shortCalls []float64
+	for _, leg := range tg.Legs {
+		if !strings.EqualFold(leg.Action, "sell") {
+			continue
+		}
+		if strings.EqualFold(leg.OptionType, "put") {
+			shortPuts = append(shortPuts, leg.Strike)
+		} else if strings.EqualFold(leg.OptionType, "call") {
+			shortCalls = append(shortCalls, leg.Strike)
+		}
+	}
+
+	markCost := closeMid
+	if strat.Spec.Entry.PricingMode == engine.PricingNatural && closeNatural > 0 {
+		markCost = closeNatural
+	}
+
+	remDTE := 0
+	if tg.Expiration != "" {
+		if d, err := engine.DaysToExpiration(tg.Expiration, now); err == nil {
+			remDTE = d
+		}
+	}
+
+	var minsToClose float64
+	hasTimeToClose := false
+	if _, closeT, isTrading := scheduler.SessionBounds(now); isTrading {
+		// On multi-day positions, time_before_close applies on expiration day (DTE == 0) or when expiration is unset.
+		if tg.Expiration == "" || remDTE == 0 {
+			minsToClose = closeT.Sub(now).Minutes()
+			hasTimeToClose = true
+		}
+	}
+
+	state := engine.ExitState{
+		EntryNetCredit:   tg.EntryCredit,
+		CloseCost:        markCost,
+		HasCloseQuote:    hasQuote,
+		UnderlyingSpot:   spot,
+		ShortPutStrikes:  shortPuts,
+		ShortCallStrikes: shortCalls,
+		MaxShortAbsDelta: maxShortAbsDelta,
+		RemainingDTE:     remDTE,
+		MinutesToClose:   minsToClose,
+		HasTimeToClose:   hasTimeToClose,
+	}
+	if plFrac, ok := state.ProfitFraction(); ok {
+		state.PeakProfitFrac = e.updatePeakProfit(tg.ID, plFrac)
+	}
+
+	dec := engine.EvaluateExitRules(strat.Spec.Exits, state)
+	return dec, markCost, hasQuote
 }
 
 // SuperviseExitRules evaluates open TradeGroups against strategy take-profit, stop-loss, and DTE exit rules.
@@ -405,71 +537,21 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				}
 
 				strat, err := e.store.GetStrategy(*tg.StrategyID)
-				if err != nil || strat == nil || !strat.ExitEnabled {
-					continue
-				}
-				if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 && strat.ExitMinutesBeforeClose <= 0 {
+				if err != nil || strat == nil || len(strat.Spec.Exits) == 0 {
 					continue
 				}
 
-				needsQuote := (tg.EntryCredit > 0 && (strat.TakeProfitPct > 0 || strat.StopLossPct > 0)) ||
-					!strings.EqualFold(strat.ExitOrderType, "market")
-
-				var closeMid, closeNatural float64
-				var hasQuote bool
-				if needsQuote && tg.Symbol != "" && tg.Expiration != "" {
-					if !mdResolved {
-						mdClient, _ = e.ResolveMarketData(creds)
-						mdResolved = true
-					}
-					if mdClient != nil {
-						if lookup, ok := mdClient.(broker.OptionContractLookup); ok {
-							legSyms := make([]string, 0, len(tg.Legs))
-							for _, leg := range tg.Legs {
-								if sym := strings.TrimSpace(leg.ContractSymbol); sym != "" {
-									legSyms = append(legSyms, sym)
-								}
-							}
-							if fetched, cErr := lookup.GetOptionContracts(ctx, tg.Symbol, tg.Expiration, legSyms); cErr == nil && len(fetched) > 0 {
-								closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, fetched)
-							}
-						} else {
-							cacheKey := strings.ToUpper(tg.Symbol) + "|" + tg.Expiration
-							chain, cached := chainCache[cacheKey]
-							if !cached {
-								if fetched, cErr := mdClient.GetOptionChain(ctx, tg.Symbol, tg.Expiration); cErr == nil && len(fetched) > 0 {
-									chain = fetched
-									chainCache[cacheKey] = fetched
-								}
-							}
-							if len(chain) > 0 {
-								closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, chain)
-							}
-						}
-					}
+				needsChain, needsSpot, _ := exitRulesNeedQuotes(strat.Spec.Exits)
+				if (needsChain || needsSpot) && !mdResolved {
+					mdClient, _ = e.ResolveMarketData(creds)
+					mdResolved = true
 				}
 
-				markCost := closeMid
-				if strings.EqualFold(strat.PricingMode, "natural") && closeNatural > 0 {
-					markCost = closeNatural
-				}
-
-				triggerSource := ""
-				if hasQuote && tg.EntryCredit > 0 {
-					plFrac := (tg.EntryCredit - markCost) / tg.EntryCredit
-					if strat.StopLossPct > 0 && plFrac <= -strat.StopLossPct {
-						triggerSource = "auto_sl"
-					} else if strat.TakeProfitPct > 0 && plFrac >= strat.TakeProfitPct {
-						triggerSource = "auto_tp"
-					}
-				}
-				if triggerSource == "" {
-					triggerSource = evaluateTimeExitTrigger(strat, tg.Expiration, now)
-				}
-				if triggerSource == "" {
+				dec, markCost, hasQuote := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, now, chainCache)
+				if !dec.Triggered {
 					continue
 				}
-				if !strings.EqualFold(strat.ExitOrderType, "market") && !hasQuote {
+				if !strings.EqualFold(dec.OrderType, "market") && !hasQuote {
 					continue
 				}
 
@@ -480,16 +562,17 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 
 				_, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
 					Quantity:      tg.RemainingQuantity,
-					OrderType:     strat.ExitOrderType,
+					OrderType:     dec.OrderType,
 					LimitPrice:    limitPx,
 					Duration:      "day",
-					TriggerSource: triggerSource,
+					TriggerSource: dec.CloseReason,
 				})
 				if cErr != nil {
 					res.Errors++
-					log.Printf("supervisor: auto-exit trade group #%d (%s) failed: %v", tg.ID, triggerSource, cErr)
+					log.Printf("supervisor: auto-exit trade group #%d (%s) failed: %v", tg.ID, dec.CloseReason, cErr)
 					continue
 				}
+				e.clearPeakProfit(tg.ID)
 				activeCloseGroupIDs[tg.ID] = true
 				res.ExitsTriggered++
 			}
@@ -546,10 +629,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	if err != nil {
 		return res, true, err
 	}
-	if strat == nil || !strat.ExitEnabled {
-		return res, false, nil
-	}
-	if strat.TakeProfitPct <= 0 && strat.StopLossPct <= 0 && strat.ExitDTE <= 0 && strat.ExitMinutesBeforeClose <= 0 {
+	if strat == nil || len(strat.Spec.Exits) == 0 {
 		return res, false, nil
 	}
 
@@ -615,40 +695,17 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	res.Checked++
 	effectiveNow := scheduler.EffectiveMarketTime(now, delayMin)
 
-	needsQuote := (tg.EntryCredit > 0 && (strat.TakeProfitPct > 0 || strat.StopLossPct > 0)) ||
-		!strings.EqualFold(strat.ExitOrderType, "market")
-
-	var closeMid, closeNatural float64
-	var hasQuote bool
-	if needsQuote && tg.Symbol != "" && tg.Expiration != "" {
-		if mdClient, mErr := e.ResolveMarketData(creds); mErr == nil && mdClient != nil {
-			if chain, cErr := mdClient.GetOptionChain(ctx, tg.Symbol, tg.Expiration); cErr == nil && len(chain) > 0 {
-				closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, chain)
-			}
-		}
+	var mdClient broker.MarketDataProvider
+	needsChain, needsSpot, _ := exitRulesNeedQuotes(strat.Spec.Exits)
+	if needsChain || needsSpot {
+		mdClient, _ = e.ResolveMarketData(creds)
 	}
 
-	markCost := closeMid
-	if strings.EqualFold(strat.PricingMode, "natural") && closeNatural > 0 {
-		markCost = closeNatural
-	}
-
-	triggerSource := ""
-	if hasQuote && tg.EntryCredit > 0 {
-		plFrac := (tg.EntryCredit - markCost) / tg.EntryCredit
-		if strat.StopLossPct > 0 && plFrac <= -strat.StopLossPct {
-			triggerSource = "auto_sl"
-		} else if strat.TakeProfitPct > 0 && plFrac >= strat.TakeProfitPct {
-			triggerSource = "auto_tp"
-		}
-	}
-	if triggerSource == "" {
-		triggerSource = evaluateTimeExitTrigger(strat, tg.Expiration, effectiveNow)
-	}
-	if triggerSource == "" {
+	dec, markCost, hasQuote := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, effectiveNow, nil)
+	if !dec.Triggered {
 		return res, true, nil
 	}
-	if !strings.EqualFold(strat.ExitOrderType, "market") && !hasQuote {
+	if !strings.EqualFold(dec.OrderType, "market") && !hasQuote {
 		return res, true, nil
 	}
 
@@ -663,16 +720,17 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	}
 	_, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
 		Quantity:      tg.RemainingQuantity,
-		OrderType:     strat.ExitOrderType,
+		OrderType:     dec.OrderType,
 		LimitPrice:    limitPx,
 		Duration:      "day",
-		TriggerSource: triggerSource,
+		TriggerSource: dec.CloseReason,
 	})
 	if cErr != nil {
 		res.Errors++
-		log.Printf("supervisor: auto-exit trade group #%d (%s) failed: %v", tg.ID, triggerSource, cErr)
+		log.Printf("supervisor: auto-exit trade group #%d (%s) failed: %v", tg.ID, dec.CloseReason, cErr)
 		return res, true, cErr
 	}
+	e.clearPeakProfit(tg.ID)
 	res.ExitsTriggered++
 	return res, true, nil
 }

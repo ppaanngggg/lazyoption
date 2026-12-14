@@ -78,6 +78,7 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Delete("/trade-groups/{id}", s.handleDeleteTradeGroup)
 
 		r.Get("/strategies", s.handleListStrategies)
+		r.Get("/strategy-presets", s.handleListStrategyPresets)
 		r.Post("/strategies", s.handleCreateStrategy)
 		r.Put("/strategies/{id}", s.handleUpdateStrategy)
 		r.Delete("/strategies/{id}", s.handleDeleteStrategy)

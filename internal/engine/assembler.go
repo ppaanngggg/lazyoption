@@ -1,0 +1,899 @@
+package engine
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"lazyoption/internal/broker"
+)
+
+type resolvedLeg struct {
+	spec     LegSpec
+	contract broker.OptionContract
+	exp      string
+	dte      int
+	tYears   float64
+}
+
+// EvaluateStrategySpec screens option chains using the declarative StrategySpec.
+// Note: buying power filtering is NOT performed here (executor enforces BP using final qty).
+func EvaluateStrategySpec(
+	spec StrategySpec,
+	symbol string,
+	ctx MarketContext,
+	chains map[string][]broker.OptionContract,
+) ([]SignalCandidate, error) {
+	spec = NormalizeSpec(spec)
+	if err := ValidateSpec(spec); err != nil {
+		return nil, err
+	}
+	if ctx.Now.IsZero() {
+		ctx.Now = time.Now()
+	}
+
+	type expData struct {
+		exp    string
+		dte    int
+		tYears float64
+		chain  []broker.OptionContract
+	}
+	minDTE, maxDTE := spec.DTEBounds()
+	expList := make([]string, 0, len(chains))
+	for exp := range chains {
+		expList = append(expList, exp)
+	}
+	sort.Strings(expList)
+
+	enrichedByExp := make(map[string]expData, len(expList))
+	orderedExps := make([]expData, 0, len(expList))
+	for _, exp := range expList {
+		tYears, err := TimeToExpirationYears(exp, ctx.Now)
+		if err != nil || tYears <= 0 {
+			continue
+		}
+		dte, err := DaysToExpiration(exp, ctx.Now)
+		if err != nil || dte < minDTE || dte > maxDTE {
+			continue
+		}
+		en := EnrichChainGreeksWithTime(chains[exp], ctx.UnderlyingPrice, tYears, ctx.RiskFreeRate, false)
+		ed := expData{exp: exp, dte: dte, tYears: tYears, chain: en}
+		enrichedByExp[exp] = ed
+		orderedExps = append(orderedExps, ed)
+	}
+	if len(orderedExps) == 0 {
+		return nil, nil
+	}
+
+	topoLegs, err := topoSortLegs(spec.Legs)
+	if err != nil {
+		return nil, err
+	}
+	origIdxByID := make(map[string]int, len(spec.Legs))
+	for i, l := range spec.Legs {
+		origIdxByID[l.ID] = i
+	}
+
+	pricing := spec.Entry.PricingMode
+	inferredStruct := StrategyType(spec.InferStructure())
+
+	anchorCount := 0
+	for _, l := range topoLegs {
+		if l.Selector.AnchorLegID == "" {
+			anchorCount++
+		}
+	}
+	anchorCap := 30
+	if anchorCount >= 2 {
+		anchorCap = 12
+	}
+
+	var results []SignalCandidate
+
+	var dfs func(step int, chosen map[string]resolvedLeg)
+	dfs = func(step int, chosen map[string]resolvedLeg) {
+		if step == len(topoLegs) {
+			ordered := make([]resolvedLeg, len(spec.Legs))
+			for id, rl := range chosen {
+				ordered[origIdxByID[id]] = rl
+			}
+			if !checkShortStrikeOrdering(ordered) {
+				return
+			}
+			cand, ok := buildCandidateFromLegs(spec, symbol, inferredStruct, ctx, ordered, pricing)
+			if !ok {
+				return
+			}
+			results = append(results, cand)
+			return
+		}
+
+		leg := topoLegs[step]
+		matchingExps := make([]expData, 0, len(orderedExps))
+		for _, ed := range orderedExps {
+			if ed.dte >= leg.DTE.Min && ed.dte <= leg.DTE.Max {
+				matchingExps = append(matchingExps, ed)
+			}
+		}
+		if len(matchingExps) == 0 {
+			return
+		}
+
+		// If this leg depends on an anchor leg with identical DTE range, stay on the same expiration.
+		if leg.Selector.AnchorLegID != "" {
+			if anchor, ok := chosen[leg.Selector.AnchorLegID]; ok {
+				if leg.DTE.Min == anchor.spec.DTE.Min && leg.DTE.Max == anchor.spec.DTE.Max {
+					if ed, exists := enrichedByExp[anchor.exp]; exists {
+						matchingExps = []expData{ed}
+					} else {
+						return
+					}
+				}
+			}
+		}
+
+		for _, ed := range matchingExps {
+			picks := selectContractsForLeg(leg, ed.chain, ctx.UnderlyingPrice, chosen, pricing, anchorCap)
+			for _, c := range picks {
+				dup := false
+				for _, prev := range chosen {
+					if prev.contract.Symbol == c.Symbol {
+						dup = true
+						break
+					}
+				}
+				if dup {
+					continue
+				}
+				chosen[leg.ID] = resolvedLeg{spec: leg, contract: c, exp: ed.exp, dte: ed.dte, tYears: ed.tYears}
+				dfs(step+1, chosen)
+				delete(chosen, leg.ID)
+			}
+		}
+	}
+
+	dfs(0, make(map[string]resolvedLeg, len(spec.Legs)))
+
+	sortSpecCandidates(results, spec)
+	return results, nil
+}
+
+func topoSortLegs(legs []LegSpec) ([]LegSpec, error) {
+	byID := make(map[string]LegSpec, len(legs))
+	inDeg := make(map[string]int, len(legs))
+	children := make(map[string][]string, len(legs))
+	for _, l := range legs {
+		byID[l.ID] = l
+		inDeg[l.ID] = 0
+	}
+	for _, l := range legs {
+		if l.Selector.AnchorLegID != "" {
+			inDeg[l.ID]++
+			children[l.Selector.AnchorLegID] = append(children[l.Selector.AnchorLegID], l.ID)
+		}
+	}
+	queue := make([]string, 0, len(legs))
+	for _, l := range legs {
+		if inDeg[l.ID] == 0 {
+			queue = append(queue, l.ID)
+		}
+	}
+	out := make([]LegSpec, 0, len(legs))
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		out = append(out, byID[id])
+		for _, ch := range children[id] {
+			inDeg[ch]--
+			if inDeg[ch] == 0 {
+				queue = append(queue, ch)
+			}
+		}
+	}
+	if len(out) != len(legs) {
+		return nil, fmt.Errorf("circular leg anchor dependency")
+	}
+	return out, nil
+}
+
+func passLegLiquidity(c broker.OptionContract, liq LegLiquidity, side string, pricing PricingMode) bool {
+	if c.Ask <= 0 && c.Bid <= 0 {
+		return false
+	}
+	if liq.MinVolume > 0 && c.Volume < liq.MinVolume {
+		return false
+	}
+	px := legPriceForSide(c, side, pricing)
+	if px <= 0 && side == "sell" {
+		return false
+	}
+	spread := c.Ask - c.Bid
+	if spread < 0 {
+		return false
+	}
+	if liq.MaxSpreadAbs > 0 && spread > liq.MaxSpreadAbs+1e-9 {
+		return false
+	}
+	if liq.MaxSpreadPct > 0 {
+		mid := (c.Bid + c.Ask) / 2.0
+		if mid <= 0 || spread/mid > liq.MaxSpreadPct+1e-9 {
+			return false
+		}
+	}
+	return true
+}
+
+func legPriceForSide(c broker.OptionContract, side string, pricing PricingMode) float64 {
+	if pricing == PricingNatural {
+		if side == "sell" {
+			return c.Bid
+		}
+		return c.Ask
+	}
+	if c.Bid > 0 && c.Ask > 0 {
+		return (c.Bid + c.Ask) / 2.0
+	}
+	if c.Ask > 0 {
+		return c.Ask / 2.0
+	}
+	return c.Bid
+}
+
+func selectContractsForLeg(
+	leg LegSpec,
+	chain []broker.OptionContract,
+	spot float64,
+	chosen map[string]resolvedLeg,
+	pricing PricingMode,
+	anchorCap int,
+) []broker.OptionContract {
+	sel := leg.Selector
+	switch sel.Mode {
+	case "delta":
+		var matches []broker.OptionContract
+		for _, c := range chain {
+			if !strings.EqualFold(c.OptionType, leg.Right) {
+				continue
+			}
+			if !inDeltaRange(c.Greeks, sel.MinDelta, sel.MaxDelta) {
+				continue
+			}
+			if !passLegLiquidity(c, leg.Liquidity, leg.Side, pricing) {
+				continue
+			}
+			matches = append(matches, c)
+		}
+		target := (sel.MinDelta + sel.MaxDelta) / 2.0
+		sort.Slice(matches, func(i, j int) bool {
+			di := math.Abs(math.Abs(matches[i].Greeks.Delta) - target)
+			dj := math.Abs(math.Abs(matches[j].Greeks.Delta) - target)
+			if math.Abs(di-dj) > 1e-9 {
+				return di < dj
+			}
+			return matches[i].Strike < matches[j].Strike
+		})
+		if len(matches) > anchorCap {
+			matches = matches[:anchorCap]
+		}
+		return matches
+
+	case "atm":
+		var best *broker.OptionContract
+		bestDist := math.MaxFloat64
+		for i := range chain {
+			c := chain[i]
+			if !strings.EqualFold(c.OptionType, leg.Right) {
+				continue
+			}
+			if !passLegLiquidity(c, leg.Liquidity, leg.Side, pricing) {
+				continue
+			}
+			d := math.Abs(c.Strike - spot)
+			if d < bestDist-1e-9 || (math.Abs(d-bestDist) <= 1e-9 && (best == nil || c.Strike < best.Strike)) {
+				bestDist = d
+				copyC := c
+				best = &copyC
+			}
+		}
+		if best == nil {
+			return nil
+		}
+		return []broker.OptionContract{*best}
+
+	case "offset_from":
+		anchor, ok := chosen[sel.AnchorLegID]
+		if !ok {
+			return nil
+		}
+		targetStrike := anchor.contract.Strike + sel.StrikeOffset
+		var best *broker.OptionContract
+		bestErr := math.MaxFloat64
+		for i := range chain {
+			c := chain[i]
+			if !strings.EqualFold(c.OptionType, leg.Right) {
+				continue
+			}
+			// If offset is non-zero, enforce strict sign direction relative to anchor strike.
+			if sel.StrikeOffset < 0 && c.Strike >= anchor.contract.Strike {
+				continue
+			}
+			if sel.StrikeOffset > 0 && c.Strike <= anchor.contract.Strike {
+				continue
+			}
+			if !passLegLiquidity(c, leg.Liquidity, leg.Side, pricing) {
+				continue
+			}
+			errDist := math.Abs(c.Strike - targetStrike)
+			if errDist > sel.MaxTolerance+1e-9 {
+				continue
+			}
+			if errDist < bestErr-1e-9 || (math.Abs(errDist-bestErr) <= 1e-9 && (best == nil || c.Strike < best.Strike)) {
+				bestErr = errDist
+				copyC := c
+				best = &copyC
+			}
+		}
+		if best == nil {
+			return nil
+		}
+		return []broker.OptionContract{*best}
+
+	case "delta_from":
+		anchor, ok := chosen[sel.AnchorLegID]
+		if !ok {
+			return nil
+		}
+		var best *broker.OptionContract
+		bestDist := math.MaxFloat64
+		target := (sel.MinDelta + sel.MaxDelta) / 2.0
+		for i := range chain {
+			c := chain[i]
+			if !strings.EqualFold(c.OptionType, leg.Right) {
+				continue
+			}
+			// For protective wings on same right, ensure wing is further OTM than anchor.
+			if strings.EqualFold(leg.Right, anchor.spec.Right) && leg.Side != anchor.spec.Side {
+				if leg.Right == "put" && leg.Side == "buy" && c.Strike >= anchor.contract.Strike {
+					continue
+				}
+				if leg.Right == "call" && leg.Side == "buy" && c.Strike <= anchor.contract.Strike {
+					continue
+				}
+			}
+			if !inDeltaRange(c.Greeks, sel.MinDelta, sel.MaxDelta) {
+				continue
+			}
+			if !passLegLiquidity(c, leg.Liquidity, leg.Side, pricing) {
+				continue
+			}
+			d := math.Abs(math.Abs(c.Greeks.Delta) - target)
+			if d < bestDist-1e-9 {
+				bestDist = d
+				copyC := c
+				best = &copyC
+			}
+		}
+		if best == nil {
+			return nil
+		}
+		return []broker.OptionContract{*best}
+	}
+	return nil
+}
+
+// checkShortStrikeOrdering ensures that non-ATM short put + short call combinations
+// (like Iron Condor / Strangle) keep shortPut.Strike < shortCall.Strike, while
+// allowing ATM Iron Butterfly / Straddle to share shortPut.Strike == shortCall.Strike.
+func checkShortStrikeOrdering(ordered []resolvedLeg) bool {
+	var shortPut, shortCall *resolvedLeg
+	for i := range ordered {
+		rl := &ordered[i]
+		if rl.spec.Side == "sell" && rl.spec.Right == "put" {
+			shortPut = rl
+		}
+		if rl.spec.Side == "sell" && rl.spec.Right == "call" {
+			shortCall = rl
+		}
+	}
+	if shortPut != nil && shortCall != nil {
+		bothATM := shortPut.spec.Selector.Mode == "atm" && shortCall.spec.Selector.Mode == "atm"
+		if bothATM {
+			return shortPut.contract.Strike <= shortCall.contract.Strike
+		}
+		return shortPut.contract.Strike < shortCall.contract.Strike
+	}
+	return true
+}
+
+func buildCandidateFromLegs(
+	spec StrategySpec,
+	symbol string,
+	strategy StrategyType,
+	ctx MarketContext,
+	ordered []resolvedLeg,
+	pricing PricingMode,
+) (SignalCandidate, bool) {
+	legs := make([]Leg, len(ordered))
+	netCredit := 0.0
+	nearestDTE := ordered[0].dte
+	nearestExp := ordered[0].exp
+	nearestT := ordered[0].tYears
+	crossExp := false
+
+	for i, rl := range ordered {
+		c := rl.contract
+		mid := (c.Bid + c.Ask) / 2.0
+		px := legPriceForSide(c, rl.spec.Side, pricing)
+		ratio := float64(rl.spec.QtyRatio)
+		if rl.spec.Side == "sell" {
+			netCredit += px * ratio
+		} else {
+			netCredit -= px * ratio
+		}
+		if rl.dte < nearestDTE || (rl.dte == nearestDTE && rl.exp < nearestExp) {
+			nearestDTE = rl.dte
+			nearestExp = rl.exp
+			nearestT = rl.tYears
+		}
+		if rl.exp != ordered[0].exp {
+			crossExp = true
+		}
+		legs[i] = Leg{
+			Action:         rl.spec.Side,
+			OptionType:     rl.spec.Right,
+			Strike:         c.Strike,
+			Expiration:     rl.exp,
+			ContractSymbol: c.Symbol,
+			Delta:          c.Greeks.Delta,
+			Theta:          c.Greeks.Theta,
+			IV:             c.Greeks.MidIV,
+			Bid:            c.Bid,
+			Ask:            c.Ask,
+			Mid:            mid,
+			OpenInterest:   c.OpenInterest,
+			Volume:         c.Volume,
+		}
+	}
+
+	// Determine if this is a credit or debit structure based on netCredit sign.
+	isCredit := netCredit > 0
+	if math.Abs(netCredit) <= 1e-6 {
+		return SignalCandidate{}, false
+	}
+
+	// Constraints on net credit / debit.
+	if spec.Constraints.MinNetCredit > 0 && netCredit < spec.Constraints.MinNetCredit-1e-9 {
+		return SignalCandidate{}, false
+	}
+	if spec.Constraints.MaxNetDebit > 0 {
+		if isCredit || (-netCredit) > spec.Constraints.MaxNetDebit+1e-9 {
+			return SignalCandidate{}, false
+		}
+	}
+
+	// Compute Collateral, MaxProfit, MaxLoss, Breakevens, and wing width.
+	collateral, maxProfit, maxLoss, breakevens, maxWingWidth := computeGenericRiskMetrics(
+		strategy, ordered, legs, netCredit, ctx.UnderlyingPrice, ctx.CostBasis, crossExp,
+	)
+	if collateral <= 0 {
+		return SignalCandidate{}, false
+	}
+
+	if spec.Constraints.MinCreditToWidth > 0 {
+		if maxWingWidth <= 0 || !isCredit || (netCredit/maxWingWidth) < spec.Constraints.MinCreditToWidth-1e-9 {
+			return SignalCandidate{}, false
+		}
+	}
+
+	// Annualized return on collateral.
+	effDTE := EffectiveAnnualizedDTE(nearestDTE)
+	basisProfit := maxProfit
+	if isCredit {
+		basisProfit = netCredit * 100.0
+	}
+	annReturn := (basisProfit / collateral) * (365.0 / float64(effDTE))
+	if spec.Constraints.MinAnnualReturn > 0 && annReturn < spec.Constraints.MinAnnualReturn-1e-9 {
+		return SignalCandidate{}, false
+	}
+
+	pop := computeGenericPOP(legs, ctx.UnderlyingPrice, netCredit, breakevens, nearestT, ctx.RiskFreeRate, isCredit)
+	if spec.Constraints.MinPOP > 0 && pop < spec.Constraints.MinPOP-1e-9 {
+		return SignalCandidate{}, false
+	}
+
+	payoff := buildGenericPayoffSeries(legs, ctx.UnderlyingPrice, netCredit, crossExp)
+
+	cand := SignalCandidate{
+		Symbol:           strings.ToUpper(strings.TrimSpace(symbol)),
+		Strategy:         strategy,
+		Expiration:       nearestExp,
+		DTE:              nearestDTE,
+		Legs:             legs,
+		NetCredit:        round2(netCredit),
+		Collateral:       round2(collateral),
+		MaxProfit:        round2(maxProfit),
+		MaxLoss:          round2(maxLoss),
+		Breakevens:       breakevens,
+		AnnualizedReturn: annReturn,
+		POP:              pop,
+		SufficientBP:     !ctx.HasAccountBP || collateral <= ctx.OptionBP,
+		Payoff:           payoff,
+	}
+	return cand, true
+}
+
+func computeGenericRiskMetrics(
+	strategy StrategyType,
+	ordered []resolvedLeg,
+	legs []Leg,
+	netCredit float64,
+	spot float64,
+	costBasis float64,
+	crossExp bool,
+) (collateral, maxProfit, maxLoss float64, breakevens []float64, maxWingWidth float64) {
+	// Cross-expiration (e.g. Calendar Spread): debit defines max loss & collateral.
+	if crossExp {
+		if netCredit < 0 {
+			debit := (-netCredit) * 100.0
+			collateral = debit
+			maxLoss = debit
+			maxProfit = debit // conservative estimate for calendar spread
+		} else {
+			collateral = spot * 20.0
+			maxProfit = netCredit * 100.0
+			maxLoss = collateral
+		}
+		return collateral, maxProfit, maxLoss, nil, 0
+	}
+
+	// Single-leg CC with held stock.
+	if strategy == StrategyCC && len(legs) == 1 {
+		basis := costBasis
+		if basis <= 0 {
+			basis = spot
+		}
+		collateral = basis * 100.0
+		maxProfit = ((legs[0].Strike - basis) + netCredit) * 100.0
+		if maxProfit < netCredit*100.0 {
+			maxProfit = netCredit * 100.0
+		}
+		maxLoss = math.Max(0, (basis-netCredit)*100.0)
+		return collateral, maxProfit, maxLoss, []float64{round2(basis - netCredit)}, 0
+	}
+
+	// Single-leg CSP.
+	if strategy == StrategyCSP && len(legs) == 1 {
+		k := legs[0].Strike
+		collateral = k * 100.0
+		maxProfit = netCredit * 100.0
+		maxLoss = math.Max(0, (k-netCredit)*100.0)
+		return collateral, maxProfit, maxLoss, []float64{round2(k - netCredit)}, 0
+	}
+
+	// Compute wing widths for credit-to-width checks.
+	var shortPutK, longPutK, shortCallK, longCallK float64
+	for _, rl := range ordered {
+		switch {
+		case rl.spec.Side == "sell" && rl.spec.Right == "put":
+			shortPutK = rl.contract.Strike
+		case rl.spec.Side == "buy" && rl.spec.Right == "put":
+			longPutK = rl.contract.Strike
+		case rl.spec.Side == "sell" && rl.spec.Right == "call":
+			shortCallK = rl.contract.Strike
+		case rl.spec.Side == "buy" && rl.spec.Right == "call":
+			longCallK = rl.contract.Strike
+		}
+	}
+	if shortPutK > 0 && longPutK > 0 {
+		w := math.Abs(shortPutK - longPutK)
+		if w > maxWingWidth {
+			maxWingWidth = w
+		}
+	}
+	if shortCallK > 0 && longCallK > 0 {
+		w := math.Abs(longCallK - shortCallK)
+		if w > maxWingWidth {
+			maxWingWidth = w
+		}
+	}
+
+	// General piecewise-linear expiration payoff evaluation across all critical strikes.
+	strikeSet := map[float64]struct{}{0: {}}
+	maxK := spot
+	for _, l := range legs {
+		strikeSet[l.Strike] = struct{}{}
+		if l.Strike > maxK {
+			maxK = l.Strike
+		}
+	}
+	highProbe := math.Max(maxK*2.0, spot*2.0)
+	if highProbe <= maxK {
+		highProbe = maxK + 100
+	}
+	strikeSet[highProbe] = struct{}{}
+
+	pts := make([]float64, 0, len(strikeSet))
+	for k := range strikeSet {
+		pts = append(pts, k)
+	}
+	sort.Float64s(pts)
+
+	evalPL := func(s float64) float64 {
+		pl := netCredit
+		for i, l := range legs {
+			ratio := float64(ordered[i].spec.QtyRatio)
+			var intr float64
+			if l.OptionType == "call" {
+				intr = math.Max(0, s-l.Strike)
+			} else {
+				intr = math.Max(0, l.Strike-s)
+			}
+			if l.Action == "buy" {
+				pl += intr * ratio
+			} else {
+				pl -= intr * ratio
+			}
+		}
+		return pl * 100.0
+	}
+
+	minPL := math.MaxFloat64
+	maxPL := -math.MaxFloat64
+	prevS := pts[0]
+	prevPL := evalPL(prevS)
+	if prevPL < minPL {
+		minPL = prevPL
+	}
+	if prevPL > maxPL {
+		maxPL = prevPL
+	}
+	for _, s := range pts[1:] {
+		curPL := evalPL(s)
+		if curPL < minPL {
+			minPL = curPL
+		}
+		if curPL > maxPL {
+			maxPL = curPL
+		}
+		if (prevPL < 0 && curPL > 0) || (prevPL > 0 && curPL < 0) {
+			frac := -prevPL / (curPL - prevPL)
+			be := prevS + frac*(s-prevS)
+			breakevens = append(breakevens, round2(be))
+		}
+		prevS = s
+		prevPL = curPL
+	}
+
+	// Check upside net call slope (undefined upside risk for naked short calls / strangles / straddles).
+	netCallSlope := 0
+	for i, l := range legs {
+		if l.OptionType == "call" {
+			if l.Action == "buy" {
+				netCallSlope += ordered[i].spec.QtyRatio
+			} else {
+				netCallSlope -= ordered[i].spec.QtyRatio
+			}
+		}
+	}
+
+	maxProfit = math.Max(0, maxPL)
+	if netCallSlope < 0 {
+		// Undefined upside risk (strangle/straddle/naked call): use 20% Reg-T style collateral.
+		ref := math.Max(spot, shortPutK)
+		if ref <= 0 {
+			ref = maxK
+		}
+		collateral = ref * 0.20 * 100.0
+		maxLoss = collateral
+	} else {
+		maxLoss = math.Max(0, -minPL)
+		collateral = maxLoss
+	}
+
+	return collateral, maxProfit, maxLoss, breakevens, maxWingWidth
+}
+
+func computeGenericPOP(legs []Leg, spot, netCredit float64, breakevens []float64, tYears, r float64, isCredit bool) float64 {
+	if spot <= 0 || tYears <= 0 || len(breakevens) == 0 {
+		return 0.5
+	}
+	ivSum, ivCnt := 0.0, 0
+	for _, l := range legs {
+		if l.IV > 0 {
+			ivSum += l.IV
+			ivCnt++
+		}
+	}
+	sigma := 0.30
+	if ivCnt > 0 {
+		sigma = ivSum / float64(ivCnt)
+	}
+	if len(breakevens) == 1 {
+		be := breakevens[0]
+		pAbove := probAbove(spot, be, tYears, r, sigma)
+		// Check whether payoff is positive above or below breakeven.
+		abovePL := netCredit
+		sTest := be * 1.10
+		for _, l := range legs {
+			var intr float64
+			if l.OptionType == "call" {
+				intr = math.Max(0, sTest-l.Strike)
+			} else {
+				intr = math.Max(0, l.Strike-sTest)
+			}
+			if l.Action == "buy" {
+				abovePL += intr
+			} else {
+				abovePL -= intr
+			}
+		}
+		if abovePL >= 0 {
+			return pAbove
+		}
+		return 1.0 - pAbove
+	}
+	if len(breakevens) == 2 {
+		pLow := probAbove(spot, breakevens[0], tYears, r, sigma)
+		pHigh := probAbove(spot, breakevens[1], tYears, r, sigma)
+		pBetween := math.Max(0, pLow-pHigh)
+		if isCredit {
+			return pBetween
+		}
+		return 1.0 - pBetween
+	}
+	return 0.5
+}
+
+func probAbove(spot, target, tYears, r, sigma float64) float64 {
+	if spot <= 0 || target <= 0 || tYears <= 0 || sigma <= 0 {
+		return 0.5
+	}
+	d2 := (math.Log(spot/target) + (r-0.5*sigma*sigma)*tYears) / (sigma * math.Sqrt(tYears))
+	return normCDF(d2)
+}
+
+func buildGenericPayoffSeries(legs []Leg, spot, netCredit float64, crossExp bool) []PayoffPoint {
+	if crossExp || spot <= 0 || len(legs) == 0 {
+		return nil
+	}
+	lo := spot * 0.90
+	hi := spot * 1.10
+	for _, l := range legs {
+		if l.Strike*0.97 < lo {
+			lo = l.Strike * 0.97
+		}
+		if l.Strike*1.03 > hi {
+			hi = l.Strike * 1.03
+		}
+	}
+	const steps = 24
+	step := (hi - lo) / float64(steps)
+	out := make([]PayoffPoint, 0, steps+1)
+	for i := 0; i <= steps; i++ {
+		s := lo + float64(i)*step
+		pl := netCredit
+		for _, l := range legs {
+			var intr float64
+			if l.OptionType == "call" {
+				intr = math.Max(0, s-l.Strike)
+			} else {
+				intr = math.Max(0, l.Strike-s)
+			}
+			if l.Action == "buy" {
+				pl += intr
+			} else {
+				pl -= intr
+			}
+		}
+		out = append(out, PayoffPoint{Price: round2(s), PL: round2(pl * 100.0)})
+	}
+	return out
+}
+
+func sortSpecCandidates(results []SignalCandidate, spec StrategySpec) {
+	if len(results) < 2 {
+		return
+	}
+	const eps = 1e-9
+	mode := spec.Constraints.RankBy
+	if mode == "" {
+		mode = RankRiskAdjusted
+	}
+	sort.Slice(results, func(i, j int) bool {
+		a, b := results[i], results[j]
+		switch mode {
+		case RankPOP:
+			if math.Abs(a.POP-b.POP) > eps {
+				return a.POP > b.POP
+			}
+			if math.Abs(a.AnnualizedReturn-b.AnnualizedReturn) > eps {
+				return a.AnnualizedReturn > b.AnnualizedReturn
+			}
+		case RankAnnualReturn:
+			if math.Abs(a.AnnualizedReturn-b.AnnualizedReturn) > eps {
+				return a.AnnualizedReturn > b.AnnualizedReturn
+			}
+		case RankTargetFit:
+			da := specTargetFitDistance(a, spec)
+			db := specTargetFitDistance(b, spec)
+			if math.Abs(da-db) > eps {
+				return da < db
+			}
+			if math.Abs(a.AnnualizedReturn-b.AnnualizedReturn) > eps {
+				return a.AnnualizedReturn > b.AnnualizedReturn
+			}
+		default: // RankRiskAdjusted
+			sa := a.POP * a.AnnualizedReturn
+			sb := b.POP * b.AnnualizedReturn
+			if math.Abs(sa-sb) > eps {
+				return sa > sb
+			}
+		}
+		spA := avgLegSpreadPct(a.Legs)
+		spB := avgLegSpreadPct(b.Legs)
+		if math.Abs(spA-spB) > eps {
+			return spA < spB
+		}
+		if a.Expiration != b.Expiration {
+			return a.Expiration < b.Expiration
+		}
+		if len(a.Legs) > 0 && len(b.Legs) > 0 && math.Abs(a.Legs[0].Strike-b.Legs[0].Strike) > eps {
+			return a.Legs[0].Strike < b.Legs[0].Strike
+		}
+		return a.NetCredit > b.NetCredit
+	})
+}
+
+func avgLegSpreadPct(legs []Leg) float64 {
+	if len(legs) == 0 {
+		return 0
+	}
+	sum := 0.0
+	for _, l := range legs {
+		mid := l.Mid
+		if mid <= 0 {
+			mid = (l.Bid + l.Ask) / 2.0
+		}
+		if mid > 0 {
+			sum += (l.Ask - l.Bid) / mid
+		}
+	}
+	return sum / float64(len(legs))
+}
+
+func specTargetFitDistance(c SignalCandidate, spec StrategySpec) float64 {
+	total := 0.0
+	for i, legSpec := range spec.Legs {
+		if i >= len(c.Legs) {
+			break
+		}
+		if legSpec.Selector.Mode == "delta" {
+			target := (legSpec.Selector.MinDelta + legSpec.Selector.MaxDelta) / 2.0
+			total += math.Abs(math.Abs(c.Legs[i].Delta) - target)
+		}
+	}
+	return total
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func inDeltaRange(g broker.Greeks, minD, maxD float64) bool {
+	if math.IsNaN(g.Delta) || math.IsNaN(g.MidIV) {
+		return false
+	}
+	if g.Delta == 0 && g.MidIV == 0 {
+		return false
+	}
+	d := math.Abs(g.Delta)
+	if minD > 0 && d < minD {
+		return false
+	}
+	if maxD > 0 && d > maxD {
+		return false
+	}
+	return true
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -173,11 +174,10 @@ func TestSuperviseOpenOrders_DoubleFillGuard(t *testing.T) {
 	st, exec, mock, now := setupSupervisorTest(t, false)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:           "AAPL CSP",
-		Structure:      "csp",
-		Symbols:        []string{"AAPL"},
-		Enabled:        true,
-		CancelAfterMin: 1,
+		Name:        "AAPL CSP",
+		Structure:   "csp",
+		Enabled:     true,
+		Spec:        engine.StrategySpec{Symbols: []string{"AAPL"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 1}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -238,11 +238,10 @@ func TestSuperviseOpenOrders_TTLCancel(t *testing.T) {
 	st, exec, mock, now := setupSupervisorTest(t, false)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:           "QQQ CSP",
-		Structure:      "csp",
-		Symbols:        []string{"QQQ"},
-		Enabled:        true,
-		CancelAfterMin: 15,
+		Name:      "QQQ CSP",
+		Structure: "csp",
+		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"QQQ"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 15}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -299,8 +298,8 @@ func TestSuperviseOpenOrders_ReclaimSubmittingByTag(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "SPY CSP",
 		Structure: "csp",
-		Symbols:   []string{"SPY"},
 		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -394,8 +393,8 @@ func TestSuperviseOpenOrders_FollowsReplacedByChain(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "AAPL CSP",
 		Structure: "csp",
-		Symbols:   []string{"AAPL"},
 		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"AAPL"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -453,8 +452,8 @@ func TestSuperviseOpenOrders_TracksPartiallyFilled(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "NVDA CSP",
 		Structure: "csp",
-		Symbols:   []string{"NVDA"},
 		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"NVDA"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -517,11 +516,10 @@ func TestSuperviseOpenOrders_PartiallyFilledTTLCancelCreatesTradeGroup(t *testin
 	st, exec, mock, now := setupSupervisorTest(t, false)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:               "SPY Partial TTL",
-		Structure:          "csp",
-		Symbols:            []string{"SPY"},
-		Enabled:        true,
-		CancelAfterMin: 15,
+		Name:      "SPY Partial TTL",
+		Structure: "csp",
+		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 15}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -586,11 +584,10 @@ func TestSuperviseOpenOrders_PendingCancelReconcilesLateFill(t *testing.T) {
 	mock.pendingCancelMode = true
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:           "SPY Cancel Race",
-		Structure:      "csp",
-		Symbols:        []string{"SPY"},
-		Enabled:        true,
-		CancelAfterMin: 10,
+		Name:      "SPY Cancel Race",
+		Structure: "csp",
+		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 10}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

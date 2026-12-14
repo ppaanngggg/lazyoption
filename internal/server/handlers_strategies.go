@@ -7,6 +7,10 @@ import (
 	"lazyoption/internal/store"
 )
 
+func (s *Server) handleListStrategyPresets(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.svc.ListStrategyPresets())
+}
+
 func (s *Server) handleListStrategies(w http.ResponseWriter, r *http.Request) {
 	strategies, err := s.svc.ListStrategies()
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"lazyoption/internal/engine"
 	_ "modernc.org/sqlite"
 )
 
@@ -61,29 +62,26 @@ func TestStrategiesCRUD(t *testing.T) {
 	}
 	defer st.Close()
 
+	bpsSpec, err := engine.BuildPreset("bull_put_spread", engine.PresetOptions{
+		Symbols:   []string{" aapl ", "msft", "AAPL"},
+		MinDTE:    21,
+		MaxDTE:    45,
+		MinDelta:  0.15,
+		MaxDelta:  0.30,
+		WingWidth: 5.0,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	bpsSpec.Entry.PricingMode = engine.PricingNatural
+	bpsSpec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 2}
+	bpsSpec.MaxOpenPositions = 3
+
 	created, err := st.CreateStrategy(StrategyRecord{
-		Name:             "Tech Bull Put",
-		Structure:        "bull_put_spread",
-		Symbols:          []string{" aapl ", "msft", "AAPL"},
-		MinDTE:           21,
-		MaxDTE:           45,
-		MinDelta:         0.15,
-		MaxDelta:         0.30,
-		MinAnnualReturn:  0.15,
-		PricingMode:      "natural",
-		MaxSpreadPct:     0.12,
-		WingMode:         "width",
-		WingWidth:        5.0,
-		LongMinDelta:     0.05,
-		LongMaxDelta:     0.12,
-		AutoCCPositions:  false,
-		FilterByBP:       true,
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    2,
-		MaxOpenPositions: 3,
-		MaxOrdersPerRun:  2,
-		OrderType:        "limit",
+		Name:        "Tech Bull Put",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        bpsSpec,
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
@@ -91,12 +89,12 @@ func TestStrategiesCRUD(t *testing.T) {
 	if created.ID == 0 {
 		t.Fatalf("expected non-zero strategy ID")
 	}
-	if len(created.Symbols) != 2 || created.Symbols[0] != "AAPL" || created.Symbols[1] != "MSFT" {
-		t.Fatalf("expected normalized symbols [AAPL MSFT], got %v", created.Symbols)
+	if len(created.Spec.Symbols) != 2 || created.Spec.Symbols[0] != "AAPL" || created.Spec.Symbols[1] != "MSFT" {
+		t.Fatalf("expected normalized symbols [AAPL MSFT], got %v", created.Spec.Symbols)
 	}
-	if !created.FilterByBP || created.AutoCCPositions || created.PricingMode != "natural" ||
-		!created.AutoExecute || created.OrderQuantity != 2 || created.MaxOpenPositions != 3 ||
-		created.MaxOrdersPerRun != 2 || created.OrderType != "limit" {
+	if created.Structure != "bull_put_spread" || created.Spec.Entry.PricingMode != engine.PricingNatural ||
+		!created.AutoExecute || created.Spec.Sizing.Quantity != 2 || created.Spec.MaxOpenPositions != 3 ||
+		created.Spec.Entry.OrderType != "limit" {
 		t.Fatalf("unexpected strategy fields: %+v", created)
 	}
 
@@ -106,14 +104,14 @@ func TestStrategiesCRUD(t *testing.T) {
 	}
 
 	created.Name = "Updated Bull Put"
-	created.WingMode = "delta"
+	created.Spec.Entry.OrderType = "market"
 	created.Enabled = false
 	created.AutoExecute = false
 	updated, err := st.UpdateStrategy(created)
 	if err != nil {
 		t.Fatalf("update strategy: %v", err)
 	}
-	if updated.Name != "Updated Bull Put" || updated.WingMode != "delta" || updated.Enabled || updated.AutoExecute {
+	if updated.Name != "Updated Bull Put" || updated.Spec.Entry.OrderType != "market" || updated.Enabled || updated.AutoExecute {
 		t.Fatalf("unexpected updated strategy: %+v", updated)
 	}
 
@@ -141,8 +139,8 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 	strat, err := st.CreateStrategy(StrategyRecord{
 		Name:      "Condor Strategy",
 		Structure: "iron_condor",
-		Symbols:   []string{"SPY", "AAPL"},
 		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY", "AAPL"}},
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
@@ -306,13 +304,15 @@ func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
 	defer st.Close()
 
 	strat, err := st.CreateStrategy(StrategyRecord{
-		Name:             "Auto CSP",
-		Structure:        "csp",
-		Symbols:          []string{"AAPL"},
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    2,
-		MaxOpenPositions: 3,
+		Name:        "Auto CSP",
+		Structure:   "csp",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"AAPL"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 2},
+			MaxOpenPositions: 3,
+		},
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
@@ -451,8 +451,8 @@ func TestCountActiveOrdersForStrategy_IgnoresExpiredOpenTradeGroup(t *testing.T)
 	strat, err := st.CreateStrategy(StrategyRecord{
 		Name:      "0DTE CSP",
 		Structure: "csp",
-		Symbols:   []string{"SPY"},
 		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

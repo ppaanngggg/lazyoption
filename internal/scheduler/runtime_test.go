@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"lazyoption/internal/engine"
 	"lazyoption/internal/store"
 )
 
@@ -89,24 +90,26 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 
 	// Create 1 interval strategy (with exit rules) and 1 manual strategy.
 	sInterval, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                 "Interval CSP",
-		Structure:            "csp",
-		Symbols:              []string{"SPY"},
-		Enabled:              true,
-		ScheduleMode:        "interval",
-		ScheduleIntervalMin: 5,
-		ExitEnabled:         true,
-		TakeProfitPct:        0.5,
+		Name:      "Interval CSP",
+		Structure: "csp",
+		Enabled:   true,
+		Spec: engine.StrategySpec{
+			Symbols:  []string{"SPY"},
+			Schedule: engine.ScheduleSpec{Mode: "interval", IntervalMin: 5},
+			Exits:    []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.5}, OrderType: "limit"}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create interval strategy: %v", err)
 	}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:         "Manual CC",
-		Structure:    "cc",
-		Symbols:      []string{"AAPL"},
-		Enabled:      true,
-		ScheduleMode: "manual",
+		Name:      "Manual CC",
+		Structure: "cc",
+		Enabled:   true,
+		Spec: engine.StrategySpec{
+			Symbols:  []string{"AAPL"},
+			Schedule: engine.ScheduleSpec{Mode: "manual"},
+		},
 	}); err != nil {
 		t.Fatalf("create manual strategy: %v", err)
 	}
@@ -201,24 +204,26 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 
 	// Empty fixed_times should be skipped (no worker).
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:               "Empty Fixed",
-		Structure:          "csp",
-		Symbols:            []string{"SPY"},
-		Enabled:            true,
-		ScheduleMode:       "fixed_times",
-		ScheduleFixedTimes: []string{},
+		Name:      "Empty Fixed",
+		Structure: "csp",
+		Enabled:   true,
+		Spec: engine.StrategySpec{
+			Symbols:  []string{"SPY"},
+			Schedule: engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{}},
+		},
 	}); err != nil {
 		t.Fatalf("create empty fixed strategy: %v", err)
 	}
 
 	sFixed, err := st.CreateStrategy(store.StrategyRecord{
-		Name:               "Fixed 10:00",
-		Structure:          "csp",
-		Symbols:            []string{"SPY"},
-		BrokerAccountID:    &acc.ID,
-		Enabled:            true,
-		ScheduleMode:       "fixed_times",
-		ScheduleFixedTimes: []string{"10:00"},
+		Name:            "Fixed 10:00",
+		Structure:       "csp",
+		BrokerAccountID: &acc.ID,
+		Enabled:         true,
+		Spec: engine.StrategySpec{
+			Symbols:  []string{"SPY"},
+			Schedule: engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create fixed strategy: %v", err)
@@ -289,13 +294,14 @@ func TestRuntimeIntervalGatingAndClockAdvance(t *testing.T) {
 
 	// ScheduleIntervalMin=0 should fall back to default 15 minutes.
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                 "Default Interval",
-		Structure:            "csp",
-		Symbols:              []string{"SPY"},
-		BrokerAccountID:      &acc.ID,
-		Enabled:              true,
-		ScheduleMode:        "interval",
-		ScheduleIntervalMin: 0,
+		Name:            "Default Interval",
+		Structure:       "csp",
+		BrokerAccountID: &acc.ID,
+		Enabled:         true,
+		Spec: engine.StrategySpec{
+			Symbols:  []string{"SPY"},
+			Schedule: engine.ScheduleSpec{Mode: "interval", IntervalMin: 0},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
@@ -363,27 +369,25 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 
 	// Strategy with ExitEnabled=true but NO exit thresholds -> should NOT spawn position worker.
 	stratNoThresholds, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "No Thresholds",
-		Structure:   "csp",
-		Symbols:     []string{"SPY"},
-		Enabled:     true,
-		ExitEnabled: true,
+		Name:      "No Thresholds",
+		Structure: "csp",
+		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
 	}
 
-	// Strategy with ExitEnabled=true and only ExitMinutesBeforeClose set -> SHOULD spawn position worker.
 	stratExitTime, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                   "0DTE ExitTime",
-		Structure:              "bull_put_spread",
-		Symbols:                []string{"SPY"},
-		BrokerAccountID:        &acc.ID,
-		Enabled:                true,
-		ScheduleMode:           "interval",
-		ScheduleIntervalMin:    30,
-		ExitEnabled:            true,
-		ExitMinutesBeforeClose: 15,
+		Name:            "0DTE ExitTime",
+		Structure:       "bull_put_spread",
+		BrokerAccountID: &acc.ID,
+		Enabled:         true,
+		Spec: engine.StrategySpec{
+			Symbols:  []string{"SPY"},
+			Schedule: engine.ScheduleSpec{Mode: "interval", IntervalMin: 30},
+			Exits:    []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create exit-time strategy: %v", err)
@@ -477,7 +481,7 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 	waitUntil(t, time.Second, func() bool { return monitored.Load() >= 1 }, "expected monitor call during regular market hours")
 
 	// Change strategy schedule spec (interval 30 -> 5) and Reconcile -> worker restarts cleanly.
-	stratExitTime.ScheduleIntervalMin = 5
+	stratExitTime.Spec.Schedule.IntervalMin = 5
 	if _, err := st.UpdateStrategy(stratExitTime); err != nil {
 		t.Fatalf("update strategy interval: %v", err)
 	}
@@ -486,8 +490,8 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 		t.Fatalf("after spec change expected (1, 1), got (%d, %d)", sw, pw)
 	}
 
-	// Disable ExitEnabled on strategy and Reconcile -> position worker stops.
-	stratExitTime.ExitEnabled = false
+	// Clear exits on strategy and Reconcile -> position worker stops.
+	stratExitTime.Spec.Exits = nil
 	if _, err := st.UpdateStrategy(stratExitTime); err != nil {
 		t.Fatalf("disable exit rules: %v", err)
 	}

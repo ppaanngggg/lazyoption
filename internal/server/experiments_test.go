@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/store"
@@ -84,23 +85,29 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	}
 
 	// 3. Create an enabled auto-execute strategy.
+	spec, err := engine.BuildPreset("csp", engine.PresetOptions{
+		Symbols:  []string{"SPY"},
+		MinDTE:   1,
+		MaxDTE:   21,
+		MinDelta: 0.10,
+		MaxDelta: 0.45,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
+	spec.Legs[0].Liquidity.MaxSpreadPct = 0.25
+	spec.Constraints.MinAnnualReturn = 0.05
+	spec.Entry.PricingMode = engine.PricingMid
+	spec.Entry.OrderType = "market"
+	spec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
+	spec.MaxOpenPositions = 1
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "SPY CSP Test",
-		Structure:        "csp",
-		Symbols:          []string{"SPY"},
-		MinDTE:           1,
-		MaxDTE:           21,
-		MinDelta:         0.10,
-		MaxDelta:         0.45,
-		MinAnnualReturn:  0.05,
-		PricingMode:      "mid",
-		MaxSpreadPct:     0.25,
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 1,
-		MaxOrdersPerRun:  1,
-		OrderType:        "market",
+		Name:        "SPY CSP Test",
+		Structure:   "csp",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        spec,
 	})
 	if err != nil {
 		t.Fatal(err)

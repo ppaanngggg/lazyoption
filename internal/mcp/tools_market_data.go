@@ -19,6 +19,10 @@ type downloadMarketDataInput struct {
 	Force    bool     `json:"force,omitempty" jsonschema:"Re-download existing Parquet files if true"`
 }
 
+type marketDataInventoryInput struct {
+	Symbol string `json:"symbol,omitempty" jsonschema:"Optional underlying ticker symbol filter (e.g. SPY); omit to return all cached symbols"`
+}
+
 type marketDataJobListInput struct {
 	Limit int `json:"limit,omitempty" jsonschema:"Maximum number of jobs to return (default 50)"`
 }
@@ -65,10 +69,10 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "market_data_inventory",
-		Description: "Inspect the gap-aware local Parquet cache inventory grouped by symbol, contiguous coverage ranges, monthly breakdown, 0DTE coverage, and exact disk usage.",
+		Description: "Inspect the gap-aware local Parquet cache inventory grouped by symbol, contiguous coverage ranges, monthly breakdown, 0DTE coverage, and exact disk usage. Pass symbol to filter to one underlying.",
 		Annotations: readOnlyAnn("Market Data Inventory", false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, marketdata.Inventory, error) {
-		inv, err := svc.GetMarketDataInventory()
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in marketDataInventoryInput) (*mcp.CallToolResult, marketdata.Inventory, error) {
+		inv, err := svc.GetMarketDataInventory(in.Symbol)
 		if err != nil {
 			return nil, marketdata.Inventory{}, err
 		}
@@ -94,6 +98,9 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "market_data_job_create",
 		Description: "Enqueue an asynchronous, concurrent, DTE-filtered Databento download job (with per-partition singleflight deduplication and Zstd compression). Recommended over market_data_download.",
+		InputSchema: schemaWithEnums[marketDataJobCreateInput](map[string][]any{
+			"provider": {"databento"},
+		}),
 		Annotations: writeAnn("Create Market Data Download Job", false, true),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in marketDataJobCreateInput) (*mcp.CallToolResult, store.MarketDataJobRecord, error) {
 		maxDTE := 0
@@ -149,6 +156,9 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "market_data_download",
 		Description: "Synchronously download historical underlying and option quote data from Databento into the local offline Parquet lake (for small ranges; prefer market_data_job_create for multi-day downloads).",
+		InputSchema: schemaWithEnums[downloadMarketDataInput](map[string][]any{
+			"provider": {"databento"},
+		}),
 		Annotations: writeAnn("Download Market Data", true, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in downloadMarketDataInput) (*mcp.CallToolResult, app.DownloadMarketDataResult, error) {
 		res, err := svc.DownloadMarketData(ctx, app.DownloadMarketDataInput{

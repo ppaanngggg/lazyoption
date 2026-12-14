@@ -9,6 +9,7 @@ import (
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/store"
 )
 
@@ -43,6 +44,7 @@ type experimentSummary struct {
 	EquityCurvePoints     int                         `json:"equity_curve_points"`
 	FinalPositions        []broker.Position           `json:"final_positions"`
 	Performance           []store.StrategyPerformance `json:"performance"`
+	TradeSummary          *app.ExperimentTradeSummary `json:"trade_summary,omitempty"`
 	EquityCurve           []sim.EquityPoint           `json:"equity_curve,omitempty"`
 	StrategiesSnapshot    []store.StrategyRecord      `json:"strategies_snapshot,omitempty"`
 	CreatedAt             string                      `json:"created_at"`
@@ -50,6 +52,10 @@ type experimentSummary struct {
 }
 
 func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot bool) experimentSummary {
+	eqPts := exp.EquityCurvePoints
+	if eqPts == 0 {
+		eqPts = len(exp.EquityCurve)
+	}
 	out := experimentSummary{
 		ID:                  exp.ID,
 		Name:                exp.Name,
@@ -78,7 +84,7 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 		RealizedPL:          exp.RealizedPL,
 		UnrealizedPL:        exp.UnrealizedPL,
 		TotalCommissions:    exp.TotalCommissions,
-		EquityCurvePoints:   len(exp.EquityCurve),
+		EquityCurvePoints:   eqPts,
 		FinalPositions:      exp.FinalPositions,
 		Performance:         exp.Performance,
 		CreatedAt:           exp.CreatedAt,
@@ -107,42 +113,11 @@ type listExperimentsOutput struct {
 }
 
 type strategySnapshotInput struct {
-	ID                    int64    `json:"id,omitempty" jsonschema:"Optional source strategy ID (omit or <=0 for a backtest-only strategy)"`
-	Name                  string   `json:"name" jsonschema:"Strategy display name"`
-	Structure             string   `json:"structure" jsonschema:"Option structure: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
-	Symbols               []string `json:"symbols,omitempty" jsonschema:"Underlying ticker symbols (e.g. [\"SPY\", \"QQQ\"])"`
-	MinDTE                int      `json:"min_dte,omitempty" jsonschema:"Minimum days to expiration"`
-	MaxDTE                int      `json:"max_dte,omitempty" jsonschema:"Maximum days to expiration"`
-	MinDelta              float64  `json:"min_delta,omitempty" jsonschema:"Minimum short leg absolute delta (0..1)"`
-	MaxDelta              float64  `json:"max_delta,omitempty" jsonschema:"Maximum short leg absolute delta (0..1)"`
-	MinAnnualReturn       float64  `json:"min_annual_return,omitempty" jsonschema:"Minimum annualized return as decimal (e.g. 0.12 for 12%)"`
-	PricingMode           string   `json:"pricing_mode,omitempty" jsonschema:"Pricing mode: mid or natural"`
-	MaxSpreadPct          float64  `json:"max_spread_pct,omitempty" jsonschema:"Maximum bid-ask spread percentage as decimal (e.g. 0.10 for 10%)"`
-	WingMode              string   `json:"wing_mode,omitempty" jsonschema:"Wing selection mode for spreads/condors: width or delta"`
-	WingWidth             float64  `json:"wing_width,omitempty" jsonschema:"Strike width in USD between short and long legs when wing_mode=width"`
-	LongMinDelta          float64  `json:"long_min_delta,omitempty" jsonschema:"Minimum long leg absolute delta (0..1) when wing_mode=delta"`
-	LongMaxDelta          float64  `json:"long_max_delta,omitempty" jsonschema:"Maximum long leg absolute delta (0..1) when wing_mode=delta"`
-	AutoCCPositions       bool     `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls (cc only)"`
-	FilterByBP            bool     `json:"filter_by_bp,omitempty" jsonschema:"Filter out signals exceeding available option buying power"`
-	RankBy                string   `json:"rank_by,omitempty" jsonschema:"Ranking criterion: risk_adjusted, target_fit, pop, or annual_return"`
-	AutoExecute           *bool    `json:"auto_execute,omitempty" jsonschema:"Whether to auto-execute simulated orders in this backtest (defaults to true when omitted)"`
-	OrderQuantity         int      `json:"order_quantity,omitempty" jsonschema:"Number of option contracts per order"`
-	MaxOpenPositions      int      `json:"max_open_positions,omitempty" jsonschema:"Maximum concurrent open positions for this strategy"`
-	MaxOrdersPerRun       int      `json:"max_orders_per_run,omitempty" jsonschema:"Maximum orders placed per scan run"`
-	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol,omitempty" jsonschema:"Maximum concurrent open positions per underlying symbol"`
-	OrderType              string   `json:"order_type,omitempty" jsonschema:"Entry order type: limit or market"`
-	CancelAfterMin         int      `json:"cancel_after_min,omitempty" jsonschema:"Auto-cancel unfilled entry orders after N minutes (0 disables)"`
-	ExitEnabled           bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit rules (take profit / stop loss / exit DTE / exit time)"`
-	TakeProfitPct         float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = 50%)"`
-	StopLossPct           float64  `json:"stop_loss_pct,omitempty" jsonschema:"Stop loss threshold as decimal multiple of entry credit (e.g. 2.0 = 200%)"`
-	ExitDTE                int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables; when combined with exit_minutes_before_close, closes N minutes before NYSE close on the exit_dte day)"`
-	ExitMinutesBeforeClose int      `json:"exit_minutes_before_close,omitempty" jsonschema:"Force close N minutes before NYSE session close on expiration day (dte=0), or on the exit_dte day when exit_dte > 0 (e.g. 15 -> 15:45 ET regular, 12:45 ET early close; 0 disables)"`
-	ExitOrderType          string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
-	ORBFilter             string   `json:"orb_filter,omitempty" jsonschema:"Opening Range Breakout filter: none, breakout_up, breakout_down, or inside_range"`
-	ORBWindowMin          int      `json:"orb_window_min,omitempty" jsonschema:"ORB window in minutes"`
-	ScheduleMode          string   `json:"schedule_mode,omitempty" jsonschema:"Replay scan schedule mode: fixed_times, interval, or manual (manual falls back to 10:00 ET daily)"`
-	ScheduleIntervalMin   int      `json:"schedule_interval_min,omitempty" jsonschema:"Scan interval in minutes when schedule_mode=interval"`
-	ScheduleFixedTimes    []string `json:"schedule_fixed_times,omitempty" jsonschema:"Fixed scan times in 24h US Eastern HH:MM when schedule_mode=fixed_times (e.g. [\"10:00\"])"`
+	ID              int64               `json:"id,omitempty" jsonschema:"Optional source strategy ID (omit or <=0 for a backtest-only strategy)"`
+	Name            string              `json:"name" jsonschema:"Strategy display name"`
+	AutoExecute     *bool               `json:"auto_execute,omitempty" jsonschema:"Whether to auto-execute simulated orders in this backtest (defaults to true when omitted)"`
+	AutoCCPositions bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
+	Spec            engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions)"`
 }
 
 func (in strategySnapshotInput) toRecord() store.StrategyRecord {
@@ -151,43 +126,12 @@ func (in strategySnapshotInput) toRecord() store.StrategyRecord {
 		autoExec = *in.AutoExecute
 	}
 	return store.StrategyRecord{
-		ID:                    in.ID,
-		Name:                  in.Name,
-		Structure:             in.Structure,
-		Symbols:               in.Symbols,
-		MinDTE:                in.MinDTE,
-		MaxDTE:                in.MaxDTE,
-		MinDelta:              in.MinDelta,
-		MaxDelta:              in.MaxDelta,
-		MinAnnualReturn:       in.MinAnnualReturn,
-		PricingMode:           in.PricingMode,
-		MaxSpreadPct:          in.MaxSpreadPct,
-		WingMode:              in.WingMode,
-		WingWidth:             in.WingWidth,
-		LongMinDelta:          in.LongMinDelta,
-		LongMaxDelta:          in.LongMaxDelta,
-		AutoCCPositions:       in.AutoCCPositions,
-		FilterByBP:            in.FilterByBP,
-		RankBy:                in.RankBy,
-		Enabled:               true,
-		AutoExecute:           autoExec,
-		OrderQuantity:         in.OrderQuantity,
-		MaxOpenPositions:      in.MaxOpenPositions,
-		MaxOrdersPerRun:       in.MaxOrdersPerRun,
-		MaxPositionsPerSymbol: in.MaxPositionsPerSymbol,
-		OrderType:              in.OrderType,
-		CancelAfterMin:         in.CancelAfterMin,
-		ExitEnabled:           in.ExitEnabled,
-		TakeProfitPct:         in.TakeProfitPct,
-		StopLossPct:           in.StopLossPct,
-		ExitDTE:                in.ExitDTE,
-		ExitMinutesBeforeClose: in.ExitMinutesBeforeClose,
-		ExitOrderType:          in.ExitOrderType,
-		ORBFilter:             in.ORBFilter,
-		ORBWindowMin:          in.ORBWindowMin,
-		ScheduleMode:          in.ScheduleMode,
-		ScheduleIntervalMin:   in.ScheduleIntervalMin,
-		ScheduleFixedTimes:    in.ScheduleFixedTimes,
+		ID:              in.ID,
+		Name:            in.Name,
+		Enabled:         true,
+		AutoExecute:     autoExec,
+		AutoCCPositions: in.AutoCCPositions,
+		Spec:            in.Spec,
 	}
 }
 
@@ -199,8 +143,9 @@ type createExperimentInput struct {
 	Commission         *float64                `json:"commission,omitempty" jsonschema:"Commission in USD per contract (default 0.65)"`
 	Slippage           *float64                `json:"slippage,omitempty" jsonschema:"Half-spread slippage factor for limit order fills in [0, 1]: 0 = exact mid, 0.5 = halfway between mid and natural bid/ask, 1 = natural bid/ask must cross limit price (default 0)"`
 	RiskFreeRate       float64                 `json:"risk_free_rate,omitempty" jsonschema:"Risk-free rate as decimal (default 0.045 = 4.5%)"`
-	StrategyIDs        []int64                 `json:"strategy_ids,omitempty" jsonschema:"Persisted strategy IDs to snapshot and replay. Required unless strategies_snapshot is provided."`
-	StrategiesSnapshot []strategySnapshotInput `json:"strategies_snapshot,omitempty" jsonschema:"Strategy definitions to replay directly (can be backtest-only without saving to the global strategies table). Required unless strategy_ids is provided."`
+	StrategyIDs        []int64                  `json:"strategy_ids,omitempty" jsonschema:"Persisted strategy IDs to snapshot and replay. Required unless strategies_snapshot is provided."`
+	StrategiesSnapshot []strategySnapshotInput  `json:"strategies_snapshot,omitempty" jsonschema:"Strategy definitions to replay directly (can be backtest-only without saving to the global strategies table). Required unless strategy_ids is provided."`
+	RiskPolicy         engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Experiment-level portfolio risk limits (max_open_positions, max_trades_per_day)"`
 	APIKey             string                  `json:"api_key,omitempty" jsonschema:"Optional Databento API key for auto_download"`
 	AutoDownload       bool                    `json:"auto_download,omitempty" jsonschema:"Automatically download missing Databento market data before replaying"`
 	Wait               bool                    `json:"wait,omitempty" jsonschema:"If true, wait up to wait_timeout_sec for the replay to finish before returning"`
@@ -209,6 +154,7 @@ type createExperimentInput struct {
 
 type getExperimentInput struct {
 	ID                        int64 `json:"id" jsonschema:"Experiment ID"`
+	IncludeSummary            bool  `json:"include_summary,omitempty" jsonschema:"Include trade-level summary (win_rate, profit_factor, pin_risk_trades, exit_breakdown, monthly_breakdown) in one call (default false)"`
 	IncludeEquityCurve        bool  `json:"include_equity_curve,omitempty" jsonschema:"Include full equity curve time-series (default false to save context)"`
 	IncludeStrategiesSnapshot bool  `json:"include_strategies_snapshot,omitempty" jsonschema:"Include full strategy snapshots (default false)"`
 }
@@ -246,7 +192,10 @@ type experimentLedgerInput struct {
 
 type experimentTimelineInput struct {
 	ID                 int64  `json:"id" jsonschema:"Experiment ID"`
-	Filter             string `json:"filter,omitempty" jsonschema:"Optional lifecycle filter: all (default), filled, missed, winners, losers, pin_risk, take_profit, stop_loss, time_exit, dte_exit, expired, or assigned"`
+	Filter             string `json:"filter,omitempty" jsonschema:"Optional lifecycle filter: all (default), filled, missed, winners, losers, assignment_risk (any pin/near_pin/full_itm/assigned), pin_risk (strictly pin_risk or assigned), near_pin, full_itm, take_profit, stop_loss, time_exit, dte_exit, expired, or assigned"`
+	FromDate           string `json:"from_date,omitempty" jsonschema:"Optional inclusive start date YYYY-MM-DD (US Eastern)"`
+	ToDate             string `json:"to_date,omitempty" jsonschema:"Optional inclusive end date YYYY-MM-DD (US Eastern)"`
+	StrategyID         *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID filter"`
 	SortBy             string `json:"sort_by,omitempty" jsonschema:"Sort field: time (default), realized_pl, pl_pct, or hold_minutes"`
 	SortDir            string `json:"sort_dir,omitempty" jsonschema:"Sort direction: asc (default for time) or desc (default for realized_pl/pl_pct/hold_minutes)"`
 	TradeGroupID       int64  `json:"trade_group_id,omitempty" jsonschema:"Optional trade group ID to locate its exact lifecycle entry"`
@@ -262,10 +211,20 @@ type experimentIDInput struct {
 func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_list",
-		Description: "List backtest/replay experiments (compact summaries without full equity curves) with pagination.",
+		Description: "List backtest/replay experiments (compact summaries without full equity curves) with SQL-backed pagination (default 20/page, max 100).",
 		Annotations: readOnlyAnn("List Experiments", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listExperimentsInput) (*mcp.CallToolResult, listExperimentsOutput, error) {
-		list, err := svc.ListExperiments(100)
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 20
+		} else if limit > 100 {
+			limit = 100
+		}
+		offset := in.Offset
+		if offset < 0 {
+			offset = 0
+		}
+		list, total, err := svc.ListExperimentsPage(limit, offset)
 		if err != nil {
 			return nil, listExperimentsOutput{}, err
 		}
@@ -273,31 +232,41 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		for _, exp := range list {
 			summaries = append(summaries, summarizeExperiment(exp, false, false))
 		}
-		page, total, limit, offset, hasMore := paginateSlice(summaries, in.Limit, in.Offset, 20, 100)
 		return nil, listExperimentsOutput{
-			Experiments: page,
+			Experiments: summaries,
 			Total:       total,
 			Limit:       limit,
 			Offset:      offset,
-			HasMore:     hasMore,
+			HasMore:     offset+len(summaries) < total,
 		}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_get",
-		Description: "Get detailed metrics, final positions, and strategy performance for a backtest experiment. Set include_equity_curve=true to include the full equity time-series.",
+		Description: "Get detailed metrics, final positions, and strategy performance for a backtest experiment. Set include_summary=true to also include win_rate, profit_factor, pin_risk_trades, exit_breakdown, and monthly_breakdown in one call. Set include_equity_curve=true for the full equity time-series. Note: performance[].estimated_roc is static credit_collected/collateral_deployed, NOT realized return.",
 		Annotations: readOnlyAnn("Get Experiment", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in getExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
 		exp, err := svc.GetExperiment(in.ID)
 		if err != nil {
 			return nil, experimentSummary{}, wrapToolError("experiment_get", err)
 		}
-		return nil, summarizeExperiment(exp, in.IncludeEquityCurve, in.IncludeStrategiesSnapshot), nil
+		out := summarizeExperiment(exp, in.IncludeEquityCurve, in.IncludeStrategiesSnapshot)
+		if in.IncludeSummary {
+			if tl, tErr := svc.GetExperimentTimeline(in.ID, app.ExperimentTimelineQuery{Limit: 1}); tErr == nil {
+				sum := tl.Summary
+				out.TradeSummary = &sum
+			}
+		}
+		return nil, out, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_orders",
-		Description: "List simulated orders placed during a backtest experiment with backend filtering, sorting, and pagination (default 50/page, max 200).",
+		Description: "List simulated orders placed during a backtest experiment with SQL-backed filtering, sorting, and pagination (default 50/page, max 200).",
+		InputSchema: schemaWithEnums[experimentOrdersInput](map[string][]any{
+			"status":   {"all", "filled", "canceled", "expired", "rejected", "open", "active"},
+			"sort_dir": {"desc", "asc"},
+		}),
 		Annotations: readOnlyAnn("List Experiment Orders", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentOrdersInput) (*mcp.CallToolResult, app.ExperimentOrdersPage, error) {
 		page, err := svc.ListExperimentOrders(in.ID, app.ExperimentOrdersQuery{
@@ -316,7 +285,12 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_signals",
-		Description: "List signals generated during a backtest experiment with backend filtering, sorting, and pagination (default 50/page, max 200).",
+		Description: "List signals generated during a backtest experiment with SQL-backed filtering, sorting, and pagination (default 50/page, max 200).",
+		InputSchema: schemaWithEnums[experimentSignalsInput](map[string][]any{
+			"structure": {"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"},
+			"sort_by":   {"time", "annual_return", "net_credit"},
+			"sort_dir":  {"desc", "asc"},
+		}),
 		Annotations: readOnlyAnn("List Experiment Signals", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentSignalsInput) (*mcp.CallToolResult, app.ExperimentSignalsPage, error) {
 		page, err := svc.ListExperimentSignals(in.ID, app.ExperimentSignalsQuery{
@@ -337,7 +311,10 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_ledger",
-		Description: "List cash and realized PnL ledger events (fills, expirations, assignments, commissions) for a backtest experiment with backend filtering, sorting, and pagination (default 50/page, max 200).",
+		Description: "List cash and realized PnL ledger events (fills, expirations, assignments, commissions) for a backtest experiment with SQL-backed filtering, sorting, and pagination (default 50/page, max 200). All timestamps are RFC3339 UTC.",
+		InputSchema: schemaWithEnums[experimentLedgerInput](map[string][]any{
+			"sort_dir": {"asc", "desc"},
+		}),
 		Annotations: readOnlyAnn("List Experiment Ledger", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentLedgerInput) (*mcp.CallToolResult, app.ExperimentLedgerPage, error) {
 		page, err := svc.ListExperimentLedger(in.ID, app.ExperimentLedgerQuery{
@@ -355,11 +332,19 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_timeline",
-		Description: "Get the unified causal lifecycle timeline (scan runs -> candidate signals -> entry orders -> trade groups -> close orders & ledger) plus trade-level summary stats with backend filtering, sorting, and pagination (default 50/page, max 200). Use trade_group_id to jump directly to a specific trade group, or include_chart_trades=true for compact per-trade chart summaries.",
+		Description: "Get the unified causal lifecycle timeline (scan runs -> candidate signals -> entry orders -> trade groups -> close orders & ledger) plus trade-level summary stats (including monthly_breakdown and pin_risk counts) with backend filtering (filter/from_date/to_date/strategy_id/trade_group_id), sorting, and pagination (default 50/page, max 200).",
+		InputSchema: schemaWithEnums[experimentTimelineInput](map[string][]any{
+			"filter":   {"all", "filled", "missed", "winners", "losers", "assignment_risk", "pin_risk", "near_pin", "full_itm", "take_profit", "stop_loss", "time_exit", "dte_exit", "expired", "assigned"},
+			"sort_by":  {"time", "realized_pl", "pl_pct", "hold_minutes"},
+			"sort_dir": {"asc", "desc"},
+		}),
 		Annotations: readOnlyAnn("Get Experiment Timeline", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentTimelineInput) (*mcp.CallToolResult, app.ExperimentTimeline, error) {
 		tl, err := svc.GetExperimentTimeline(in.ID, app.ExperimentTimelineQuery{
 			Filter:             in.Filter,
+			FromDate:           in.FromDate,
+			ToDate:             in.ToDate,
+			StrategyID:         in.StrategyID,
 			SortBy:             in.SortBy,
 			SortDir:            in.SortDir,
 			TradeGroupID:       in.TradeGroupID,
@@ -374,16 +359,27 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	})
 
 	type experimentTradeTrackInput struct {
-		ExperimentID int64 `json:"experiment_id" jsonschema:"Experiment ID"`
-		TradeGroupID int64 `json:"trade_group_id" jsonschema:"Trade group ID within the experiment (from experiment_timeline)"`
+		ExperimentID  int64 `json:"experiment_id" jsonschema:"Experiment ID"`
+		TradeGroupID  int64 `json:"trade_group_id" jsonschema:"Trade group ID within the experiment (from experiment_timeline)"`
+		MaxPoints     int   `json:"max_points,omitempty" jsonschema:"Maximum trajectory points to return (default 120, max 450; downsampling preserves first/last/min/max PnL)"`
+		IncludePoints *bool `json:"include_points,omitempty" jsonschema:"Set false to omit points and return only metadata + fill_quotes (default true)"`
 	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_trade_group_track",
-		Description: "Reconstruct minute-by-minute mark-to-market PnL (total USD) and underlying price trajectory over the lifetime of a trade group in a backtest experiment, along with TP/SL targets and short strikes.",
+		Description: "Reconstruct mark-to-market PnL (total USD) and underlying price trajectory over the lifetime of a trade group in a backtest experiment, along with fill_quotes, TP/SL targets, and short strikes. Downsamples to max_points (default 120) while preserving min/max PnL extremes.",
 		Annotations: readOnlyAnn("Get Trade Group Lifecycle Track", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in experimentTradeTrackInput) (*mcp.CallToolResult, app.TradeGroupTrack, error) {
-		track, err := svc.GetExperimentTradeGroupTrack(in.ExperimentID, in.TradeGroupID)
+		maxPts := in.MaxPoints
+		if maxPts <= 0 {
+			maxPts = 120
+		} else if maxPts > 450 {
+			maxPts = 450
+		}
+		track, err := svc.GetExperimentTradeGroupTrack(in.ExperimentID, in.TradeGroupID, app.TradeGroupTrackQuery{
+			MaxPoints:     maxPts,
+			IncludePoints: in.IncludePoints,
+		})
 		if err != nil {
 			return nil, app.TradeGroupTrack{}, wrapToolError("experiment_trade_group_track", err)
 		}
@@ -416,6 +412,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			RiskFreeRate:       in.RiskFreeRate,
 			StrategyIDs:        in.StrategyIDs,
 			StrategiesSnapshot: snapshots,
+			RiskPolicy:         in.RiskPolicy,
 			APIKey:             in.APIKey,
 			AutoDownload:       in.AutoDownload,
 		})

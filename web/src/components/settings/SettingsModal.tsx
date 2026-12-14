@@ -24,6 +24,8 @@ interface AccountFormState {
   accountId: string
   token: string
   quoteDelayMin: string
+  maxOpenPositions: string
+  maxTradesPerDay: string
   isDefault: boolean
 }
 
@@ -35,6 +37,8 @@ function emptyAccountForm(makeDefault: boolean): AccountFormState {
     accountId: '',
     token: '',
     quoteDelayMin: '15',
+    maxOpenPositions: '0',
+    maxTradesPerDay: '0',
     isDefault: makeDefault,
   }
 }
@@ -154,6 +158,8 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
       accountId: acc.account_id,
       token: '',
       quoteDelayMin: String(acc.quote_delay_min ?? (acc.env === 'production' ? 0 : 15)),
+      maxOpenPositions: String(acc.risk_policy?.max_open_positions ?? 0),
+      maxTradesPerDay: String(acc.risk_policy?.max_trades_per_day ?? 0),
       isDefault: acc.is_default,
     })
     setResettingAccountToken(false)
@@ -178,6 +184,8 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
       return
     }
     const parsedDelay = Math.max(0, Math.floor(Number(accForm.quoteDelayMin) || 0))
+    const maxOpen = Math.max(0, Math.floor(Number(accForm.maxOpenPositions) || 0))
+    const maxDaily = Math.max(0, Math.floor(Number(accForm.maxTradesPerDay) || 0))
     saveAccountMutation.mutate({
       name: accForm.name.trim(),
       provider: accForm.provider,
@@ -186,6 +194,10 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
       token: accForm.token.trim() || undefined,
       is_default: accForm.isDefault,
       quote_delay_min: parsedDelay,
+      risk_policy: {
+        max_open_positions: maxOpen,
+        max_trades_per_day: maxDaily,
+      },
     })
   }
 
@@ -464,6 +476,34 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                     Sandbox feeds are typically delayed 15 min (0 = real-time). Strategy market
                     windows and 0DTE Greeks automatically shift to effective quote time.
                   </span>
+                </label>
+
+                <label className="block text-sm">
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Portfolio Max Open Positions (0 = ∞) <InfoTip term="portfolio_risk" />
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={accForm.maxOpenPositions}
+                    onChange={(e) =>
+                      setAccForm((f) => ({ ...f, maxOpenPositions: e.target.value }))
+                    }
+                    className={`${inputClass} font-mono-num`}
+                  />
+                </label>
+
+                <label className="block text-sm">
+                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
+                    Portfolio Max Trades / Day (0 = ∞)
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={accForm.maxTradesPerDay}
+                    onChange={(e) => setAccForm((f) => ({ ...f, maxTradesPerDay: e.target.value }))}
+                    className={`${inputClass} font-mono-num`}
+                  />
                 </label>
               </div>
 

@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/replay"
 	"lazyoption/internal/settings"
@@ -193,9 +193,10 @@ func (s *Service) recoverInterruptedExperiments() {
 // ExperimentDetail is the hydrated view of an experiment with equity curve, positions, and performance.
 type ExperimentDetail struct {
 	store.ExperimentRecord
-	EquityCurve    []sim.EquityPoint           `json:"equity_curve"`
-	FinalPositions []broker.Position           `json:"final_positions"`
-	Performance    []store.StrategyPerformance `json:"performance"`
+	EquityCurvePoints int                         `json:"equity_curve_points"`
+	EquityCurve       []sim.EquityPoint           `json:"equity_curve"`
+	FinalPositions    []broker.Position           `json:"final_positions"`
+	Performance       []store.StrategyPerformance `json:"performance"`
 }
 
 // CreateExperimentInput holds parameters for creating and starting a replay experiment.
@@ -207,9 +208,10 @@ type CreateExperimentInput struct {
 	Commission         *float64               `json:"commission,omitempty"`
 	Slippage           *float64               `json:"slippage,omitempty"`
 	RiskFreeRate       float64                `json:"risk_free_rate,omitempty"`
-	StrategyIDs        []int64                `json:"strategy_ids,omitempty"`
-	StrategiesSnapshot []store.StrategyRecord `json:"strategies_snapshot,omitempty"`
-	APIKey             string                 `json:"api_key,omitempty"`
+	StrategyIDs        []int64                  `json:"strategy_ids,omitempty"`
+	StrategiesSnapshot []store.StrategyRecord   `json:"strategies_snapshot,omitempty"`
+	RiskPolicy         engine.PortfolioRiskSpec `json:"risk_policy,omitempty"`
+	APIKey             string                   `json:"api_key,omitempty"`
 	AutoDownload       bool                   `json:"auto_download,omitempty"`
 }
 
@@ -219,26 +221,30 @@ type ExperimentSignalsResult struct {
 	Signals []store.SignalRecord  `json:"signals"`
 }
 
-func (s *Service) toExperimentDetail(rec store.ExperimentRecord) ExperimentDetail {
+func (s *Service) toExperimentDetail(rec store.ExperimentRecord, includeEquityCurve bool, equityPointCount int) ExperimentDetail {
 	dto := ExperimentDetail{
-		ExperimentRecord: rec,
-		EquityCurve:      []sim.EquityPoint{},
-		FinalPositions:   []broker.Position{},
-		Performance:      []store.StrategyPerformance{},
+		ExperimentRecord:  rec,
+		EquityCurvePoints: equityPointCount,
+		EquityCurve:       []sim.EquityPoint{},
+		FinalPositions:    []broker.Position{},
+		Performance:       []store.StrategyPerformance{},
 	}
 
-	if pts, err := s.store.ListExperimentEquityPoints(rec.ID); err == nil && len(pts) > 0 {
-		dto.EquityCurve = make([]sim.EquityPoint, 0, len(pts))
-		for _, pt := range pts {
-			ts, _ := time.Parse(time.RFC3339, pt.Timestamp)
-			dto.EquityCurve = append(dto.EquityCurve, sim.EquityPoint{
-				Timestamp:    ts,
-				TotalEquity:  pt.TotalEquity,
-				TotalCash:    pt.TotalCash,
-				OptionBP:     pt.OptionBP,
-				UnrealizedPL: pt.UnrealizedPL,
-				RealizedPL:   pt.RealizedPL,
-			})
+	if includeEquityCurve {
+		if pts, err := s.store.ListExperimentEquityPoints(rec.ID); err == nil && len(pts) > 0 {
+			dto.EquityCurve = make([]sim.EquityPoint, 0, len(pts))
+			for _, pt := range pts {
+				ts, _ := time.Parse(time.RFC3339, pt.Timestamp)
+				dto.EquityCurve = append(dto.EquityCurve, sim.EquityPoint{
+					Timestamp:    ts,
+					TotalEquity:  pt.TotalEquity,
+					TotalCash:    pt.TotalCash,
+					OptionBP:     pt.OptionBP,
+					UnrealizedPL: pt.UnrealizedPL,
+					RealizedPL:   pt.RealizedPL,
+				})
+			}
+			dto.EquityCurvePoints = len(dto.EquityCurve)
 		}
 	}
 
@@ -260,23 +266,46 @@ func (s *Service) toExperimentDetail(rec store.ExperimentRecord) ExperimentDetai
 	return dto
 }
 
-// ListExperiments returns recent experiments with full detail DTOs.
+// ListExperiments returns recent experiments as lightweight summaries (without loading full equity curves).
 func (s *Service) ListExperiments(limit int) ([]ExperimentDetail, error) {
+	items, _, err := s.ListExperimentsPage(limit, 0)
+	return items, err
+}
+
+// ListExperimentsPage returns paginated lightweight experiment summaries along with the total SQL count.
+func (s *Service) ListExperimentsPage(limit, offset int) ([]ExperimentDetail, int, error) {
 	if limit <= 0 {
 		limit = 100
+	} else if limit > 200 {
+		limit = 200
 	}
-	list, err := s.store.ListExperiments(limit)
+	if offset < 0 {
+		offset = 0
+	}
+	total, err := s.store.CountExperiments()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	list, err := s.store.ListExperimentsPage(limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	ids := make([]int64, 0, len(list))
+	for _, rec := range list {
+		ids = append(ids, rec.ID)
+	}
+	eqCounts, err := s.store.CountExperimentEquityPoints(ids)
+	if err != nil {
+		eqCounts = map[int64]int{}
 	}
 	out := make([]ExperimentDetail, 0, len(list))
 	for _, rec := range list {
-		out = append(out, s.toExperimentDetail(rec))
+		out = append(out, s.toExperimentDetail(rec, false, eqCounts[rec.ID]))
 	}
-	return out, nil
+	return out, total, nil
 }
 
-// GetExperiment returns a single experiment by ID.
+// GetExperiment returns a single experiment by ID with its full equity curve.
 func (s *Service) GetExperiment(id int64) (ExperimentDetail, error) {
 	if id <= 0 {
 		return ExperimentDetail{}, invalidInput("invalid experiment id")
@@ -288,7 +317,7 @@ func (s *Service) GetExperiment(id int64) (ExperimentDetail, error) {
 	if rec == nil {
 		return ExperimentDetail{}, ErrNotFound
 	}
-	return s.toExperimentDetail(*rec), nil
+	return s.toExperimentDetail(*rec, true, 0), nil
 }
 
 // CreateExperiment validates inputs, creates an experiment record, and launches async replay execution.
@@ -361,11 +390,14 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		snapshots = append(snapshots, st)
 	}
 
+	if err := engine.ValidatePortfolioRisk(req.RiskPolicy); err != nil {
+		return ExperimentDetail{}, invalidInput(err.Error())
+	}
 	if len(snapshots) == 0 {
 		return ExperimentDetail{}, invalidInput("at least one strategy is required (provide strategies_snapshot or strategy_ids)")
 	}
 	for _, st := range snapshots {
-		for _, sym := range st.Symbols {
+		for _, sym := range st.Spec.Symbols {
 			if clean := strings.ToUpper(strings.TrimSpace(sym)); clean != "" {
 				symSet[clean] = struct{}{}
 			}
@@ -431,6 +463,7 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		RiskFreeRate:       req.RiskFreeRate,
 		StrategyIDs:        resolvedIDs,
 		StrategiesSnapshot: snapshots,
+		RiskPolicy:         req.RiskPolicy,
 	})
 	if err != nil {
 		if acquired {
@@ -454,7 +487,7 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	}
 	go s.executeExperimentAsync(expCtx, sem, acquired, created, fromDate, toEnd, symbols, apiKey, req.AutoDownload)
 
-	return s.toExperimentDetail(created), nil
+	return s.toExperimentDetail(created, false, 0), nil
 }
 
 func resolveExperimentDTEBounds(strategies []store.StrategyRecord) (int, int) {
@@ -463,28 +496,20 @@ func resolveExperimentDTEBounds(strategies []store.StrategyRecord) (int, int) {
 	}
 	minDTE := -1
 	maxDTE := 0
-	unbounded := false
 	for _, st := range strategies {
-		sMin := st.MinDTE
+		sMin, sMax := st.Spec.DTEBounds()
 		if sMin < 0 {
 			sMin = 0
 		}
 		if minDTE < 0 || sMin < minDTE {
 			minDTE = sMin
 		}
-		if st.MaxDTE == 0 && sMin > 0 {
-			unbounded = true
-			continue
-		}
-		if st.MaxDTE > maxDTE {
-			maxDTE = st.MaxDTE
+		if sMax > maxDTE {
+			maxDTE = sMax
 		}
 	}
 	if minDTE < 0 {
 		minDTE = 0
-	}
-	if unbounded {
-		return minDTE, -1
 	}
 	return minDTE, maxDTE
 }
@@ -584,6 +609,7 @@ func (s *Service) executeExperimentAsync(
 		CommissionPerContract: rec.Commission,
 		Slippage:              rec.Slippage,
 		RiskFreeRate:          rec.RiskFreeRate,
+		RiskPolicy:            rec.RiskPolicy,
 	})
 
 	res, err := runner.Run(ctx)
@@ -596,7 +622,7 @@ func (s *Service) executeExperimentAsync(
 	for _, ev := range res.Ledger {
 		ledgerRows = append(ledgerRows, store.LedgerEventRecord{
 			ExperimentID:    rec.ID,
-			Timestamp:       ev.Timestamp.UTC().Format("2006-01-02 15:04:05"),
+			Timestamp:       ev.Timestamp.UTC().Format(time.RFC3339),
 			EventType:       ev.EventType,
 			Symbol:          ev.Symbol,
 			ContractSymbol:  ev.ContractSymbol,
@@ -681,40 +707,33 @@ func (s *Service) ListExperimentOrders(id int64, q ExperimentOrdersQuery) (Exper
 	if err != nil {
 		return ExperimentOrdersPage{}, err
 	}
+	limit, offset := normalizeExperimentPage(q.Limit, q.Offset)
 	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
-	all, err := scoped.ListTradeOrders(store.TradeOrderFilter{
+	filter := store.TradeOrderFilter{
 		StrategyID: q.StrategyID,
 		Status:     q.Status,
-		Limit:      maxExperimentInternalFetch,
-	})
+		Symbol:     q.Symbol,
+		SortDir:    q.SortDir,
+		Limit:      limit,
+		Offset:     offset,
+	}
+	total, err := scoped.CountTradeOrders(filter)
 	if err != nil {
 		return ExperimentOrdersPage{}, err
 	}
-
-	symFilter := strings.ToUpper(strings.TrimSpace(q.Symbol))
-	filtered := make([]store.TradeOrderRecord, 0, len(all))
-	for _, o := range all {
-		if symFilter != "" && !strings.EqualFold(strings.TrimSpace(o.Symbol), symFilter) {
-			continue
-		}
-		filtered = append(filtered, o)
+	items, err := scoped.ListTradeOrders(filter)
+	if err != nil {
+		return ExperimentOrdersPage{}, err
 	}
-
-	sortAsc := strings.EqualFold(strings.TrimSpace(q.SortDir), "asc")
-	sort.Slice(filtered, func(i, j int) bool {
-		if sortAsc {
-			return filtered[i].ID < filtered[j].ID
-		}
-		return filtered[i].ID > filtered[j].ID
-	})
-
-	items, total, limit, offset, hasMore := paginateExperimentSlice(filtered, q.Limit, q.Offset)
+	if items == nil {
+		items = []store.TradeOrderRecord{}
+	}
 	return ExperimentOrdersPage{
 		Items:   items,
 		Total:   total,
 		Limit:   limit,
 		Offset:  offset,
-		HasMore: hasMore,
+		HasMore: offset+len(items) < total,
 	}, nil
 }
 
@@ -734,50 +753,43 @@ func (s *Service) ListExperimentSignals(id int64, q ExperimentSignalsQuery) (Exp
 	if err != nil {
 		return ExperimentSignalsPage{}, err
 	}
+	limit, offset := normalizeExperimentPage(q.Limit, q.Offset)
+	sortBy := strings.ToLower(strings.TrimSpace(q.SortBy))
+	if sortBy == "" {
+		sortBy = "time"
+	}
+	sortDir := strings.ToLower(strings.TrimSpace(q.SortDir))
+	if sortDir != "asc" && sortDir != "desc" {
+		sortDir = "desc"
+	}
 	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
-	signals, err := scoped.ListSignals(store.SignalFilter{
+	filter := store.SignalFilter{
 		RunID:      q.RunID,
 		StrategyID: q.StrategyID,
 		Structure:  q.Structure,
 		Symbol:     q.Symbol,
-	})
+		SortBy:     sortBy,
+		SortDir:    sortDir,
+		Limit:      limit,
+		Offset:     offset,
+	}
+	total, err := scoped.CountSignals(filter)
 	if err != nil {
 		return ExperimentSignalsPage{}, err
 	}
-
-	sortBy := strings.ToLower(strings.TrimSpace(q.SortBy))
-	sortAsc := strings.EqualFold(strings.TrimSpace(q.SortDir), "asc")
-	sort.Slice(signals, func(i, j int) bool {
-		var less bool
-		switch sortBy {
-		case "annual_return":
-			if signals[i].AnnualReturn != signals[j].AnnualReturn {
-				less = signals[i].AnnualReturn < signals[j].AnnualReturn
-			} else {
-				less = signals[i].ID < signals[j].ID
-			}
-		case "net_credit":
-			if signals[i].NetCredit != signals[j].NetCredit {
-				less = signals[i].NetCredit < signals[j].NetCredit
-			} else {
-				less = signals[i].ID < signals[j].ID
-			}
-		default:
-			less = signals[i].ID < signals[j].ID
-		}
-		if sortAsc {
-			return less
-		}
-		return !less
-	})
-
-	items, total, limit, offset, hasMore := paginateExperimentSlice(signals, q.Limit, q.Offset)
+	items, err := scoped.ListSignals(filter)
+	if err != nil {
+		return ExperimentSignalsPage{}, err
+	}
+	if items == nil {
+		items = []store.SignalRecord{}
+	}
 	return ExperimentSignalsPage{
 		Items:   items,
 		Total:   total,
 		Limit:   limit,
 		Offset:  offset,
-		HasMore: hasMore,
+		HasMore: offset+len(items) < total,
 	}, nil
 }
 
@@ -793,42 +805,26 @@ func (s *Service) ListExperimentLedger(id int64, q ExperimentLedgerQuery) (Exper
 	if rec == nil {
 		return ExperimentLedgerPage{}, ErrNotFound
 	}
-	all, err := s.store.ListExperimentLedger(id)
+	limit, offset := normalizeExperimentPage(q.Limit, q.Offset)
+	items, total, err := s.store.QueryExperimentLedger(id, store.LedgerEventFilter{
+		EventType: q.EventType,
+		Symbol:    q.Symbol,
+		SortDir:   q.SortDir,
+		Limit:     limit,
+		Offset:    offset,
+	})
 	if err != nil {
 		return ExperimentLedgerPage{}, err
 	}
-
-	evFilter := strings.ToLower(strings.TrimSpace(q.EventType))
-	if evFilter == "all" {
-		evFilter = ""
+	if items == nil {
+		items = []store.LedgerEventRecord{}
 	}
-	symFilter := strings.ToUpper(strings.TrimSpace(q.Symbol))
-	filtered := make([]store.LedgerEventRecord, 0, len(all))
-	for _, ev := range all {
-		if evFilter != "" && !strings.EqualFold(strings.TrimSpace(ev.EventType), evFilter) {
-			continue
-		}
-		if symFilter != "" && !strings.EqualFold(strings.TrimSpace(ev.Symbol), symFilter) {
-			continue
-		}
-		filtered = append(filtered, ev)
-	}
-
-	sortDesc := strings.EqualFold(strings.TrimSpace(q.SortDir), "desc")
-	sort.Slice(filtered, func(i, j int) bool {
-		if sortDesc {
-			return filtered[i].ID > filtered[j].ID
-		}
-		return filtered[i].ID < filtered[j].ID
-	})
-
-	items, total, limit, offset, hasMore := paginateExperimentSlice(filtered, q.Limit, q.Offset)
 	return ExperimentLedgerPage{
 		Items:   items,
 		Total:   total,
 		Limit:   limit,
 		Offset:  offset,
-		HasMore: hasMore,
+		HasMore: offset+len(items) < total,
 	}, nil
 }
 

@@ -196,10 +196,16 @@ func resolveQuoteDelay(accID *int64, delayByAcc map[int64]int, defaultDelay int)
 }
 
 func strategySpecHash(st store.StrategyRecord, quoteDelayMin int) string {
-	return fmt.Sprintf("%s|%d|%s|%d",
-		st.ScheduleMode,
-		st.ScheduleIntervalMin,
-		strings.Join(st.ScheduleFixedTimes, ","),
+	win := ""
+	if st.Spec.Schedule.EntryWindow != nil {
+		win = st.Spec.Schedule.EntryWindow.Start + "-" + st.Spec.Schedule.EntryWindow.End
+	}
+	return fmt.Sprintf("%s|%d|%s|%s|%v|%d",
+		st.Spec.Schedule.Mode,
+		st.Spec.Schedule.IntervalMin,
+		strings.Join(st.Spec.Schedule.FixedTimes, ","),
+		win,
+		st.Spec.Schedule.Weekdays,
 		quoteDelayMin,
 	)
 }
@@ -219,10 +225,10 @@ func (r *Runtime) reconcileStrategies(
 		if !st.Enabled {
 			continue
 		}
-		if st.ScheduleMode != "interval" && st.ScheduleMode != "fixed_times" {
+		if st.Spec.Schedule.Mode != "interval" && st.Spec.Schedule.Mode != "fixed_times" {
 			continue
 		}
-		if st.ScheduleMode == "fixed_times" && len(st.ScheduleFixedTimes) == 0 {
+		if st.Spec.Schedule.Mode == "fixed_times" && len(st.Spec.Schedule.FixedTimes) == 0 {
 			continue
 		}
 		delay := resolveQuoteDelay(st.BrokerAccountID, delayByAcc, defaultDelay)
@@ -301,10 +307,7 @@ func (r *Runtime) reconcileTradeGroups(
 			continue
 		}
 		st, ok := stratByID[*tg.StrategyID]
-		if !ok || !st.ExitEnabled {
-			continue
-		}
-		if st.TakeProfitPct <= 0 && st.StopLossPct <= 0 && st.ExitDTE <= 0 && st.ExitMinutesBeforeClose <= 0 {
+		if !ok || len(st.Spec.Exits) == 0 {
 			continue
 		}
 		delay := resolveQuoteDelay(tg.BrokerAccountID, delayByAcc, defaultDelay)
@@ -365,9 +368,13 @@ func (r *Runtime) runStrategyWorker(
 
 	var lastRun time.Time
 	firedSlots := make(map[string]bool)
-	fixedSet := make(map[string]bool, len(strat.ScheduleFixedTimes))
-	for _, hhmm := range strat.ScheduleFixedTimes {
+	fixedSet := make(map[string]bool, len(strat.Spec.Schedule.FixedTimes))
+	for _, hhmm := range strat.Spec.Schedule.FixedTimes {
 		fixedSet[hhmm] = true
+	}
+	weekdaySet := make(map[time.Weekday]bool, len(strat.Spec.Schedule.Weekdays))
+	for _, wd := range strat.Spec.Schedule.Weekdays {
+		weekdaySet[time.Weekday(wd)] = true
 	}
 
 	evaluate := func() {
@@ -376,11 +383,21 @@ func (r *Runtime) runStrategyWorker(
 			!IsEffectiveRegularMarketHours(now, quoteDelayMin) {
 			return
 		}
+		eff := EffectiveMarketTime(now, quoteDelayMin).In(NYLocation())
+		if len(weekdaySet) > 0 && !weekdaySet[eff.Weekday()] {
+			return
+		}
+		hhmm := eff.Format("15:04")
+		if ew := strat.Spec.Schedule.EntryWindow; ew != nil {
+			if (ew.Start != "" && hhmm < ew.Start) || (ew.End != "" && hhmm > ew.End) {
+				return
+			}
+		}
 
 		shouldRun := false
-		switch strat.ScheduleMode {
+		switch strat.Spec.Schedule.Mode {
 		case "interval":
-			interval := time.Duration(strat.ScheduleIntervalMin) * time.Minute
+			interval := time.Duration(strat.Spec.Schedule.IntervalMin) * time.Minute
 			if interval <= 0 {
 				interval = 15 * time.Minute
 			}
@@ -388,9 +405,7 @@ func (r *Runtime) runStrategyWorker(
 				shouldRun = true
 			}
 		case "fixed_times":
-			eff := EffectiveMarketTime(now, quoteDelayMin).In(NYLocation())
 			dayKey := eff.Format("2006-01-02")
-			hhmm := eff.Format("15:04")
 			slotKey := dayKey + "|" + hhmm
 			if fixedSet[hhmm] && !firedSlots[slotKey] {
 				// Prune prior days to keep map bounded.

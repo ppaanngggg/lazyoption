@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -308,13 +309,15 @@ func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 		Name:            "TP/SL CSP",
 		BrokerAccountID: &acc.ID,
 		Structure:       "csp",
-		Symbols:         []string{"SPY"},
-		ExitEnabled:     true,
-		TakeProfitPct:   0.50,
-		StopLossPct:            1.00,
-		ExitMinutesBeforeClose: 15,
-		ExitOrderType:          "limit",
 		Enabled:         true,
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+				{Name: "SL", Trigger: engine.ExitTrigger{Type: "loss_pct", Value: 1.00}, OrderType: "limit"},
+				{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "limit"},
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

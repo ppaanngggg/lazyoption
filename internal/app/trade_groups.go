@@ -21,6 +21,37 @@ func (s *Service) ListTradeGroups(filter store.TradeGroupFilter) ([]store.TradeG
 	return s.store.ListTradeGroups(filter)
 }
 
+// ListTradeGroupsPage returns paginated trade groups matching the filter along with the total SQL count.
+func (s *Service) ListTradeGroupsPage(filter store.TradeGroupFilter) ([]store.TradeGroupRecord, int, error) {
+	if filter.BrokerAccountID != nil && *filter.BrokerAccountID <= 0 {
+		return nil, 0, invalidInput("invalid broker_account_id")
+	}
+	if filter.StrategyID != nil && *filter.StrategyID <= 0 {
+		return nil, 0, invalidInput("invalid strategy_id")
+	}
+	filter.Status = strings.TrimSpace(filter.Status)
+	if filter.Limit <= 0 {
+		filter.Limit = 50
+	} else if filter.Limit > 200 {
+		filter.Limit = 200
+	}
+	if filter.Offset < 0 {
+		filter.Offset = 0
+	}
+	total, err := s.store.CountTradeGroups(filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	items, err := s.store.ListTradeGroups(filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	if items == nil {
+		items = []store.TradeGroupRecord{}
+	}
+	return items, total, nil
+}
+
 // CloseTradeGroup places a closing order for an open trade group.
 func (s *Service) CloseTradeGroup(ctx context.Context, id int64, opts executor.CloseTradeGroupOptions) (store.TradeOrderRecord, error) {
 	if id <= 0 {

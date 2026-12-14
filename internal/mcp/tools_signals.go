@@ -76,6 +76,16 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}),
 		Annotations: readOnlyAnn("List Signals", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listSignalsInput) (*mcp.CallToolResult, listSignalsOutput, error) {
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 50
+		} else if limit > 200 {
+			limit = 200
+		}
+		offset := in.Offset
+		if offset < 0 {
+			offset = 0
+		}
 		res, err := svc.ListSignals(app.ListSignalsInput{
 			RunID:          in.RunID,
 			StrategyID:     in.StrategyID,
@@ -83,18 +93,19 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Structure:      in.Structure,
 			Symbol:         in.Symbol,
 			OnlyAffordable: in.OnlyAffordable,
+			Limit:          limit,
+			Offset:         offset,
 		})
 		if err != nil {
 			return nil, listSignalsOutput{}, wrapToolError("signal_list", err)
 		}
-		page, total, limit, offset, hasMore := paginateSlice(res.Signals, in.Limit, in.Offset, 50, 200)
 		return nil, listSignalsOutput{
 			Run:     res.Run,
-			Signals: page,
-			Total:   total,
+			Signals: res.Signals,
+			Total:   res.Total,
 			Limit:   limit,
 			Offset:  offset,
-			HasMore: hasMore,
+			HasMore: offset+len(res.Signals) < res.Total,
 		}, nil
 	})
 

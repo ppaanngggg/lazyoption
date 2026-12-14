@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/settings"
@@ -71,9 +72,18 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 	}
 
 	// Create an enabled strategy; omitting both strategy_ids and strategies_snapshot must still fail.
+	cspSpec, err := engine.BuildPreset("csp", engine.PresetOptions{
+		Symbols:  []string{"SPY"},
+		MinDTE:   1,
+		MaxDTE:   21,
+		MinDelta: 0.1,
+		MaxDelta: 0.4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	stratRec, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "SPY CSP", Structure: "csp", Symbols: []string{"SPY"},
-		MinDTE: 1, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.4, Enabled: true,
+		Name: "SPY CSP", Structure: "csp", Enabled: true, Spec: cspSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +106,7 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 		FromDate: "2026-05-04",
 		ToDate:   "2026-05-05",
 		StrategiesSnapshot: []store.StrategyRecord{
-			{Name: "", Structure: "csp", Symbols: []string{"SPY"}},
+			{Name: "", Structure: "csp", Spec: cspSpec},
 		},
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for invalid strategies_snapshot entry, got %v", err)
@@ -264,6 +274,11 @@ func TestCreateExperiment_BacktestOnlyStrategiesSnapshot(t *testing.T) {
 	svc, st, dir := setupTestAppService(t)
 	seedMinimalLake(t, dir)
 
+	specA, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.1, MaxDelta: 0.4})
+	specA.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
+	specB, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.2, MaxDelta: 0.35})
+	specB.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"14:30"}}
+
 	// Zero persisted strategies in DB.
 	created, err := svc.CreateExperiment(CreateExperimentInput{
 		Name:     "Ad-hoc Snapshot Replay",
@@ -271,28 +286,16 @@ func TestCreateExperiment_BacktestOnlyStrategiesSnapshot(t *testing.T) {
 		ToDate:   "2026-05-04",
 		StrategiesSnapshot: []store.StrategyRecord{
 			{
-				Name:               "Backtest CSP A",
-				Structure:          "csp",
-				Symbols:            []string{"SPY"},
-				MinDTE:             1,
-				MaxDTE:             30,
-				MinDelta:           0.1,
-				MaxDelta:           0.4,
-				AutoExecute:        true,
-				ScheduleMode:       "fixed_times",
-				ScheduleFixedTimes: []string{"10:00"},
+				Name:        "Backtest CSP A",
+				Structure:   "csp",
+				AutoExecute: true,
+				Spec:        specA,
 			},
 			{
-				Name:               "Backtest CSP B",
-				Structure:          "csp",
-				Symbols:            []string{"SPY"},
-				MinDTE:             1,
-				MaxDTE:             30,
-				MinDelta:           0.2,
-				MaxDelta:           0.35,
-				AutoExecute:        true,
-				ScheduleMode:       "fixed_times",
-				ScheduleFixedTimes: []string{"14:30"},
+				Name:        "Backtest CSP B",
+				Structure:   "csp",
+				AutoExecute: true,
+				Spec:        specB,
 			},
 		},
 	})
@@ -386,6 +389,8 @@ func TestCreateExperiment_ConcurrencyLimitAndQueue(t *testing.T) {
 	}
 	svc.cacheStore = gate
 
+	queuedSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.1, MaxDelta: 0.4})
+	queuedSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	makeReq := func(name string) CreateExperimentInput {
 		return CreateExperimentInput{
 			Name:     name,
@@ -393,16 +398,10 @@ func TestCreateExperiment_ConcurrencyLimitAndQueue(t *testing.T) {
 			ToDate:   "2026-05-04",
 			StrategiesSnapshot: []store.StrategyRecord{
 				{
-					Name:               "Queued Test CSP",
-					Structure:          "csp",
-					Symbols:            []string{"SPY"},
-					MinDTE:             1,
-					MaxDTE:             30,
-					MinDelta:           0.1,
-					MaxDelta:           0.4,
-					AutoExecute:        true,
-					ScheduleMode:       "fixed_times",
-					ScheduleFixedTimes: []string{"10:00"},
+					Name:        "Queued Test CSP",
+					Structure:   "csp",
+					AutoExecute: true,
+					Spec:        queuedSpec,
 				},
 			},
 		}
@@ -533,18 +532,14 @@ func TestCreateExperiment_SlippageValidationAndPersistence(t *testing.T) {
 	svc, _, dir := setupTestAppService(t)
 	seedMinimalLake(t, dir)
 
+	slipSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.1, MaxDelta: 0.4})
+	slipSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	baseSnap := []store.StrategyRecord{
 		{
-			Name:               "Slippage Test CSP",
-			Structure:          "csp",
-			Symbols:            []string{"SPY"},
-			MinDTE:             0,
-			MaxDTE:             0,
-			MinDelta:           0.1,
-			MaxDelta:           0.4,
-			AutoExecute:        true,
-			ScheduleMode:       "fixed_times",
-			ScheduleFixedTimes: []string{"10:00"},
+			Name:        "Slippage Test CSP",
+			Structure:   "csp",
+			AutoExecute: true,
+			Spec:        slipSpec,
 		},
 	}
 

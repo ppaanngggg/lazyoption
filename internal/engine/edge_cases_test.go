@@ -6,9 +6,8 @@ import (
 )
 
 func TestSortCandidates_TieBreakers(t *testing.T) {
-	cfg := StrategyConfig{
-		Strategy: StrategyCSP,
-		RankBy:   RankAnnualReturn,
+	spec := StrategySpec{
+		Constraints: CandidatePolicy{RankBy: RankAnnualReturn},
 	}
 
 	// All candidates tie on AnnualizedReturn (0.20) so tie-breakers govern exact order:
@@ -32,7 +31,7 @@ func TestSortCandidates_TieBreakers(t *testing.T) {
 		},
 	}
 
-	sortCandidates(cands, cfg)
+	sortSpecCandidates(cands, spec)
 
 	want := []string{"C_BEST", "C_HIGH_STRIKE", "C_LATER_EXP", "C_WIDE_SPREAD"}
 	for i, w := range want {

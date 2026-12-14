@@ -12,6 +12,7 @@ import (
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
 	"lazyoption/internal/settings"
@@ -352,25 +353,30 @@ func (f *fakeBroker) counts() (quoteCalls, orderCalls int) {
 }
 
 func validCSPStrategy(name string, brokerAccountID *int64) store.StrategyRecord {
+	spec, err := engine.BuildPreset("csp", engine.PresetOptions{
+		Symbols:  []string{"SPY"},
+		MinDTE:   1,
+		MaxDTE:   45,
+		MinDelta: 0.05,
+		MaxDelta: 0.45,
+	})
+	if err != nil {
+		panic(err)
+	}
+	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
+	spec.Legs[0].Liquidity.MaxSpreadPct = 0.30
+	spec.Constraints.MinAnnualReturn = 0.01
+	spec.Entry.PricingMode = engine.PricingMid
+	spec.Entry.OrderType = "limit"
+	spec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
+	spec.MaxOpenPositions = 5
 	return store.StrategyRecord{
-		Name:                  name,
-		BrokerAccountID:       brokerAccountID,
-		Structure:             "csp",
-		Symbols:               []string{"SPY"},
-		MinDTE:                1,
-		MaxDTE:                45,
-		MinDelta:              0.05,
-		MaxDelta:              0.45,
-		MinAnnualReturn:       0.01,
-		PricingMode:           "mid",
-		MaxSpreadPct:          0.30,
-		Enabled:               true,
-		AutoExecute:           false,
-		OrderQuantity:         1,
-		MaxOpenPositions:      5,
-		MaxOrdersPerRun:       1,
-		MaxPositionsPerSymbol: 1,
-		OrderType:             "limit",
+		Name:            name,
+		BrokerAccountID: brokerAccountID,
+		Structure:       "csp",
+		Enabled:         true,
+		AutoExecute:     false,
+		Spec:            spec,
 	}
 }
 

@@ -48,16 +48,20 @@ type Store interface {
 	// Signals
 	SaveScanSignals(runID int64, signals []SignalRecord) error
 	ListSignals(f SignalFilter) ([]SignalRecord, error)
+	CountSignals(f SignalFilter) (int, error)
 	GetSignalByID(id int64) (*SignalRecord, error)
 
 	// Trade orders & performance
 	CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error)
 	GetTradeOrder(id int64) (*TradeOrderRecord, error)
 	ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error)
+	CountTradeOrders(f TradeOrderFilter) (int, error)
 	UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error
 	UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error
 	UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error
 	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)
+	CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error)
+	CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error)
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
 	GetStrategyPerformance() ([]StrategyPerformance, error)
 
@@ -66,6 +70,7 @@ type Store interface {
 	GetTradeGroup(id int64) (*TradeGroupRecord, error)
 	GetTradeGroupByOpenOrderID(openOrderID int64) (*TradeGroupRecord, error)
 	ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, error)
+	CountTradeGroups(f TradeGroupFilter) (int, error)
 	UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
 	DeleteTradeGroup(id int64) error
 
@@ -74,14 +79,18 @@ type Store interface {
 	UpdateExperiment(e ExperimentRecord) error
 	GetExperiment(id int64) (*ExperimentRecord, error)
 	ListExperiments(limit int) ([]ExperimentRecord, error)
+	ListExperimentsPage(limit, offset int) ([]ExperimentRecord, error)
+	CountExperiments() (int, error)
 	DeleteExperiment(id int64) error
 	FailInterruptedExperiments() (int64, error)
 
 	// Experiment Ledger & Equity Curve
 	SaveExperimentLedger(experimentID int64, events []LedgerEventRecord) error
 	ListExperimentLedger(experimentID int64) ([]LedgerEventRecord, error)
+	QueryExperimentLedger(experimentID int64, f LedgerEventFilter) ([]LedgerEventRecord, int, error)
 	SaveExperimentEquityPoints(experimentID int64, points []EquityPointRecord) error
 	ListExperimentEquityPoints(experimentID int64) ([]EquityPointRecord, error)
+	CountExperimentEquityPoints(experimentIDs []int64) (map[int64]int, error)
 
 	// Treasury yield curves (daily historical snapshots)
 	SaveTreasuryCurves(curves []TreasuryCurveRecord) error

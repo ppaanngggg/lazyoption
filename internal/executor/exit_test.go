@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/store"
 )
 
@@ -26,9 +27,8 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 		stratCfg.Name = name
 		stratCfg.BrokerAccountID = &accID
 		stratCfg.Structure = "csp"
-		stratCfg.Symbols = []string{"SPY"}
+		stratCfg.Spec.Symbols = []string{"SPY"}
 		stratCfg.Enabled = true
-		stratCfg.ExitEnabled = true
 		strat, err := st.CreateStrategy(stratCfg)
 		if err != nil {
 			t.Fatalf("%s: CreateStrategy: %v", name, err)
@@ -120,8 +120,9 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 
 	t.Run("TakeProfit", func(t *testing.T) {
 		runCase(t, "TP Strat", store.StrategyRecord{
-			TakeProfitPct: 0.50,
-			ExitOrderType: "limit",
+			Spec: engine.StrategySpec{
+				Exits: []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"}},
+			},
 		}, []broker.OptionContract{
 			{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-06-19", Bid: 0.90, Ask: 1.00},
 		}, "2026-06-19", nowMarket, "auto_tp", "take_profit", 0.95)
@@ -129,9 +130,12 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 
 	t.Run("StopLoss", func(t *testing.T) {
 		runCase(t, "SL Strat", store.StrategyRecord{
-			TakeProfitPct: 0.50,
-			StopLossPct:   1.00,
-			ExitOrderType: "limit",
+			Spec: engine.StrategySpec{
+				Exits: []engine.ExitRuleSpec{
+					{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+					{Name: "SL", Trigger: engine.ExitTrigger{Type: "loss_pct", Value: 1.00}, OrderType: "limit"},
+				},
+			},
 		}, []broker.OptionContract{
 			{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-06-19", Bid: 4.10, Ask: 4.30},
 		}, "2026-06-19", nowMarket, "auto_sl", "stop_loss", 4.20)
@@ -139,8 +143,9 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 
 	t.Run("DTEExit", func(t *testing.T) {
 		runCase(t, "DTE Strat", store.StrategyRecord{
-			ExitDTE:       21,
-			ExitOrderType: "market",
+			Spec: engine.StrategySpec{
+				Exits: []engine.ExitRuleSpec{{Name: "DTE", Trigger: engine.ExitTrigger{Type: "dte_lte", Value: 21}, OrderType: "market"}},
+			},
 		}, []broker.OptionContract{
 			{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 1.40, Ask: 1.60},
 		}, "2026-05-15", nowMarket, "auto_dte", "dte_exit", 1.50)
@@ -153,13 +158,13 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 		*nowPtr = time.Date(2026, 5, 1, 15, 44, 0, 0, loc)
 
 		strat, err := st.CreateStrategy(store.StrategyRecord{
-			Name:                   "0DTE Time Exit",
-			Structure:              "csp",
-			Symbols:                []string{"SPY"},
-			Enabled:                true,
-			ExitEnabled:            true,
-			ExitMinutesBeforeClose: 15,
-			ExitOrderType:          "market",
+			Name:      "0DTE Time Exit",
+			Structure: "csp",
+			Enabled:   true,
+			Spec: engine.StrategySpec{
+				Symbols: []string{"SPY"},
+				Exits:   []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}},
+			},
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
@@ -258,11 +263,11 @@ func TestSuperviseExitRules_ProductionBlocked(t *testing.T) {
 		Name:            "Prod Exit Strat",
 		BrokerAccountID: &prodAcc.ID,
 		Structure:       "csp",
-		Symbols:         []string{"SPY"},
 		Enabled:         true,
-		ExitEnabled:     true,
-		ExitDTE:         30,
-		ExitOrderType:   "market",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits:   []engine.ExitRuleSpec{{Name: "DTE", Trigger: engine.ExitTrigger{Type: "dte_lte", Value: 30}, OrderType: "market"}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -327,15 +332,17 @@ func TestSuperviseExitRules_SkipsExpiredTradeGroup(t *testing.T) {
 	accID := accs[0].ID
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:                   "0DTE Exit Guard",
-		BrokerAccountID:        &accID,
-		Structure:              "csp",
-		Symbols:                []string{"SPY"},
-		Enabled:                true,
-		ExitEnabled:            true,
-		ExitDTE:                1,
-		ExitMinutesBeforeClose: 15,
-		ExitOrderType:          "market",
+		Name:            "0DTE Exit Guard",
+		BrokerAccountID: &accID,
+		Structure:       "csp",
+		Enabled:         true,
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "DTE", Trigger: engine.ExitTrigger{Type: "dte_lte", Value: 1}, OrderType: "market"},
+				{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"},
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -419,105 +426,5 @@ func TestComputeTradeGroupCloseCost_ZeroBidWingConsistency(t *testing.T) {
 	}
 	if closeMid2 < 0.0099 || closeMid2 > 0.0101 || closeNat2 < 0.0199 || closeNat2 > 0.0201 {
 		t.Fatalf("CSP close cost = (mid=%.4f, nat=%.4f), want (0.0100, 0.0200)", closeMid2, closeNat2)
-	}
-}
-
-func TestEvaluateTimeExitTrigger_Matrix(t *testing.T) {
-	loc := nyLocation()
-
-	cases := []struct {
-		name       string
-		exitDTE    int
-		exitMin    int
-		expiration string
-		now        time.Time
-		want       string
-	}{
-		{
-			name:       "ExitMinOnly_MultiDTE_DoesNotCloseBeforeExpiryDay",
-			exitDTE:    0,
-			exitMin:    15,
-			expiration: "2026-05-08",
-			now:        time.Date(2026, 5, 1, 15, 50, 0, 0, loc), // DTE=7, 15:50 ET
-			want:       "",
-		},
-		{
-			name:       "ExitMinOnly_ExpiryDay_BeforeCutoff",
-			exitDTE:    0,
-			exitMin:    15,
-			expiration: "2026-05-01",
-			now:        time.Date(2026, 5, 1, 15, 44, 0, 0, loc), // DTE=0, 15:44 ET
-			want:       "",
-		},
-		{
-			name:       "ExitMinOnly_ExpiryDay_AtCutoff",
-			exitDTE:    0,
-			exitMin:    15,
-			expiration: "2026-05-01",
-			now:        time.Date(2026, 5, 1, 15, 45, 0, 0, loc), // DTE=0, 15:45 ET
-			want:       "auto_time",
-		},
-		{
-			name:       "ExitMinOnly_EarlyCloseDay_BlackFriday",
-			exitDTE:    0,
-			exitMin:    15,
-			expiration: "2025-11-28",
-			now:        time.Date(2025, 11, 28, 12, 45, 0, 0, loc), // DTE=0, 12:45 ET (13:00 close)
-			want:       "auto_time",
-		},
-		{
-			name:       "ExitDTEOnly_ClosesImmediatelyAtOpen",
-			exitDTE:    7,
-			exitMin:    0,
-			expiration: "2026-05-08",
-			now:        time.Date(2026, 5, 1, 9, 35, 0, 0, loc), // DTE=7, 09:35 ET
-			want:       "auto_dte",
-		},
-		{
-			name:       "BothSet_OnExitDTEDay_WaitsUntilBeforeClose",
-			exitDTE:    7,
-			exitMin:    15,
-			expiration: "2026-05-08",
-			now:        time.Date(2026, 5, 1, 15, 0, 0, 0, loc), // DTE=7, 15:00 ET
-			want:       "",
-		},
-		{
-			name:       "BothSet_OnExitDTEDay_TriggersAtCutoff",
-			exitDTE:    7,
-			exitMin:    15,
-			expiration: "2026-05-08",
-			now:        time.Date(2026, 5, 1, 15, 45, 0, 0, loc), // DTE=7, 15:45 ET
-			want:       "auto_time",
-		},
-		{
-			name:       "BothSet_PastExitDTE_FallbackImmediate",
-			exitDTE:    7,
-			exitMin:    15,
-			expiration: "2026-05-08",
-			now:        time.Date(2026, 5, 2, 10, 0, 0, 0, loc), // DTE=6 < 7
-			want:       "auto_dte",
-		},
-		{
-			name:       "BothDisabled_HoldToExpiration",
-			exitDTE:    0,
-			exitMin:    0,
-			expiration: "2026-05-01",
-			now:        time.Date(2026, 5, 1, 15, 59, 0, 0, loc),
-			want:       "",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			strat := &store.StrategyRecord{
-				ExitEnabled:            true,
-				ExitDTE:                tc.exitDTE,
-				ExitMinutesBeforeClose: tc.exitMin,
-			}
-			got := evaluateTimeExitTrigger(strat, tc.expiration, tc.now)
-			if got != tc.want {
-				t.Fatalf("evaluateTimeExitTrigger() = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }

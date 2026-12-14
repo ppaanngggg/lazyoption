@@ -10,92 +10,28 @@ import (
 
 // StrategyPatch holds optional fields for partially updating an existing strategy.
 type StrategyPatch struct {
-	Name                  *string   `json:"name,omitempty" jsonschema:"Strategy display name"`
-	BrokerAccountID       *int64    `json:"broker_account_id,omitempty" jsonschema:"Broker account ID to bind this strategy to (call broker_account_list for IDs)"`
-	ClearBrokerAccount    bool      `json:"clear_broker_account,omitempty" jsonschema:"Set true to unbind broker_account_id and fall back to the default broker account"`
-	Structure             *string   `json:"structure,omitempty" jsonschema:"Option structure: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
-	Symbols               *[]string `json:"symbols,omitempty" jsonschema:"Underlying ticker symbols (e.g. [\"AAPL\", \"NVDA\"])"`
-	MinDTE                *int      `json:"min_dte,omitempty" jsonschema:"Minimum days to expiration"`
-	MaxDTE                *int      `json:"max_dte,omitempty" jsonschema:"Maximum days to expiration"`
-	MinDelta              *float64  `json:"min_delta,omitempty" jsonschema:"Minimum short leg absolute delta (0..1)"`
-	MaxDelta              *float64  `json:"max_delta,omitempty" jsonschema:"Maximum short leg absolute delta (0..1)"`
-	MinAnnualReturn       *float64  `json:"min_annual_return,omitempty" jsonschema:"Minimum annualized return as decimal (e.g. 0.12 for 12%)"`
-	PricingMode           *string   `json:"pricing_mode,omitempty" jsonschema:"Pricing mode: mid or natural"`
-	MaxSpreadPct          *float64  `json:"max_spread_pct,omitempty" jsonschema:"Maximum bid-ask spread percentage as decimal (e.g. 0.10 for 10%)"`
-	WingMode              *string   `json:"wing_mode,omitempty" jsonschema:"Wing selection mode for spreads/condors: width (uses wing_width) or delta (uses long_min_delta/long_max_delta)"`
-	WingWidth             *float64  `json:"wing_width,omitempty" jsonschema:"Strike width in USD between short and long legs when wing_mode=width (e.g. 5.0)"`
-	LongMinDelta          *float64  `json:"long_min_delta,omitempty" jsonschema:"Minimum long leg absolute delta (0..1) when wing_mode=delta"`
-	LongMaxDelta          *float64  `json:"long_max_delta,omitempty" jsonschema:"Maximum long leg absolute delta (0..1) when wing_mode=delta"`
-	AutoCCPositions       *bool     `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls (cc structure only)"`
-	FilterByBP            *bool     `json:"filter_by_bp,omitempty" jsonschema:"Filter out signals exceeding available option buying power"`
-	RankBy                *string   `json:"rank_by,omitempty" jsonschema:"Ranking criterion: risk_adjusted, target_fit, pop, or annual_return"`
-	Enabled               *bool     `json:"enabled,omitempty" jsonschema:"Whether strategy is enabled for scheduled and all-strategy scans"`
-	AutoExecute           *bool     `json:"auto_execute,omitempty" jsonschema:"WARNING: if true, scan_run and scheduled scans will automatically submit orders (sandbox-only by default)"`
-	OrderQuantity         *int      `json:"order_quantity,omitempty" jsonschema:"Number of option contracts per order"`
-	MaxOpenPositions      *int      `json:"max_open_positions,omitempty" jsonschema:"Maximum concurrent open positions for this strategy"`
-	MaxOrdersPerRun       *int      `json:"max_orders_per_run,omitempty" jsonschema:"Maximum orders placed per scan run"`
-	MaxPositionsPerSymbol *int      `json:"max_positions_per_symbol,omitempty" jsonschema:"Maximum concurrent open positions per underlying symbol"`
-	OrderType             *string   `json:"order_type,omitempty" jsonschema:"Entry order type: limit or market"`
-	CancelAfterMin        *int      `json:"cancel_after_min,omitempty" jsonschema:"Auto-cancel unfilled entry orders after N minutes (0 disables)"`
-	ExitEnabled           *bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit monitoring (take profit / stop loss / exit DTE / exit time)"`
-	TakeProfitPct         *float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = close at 50% max profit)"`
-	StopLossPct           *float64  `json:"stop_loss_pct,omitempty" jsonschema:"Stop loss threshold as decimal multiple of entry credit (e.g. 2.0 = stop out at 200% of credit loss)"`
-	ExitDTE                *int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables; when combined with exit_minutes_before_close, closes N minutes before NYSE close on the exit_dte day)"`
-	ExitMinutesBeforeClose *int      `json:"exit_minutes_before_close,omitempty" jsonschema:"Force close N minutes before NYSE session close on expiration day (dte=0), or on the exit_dte day when exit_dte > 0 (e.g. 15 -> 15:45 ET regular, 12:45 ET early close; 0 disables)"`
-	ExitOrderType          *string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
-	ORBFilter             *string   `json:"orb_filter,omitempty" jsonschema:"Opening Range Breakout filter: none, breakout_up, breakout_down, or inside_range"`
-	ORBWindowMin          *int      `json:"orb_window_min,omitempty" jsonschema:"Opening Range Breakout window in minutes (default 30)"`
-	ScheduleMode          *string   `json:"schedule_mode,omitempty" jsonschema:"Schedule mode: manual, interval (uses schedule_interval_min), or fixed_times (uses schedule_fixed_times)"`
-	ScheduleIntervalMin   *int      `json:"schedule_interval_min,omitempty" jsonschema:"Scan interval in minutes when schedule_mode=interval"`
-	ScheduleFixedTimes    *[]string `json:"schedule_fixed_times,omitempty" jsonschema:"Fixed scan times in 24h US Eastern HH:MM when schedule_mode=fixed_times (e.g. [\"09:45\", \"14:30\"])"`
-}
-
-func isValidStructure(s string) bool {
-	switch engine.StrategyType(s) {
-	case engine.StrategyCSP,
-		engine.StrategyCC,
-		engine.StrategyBullPutSpread,
-		engine.StrategyBearCallSpread,
-		engine.StrategyIronCondor:
-		return true
-	default:
-		return false
-	}
-}
-
-func isValidORBFilter(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "none", "breakout_up", "breakout_down", "inside_range":
-		return true
-	default:
-		return false
-	}
+	Name               *string              `json:"name,omitempty" jsonschema:"Strategy display name"`
+	BrokerAccountID    *int64               `json:"broker_account_id,omitempty" jsonschema:"Broker account ID to bind this strategy to (call broker_account_list for IDs)"`
+	ClearBrokerAccount bool                 `json:"clear_broker_account,omitempty" jsonschema:"Set true to unbind broker_account_id and fall back to the default broker account"`
+	Enabled            *bool                `json:"enabled,omitempty" jsonschema:"Whether strategy is enabled for scheduled and all-strategy scans"`
+	AutoExecute        *bool                `json:"auto_execute,omitempty" jsonschema:"WARNING: if true, scan_run and scheduled scans will automatically submit orders (sandbox-only by default)"`
+	AutoCCPositions    *bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
+	Spec               *engine.StrategySpec `json:"spec,omitempty" jsonschema:"Full StrategySpec replacing the existing spec"`
 }
 
 func validateStrategyInputs(body store.StrategyRecord) string {
 	if strings.TrimSpace(body.Name) == "" {
 		return "strategy name is required"
 	}
-	if !isValidStructure(body.Structure) {
-		return "unsupported strategy structure"
-	}
-	if body.ExitMinutesBeforeClose < 0 || body.ExitMinutesBeforeClose > 390 {
-		return "invalid exit_minutes_before_close (expected 0..390 minutes before NYSE close)"
-	}
-	if !isValidORBFilter(body.ORBFilter) {
-		return "invalid orb_filter (expected none, breakout_up, breakout_down, or inside_range)"
-	}
-	switch strings.ToLower(strings.TrimSpace(body.ScheduleMode)) {
-	case "", "manual", "interval", "fixed_times":
-	default:
-		return "invalid schedule_mode (expected manual, interval, or fixed_times)"
-	}
-	for _, raw := range body.ScheduleFixedTimes {
-		if _, _, ok := store.ParseClockHHMM(raw); !ok {
-			return "invalid schedule_fixed_times entry (expected HH:MM in 24h ET, e.g. 10:00)"
-		}
+	if err := engine.ValidateSpec(body.Spec); err != nil {
+		return err.Error()
 	}
 	return ""
+}
+
+// ListStrategyPresets returns built-in StrategySpec preset templates.
+func (s *Service) ListStrategyPresets() []engine.PresetInfo {
+	return engine.ListPresets()
 }
 
 // ListStrategies returns all persisted strategies.
@@ -184,110 +120,17 @@ func (s *Service) PatchStrategy(id int64, patch StrategyPatch) (store.StrategyRe
 		v := *patch.BrokerAccountID
 		existing.BrokerAccountID = &v
 	}
-	if patch.Structure != nil {
-		existing.Structure = *patch.Structure
-	}
-	if patch.Symbols != nil {
-		existing.Symbols = *patch.Symbols
-	}
-	if patch.MinDTE != nil {
-		existing.MinDTE = *patch.MinDTE
-	}
-	if patch.MaxDTE != nil {
-		existing.MaxDTE = *patch.MaxDTE
-	}
-	if patch.MinDelta != nil {
-		existing.MinDelta = *patch.MinDelta
-	}
-	if patch.MaxDelta != nil {
-		existing.MaxDelta = *patch.MaxDelta
-	}
-	if patch.MinAnnualReturn != nil {
-		existing.MinAnnualReturn = *patch.MinAnnualReturn
-	}
-	if patch.PricingMode != nil {
-		existing.PricingMode = *patch.PricingMode
-	}
-	if patch.MaxSpreadPct != nil {
-		existing.MaxSpreadPct = *patch.MaxSpreadPct
-	}
-	if patch.WingMode != nil {
-		existing.WingMode = *patch.WingMode
-	}
-	if patch.WingWidth != nil {
-		existing.WingWidth = *patch.WingWidth
-	}
-	if patch.LongMinDelta != nil {
-		existing.LongMinDelta = *patch.LongMinDelta
-	}
-	if patch.LongMaxDelta != nil {
-		existing.LongMaxDelta = *patch.LongMaxDelta
-	}
-	if patch.AutoCCPositions != nil {
-		existing.AutoCCPositions = *patch.AutoCCPositions
-	}
-	if patch.FilterByBP != nil {
-		existing.FilterByBP = *patch.FilterByBP
-	}
-	if patch.RankBy != nil {
-		existing.RankBy = *patch.RankBy
-	}
 	if patch.Enabled != nil {
 		existing.Enabled = *patch.Enabled
 	}
 	if patch.AutoExecute != nil {
 		existing.AutoExecute = *patch.AutoExecute
 	}
-	if patch.OrderQuantity != nil {
-		existing.OrderQuantity = *patch.OrderQuantity
+	if patch.AutoCCPositions != nil {
+		existing.AutoCCPositions = *patch.AutoCCPositions
 	}
-	if patch.MaxOpenPositions != nil {
-		existing.MaxOpenPositions = *patch.MaxOpenPositions
-	}
-	if patch.MaxOrdersPerRun != nil {
-		existing.MaxOrdersPerRun = *patch.MaxOrdersPerRun
-	}
-	if patch.MaxPositionsPerSymbol != nil {
-		existing.MaxPositionsPerSymbol = *patch.MaxPositionsPerSymbol
-	}
-	if patch.OrderType != nil {
-		existing.OrderType = *patch.OrderType
-	}
-	if patch.CancelAfterMin != nil {
-		existing.CancelAfterMin = *patch.CancelAfterMin
-	}
-	if patch.ExitEnabled != nil {
-		existing.ExitEnabled = *patch.ExitEnabled
-	}
-	if patch.TakeProfitPct != nil {
-		existing.TakeProfitPct = *patch.TakeProfitPct
-	}
-	if patch.StopLossPct != nil {
-		existing.StopLossPct = *patch.StopLossPct
-	}
-	if patch.ExitDTE != nil {
-		existing.ExitDTE = *patch.ExitDTE
-	}
-	if patch.ExitMinutesBeforeClose != nil {
-		existing.ExitMinutesBeforeClose = *patch.ExitMinutesBeforeClose
-	}
-	if patch.ExitOrderType != nil {
-		existing.ExitOrderType = *patch.ExitOrderType
-	}
-	if patch.ORBFilter != nil {
-		existing.ORBFilter = *patch.ORBFilter
-	}
-	if patch.ORBWindowMin != nil {
-		existing.ORBWindowMin = *patch.ORBWindowMin
-	}
-	if patch.ScheduleMode != nil {
-		existing.ScheduleMode = *patch.ScheduleMode
-	}
-	if patch.ScheduleIntervalMin != nil {
-		existing.ScheduleIntervalMin = *patch.ScheduleIntervalMin
-	}
-	if patch.ScheduleFixedTimes != nil {
-		existing.ScheduleFixedTimes = *patch.ScheduleFixedTimes
+	if patch.Spec != nil {
+		existing.Spec = *patch.Spec
 	}
 
 	return s.UpdateStrategy(id, existing)
@@ -306,7 +149,7 @@ func (s *Service) DeleteStrategy(id int64) error {
 	return nil
 }
 
-// GetStrategyPerformance returns aggregated order/credit/collateral performance per strategy.
+// GetStrategyPerformance returns aggregated execution metrics per strategy.
 func (s *Service) GetStrategyPerformance() ([]store.StrategyPerformance, error) {
 	return s.store.GetStrategyPerformance()
 }

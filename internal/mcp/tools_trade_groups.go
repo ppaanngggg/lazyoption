@@ -68,27 +68,38 @@ type reconciliationOutput struct {
 func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "trade_group_list",
-		Description: "List tracked trade groups (open/closed/expired/assigned option positions) with optional filtering and pagination. Note: entry_credit is per-share USD; collateral and realized_pl are total USD.",
+		Description: "List tracked trade groups (open/closed/expired/assigned option positions) with SQL-backed filtering and pagination (default 50/page, max 200). Note: entry_credit is per-share USD; collateral and realized_pl are total USD.",
 		InputSchema: schemaWithEnums[listTradeGroupsInput](map[string][]any{
-			"status": {"open", "closed", "expired", "assigned"},
+			"status": {"all", "open", "closed", "expired", "assigned"},
 		}),
 		Annotations: readOnlyAnn("List Trade Groups", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listTradeGroupsInput) (*mcp.CallToolResult, listTradeGroupsOutput, error) {
-		groups, err := svc.ListTradeGroups(store.TradeGroupFilter{
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 50
+		} else if limit > 200 {
+			limit = 200
+		}
+		offset := in.Offset
+		if offset < 0 {
+			offset = 0
+		}
+		groups, total, err := svc.ListTradeGroupsPage(store.TradeGroupFilter{
 			BrokerAccountID: in.BrokerAccountID,
 			StrategyID:      in.StrategyID,
 			Status:          in.Status,
+			Limit:           limit,
+			Offset:          offset,
 		})
 		if err != nil {
 			return nil, listTradeGroupsOutput{}, wrapToolError("trade_group_list", err)
 		}
-		page, total, limit, offset, hasMore := paginateSlice(groups, in.Limit, in.Offset, 50, 200)
 		return nil, listTradeGroupsOutput{
-			TradeGroups: page,
+			TradeGroups: groups,
 			Total:       total,
 			Limit:       limit,
 			Offset:      offset,
-			HasMore:     hasMore,
+			HasMore:     offset+len(groups) < total,
 		}, nil
 	})
 
@@ -102,14 +113,9 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 			return nil, reconciliationOutput{}, wrapToolError("broker_account_reconcile", err)
 		}
 		out := reconciliationOutput{AccountReconciliation: rec}
-		if accounts, lErr := svc.ListBrokerAccounts(); lErr == nil {
-			for _, a := range accounts {
-				if a.ID == in.ID {
-					out.BrokerAccountName = a.Name
-					out.Env = a.Env
-					break
-				}
-			}
+		if acc, gErr := svc.GetBrokerAccount(in.ID); gErr == nil {
+			out.BrokerAccountName = acc.Name
+			out.Env = acc.Env
 		}
 		return nil, out, nil
 	})

@@ -14,6 +14,7 @@ import (
 type SignalsResult struct {
 	Run     *store.ScanRunRecord `json:"run"`
 	Signals []store.SignalRecord `json:"signals"`
+	Total   int                  `json:"total,omitempty"`
 }
 
 // PayoffPoint represents one price/PnL coordinate on a signal's payoff curve.
@@ -43,6 +44,7 @@ type ListSignalsInput struct {
 	Symbol         string
 	OnlyAffordable bool
 	Limit          int
+	Offset         int
 }
 
 // RunScan executes a manual scan (optionally scoped to a single strategy) and runs auto-execution.
@@ -169,14 +171,24 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 		}
 	}
 
-	signals, err := s.store.ListSignals(store.SignalFilter{
+	offset := input.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	sigFilter := store.SignalFilter{
 		RunID:          runID,
 		StrategyID:     input.StrategyID,
 		Structure:      strings.TrimSpace(input.Structure),
 		Symbol:         strings.TrimSpace(input.Symbol),
 		OnlyAffordable: input.OnlyAffordable,
 		Limit:          limit,
-	})
+		Offset:         offset,
+	}
+	total, err := s.store.CountSignals(sigFilter)
+	if err != nil {
+		return SignalsResult{}, err
+	}
+	signals, err := s.store.ListSignals(sigFilter)
 	if err != nil {
 		return SignalsResult{}, err
 	}
@@ -187,6 +199,7 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 	return SignalsResult{
 		Run:     run,
 		Signals: signals,
+		Total:   total,
 	}, nil
 }
 

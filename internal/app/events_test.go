@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -77,15 +78,22 @@ func TestService_StrategyMutationsPublishEvents(t *testing.T) {
 	ch, unsub := svc.SubscribeEvents()
 	defer unsub()
 
-	created, err := svc.CreateStrategy(store.StrategyRecord{
-		Name:      "SPY 0DTE IC",
-		Structure: "iron_condor",
+	icSpec, err := engine.BuildPreset("iron_condor", engine.PresetOptions{
 		Symbols:   []string{"SPY"},
 		MinDTE:    0,
 		MaxDTE:    0,
 		MinDelta:  0.08,
 		MaxDelta:  0.14,
+		WingWidth: 5,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	created, err := svc.CreateStrategy(store.StrategyRecord{
+		Name:      "SPY 0DTE IC",
+		Structure: "iron_condor",
 		Enabled:   true,
+		Spec:      icSpec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

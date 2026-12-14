@@ -19,7 +19,7 @@ func (s *Server) handleGetMarketDataStatus(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleGetMarketDataInventory(w http.ResponseWriter, r *http.Request) {
-	inv, err := s.svc.GetMarketDataInventory()
+	inv, err := s.svc.GetMarketDataInventory(r.URL.Query().Get("symbol"))
 	if err != nil {
 		writeAppError(w, err, "")
 		return
@@ -118,7 +118,12 @@ func (s *Server) handleClearMarketData(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListExperiments(w http.ResponseWriter, r *http.Request) {
-	list, err := s.svc.ListExperiments(100)
+	limit := parseQueryInt(r, "limit")
+	if limit <= 0 {
+		limit = 100
+	}
+	offset := parseQueryInt(r, "offset")
+	list, _, err := s.svc.ListExperimentsPage(limit, offset)
 	if err != nil {
 		writeAppError(w, err, "")
 		return
@@ -271,6 +276,9 @@ func (s *Server) handleGetExperimentTimeline(w http.ResponseWriter, r *http.Requ
 	}
 	q := app.ExperimentTimelineQuery{
 		Filter:             r.URL.Query().Get("filter"),
+		FromDate:           r.URL.Query().Get("from_date"),
+		ToDate:             r.URL.Query().Get("to_date"),
+		StrategyID:         parseQueryInt64Ptr(r, "strategy_id"),
 		SortBy:             r.URL.Query().Get("sort_by"),
 		SortDir:            r.URL.Query().Get("sort_dir"),
 		TradeGroupID:       parseQueryInt64(r, "trade_group_id"),
@@ -297,7 +305,13 @@ func (s *Server) handleGetExperimentTradeGroupTrack(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusBadRequest, "invalid trade group id")
 		return
 	}
-	track, err := s.svc.GetExperimentTradeGroupTrack(id, groupID)
+	var trackQuery app.TradeGroupTrackQuery
+	trackQuery.MaxPoints = parseQueryInt(r, "max_points")
+	if raw := strings.TrimSpace(r.URL.Query().Get("include_points")); raw != "" {
+		v := parseQueryBool(r, "include_points")
+		trackQuery.IncludePoints = &v
+	}
+	track, err := s.svc.GetExperimentTradeGroupTrack(id, groupID, trackQuery)
 	if err != nil {
 		writeAppError(w, err, "trade group not found")
 		return

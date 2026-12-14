@@ -35,6 +35,37 @@ func (s *Service) ListOrders(filter store.TradeOrderFilter) ([]store.TradeOrderR
 	return s.store.ListTradeOrders(filter)
 }
 
+// ListOrdersPage returns paginated trade orders matching the filter along with the total SQL count.
+func (s *Service) ListOrdersPage(filter store.TradeOrderFilter) ([]store.TradeOrderRecord, int, error) {
+	if filter.BrokerAccountID != nil && *filter.BrokerAccountID <= 0 {
+		return nil, 0, invalidInput("invalid broker_account_id")
+	}
+	if filter.StrategyID != nil && *filter.StrategyID <= 0 {
+		return nil, 0, invalidInput("invalid strategy_id")
+	}
+	filter.Status = strings.TrimSpace(filter.Status)
+	if filter.Limit <= 0 {
+		filter.Limit = 50
+	} else if filter.Limit > 200 {
+		filter.Limit = 200
+	}
+	if filter.Offset < 0 {
+		filter.Offset = 0
+	}
+	total, err := s.store.CountTradeOrders(filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	items, err := s.store.ListTradeOrders(filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	if items == nil {
+		items = []store.TradeOrderRecord{}
+	}
+	return items, total, nil
+}
+
 // SyncOrders synchronizes order statuses from the broker (all accounts, or one account when brokerAccountID is set).
 func (s *Service) SyncOrders(ctx context.Context, brokerAccountID *int64) ([]store.TradeOrderRecord, error) {
 	var (

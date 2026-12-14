@@ -10,6 +10,7 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/scanner"
 	"lazyoption/internal/scheduler"
@@ -33,6 +34,7 @@ type Config struct {
 	CommissionPerContract float64
 	Slippage              float64
 	RiskFreeRate          float64
+	RiskPolicy            engine.PortfolioRiskSpec
 	StrategyID            *int64
 }
 
@@ -143,17 +145,22 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			return
 		}
 		activeStrategies = append(activeStrategies, *st)
-		if !st.ExitEnabled {
+		if len(st.Spec.Exits) == 0 {
 			return
 		}
 		hasExitStrategies = true
-		if st.TakeProfitPct > 0 || st.StopLossPct > 0 || st.ExitDTE > 0 {
+		if st.Spec.HasIntradayPriceExits() {
 			hasPriceOrDTEExits = true
 		}
-		if st.ExitMinutesBeforeClose > 0 {
-			exitOffsets[st.ExitMinutesBeforeClose] = true
-			if st.ExitMinutesBeforeClose > maxExitOffset {
-				maxExitOffset = st.ExitMinutesBeforeClose
+		for _, exRule := range st.Spec.Exits {
+			if strings.EqualFold(exRule.Trigger.Type, "dte_lte") {
+				hasPriceOrDTEExits = true
+			}
+		}
+		for _, offset := range st.Spec.ExitMinutesBeforeClose() {
+			exitOffsets[offset] = true
+			if offset > maxExitOffset {
+				maxExitOffset = offset
 			}
 		}
 	}
@@ -225,23 +232,62 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	sort.Strings(sortedDates)
 
 	for _, st := range activeStrategies {
-		mode := store.NormalizeScheduleMode(st.ScheduleMode)
+		mode := store.NormalizeScheduleMode(st.Spec.Schedule.Mode)
+		weekdayAllowed := func(d time.Time) bool {
+			if len(st.Spec.Schedule.Weekdays) == 0 {
+				return true
+			}
+			wd := int(d.Weekday())
+			for _, allowed := range st.Spec.Schedule.Weekdays {
+				if allowed == wd {
+					return true
+				}
+			}
+			return false
+		}
+		inEntryWindow := func(t time.Time) bool {
+			ew := st.Spec.Schedule.EntryWindow
+			if ew == nil {
+				return true
+			}
+			hhmm := t.Format("15:04")
+			if ew.Start != "" && hhmm < ew.Start {
+				return false
+			}
+			if ew.End != "" && hhmm > ew.End {
+				return false
+			}
+			return true
+		}
+		stratMaxExitMin := 0
+		for _, off := range st.Spec.ExitMinutesBeforeClose() {
+			if off > stratMaxExitMin {
+				stratMaxExitMin = off
+			}
+		}
 
 		switch {
-		case mode == "fixed_times" && len(st.ScheduleFixedTimes) > 0:
+		case mode == "fixed_times" && len(st.Spec.Schedule.FixedTimes) > 0:
 			for _, dateStr := range sortedDates {
 				d, pErr := time.ParseInLocation("2006-01-02", dateStr, loc)
-				if pErr != nil {
+				if pErr != nil || !weekdayAllowed(d) {
 					continue
 				}
 				openT, closeT := sessionBoundsOrDefault(d, loc)
-				for _, hhmm := range st.ScheduleFixedTimes {
+				cutoff := closeT
+				if stratMaxExitMin > 0 {
+					cutoff = closeT.Add(-time.Duration(stratMaxExitMin) * time.Minute)
+				}
+				for _, hhmm := range st.Spec.Schedule.FixedTimes {
 					h, m, ok := store.ParseClockHHMM(hhmm)
 					if !ok {
 						continue
 					}
 					trigT := time.Date(d.Year(), d.Month(), d.Day(), h, m, 0, 0, loc)
-					if trigT.Before(openT) || trigT.After(closeT) {
+					if trigT.Before(openT) || trigT.After(closeT) || !inEntryWindow(trigT) {
+						continue
+					}
+					if stratMaxExitMin > 0 && !trigT.Before(cutoff) {
 						continue
 					}
 					addScanTrigger(trigT, st.ID)
@@ -249,25 +295,29 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			}
 
 		case mode == "interval":
-			intervalMin := st.ScheduleIntervalMin
+			intervalMin := st.Spec.Schedule.IntervalMin
 			if intervalMin <= 0 {
 				intervalMin = 15
 			}
 			step := time.Duration(intervalMin) * time.Minute
 			for _, dateStr := range sortedDates {
 				d, pErr := time.ParseInLocation("2006-01-02", dateStr, loc)
-				if pErr != nil {
+				if pErr != nil || !weekdayAllowed(d) {
 					continue
 				}
 				openT, closeT := sessionBoundsOrDefault(d, loc)
-				if st.ExitEnabled && st.ExitMinutesBeforeClose > 0 && st.MinDTE <= st.ExitDTE {
-					cutoff := closeT.Add(-time.Duration(st.ExitMinutesBeforeClose) * time.Minute)
-					for trigT := openT; trigT.Before(cutoff); trigT = trigT.Add(step) {
-						addScanTrigger(trigT, st.ID)
-					}
-					continue
+				cutoff := closeT
+				hasCutoff := stratMaxExitMin > 0
+				if hasCutoff {
+					cutoff = closeT.Add(-time.Duration(stratMaxExitMin) * time.Minute)
 				}
 				for trigT := openT; !trigT.After(closeT); trigT = trigT.Add(step) {
+					if hasCutoff && !trigT.Before(cutoff) {
+						break
+					}
+					if !inEntryWindow(trigT) {
+						continue
+					}
 					addScanTrigger(trigT, st.ID)
 				}
 			}
@@ -275,11 +325,13 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		default:
 			for _, dateStr := range sortedDates {
 				d, pErr := time.ParseInLocation("2006-01-02", dateStr, loc)
-				if pErr != nil {
+				if pErr != nil || !weekdayAllowed(d) {
 					continue
 				}
 				trigT := time.Date(d.Year(), d.Month(), d.Day(), 10, 0, 0, 0, loc)
-				addScanTrigger(trigT, st.ID)
+				if inEntryWindow(trigT) {
+					addScanTrigger(trigT, st.ID)
+				}
 			}
 		}
 	}
@@ -396,14 +448,20 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 				scanRuns++
 				totalSignals += outcome.Run.SignalCount
 
+				var acctEquity float64
+				if bal, aErr := simBroker.GetBalances(ctx, outcome.AccountID); aErr == nil {
+					acctEquity = bal.TotalEquity
+				}
 				orderCount, warnings := ex.ExecuteAuto(ctx, executor.AutoExecuteInput{
-					RunID:        outcome.Run.ID,
-					Mode:         outcome.Mode,
-					AccountID:    outcome.AccountID,
-					Strategies:   outcome.Strategies,
-					Positions:    outcome.Positions,
-					OptionBP:     outcome.OptionBP,
-					HasAccountBP: outcome.HasAccountBP,
+					RunID:         outcome.Run.ID,
+					Mode:          outcome.Mode,
+					AccountID:     outcome.AccountID,
+					Strategies:    outcome.Strategies,
+					Positions:     outcome.Positions,
+					OptionBP:      outcome.OptionBP,
+					HasAccountBP:  outcome.HasAccountBP,
+					AccountEquity: acctEquity,
+					PortfolioRisk: r.cfg.RiskPolicy,
 				})
 				if orderCount > 0 || len(warnings) > 0 {
 					allErrors := append(append([]string{}, outcome.ScanErrors...), warnings...)

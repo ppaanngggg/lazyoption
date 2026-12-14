@@ -8,6 +8,7 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -136,46 +137,33 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	defer st.Close()
 
 	// Create a CSP strategy and a CC strategy (AutoCCPositions=true) to test full Wheel transition.
+	cspSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 21, MinDelta: 0.10, MaxDelta: 0.45})
+	cspSpec.Constraints.MinAnnualReturn = 0.05
+	cspSpec.Legs[0].Liquidity.MaxSpreadPct = 0.25
+	cspSpec.Entry.OrderType = "market"
+	cspSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:             "SPY Weekly CSP",
-		Structure:        "csp",
-		Symbols:          []string{"SPY"},
-		MinDTE:           1,
-		MaxDTE:           21,
-		MinDelta:         0.10,
-		MaxDelta:         0.45,
-		MinAnnualReturn:  0.05,
-		PricingMode:      "mid",
-		MaxSpreadPct:     0.25,
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 1,
-		MaxOrdersPerRun:  1,
-		OrderType:        "market",
+		Name:        "SPY Weekly CSP",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        cspSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	ccSpec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{}, MinDTE: 1, MaxDTE: 21, MinDelta: 0.10, MaxDelta: 0.45})
+	ccSpec.Symbols = nil
+	ccSpec.Constraints.MinAnnualReturn = 0.05
+	ccSpec.Legs[0].Liquidity.MaxSpreadPct = 0.25
+	ccSpec.Entry.OrderType = "market"
+	ccSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:             "SPY Auto CC",
-		Structure:        "cc",
-		Symbols:          []string{},
-		MinDTE:           1,
-		MaxDTE:           21,
-		MinDelta:         0.10,
-		MaxDelta:         0.45,
-		MinAnnualReturn:  0.05,
-		PricingMode:      "mid",
-		MaxSpreadPct:     0.25,
-		AutoCCPositions:  true,
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 1,
-		MaxOrdersPerRun:  1,
-		OrderType:        "market",
+		Name:            "SPY Auto CC",
+		AutoCCPositions: true,
+		Enabled:         true,
+		AutoExecute:     true,
+		Spec:            ccSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -304,30 +292,19 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 	}
 	defer st.Close()
 
+	orbSpec, _ := engine.BuildPreset("bull_put_spread", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.05, MaxDelta: 0.45, WingWidth: 5})
+	orbSpec.Constraints.MinAnnualReturn = 0.01
+	orbSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
+	orbSpec.Legs[1].Liquidity.MaxSpreadPct = 0.50
+	orbSpec.Entry.OrderType = "market"
+	orbSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
+	orbSpec.Filters = []engine.FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_up"}}
+	orbSpec.Exits = []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:             "0DTE ORB Bull Put",
-		Structure:        "bull_put_spread",
-		Symbols:          []string{"SPY"},
-		MinDTE:           0,
-		MaxDTE:           0,
-		MinDelta:         0.05,
-		MaxDelta:         0.45,
-		WingMode:         "width",
-		WingWidth:        5,
-		MinAnnualReturn:  0.01,
-		PricingMode:      "mid",
-		MaxSpreadPct:     0.50,
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 1,
-		MaxOrdersPerRun:  1,
-		OrderType:        "market",
-		ExitEnabled:            true,
-		ExitMinutesBeforeClose: 15,
-		ExitOrderType:          "market",
-		ORBFilter:        "breakout_up",
-		ORBWindowMin:     30,
+		Name:        "0DTE ORB Bull Put",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        orbSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -404,16 +381,16 @@ func TestCopyStrategiesAndCopySelectedStrategies(t *testing.T) {
 	}
 	defer src.Close()
 
+	s1Spec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 7, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.3})
 	s1, err := src.CreateStrategy(store.StrategyRecord{
-		Name: "Enabled CSP", Structure: "csp", Symbols: []string{"SPY"},
-		MinDTE: 7, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.3, Enabled: true,
+		Name: "Enabled CSP", Enabled: true, Spec: s1Spec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	s2Spec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 7, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.3})
 	s2, err := src.CreateStrategy(store.StrategyRecord{
-		Name: "Disabled CC", Structure: "cc", Symbols: []string{"SPY"},
-		MinDTE: 7, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.3, Enabled: false,
+		Name: "Disabled CC", Enabled: false, Spec: s2Spec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -524,48 +501,31 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	defer st.Close()
 
 	// Strategy 1: targeted CSP with 50% take profit.
+	tpSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 21, MinDelta: 0.10, MaxDelta: 0.45})
+	tpSpec.Constraints.MinAnnualReturn = 0.05
+	tpSpec.Legs[0].Liquidity.MaxSpreadPct = 0.25
+	tpSpec.Entry.OrderType = "market"
+	tpSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
+	tpSpec.Exits = []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "market"}}
 	s1, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "Target CSP TP",
-		Structure:        "csp",
-		Symbols:          []string{"SPY"},
-		MinDTE:           1,
-		MaxDTE:           21,
-		MinDelta:         0.10,
-		MaxDelta:         0.45,
-		MinAnnualReturn:  0.05,
-		PricingMode:      "mid",
-		MaxSpreadPct:     0.25,
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 1,
-		MaxOrdersPerRun:  1,
-		OrderType:        "market",
-		ExitEnabled:      true,
-		TakeProfitPct:    0.50,
-		ExitOrderType:    "market",
+		Name:        "Target CSP TP",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        tpSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Strategy 2: another enabled CSP that should NOT run when StrategyID=&s1.ID.
+	ignSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 21, MinDelta: 0.10, MaxDelta: 0.45})
+	ignSpec.Constraints.MinAnnualReturn = 0.05
+	ignSpec.Legs[0].Liquidity.MaxSpreadPct = 0.25
+	ignSpec.Entry.OrderType = "market"
+	ignSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:             "Ignored CSP",
-		Structure:        "csp",
-		Symbols:          []string{"SPY"},
-		MinDTE:           1,
-		MaxDTE:           21,
-		MinDelta:         0.10,
-		MaxDelta:         0.45,
-		MinAnnualReturn:  0.05,
-		PricingMode:      "mid",
-		MaxSpreadPct:     0.25,
-		Enabled:          true,
-		AutoExecute:      true,
-		OrderQuantity:    1,
-		MaxOpenPositions: 1,
-		MaxOrdersPerRun:  1,
-		OrderType:        "market",
+		Name:        "Ignored CSP",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        ignSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -652,31 +612,26 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 	}
 
 	// 1. Fixed-times strategy: triggers at 09:45 and 14:30 ET (2 scans; offsets ignored in replay).
+	fixedSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
+	fixedSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"09:45", "14:30"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "Fixed Times CSP", Structure: "csp", Symbols: []string{"SPY"},
-		MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45,
-		PricingMode: "mid", Enabled: true, AutoExecute: false,
-		ScheduleMode: "fixed_times", ScheduleFixedTimes: []string{"09:45", "14:30"},
+		Name: "Fixed Times CSP", Enabled: true, AutoExecute: false, Spec: fixedSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// 2. Interval strategy: 120m interval across full [09:30, 16:00] ET -> 09:30, 11:30, 13:30, 15:30 (4 scans; offsets ignored in replay).
+	intSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
+	intSpec.Schedule = engine.ScheduleSpec{Mode: "interval", IntervalMin: 120}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "Interval CSP", Structure: "csp", Symbols: []string{"SPY"},
-		MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45,
-		PricingMode: "mid", Enabled: true, AutoExecute: false,
-		ScheduleMode: "interval", ScheduleIntervalMin: 120,
+		Name: "Interval CSP", Enabled: true, AutoExecute: false, Spec: intSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// 3. Manual strategy with empty CronSpec -> falls back to 10:00 ET daily (1 scan).
+	manSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
+	manSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "Manual CSP", Structure: "csp", Symbols: []string{"SPY"},
-		MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45,
-		PricingMode: "mid", Enabled: true, AutoExecute: false,
-		ScheduleMode: "manual",
+		Name: "Manual CSP", Enabled: true, AutoExecute: false, Spec: manSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -732,25 +687,15 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 
 	// Strategy places a limit order at mid (~2.00) with CancelAfterMin=10.
 	// Market quotes drop right after the scan so the limit order stays unfilled until TTL cancels it at 10:10.
+	ttlSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.05, MaxDelta: 0.50})
+	ttlSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
+	ttlSpec.Entry.CancelAfterMin = 10
+	ttlSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:               "TTL Cancel CSP",
-		Structure:          "csp",
-		Symbols:            []string{"SPY"},
-		MinDTE:             0,
-		MaxDTE:             0,
-		MinDelta:           0.05,
-		MaxDelta:           0.50,
-		PricingMode:        "mid",
-		MaxSpreadPct:       0.50,
-		Enabled:            true,
-		AutoExecute:        true,
-		OrderQuantity:      1,
-		MaxOpenPositions:   1,
-		MaxOrdersPerRun:    1,
-		OrderType:          "limit",
-		CancelAfterMin:     10,
-		ScheduleMode:       "fixed_times",
-		ScheduleFixedTimes: []string{"10:00"},
+		Name:        "TTL Cancel CSP",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        ttlSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -842,26 +787,15 @@ func TestRunner_0DTE_HoldToExpiration_ClosesTradeGroupsAndReusesSlots(t *testing
 	}
 	defer st.Close()
 
+	holdSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.05, MaxDelta: 0.50})
+	holdSpec.Constraints.MinAnnualReturn = 0.01
+	holdSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
+	holdSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:               "SPY 0DTE CSP Hold",
-		Structure:          "csp",
-		Symbols:            []string{"SPY"},
-		MinDTE:             0,
-		MaxDTE:             0,
-		MinDelta:           0.05,
-		MaxDelta:           0.50,
-		MinAnnualReturn:    0.01,
-		PricingMode:        "mid",
-		MaxSpreadPct:       0.50,
-		ScheduleMode:       "fixed_times",
-		ScheduleFixedTimes: []string{"10:00"},
-		Enabled:            true,
-		AutoExecute:        true,
-		OrderQuantity:      1,
-		MaxOpenPositions:   1,
-		MaxOrdersPerRun:    1,
-		OrderType:          "limit",
-		ExitEnabled:        false,
+		Name:        "SPY 0DTE CSP Hold",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        holdSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -972,28 +906,17 @@ func TestRunner_IntervalSchedule_NoScanAtOrAfterExitMinutesBeforeClose(t *testin
 	// Interval=15m with ExitEnabled=true and ExitMinutesBeforeClose=15 on regular 09:30-16:00 ET day.
 	// Cutoff is 15:45 ET -> scans must only fire strictly BEFORE 15:45 ET (09:30..15:30 = 25 scans),
 	// NOT at 15:45 or 16:00 (which would cause close -> immediate re-open loop!).
+	intExitSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.05, MaxDelta: 0.50})
+	intExitSpec.Constraints.MinAnnualReturn = 0.01
+	intExitSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
+	intExitSpec.Schedule = engine.ScheduleSpec{Mode: "interval", IntervalMin: 15}
+	intExitSpec.Entry.OrderType = "market"
+	intExitSpec.Exits = []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:                   "SPY 0DTE Interval",
-		Structure:              "csp",
-		Symbols:                []string{"SPY"},
-		MinDTE:                 0,
-		MaxDTE:                 0,
-		MinDelta:               0.05,
-		MaxDelta:               0.50,
-		MinAnnualReturn:        0.01,
-		PricingMode:            "mid",
-		MaxSpreadPct:           0.50,
-		ScheduleMode:           "interval",
-		ScheduleIntervalMin:    15,
-		Enabled:                true,
-		AutoExecute:            true,
-		OrderQuantity:          1,
-		MaxOpenPositions:       1,
-		MaxOrdersPerRun:        1,
-		OrderType:              "market",
-		ExitEnabled:            true,
-		ExitMinutesBeforeClose: 15,
-		ExitOrderType:          "market",
+		Name:        "SPY 0DTE Interval",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        intExitSpec,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -81,13 +81,38 @@ func (s *Service) DownloadMarketData(ctx context.Context, req DownloadMarketData
 	}, nil
 }
 
-// GetMarketDataInventory returns a detailed gap-aware inventory of cached partitions.
-func (s *Service) GetMarketDataInventory() (marketdata.Inventory, error) {
+// GetMarketDataInventory returns a detailed gap-aware inventory of cached partitions,
+// optionally filtered to a single underlying symbol.
+func (s *Service) GetMarketDataInventory(symbolFilter ...string) (marketdata.Inventory, error) {
 	cache, err := s.openCacheStore()
 	if err != nil {
 		return marketdata.Inventory{}, err
 	}
-	return cache.Inventory()
+	inv, err := cache.Inventory()
+	if err != nil {
+		return marketdata.Inventory{}, err
+	}
+	var sym string
+	if len(symbolFilter) > 0 {
+		sym = strings.ToUpper(strings.TrimSpace(symbolFilter[0]))
+	}
+	if sym == "" {
+		return inv, nil
+	}
+	filtered := marketdata.Inventory{
+		RootDir: inv.RootDir,
+		Symbols: []marketdata.SymbolInventory{},
+	}
+	for _, si := range inv.Symbols {
+		if strings.EqualFold(si.Symbol, sym) {
+			filtered.Symbols = append(filtered.Symbols, si)
+			filtered.TotalSymbols++
+			filtered.TotalCompleteDays += si.CompleteDays
+			filtered.TotalOptionFiles += si.OptionExpFiles
+			filtered.TotalBytes += si.TotalBytes
+		}
+	}
+	return filtered, nil
 }
 
 // ListMarketDataJobs returns persisted market data download jobs ordered newest first.

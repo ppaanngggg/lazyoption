@@ -15,7 +15,7 @@ import {
   formatCurrency,
   formatLegsSummary,
   formatPct,
-  STRATEGY_META,
+  getStrategyMeta,
   statusBadgeClass,
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
@@ -28,7 +28,13 @@ import { StrategyDrawer } from './StrategyDrawer'
 import {
   buildSignalExecutionMap,
   calcExpirationDTE,
+  formatExitChip,
+  formatFilterChip,
   formatShortDateTime,
+  formatSpecDTE,
+  formatSpecSchedule,
+  formatSpecShortDelta,
+  formatSpecSizing,
   isCancelableOrderStatus,
   strategyToPayload,
 } from './strategyUtils'
@@ -444,7 +450,7 @@ export function StrategyDetailView() {
     )
   }
 
-  const meta = STRATEGY_META[strategy.structure]
+  const meta = getStrategyMeta(strategy.structure)
   const isProductionAccount = boundAccount?.env === 'production'
 
   return (
@@ -510,7 +516,10 @@ export function StrategyDetailView() {
           </span>
           {strategy.auto_execute && (
             <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
-              Auto · {strategy.order_quantity}x · Max {strategy.max_open_positions}
+              Auto · {formatSpecSizing(strategy.spec)}
+              {strategy.spec?.max_open_positions
+                ? ` · Max ${strategy.spec.max_open_positions}`
+                : ''}
             </span>
           )}
           <button
@@ -530,8 +539,8 @@ export function StrategyDetailView() {
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-(--e-secondary)">
           <span className="font-mono-num">
-            {strategy.symbols.length > 0
-              ? strategy.symbols.join(', ')
+            {(strategy.spec?.symbols?.length ?? 0) > 0
+              ? strategy.spec.symbols.join(', ')
               : strategy.auto_cc_positions
                 ? 'Auto-detected Stock Positions'
                 : 'No symbols'}
@@ -552,14 +561,7 @@ export function StrategyDetailView() {
           </span>
           <span className="text-(--e-muted)">·</span>
           <span className="font-mono-num text-(--e-muted)">
-            Schedule:{' '}
-            <span className="text-(--e-ink)">
-              {strategy.schedule_mode === 'interval'
-                ? `Every ${strategy.schedule_interval_min}m`
-                : strategy.schedule_mode === 'fixed_times'
-                  ? `${(strategy.schedule_fixed_times ?? []).join(', ') || '—'} ET`
-                  : 'Manual'}
-            </span>
+            Schedule: <span className="text-(--e-ink)">{formatSpecSchedule(strategy.spec)}</span>
           </span>
         </div>
       </div>
@@ -660,9 +662,9 @@ export function StrategyDetailView() {
               Parameters
             </span>
             <span className="font-mono-num text-xs text-(--e-muted)">
-              DTE {strategy.min_dte}–{strategy.max_dte}d · Delta {strategy.min_delta.toFixed(2)}–
-              {strategy.max_delta.toFixed(2)} · Min Yield {formatPct(strategy.min_annual_return)} ·{' '}
-              <span className="capitalize">{strategy.pricing_mode}</span>
+              {formatSpecDTE(strategy.spec)} · {formatSpecShortDelta(strategy.spec)} · Min Yield{' '}
+              {formatPct(strategy.spec?.constraints?.min_annual_return ?? 0)} ·{' '}
+              <span className="capitalize">{strategy.spec?.entry?.pricing_mode ?? 'mid'}</span>
             </span>
           </div>
           <span className="text-xs text-(--e-muted) shrink-0">
@@ -673,45 +675,32 @@ export function StrategyDetailView() {
         {configExpanded && (
           <div className="px-4 py-3 border-t border-(--e-hairline) grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
             <div>
-              <p className="text-xs text-(--e-muted)">DTE / Delta</p>
+              <p className="text-xs text-(--e-muted)">Legs ({strategy.spec?.legs?.length ?? 0})</p>
               <p className="font-mono-num text-(--e-ink) mt-0.5">
-                {strategy.min_dte}–{strategy.max_dte}d · {strategy.min_delta.toFixed(2)}–
-                {strategy.max_delta.toFixed(2)}
+                {formatSpecDTE(strategy.spec)} · {formatSpecShortDelta(strategy.spec)}
               </p>
             </div>
             <div>
-              <p className="text-xs text-(--e-muted)">Liquidity &amp; Pricing</p>
+              <p className="text-xs text-(--e-muted)">Filters</p>
               <p className="font-mono-num text-(--e-ink) mt-0.5">
-                Spread ≤ {formatPct(strategy.max_spread_pct, 0)} ·{' '}
-                <span className="capitalize">{strategy.pricing_mode}</span>
+                {(strategy.spec?.filters?.length ?? 0) > 0
+                  ? (strategy.spec.filters ?? []).map(formatFilterChip).join(' · ')
+                  : 'None'}
               </p>
             </div>
             <div>
               <p className="text-xs text-(--e-muted)">Exit Rules</p>
               <p className="font-mono-num text-(--e-ink) mt-0.5">
-                {strategy.exit_enabled
-                  ? [
-                      strategy.take_profit_pct > 0
-                        ? `TP ${Math.round(strategy.take_profit_pct * 100)}%`
-                        : null,
-                      strategy.stop_loss_pct > 0
-                        ? `SL ${Math.round(strategy.stop_loss_pct * 100)}%`
-                        : null,
-                      strategy.exit_dte > 0 ? `≤${strategy.exit_dte}d` : null,
-                      strategy.exit_minutes_before_close > 0
-                        ? `-${strategy.exit_minutes_before_close}m before close`
-                        : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ') || 'Enabled (no thresholds)'
+                {(strategy.spec?.exits?.length ?? 0) > 0
+                  ? (strategy.spec.exits ?? []).map(formatExitChip).join(' · ')
                   : 'Manual Exit'}
               </p>
             </div>
             <div>
-              <p className="text-xs text-(--e-muted)">Execution &amp; Guardrails</p>
+              <p className="text-xs text-(--e-muted)">Execution &amp; Sizing</p>
               <p className="font-mono-num text-(--e-ink) mt-0.5">
                 {strategy.auto_execute
-                  ? `Auto ${strategy.order_quantity}x · Max ${strategy.max_open_positions} open · ${strategy.max_orders_per_run}/run`
+                  ? `Auto ${formatSpecSizing(strategy.spec)} · ${strategy.spec?.entry?.order_type ?? 'limit'}${strategy.spec?.max_open_positions ? ` · Max ${strategy.spec.max_open_positions} open` : ''}`
                   : 'Manual Execution'}
               </p>
             </div>

@@ -5,6 +5,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"lazyoption/internal/engine"
 )
 
 func TestSQLiteStore_ContractSuite(t *testing.T) {
@@ -135,8 +137,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			Name:            "Bound CSP",
 			BrokerAccountID: &acc2.ID,
 			Structure:       "csp",
-			Symbols:         []string{"SPY"},
 			Enabled:         true,
+			Spec:            engine.StrategySpec{Symbols: []string{"SPY"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
@@ -162,59 +164,44 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("missing GetStrategy = (%+v, %v), want (nil, nil)", got, err)
 		}
 
+		cspSpec, err := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"spy", "AAPL", "SPY"}, MinDTE: 7, MaxDTE: 30, MinDelta: 0.15, MaxDelta: 0.30})
+		if err != nil {
+			t.Fatalf("BuildPreset csp: %v", err)
+		}
+		cspSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"14:30", "9:45", "14:30", "bad"}}
+		cspSpec.MaxOpenPositions = 2
 		s1, err := st.CreateStrategy(StrategyRecord{
-			Name:                  "SPY Wheel",
-			Structure:             "csp",
-			Symbols:               []string{"spy", "AAPL", "SPY"},
-			MaxPositionsPerSymbol: 2,
-			Enabled:               true,
-			ExitEnabled:           true,
-			TakeProfitPct:         1.5, // clamped to 1.0
-			StopLossPct:           -0.2, // clamped to 0
-			ExitDTE:                -5, // clamped to 0
-			ExitMinutesBeforeClose: -3, // clamped to 0
-			ExitOrderType:         "unknown",
-			ORBFilter:             "unknown", // sanitized to ""
-			ORBWindowMin:          -10,       // defaulted to 30
-			ScheduleMode:          "invalid", // defaulted to "manual"
-			ScheduleIntervalMin:   -5,        // defaulted to 15
-			ScheduleFixedTimes:    []string{"14:30", "9:45", "14:30", "bad"},
+			Name:    "SPY Wheel",
+			Enabled: true,
+			Spec:    cspSpec,
 		})
-		if err != nil || s1.ID == 0 || len(s1.Symbols) != 2 || s1.RankBy != "risk_adjusted" || s1.MaxPositionsPerSymbol != 2 ||
-			!s1.ExitEnabled || s1.TakeProfitPct != 1.0 || s1.StopLossPct != 0 || s1.ExitDTE != 0 || s1.ExitMinutesBeforeClose != 0 || s1.ExitOrderType != "limit" ||
-			s1.ORBFilter != "" || s1.ORBWindowMin != 30 ||
-			s1.ScheduleMode != "manual" || s1.ScheduleIntervalMin != 15 || len(s1.ScheduleFixedTimes) != 2 || s1.ScheduleFixedTimes[0] != "09:45" || s1.ScheduleFixedTimes[1] != "14:30" {
+		if err != nil || s1.ID == 0 || len(s1.Spec.Symbols) != 2 || s1.Structure != "csp" || s1.Spec.MaxOpenPositions != 2 ||
+			len(s1.Spec.Schedule.FixedTimes) != 2 || s1.Spec.Schedule.FixedTimes[0] != "09:45" || s1.Spec.Schedule.FixedTimes[1] != "14:30" {
 			t.Fatalf("CreateStrategy = %+v (err=%v)", s1, err)
 		}
 
-		// CC defaults to target_fit when RankBy is omitted
+		ccSpec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{"AAPL"}, MinDTE: 7, MaxDTE: 30})
 		sCC, err := st.CreateStrategy(StrategyRecord{
-			Name:      "AAPL CC",
-			Structure: "cc",
-			Symbols:   []string{"AAPL"},
-			Enabled:   true,
+			Name:    "AAPL CC",
+			Enabled: true,
+			Spec:    ccSpec,
 		})
-		if err != nil || sCC.RankBy != "target_fit" || sCC.ExitEnabled || sCC.ExitOrderType != "limit" {
-			t.Fatalf("CreateStrategy CC default RankBy = %q (err=%v)", sCC.RankBy, err)
+		if err != nil || sCC.Spec.Constraints.RankBy != engine.RankTargetFit {
+			t.Fatalf("CreateStrategy CC default RankBy = %q (err=%v)", sCC.Spec.Constraints.RankBy, err)
 		}
 		_ = st.DeleteStrategy(sCC.ID)
 
 		s1.Name = "SPY Wheel v2"
-		s1.MaxDTE = 40
-		s1.TakeProfitPct = 0.50
-		s1.StopLossPct = 1.00
-		s1.ExitDTE = 21
-		s1.ExitMinutesBeforeClose = 15
-		s1.ExitOrderType = "MARKET"
-		s1.ORBFilter = "breakout_up"
-		s1.ORBWindowMin = 15
-		s1.ScheduleMode = "interval"
-		s1.ScheduleIntervalMin = 5
+		s1.Spec.Legs[0].DTE.Max = 40
+		s1.Spec.Exits = []engine.ExitRuleSpec{
+			{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+			{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"},
+		}
+		s1.Spec.Schedule = engine.ScheduleSpec{Mode: "interval", IntervalMin: 5}
 		upd, err := st.UpdateStrategy(s1)
-		if err != nil || upd.Name != "SPY Wheel v2" || upd.MaxDTE != 40 ||
-			upd.TakeProfitPct != 0.50 || upd.StopLossPct != 1.00 || upd.ExitDTE != 21 || upd.ExitMinutesBeforeClose != 15 || upd.ExitOrderType != "market" ||
-			upd.ORBFilter != "breakout_up" || upd.ORBWindowMin != 15 ||
-			upd.ScheduleMode != "interval" || upd.ScheduleIntervalMin != 5 {
+		if err != nil || upd.Name != "SPY Wheel v2" || upd.Spec.Legs[0].DTE.Max != 40 ||
+			len(upd.Spec.Exits) != 2 || upd.Spec.Exits[0].OrderType != "limit" || upd.Spec.Exits[1].OrderType != "market" ||
+			upd.Spec.Schedule.Mode != "interval" || upd.Spec.Schedule.IntervalMin != 5 {
 			t.Fatalf("UpdateStrategy = %+v (err=%v)", upd, err)
 		}
 		if _, err := st.UpdateStrategy(StrategyRecord{ID: 9999, Name: "Ghost", Structure: "csp"}); !errors.Is(err, ErrNotFound) {
@@ -250,8 +237,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		strat, err := st.CreateStrategy(StrategyRecord{
 			Name:      "QQQ Iron Condor",
 			Structure: "iron_condor",
-			Symbols:   []string{"QQQ"},
 			Enabled:   true,
+			Spec:      engine.StrategySpec{Symbols: []string{"QQQ"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
@@ -363,6 +350,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(limited) != 2 {
 			t.Fatalf("ListSignals(Limit=2) = %+v (err=%v)", limited, err)
 		}
+		sigCount, err := st.CountSignals(SignalFilter{StrategyID: &strat.ID})
+		if err != nil || sigCount != 3 {
+			t.Fatalf("CountSignals(StrategyID) = %d (err=%v)", sigCount, err)
+		}
+		pagedSigs, err := st.ListSignals(SignalFilter{StrategyID: &strat.ID, SortBy: "net_credit", SortDir: "desc", Limit: 1, Offset: 1})
+		if err != nil || len(pagedSigs) != 1 {
+			t.Fatalf("ListSignals(SortBy=net_credit, Offset=1) = %+v (err=%v)", pagedSigs, err)
+		}
 	})
 
 	t.Run("TradeOrdersAndPerformance", func(t *testing.T) {
@@ -386,8 +381,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			Name:            "AAPL CSP",
 			BrokerAccountID: &acc.ID,
 			Structure:       "csp",
-			Symbols:         []string{"AAPL"},
 			Enabled:         true,
+			Spec:            engine.StrategySpec{Symbols: []string{"AAPL"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
@@ -443,6 +438,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || cnt != 1 {
 			t.Fatalf("CountActiveOrdersForStrategy = (%d, %v)", cnt, err)
 		}
+		accCnt, err := st.CountActiveOrdersForAccount(&acc.ID, "2026-12-09")
+		if err != nil || accCnt != 1 {
+			t.Fatalf("CountActiveOrdersForAccount = (%d, %v)", accCnt, err)
+		}
+		dayCnt, err := st.CountOpeningOrdersBetween(&acc.ID, "2000-01-01 00:00:00", "2099-01-01 00:00:00")
+		if err != nil || dayCnt != 1 {
+			t.Fatalf("CountOpeningOrdersBetween = (%d, %v)", dayCnt, err)
+		}
 		dup, err := st.HasActiveOrderForContracts(strat.ID, "sell:AAPL261218P00220000", "2026-12-09")
 		if err != nil || !dup {
 			t.Fatalf("HasActiveOrderForContracts = (%v, %v)", dup, err)
@@ -454,6 +457,10 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		filledOrders, err := st.ListTradeOrders(TradeOrderFilter{StrategyID: &strat.ID, Status: "filled", Limit: 10})
 		if err != nil || len(filledOrders) != 1 || filledOrders[0].AvgFillPrice != 2.50 || filledOrders[0].FilledQuantity != 2 {
 			t.Fatalf("ListTradeOrders = %+v (err=%v)", filledOrders, err)
+		}
+		ordCount, err := st.CountTradeOrders(TradeOrderFilter{StrategyID: &strat.ID, Status: "filled", Symbol: "AAPL"})
+		if err != nil || ordCount != 1 {
+			t.Fatalf("CountTradeOrders = %d (err=%v)", ordCount, err)
 		}
 
 		// Create a second account and order to verify BrokerAccountID filtering.
@@ -533,8 +540,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			Name:            "SPY Put Spread",
 			BrokerAccountID: &acc1.ID,
 			Structure:       "bull_put_spread",
-			Symbols:         []string{"SPY"},
 			Enabled:         true,
+			Spec:            engine.StrategySpec{Symbols: []string{"SPY"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
@@ -645,6 +652,10 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(openOnly) != 1 || openOnly[0].ID != tg2.ID {
 			t.Fatalf("ListTradeGroups(open) = %+v (err=%v)", openOnly, err)
 		}
+		tgCount, err := st.CountTradeGroups(TradeGroupFilter{Status: "open"})
+		if err != nil || tgCount != 1 {
+			t.Fatalf("CountTradeGroups(open) = (%d, %v), want 1", tgCount, err)
+		}
 
 		if err := st.DeleteTradeGroup(tg2.ID); err != nil {
 			t.Fatalf("DeleteTradeGroup: %v", err)
@@ -672,8 +683,9 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			RiskFreeRate: 0.045,
 			StrategyIDs:  []int64{1},
 			StrategiesSnapshot: []StrategyRecord{
-				{ID: 1, Name: "SPY CSP", Structure: "csp", Symbols: []string{"SPY"}},
+				{ID: 1, Name: "SPY CSP", Structure: "csp", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}},
 			},
+			RiskPolicy: engine.PortfolioRiskSpec{MaxOpenPositions: 2, MaxTradesPerDay: 4},
 		})
 		if err != nil || exp1.ID == 0 || exp1.Slippage != 0.5 {
 			t.Fatalf("CreateExperiment exp1 = %+v (err=%v)", exp1, err)
@@ -707,6 +719,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(exps) != 1 || exps[0].ID != exp2.ID {
 			t.Fatalf("ListExperiments(1) = %+v (err=%v)", exps, err)
 		}
+		expTotal, err := st.CountExperiments()
+		if err != nil || expTotal != 2 {
+			t.Fatalf("CountExperiments() = (%d, %v), want 2", expTotal, err)
+		}
+		expsPage2, err := st.ListExperimentsPage(1, 1)
+		if err != nil || len(expsPage2) != 1 || expsPage2[0].ID != exp1.ID {
+			t.Fatalf("ListExperimentsPage(1, 1) = %+v (err=%v)", expsPage2, err)
+		}
 
 		// Save and overwrite ledger events
 		if err := st.SaveExperimentLedger(exp1.ID, []LedgerEventRecord{
@@ -724,6 +744,10 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(ledger) != 2 || ledger[1].EventType != "expiration" {
 			t.Fatalf("ListExperimentLedger = %+v (err=%v)", ledger, err)
 		}
+		qLedger, qTotal, err := st.QueryExperimentLedger(exp1.ID, LedgerEventFilter{EventType: "expiration", Symbol: "SPY", SortDir: "desc", Limit: 10, Offset: 0})
+		if err != nil || qTotal != 1 || len(qLedger) != 1 || qLedger[0].EventType != "expiration" {
+			t.Fatalf("QueryExperimentLedger = (%+v, total=%d, err=%v)", qLedger, qTotal, err)
+		}
 
 		// Save and overwrite equity curve points
 		if err := st.SaveExperimentEquityPoints(exp1.ID, []EquityPointRecord{
@@ -740,6 +764,10 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		pts, err := st.ListExperimentEquityPoints(exp1.ID)
 		if err != nil || len(pts) != 2 || pts[1].TotalEquity != 101250 {
 			t.Fatalf("ListExperimentEquityPoints = %+v (err=%v)", pts, err)
+		}
+		eqCounts, err := st.CountExperimentEquityPoints([]int64{exp1.ID, 999999})
+		if err != nil || eqCounts[exp1.ID] != 2 || eqCounts[999999] != 0 {
+			t.Fatalf("CountExperimentEquityPoints = %+v (err=%v)", eqCounts, err)
 		}
 
 		// DeleteExperiment cascades to ledger and equity points
@@ -847,8 +875,8 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 	liveStrat, err := st.CreateStrategy(StrategyRecord{
 		Name:      "Live Strategy",
 		Structure: "csp",
-		Symbols:   []string{"SPY"},
 		Enabled:   true,
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy live: %v", err)
@@ -865,7 +893,7 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 	}
 
 	snap := []StrategyRecord{
-		{ID: 77, Name: "Frozen Strategy", Structure: "cc", Symbols: []string{"AAPL"}, Enabled: true},
+		{ID: 77, Name: "Frozen Strategy", Structure: "cc", Enabled: true, Spec: engine.StrategySpec{Symbols: []string{"AAPL"}}},
 	}
 	expView := st.ForExperiment(exp.ID, func() time.Time { return fixedNow }, snap)
 

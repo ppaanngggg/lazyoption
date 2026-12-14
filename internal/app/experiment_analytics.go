@@ -29,27 +29,39 @@ type AssignmentRiskInfo struct {
 	Summary         string  `json:"summary,omitempty"`           // Human-readable explanation
 }
 
+// ExperimentMonthlyStat summarizes trade count, wins, and realized PnL for a calendar month (YYYY-MM).
+type ExperimentMonthlyStat struct {
+	Month      string  `json:"month"`
+	Trades     int     `json:"trades"`
+	Wins       int     `json:"wins"`
+	RealizedPL float64 `json:"realized_pl"`
+}
+
 // ExperimentTradeSummary aggregates trade-level statistics for an experiment.
 type ExperimentTradeSummary struct {
-	TotalScans     int                  `json:"total_scans"`
-	TotalSignals   int                  `json:"total_signals"`
-	TotalOrders    int                  `json:"total_orders"`
-	FilledEntries  int                  `json:"filled_entries"`
-	MissedEntries  int                  `json:"missed_entries"`
-	ClosedTrades   int                  `json:"closed_trades"`
-	OpenTrades     int                  `json:"open_trades"`
-	Wins           int                  `json:"wins"`
-	Losses         int                  `json:"losses"`
-	WinRate        float64              `json:"win_rate"`
-	ProfitFactor   float64              `json:"profit_factor"`
-	AvgWin         float64              `json:"avg_win"`
-	AvgLoss        float64              `json:"avg_loss"`
-	AvgHoldMinutes float64              `json:"avg_hold_minutes"`
-	PinRiskTrades  int                  `json:"pin_risk_trades"`
-	NearPinTrades  int                  `json:"near_pin_trades"`
-	FullITMTrades  int                  `json:"full_itm_trades"`
-	PinRiskRuns    int                  `json:"pin_risk_runs"`
-	ExitBreakdown  []ExperimentExitStat `json:"exit_breakdown"`
+	TotalScans       int                     `json:"total_scans"`
+	TotalSignals     int                     `json:"total_signals"`
+	TotalOrders      int                     `json:"total_orders"`
+	FilledEntries    int                     `json:"filled_entries"`
+	MissedEntries    int                     `json:"missed_entries"`
+	ClosedTrades     int                     `json:"closed_trades"`
+	OpenTrades       int                     `json:"open_trades"`
+	Wins             int                     `json:"wins"`
+	Losses           int                     `json:"losses"`
+	WinRate          float64                 `json:"win_rate"`
+	ProfitFactor     float64                 `json:"profit_factor"`
+	AvgWin           float64                 `json:"avg_win"`
+	AvgLoss          float64                 `json:"avg_loss"`
+	AvgHoldMinutes   float64                 `json:"avg_hold_minutes"`
+	RealizedPL       float64                 `json:"realized_pl"`
+	TotalReturnPct   float64                 `json:"total_return_pct"`
+	MaxDrawdownPct   float64                 `json:"max_drawdown_pct"`
+	PinRiskTrades    int                     `json:"pin_risk_trades"`
+	NearPinTrades    int                     `json:"near_pin_trades"`
+	FullITMTrades    int                     `json:"full_itm_trades"`
+	PinRiskRuns      int                     `json:"pin_risk_runs"`
+	ExitBreakdown    []ExperimentExitStat    `json:"exit_breakdown"`
+	MonthlyBreakdown []ExperimentMonthlyStat `json:"monthly_breakdown,omitempty"`
 }
 
 // ExperimentChartTrade is a compact per-trade summary used to render overview P&L charts
@@ -69,13 +81,22 @@ type ExperimentChartTrade struct {
 
 // ExperimentTimelineQuery configures backend filtering, sorting, and pagination for an experiment timeline.
 type ExperimentTimelineQuery struct {
-	Filter             string `json:"filter,omitempty"` // all (default), filled, missed, winners, losers, pin_risk, take_profit, stop_loss, time_exit
+	Filter             string `json:"filter,omitempty"`    // all (default), filled, missed, winners, losers, assignment_risk, pin_risk, near_pin, full_itm, take_profit, stop_loss, time_exit, dte_exit, expired, assigned
+	FromDate           string `json:"from_date,omitempty"` // Inclusive YYYY-MM-DD (US Eastern)
+	ToDate             string `json:"to_date,omitempty"`   // Inclusive YYYY-MM-DD (US Eastern)
+	StrategyID         *int64 `json:"strategy_id,omitempty"`
 	SortBy             string `json:"sort_by,omitempty"` // time (default), realized_pl, pl_pct, hold_minutes
 	SortDir            string `json:"sort_dir,omitempty"` // asc or desc
 	TradeGroupID       int64  `json:"trade_group_id,omitempty"`
 	Limit              int    `json:"limit,omitempty"`
 	Offset             int    `json:"offset,omitempty"`
 	IncludeChartTrades bool   `json:"include_chart_trades,omitempty"`
+}
+
+// TradeGroupTrackQuery configures point resolution for GetExperimentTradeGroupTrack.
+type TradeGroupTrackQuery struct {
+	MaxPoints     int   `json:"max_points,omitempty"`     // <=0 defaults to 450; >0 downsamples preserving first/last/min/max PnL
+	IncludePoints *bool `json:"include_points,omitempty"` // nil or true includes points; false returns fill quotes & metadata only
 }
 
 // ExperimentTradeItem links a trade group to its originating signal, entry/close orders, and ledger events.
@@ -162,6 +183,7 @@ type TradeGroupTrack struct {
 	Breakevens   []float64                `json:"breakevens"`
 	TPTargetPL   *float64                 `json:"tp_target_pl,omitempty"`
 	SLTargetPL   *float64                 `json:"sl_target_pl,omitempty"`
+	TotalPoints  int                      `json:"total_points"`
 	Points       []TradeTrackPoint        `json:"points"`
 	FillQuotes   []OrderFillQuoteSnapshot `json:"fill_quotes"`
 }
@@ -442,14 +464,56 @@ func formatChartLegsSummary(legs []store.SignalLegRecord) string {
 	return strings.Join(parts, " / ")
 }
 
-func matchesTimelineFilter(entry ExperimentLifecycleEntry, filter string, tradeGroupID int64) bool {
-	if tradeGroupID > 0 {
+func entryDateET(entry ExperimentLifecycleEntry, loc *time.Location) string {
+	if t, ok := parseFlexibleTimestamp(entry.ScanRun.StartedAt); ok {
+		return t.In(loc).Format("2006-01-02")
+	}
+	if len(entry.TradeGroups) > 0 {
+		if exp := strings.TrimSpace(entry.TradeGroups[0].TradeGroup.Expiration); len(exp) >= 10 {
+			return exp[:10]
+		}
+	}
+	return ""
+}
+
+func matchesTimelineFilter(entry ExperimentLifecycleEntry, q ExperimentTimelineQuery, loc *time.Location) bool {
+	if q.TradeGroupID > 0 {
 		for _, t := range entry.TradeGroups {
-			if t.TradeGroup.ID == tradeGroupID {
+			if t.TradeGroup.ID == q.TradeGroupID {
 				return true
 			}
 		}
 		return false
+	}
+
+	if q.StrategyID != nil {
+		matched := entry.ScanRun.StrategyID != nil && *entry.ScanRun.StrategyID == *q.StrategyID
+		if !matched {
+			for _, t := range entry.TradeGroups {
+				if t.TradeGroup.StrategyID != nil && *t.TradeGroup.StrategyID == *q.StrategyID {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+
+	fromDate := strings.TrimSpace(q.FromDate)
+	toDate := strings.TrimSpace(q.ToDate)
+	if fromDate != "" || toDate != "" {
+		d := entryDateET(entry, loc)
+		if d == "" {
+			return false
+		}
+		if fromDate != "" && d < fromDate {
+			return false
+		}
+		if toDate != "" && d > toDate {
+			return false
+		}
 	}
 
 	hasFilledTrade := len(entry.TradeGroups) > 0
@@ -467,6 +531,7 @@ func matchesTimelineFilter(entry ExperimentLifecycleEntry, filter string, tradeG
 		totalPL += t.TradeGroup.RealizedPL
 	}
 
+	filter := strings.ToLower(strings.TrimSpace(q.Filter))
 	switch filter {
 	case "", "all":
 		return true
@@ -478,9 +543,23 @@ func matchesTimelineFilter(entry ExperimentLifecycleEntry, filter string, tradeG
 		return hasFilledTrade && totalPL > 0
 	case "losers":
 		return hasFilledTrade && totalPL < 0
-	case "pin_risk":
+	case "assignment_risk":
 		for _, t := range entry.TradeGroups {
 			if t.AssignmentRisk != nil {
+				return true
+			}
+		}
+		return false
+	case "pin_risk":
+		for _, t := range entry.TradeGroups {
+			if t.AssignmentRisk != nil && (t.AssignmentRisk.Level == "pin_risk" || t.AssignmentRisk.Level == "assigned") {
+				return true
+			}
+		}
+		return false
+	case "near_pin", "full_itm":
+		for _, t := range entry.TradeGroups {
+			if t.AssignmentRisk != nil && t.AssignmentRisk.Level == filter {
 				return true
 			}
 		}
@@ -618,6 +697,35 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		})
 	}
 
+	// Pre-parse ledger timestamps and index by individual contract symbol once (O(L))
+	// so TradeGroup ledger matching runs in O(G + L) instead of O(G * L).
+	type indexedLedgerEvent struct {
+		ev store.LedgerEventRecord
+		ts time.Time
+	}
+	parsedLedger := make([]indexedLedgerEvent, 0, len(ledger))
+	ledgerByContract := make(map[string][]int, len(ledger)*2)
+	var ledgerNoContract []int
+	for _, ev := range ledger {
+		evT, ok := parseFlexibleTimestamp(ev.Timestamp)
+		if !ok {
+			continue
+		}
+		idx := len(parsedLedger)
+		parsedLedger = append(parsedLedger, indexedLedgerEvent{ev: ev, ts: evT})
+		sym := strings.TrimSpace(ev.ContractSymbol)
+		if sym == "" {
+			ledgerNoContract = append(ledgerNoContract, idx)
+			continue
+		}
+		parts := strings.Split(sym, "/")
+		for _, p := range parts {
+			if clean := strings.TrimSpace(p); clean != "" {
+				ledgerByContract[clean] = append(ledgerByContract[clean], idx)
+			}
+		}
+	}
+
 	// Build TradeItems sorted chronologically by ID.
 	sort.Slice(groups, func(i, j int) bool { return groups[i].ID < groups[j].ID })
 
@@ -638,6 +746,8 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		fullITMCount int
 	)
 	exitStatsMap := make(map[string]*ExperimentExitStat)
+	monthlyStatsMap := make(map[string]*ExperimentMonthlyStat)
+	loc := nyLocation()
 
 	for _, tg := range groups {
 		item := ExperimentTradeItem{
@@ -661,7 +771,7 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			}
 		}
 
-		// Attach ledger events matching this trade group's contract symbols and time window.
+		// Attach ledger events matching this trade group's contract symbols and time window via pre-built index.
 		legSyms := make(map[string]bool, len(tg.Legs))
 		for _, leg := range tg.Legs {
 			if s := strings.TrimSpace(leg.ContractSymbol); s != "" {
@@ -675,21 +785,42 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			holdMinSum += item.HoldMinutes
 			holdCount++
 		}
-		for _, ev := range ledger {
+		seenLedgerIdx := make(map[int]bool)
+		candidateIndices := make([]int, 0, 8)
+		if len(legSyms) == 0 {
+			for i := range parsedLedger {
+				candidateIndices = append(candidateIndices, i)
+			}
+		} else {
+			for sym := range legSyms {
+				for _, idx := range ledgerByContract[sym] {
+					if !seenLedgerIdx[idx] {
+						seenLedgerIdx[idx] = true
+						candidateIndices = append(candidateIndices, idx)
+					}
+				}
+			}
+			for _, idx := range ledgerNoContract {
+				if !seenLedgerIdx[idx] {
+					seenLedgerIdx[idx] = true
+					candidateIndices = append(candidateIndices, idx)
+				}
+			}
+			sort.Ints(candidateIndices)
+		}
+		for _, idx := range candidateIndices {
+			pe := parsedLedger[idx]
+			ev := pe.ev
 			if ev.Symbol != "" && !strings.EqualFold(ev.Symbol, tg.Symbol) {
 				continue
 			}
 			if !ledgerContractMatchesLegs(ev.ContractSymbol, legSyms) {
 				continue
 			}
-			evT, ok := parseFlexibleTimestamp(ev.Timestamp)
-			if !ok {
+			if hasOpen && pe.ts.Before(openT.Add(-time.Minute)) {
 				continue
 			}
-			if hasOpen && evT.Before(openT.Add(-time.Minute)) {
-				continue
-			}
-			if hasClose && evT.After(closeT.Add(time.Minute)) {
+			if hasClose && pe.ts.After(closeT.Add(time.Minute)) {
 				continue
 			}
 			item.LedgerEvents = append(item.LedgerEvents, ev)
@@ -731,6 +862,26 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 				losses++
 				grossLoss += -tg.RealizedPL
 			}
+			monthKey := ""
+			if exp := strings.TrimSpace(tg.Expiration); len(exp) >= 7 {
+				monthKey = exp[:7]
+			} else if hasClose {
+				monthKey = closeT.In(loc).Format("2006-01")
+			} else if hasOpen {
+				monthKey = openT.In(loc).Format("2006-01")
+			}
+			if monthKey != "" {
+				ms := monthlyStatsMap[monthKey]
+				if ms == nil {
+					ms = &ExperimentMonthlyStat{Month: monthKey}
+					monthlyStatsMap[monthKey] = ms
+				}
+				ms.Trades++
+				if tg.RealizedPL > 0 {
+					ms.Wins++
+				}
+				ms.RealizedPL += tg.RealizedPL
+			}
 		} else {
 			openTrades++
 		}
@@ -740,6 +891,15 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			tradeByOpenOrder[*tg.OpenOrderID] = item
 		}
 	}
+
+	monthlyBreakdown := make([]ExperimentMonthlyStat, 0, len(monthlyStatsMap))
+	for _, ms := range monthlyStatsMap {
+		ms.RealizedPL = math.Round(ms.RealizedPL*100) / 100
+		monthlyBreakdown = append(monthlyBreakdown, *ms)
+	}
+	sort.Slice(monthlyBreakdown, func(i, j int) bool {
+		return monthlyBreakdown[i].Month < monthlyBreakdown[j].Month
+	})
 
 	exitBreakdown := make([]ExperimentExitStat, 0, len(exitStatsMap))
 	for _, st := range exitStatsMap {
@@ -754,19 +914,23 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	})
 
 	summary := ExperimentTradeSummary{
-		TotalScans:    len(runs),
-		TotalSignals:  len(signals),
-		TotalOrders:   len(orders),
-		FilledEntries: filledEntries,
-		MissedEntries: missedEntries,
-		ClosedTrades:  closedTrades,
-		OpenTrades:    openTrades,
-		Wins:          wins,
-		Losses:        losses,
-		PinRiskTrades: pinRiskCount,
-		NearPinTrades: nearPinCount,
-		FullITMTrades: fullITMCount,
-		ExitBreakdown: exitBreakdown,
+		TotalScans:       len(runs),
+		TotalSignals:     len(signals),
+		TotalOrders:      len(orders),
+		FilledEntries:    filledEntries,
+		MissedEntries:    missedEntries,
+		ClosedTrades:     closedTrades,
+		OpenTrades:       openTrades,
+		Wins:             wins,
+		Losses:           losses,
+		RealizedPL:       math.Round(rec.RealizedPL*100) / 100,
+		TotalReturnPct:   math.Round(rec.TotalReturnPct*10000) / 10000,
+		MaxDrawdownPct:   math.Round(rec.MaxDrawdownPct*10000) / 10000,
+		PinRiskTrades:    pinRiskCount,
+		NearPinTrades:    nearPinCount,
+		FullITMTrades:    fullITMCount,
+		ExitBreakdown:    exitBreakdown,
+		MonthlyBreakdown: monthlyBreakdown,
 	}
 	if closedTrades > 0 {
 		summary.WinRate = float64(wins) / float64(closedTrades)
@@ -806,7 +970,11 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 				selectedIDs = append(selectedIDs, *o.SignalID)
 			}
 			if item, ok := tradeByOpenOrder[o.ID]; ok {
-				runTrades = append(runTrades, item)
+				// Avoid duplicating full Signal & EntryOrder already present on entry.Signals / entry.EntryOrders.
+				compact := item
+				compact.Signal = nil
+				compact.EntryOrder = nil
+				runTrades = append(runTrades, compact)
 				attachedTradeIDs[item.TradeGroup.ID] = true
 			}
 		}
@@ -859,10 +1027,9 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	}
 	summary.PinRiskRuns = pinRiskRuns
 
-	filter := strings.ToLower(strings.TrimSpace(q.Filter))
 	filteredEntries := make([]ExperimentLifecycleEntry, 0, len(entries))
 	for _, entry := range entries {
-		if matchesTimelineFilter(entry, filter, q.TradeGroupID) {
+		if matchesTimelineFilter(entry, q, loc) {
 			filteredEntries = append(filteredEntries, entry)
 		}
 	}
@@ -937,9 +1104,13 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 
 // GetExperimentTradeGroupTrack reconstructs minute-by-minute mark-to-market PnL and underlying price
 // over the lifetime of a trade group using the locally cached Parquet market data.
-func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroupTrack, error) {
+func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64, opts ...TradeGroupTrackQuery) (TradeGroupTrack, error) {
 	if expID <= 0 || groupID <= 0 {
 		return TradeGroupTrack{}, invalidInput("invalid experiment or trade group id")
+	}
+	var q TradeGroupTrackQuery
+	if len(opts) > 0 {
+		q = opts[0]
 	}
 	rec, err := s.store.GetExperiment(expID)
 	if err != nil {
@@ -953,16 +1124,9 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 		return TradeGroupTrack{}, err
 	}
 	scoped := sq.ForExperiment(expID, nil, rec.StrategiesSnapshot)
-	groups, err := scoped.ListTradeGroups(store.TradeGroupFilter{Limit: 2000})
+	tg, err := scoped.GetTradeGroup(groupID)
 	if err != nil {
 		return TradeGroupTrack{}, err
-	}
-	var tg *store.TradeGroupRecord
-	for i := range groups {
-		if groups[i].ID == groupID {
-			tg = &groups[i]
-			break
-		}
 	}
 	if tg == nil {
 		return TradeGroupTrack{}, ErrNotFound
@@ -1002,17 +1166,23 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 	}
 
 	var tpTarget, slTarget *float64
-	if tg.StrategyID != nil && tg.EntryCredit > 0 && tg.OpenQuantity > 0 {
+	if tg.StrategyID != nil && tg.EntryCredit != 0 && tg.OpenQuantity > 0 {
 		for _, st := range rec.StrategiesSnapshot {
-			if st.ID == *tg.StrategyID && st.ExitEnabled {
-				base := tg.EntryCredit * float64(tg.OpenQuantity) * 100.0
-				if st.TakeProfitPct > 0 {
-					v := math.Round(base*st.TakeProfitPct*100) / 100
-					tpTarget = &v
-				}
-				if st.StopLossPct > 0 {
-					v := -math.Round(base*st.StopLossPct*100) / 100
-					slTarget = &v
+			if st.ID == *tg.StrategyID && len(st.Spec.Exits) > 0 {
+				base := math.Abs(tg.EntryCredit) * float64(tg.OpenQuantity) * 100.0
+				for _, exRule := range st.Spec.Exits {
+					switch exRule.Trigger.Type {
+					case "profit_pct":
+						if tpTarget == nil && exRule.Trigger.Value > 0 {
+							v := math.Round(base*exRule.Trigger.Value*100) / 100
+							tpTarget = &v
+						}
+					case "loss_pct":
+						if slTarget == nil && exRule.Trigger.Value > 0 {
+							v := -math.Round(base*exRule.Trigger.Value*100) / 100
+							slTarget = &v
+						}
+					}
 				}
 				break
 			}
@@ -1050,13 +1220,26 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 		done   bool
 	}
 	var fillTargets []fillTarget
-	if allOrders, oErr := scoped.ListTradeOrders(store.TradeOrderFilter{Limit: 5000}); oErr == nil {
+	groupOrders := make([]store.TradeOrderRecord, 0, 4)
+	seenOrderIDs := make(map[int64]bool, 4)
+	if tg.OpenOrderID != nil {
+		if eo, oErr := scoped.GetTradeOrder(*tg.OpenOrderID); oErr == nil && eo != nil {
+			groupOrders = append(groupOrders, *eo)
+			seenOrderIDs[eo.ID] = true
+		}
+	}
+	if linkedOrders, oErr := scoped.ListTradeOrders(store.TradeOrderFilter{TradeGroupID: &tg.ID, Limit: 200}); oErr == nil {
+		for _, ord := range linkedOrders {
+			if !seenOrderIDs[ord.ID] {
+				groupOrders = append(groupOrders, ord)
+				seenOrderIDs[ord.ID] = true
+			}
+		}
+	}
+	if len(groupOrders) > 0 {
 		ledgerFillByBrokerID := make(map[string]time.Time)
-		if ledgerEvents, lErr := s.store.ListExperimentLedger(expID); lErr == nil {
+		if ledgerEvents, _, lErr := s.store.QueryExperimentLedger(expID, store.LedgerEventFilter{EventType: "fill"}); lErr == nil {
 			for _, ev := range ledgerEvents {
-				if !strings.EqualFold(ev.EventType, "fill") {
-					continue
-				}
 				evT, ok := parseFlexibleTimestamp(ev.Timestamp)
 				if !ok {
 					continue
@@ -1067,7 +1250,7 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 				}
 			}
 		}
-		for _, ord := range allOrders {
+		for _, ord := range groupOrders {
 			if !strings.EqualFold(ord.Status, "filled") {
 				continue
 			}
@@ -1188,17 +1371,17 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 	// Capture any remaining fill target whose timestamp fell after the last bar on endDay.
 	captureFillTargetsUpTo(math.MaxInt64, lastSpot)
 
-	// Downsample long multi-day tracks to <= 450 points while always preserving first and last points.
-	const maxPoints = 450
-	if len(points) > maxPoints {
-		step := float64(len(points)-1) / float64(maxPoints-1)
-		sampled := make([]TradeTrackPoint, 0, maxPoints)
-		for i := 0; i < maxPoints-1; i++ {
-			idx := int(math.Round(float64(i) * step))
-			sampled = append(sampled, points[idx])
+	totalPoints := len(points)
+	if q.IncludePoints != nil && !*q.IncludePoints {
+		points = []TradeTrackPoint{}
+	} else {
+		maxPoints := q.MaxPoints
+		if maxPoints <= 0 {
+			maxPoints = 450
 		}
-		sampled = append(sampled, points[len(points)-1])
-		points = sampled
+		if len(points) > maxPoints {
+			points = downsampleTrackPoints(points, maxPoints)
+		}
 	}
 	if points == nil {
 		points = []TradeTrackPoint{}
@@ -1220,9 +1403,60 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 		Breakevens:   breakevens,
 		TPTargetPL:   tpTarget,
 		SLTargetPL:   slTarget,
+		TotalPoints:  totalPoints,
 		Points:       points,
 		FillQuotes:   fillQuotes,
 	}, nil
+}
+
+// downsampleTrackPoints reduces a minute-level track to at most maxPoints while preserving
+// the first point, last point, minimum unrealized PnL point, and maximum unrealized PnL point.
+func downsampleTrackPoints(pts []TradeTrackPoint, maxPoints int) []TradeTrackPoint {
+	n := len(pts)
+	if maxPoints <= 0 || n <= maxPoints {
+		return pts
+	}
+	if maxPoints == 1 {
+		return []TradeTrackPoint{pts[n-1]}
+	}
+	keep := make(map[int]bool, maxPoints+4)
+	keep[0] = true
+	keep[n-1] = true
+	minIdx, maxIdx := 0, 0
+	for i := 1; i < n; i++ {
+		if pts[i].UnrealizedPL < pts[minIdx].UnrealizedPL {
+			minIdx = i
+		}
+		if pts[i].UnrealizedPL > pts[maxIdx].UnrealizedPL {
+			maxIdx = i
+		}
+	}
+	keep[minIdx] = true
+	keep[maxIdx] = true
+
+	if maxPoints > len(keep) {
+		step := float64(n-1) / float64(maxPoints-1)
+		for i := 0; i < maxPoints; i++ {
+			idx := int(math.Round(float64(i) * step))
+			if idx < 0 {
+				idx = 0
+			} else if idx >= n {
+				idx = n - 1
+			}
+			keep[idx] = true
+		}
+	}
+
+	indices := make([]int, 0, len(keep))
+	for idx := range keep {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	out := make([]TradeTrackPoint, 0, len(indices))
+	for _, idx := range indices {
+		out = append(out, pts[idx])
+	}
+	return out
 }
 
 func buildOrderFillQuoteSnapshot(

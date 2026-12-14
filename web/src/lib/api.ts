@@ -15,6 +15,11 @@ export interface HealthResponse {
   databento_configured?: boolean
 }
 
+export interface PortfolioRiskSpec {
+  max_open_positions?: number
+  max_trades_per_day?: number
+}
+
 export interface BrokerAccount {
   id: number
   name: string
@@ -24,6 +29,7 @@ export interface BrokerAccount {
   token_set: boolean
   is_default: boolean
   quote_delay_min: number
+  risk_policy?: PortfolioRiskSpec
   created_at: string
   updated_at: string
 }
@@ -36,6 +42,7 @@ export interface BrokerAccountPayload {
   token?: string
   is_default?: boolean
   quote_delay_min?: number
+  risk_policy?: PortfolioRiskSpec
 }
 
 export interface BrokerBalance {
@@ -113,60 +120,175 @@ export interface UpdateSettingsPayload {
   market_data?: MarketDataSettingsUpdate
 }
 
-export type StrategyType = 'csp' | 'cc' | 'bull_put_spread' | 'bear_call_spread' | 'iron_condor'
+export type StrategyType =
+  | 'csp'
+  | 'cc'
+  | 'bull_put_spread'
+  | 'bear_call_spread'
+  | 'iron_condor'
+  | 'iron_butterfly'
+  | 'bull_call_spread'
+  | 'bear_put_spread'
+  | 'strangle'
+  | 'straddle'
+  | 'calendar_spread'
+  | 'custom'
+  | string
 
 export type PricingMode = 'mid' | 'natural'
-export type WingMode = 'width' | 'delta'
 export type RankBy = 'risk_adjusted' | 'target_fit' | 'pop' | 'annual_return'
 export type OrderType = 'limit' | 'market'
 export type OrderDuration = 'day' | 'gtc'
-export type ORBFilter = '' | 'breakout_up' | 'breakout_down' | 'inside_range'
 export type ScheduleMode = 'manual' | 'interval' | 'fixed_times'
+
+export interface TimeWindow {
+  start: string
+  end: string
+}
+
+export interface ScheduleSpec {
+  mode: ScheduleMode
+  fixed_times?: string[]
+  interval_min?: number
+  entry_window?: TimeWindow | null
+  weekdays?: number[]
+}
+
+export type FilterType = 'orb' | 'trend' | 'gap' | 'vol_regime'
+
+export interface FilterSpec {
+  type: FilterType
+  window_min?: number
+  mode?: 'breakout_up' | 'breakout_down' | 'inside_range' | string
+  indicator?: 'vwap' | 'ema' | string
+  period?: number
+  relation?: 'above' | 'below' | string
+  metric?: 'atm_iv' | 'expected_move_pct' | string
+  min?: number
+  max?: number
+  has_min?: boolean
+  has_max?: boolean
+}
+
+export interface DTERange {
+  min: number
+  max: number
+}
+
+export type LegSelectorMode = 'delta' | 'atm' | 'offset_from' | 'delta_from'
+
+export interface LegSelector {
+  mode: LegSelectorMode
+  min_delta?: number
+  max_delta?: number
+  anchor_leg_id?: string
+  strike_offset?: number
+  max_tolerance?: number
+}
+
+export interface LegLiquidity {
+  max_spread_pct?: number
+  max_spread_abs?: number
+  min_volume?: number
+}
+
+export interface LegSpec {
+  id: string
+  side: 'sell' | 'buy'
+  right: 'put' | 'call'
+  qty_ratio?: number
+  dte: DTERange
+  selector: LegSelector
+  liquidity?: LegLiquidity
+}
+
+export interface CandidatePolicy {
+  min_net_credit?: number
+  max_net_debit?: number
+  min_credit_to_width?: number
+  min_annual_return?: number
+  min_pop?: number
+  rank_by?: RankBy
+}
+
+export interface SizingSpec {
+  mode: 'fixed' | 'risk_pct'
+  quantity?: number
+  risk_pct?: number
+  min_qty?: number
+  max_qty?: number
+}
+
+export interface EntrySpec {
+  order_type: OrderType
+  pricing_mode: PricingMode
+  cancel_after_min?: number
+}
+
+export type ExitTriggerType =
+  | 'profit_pct'
+  | 'loss_pct'
+  | 'trailing_stop'
+  | 'breakeven'
+  | 'underlying_breach'
+  | 'short_delta_gte'
+  | 'time_before_close'
+  | 'dte_lte'
+
+export interface ExitTrigger {
+  type: ExitTriggerType
+  value: number
+  arm_at?: number
+  buffer?: number
+}
+
+export interface ExitRuleSpec {
+  name?: string
+  trigger: ExitTrigger
+  order_type: OrderType
+}
+
+export interface StrategySpec {
+  symbols: string[]
+  schedule: ScheduleSpec
+  filters?: FilterSpec[]
+  legs: LegSpec[]
+  constraints: CandidatePolicy
+  sizing: SizingSpec
+  entry: EntrySpec
+  exits?: ExitRuleSpec[]
+  max_open_positions?: number
+}
+
+export interface StrategyPreset {
+  name: string
+  label: string
+  description: string
+  default_spec: StrategySpec
+}
 
 export interface Strategy {
   id: number
   name: string
   broker_account_id: number | null
   structure: StrategyType
-  symbols: string[]
-  min_dte: number
-  max_dte: number
-  min_delta: number
-  max_delta: number
-  min_annual_return: number
-  pricing_mode: PricingMode
-  max_spread_pct: number
-  wing_mode: WingMode
-  wing_width: number
-  long_min_delta: number
-  long_max_delta: number
-  auto_cc_positions: boolean
-  filter_by_bp: boolean
-  rank_by: RankBy
   enabled: boolean
   auto_execute: boolean
-  order_quantity: number
-  max_open_positions: number
-  max_orders_per_run: number
-  max_positions_per_symbol: number
-  order_type: OrderType
-  cancel_after_min: number
-  exit_enabled: boolean
-  take_profit_pct: number
-  stop_loss_pct: number
-  exit_dte: number
-  exit_minutes_before_close: number
-  exit_order_type: OrderType
-  orb_filter: ORBFilter
-  orb_window_min: number
-  schedule_mode: ScheduleMode
-  schedule_interval_min: number
-  schedule_fixed_times: string[]
+  auto_cc_positions: boolean
+  spec: StrategySpec
   created_at: string
   updated_at: string
 }
 
-export type StrategyPayload = Omit<Strategy, 'id' | 'created_at' | 'updated_at'>
+export type StrategyPayload = {
+  name: string
+  broker_account_id?: number | null
+  structure?: StrategyType
+  enabled: boolean
+  auto_execute: boolean
+  auto_cc_positions?: boolean
+  spec: StrategySpec
+}
 
 export interface ScanRun {
   id: number
@@ -532,6 +654,7 @@ export interface Experiment {
   commission: number
   slippage: number
   risk_free_rate: number
+  risk_policy?: PortfolioRiskSpec
   strategy_ids: number[]
   strategies_snapshot: Strategy[]
   elapsed_ms: number
@@ -566,6 +689,7 @@ export interface CreateExperimentPayload {
   commission?: number
   slippage?: number
   risk_free_rate?: number
+  risk_policy?: PortfolioRiskSpec
   strategy_ids?: number[]
   strategies_snapshot?: (StrategyPayload & { id?: number })[]
   api_key?: string
@@ -648,6 +772,13 @@ export interface AssignmentRiskInfo {
   summary?: string
 }
 
+export interface ExperimentMonthlyStat {
+  month: string
+  trades: number
+  wins: number
+  realized_pl: number
+}
+
 export interface ExperimentTradeSummary {
   total_scans: number
   total_signals: number
@@ -663,11 +794,15 @@ export interface ExperimentTradeSummary {
   avg_win: number
   avg_loss: number
   avg_hold_minutes: number
+  realized_pl?: number
+  total_return_pct?: number
+  max_drawdown_pct?: number
   pin_risk_trades?: number
   near_pin_trades?: number
   full_itm_trades?: number
   pin_risk_runs?: number
   exit_breakdown: ExperimentExitStat[]
+  monthly_breakdown?: ExperimentMonthlyStat[]
 }
 
 export interface ExperimentChartTrade {
@@ -827,6 +962,7 @@ export const api = {
     request<AccountPortfolio>(`/api/broker-accounts/${id}/portfolio`),
 
   // Strategies
+  getStrategyPresets: () => request<StrategyPreset[]>('/api/strategy-presets'),
   getStrategies: () => request<Strategy[]>('/api/strategies'),
   createStrategy: (payload: StrategyPayload) =>
     request<Strategy>('/api/strategies', {

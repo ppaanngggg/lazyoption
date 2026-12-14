@@ -121,23 +121,25 @@ func TestEvaluateStrategy_RawZeroGreeks(t *testing.T) {
 		Now:             now,
 	}
 
-	for _, strat := range []StrategyType{StrategyCSP, StrategyBullPutSpread, StrategyIronCondor} {
-		cfg := StrategyConfig{
-			Symbol:          "AAPL",
-			Strategy:        strat,
-			MinDTE:          15,
-			MaxDTE:          45,
-			MinDelta:        0.10,
-			MaxDelta:        0.40,
-			WingMode:        WingWidth,
-			WingWidth:       5,
-			PricingMode:     PricingMid,
-			MinAnnualReturn: 0.05,
-			MaxSpreadPct:    0.20,
-		}
-		cands, err := EvaluateStrategy(cfg, ctx, chains)
+	for _, strat := range []string{"csp", "bull_put_spread", "iron_condor"} {
+		spec, err := BuildPreset(strat, PresetOptions{
+			Symbols:   []string{"AAPL"},
+			MinDTE:    15,
+			MaxDTE:    45,
+			MinDelta:  0.10,
+			MaxDelta:  0.40,
+			WingWidth: 5,
+		})
 		if err != nil {
-			t.Fatalf("EvaluateStrategy(%s) error: %v", strat, err)
+			t.Fatalf("BuildPreset(%s): %v", strat, err)
+		}
+		spec.Constraints.MinAnnualReturn = 0.05
+		for i := range spec.Legs {
+			spec.Legs[i].Liquidity.MaxSpreadPct = 0.20
+		}
+		cands, err := EvaluateStrategySpec(spec, "AAPL", ctx, chains)
+		if err != nil {
+			t.Fatalf("EvaluateStrategySpec(%s) error: %v", strat, err)
 		}
 		if len(cands) == 0 {
 			t.Fatalf("expected candidates for %s from raw zero-Greek chain, got 0", strat)
@@ -216,23 +218,25 @@ func TestEvaluateStrategy_0DTE_Intraday(t *testing.T) {
 		},
 	}
 
-	cfg := StrategyConfig{
-		Symbol:          "SPY",
-		Strategy:        StrategyIronCondor,
-		MinDTE:          0,
-		MaxDTE:          0,
-		MinDelta:        0.10,
-		MaxDelta:        0.45,
-		WingMode:        WingWidth,
-		WingWidth:       5,
-		PricingMode:     PricingMid,
-		MinAnnualReturn: 0.05,
-		MaxSpreadPct:    0.30,
+	spec, err := BuildPreset("iron_condor", PresetOptions{
+		Symbols:   []string{"SPY"},
+		MinDTE:    0,
+		MaxDTE:    0,
+		MinDelta:  0.10,
+		MaxDelta:  0.45,
+		WingWidth: 5,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	spec.Constraints.MinAnnualReturn = 0.05
+	for i := range spec.Legs {
+		spec.Legs[i].Liquidity.MaxSpreadPct = 0.30
 	}
 
-	cands, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: spot, Now: morning}, chains)
+	cands, err := EvaluateStrategySpec(spec, "SPY", MarketContext{UnderlyingPrice: spot, Now: morning}, chains)
 	if err != nil {
-		t.Fatalf("EvaluateStrategy 0DTE error: %v", err)
+		t.Fatalf("EvaluateStrategySpec 0DTE error: %v", err)
 	}
 	if len(cands) == 0 {
 		t.Fatal("expected at least 1 0DTE iron condor candidate at 10:00 ET, got 0")
@@ -253,9 +257,9 @@ func TestEvaluateStrategy_0DTE_Intraday(t *testing.T) {
 
 	// After 16:00 ET close, 0DTE must return 0 candidates.
 	afterClose := time.Date(2026, 12, 8, 16, 5, 0, 0, loc)
-	closedCands, err := EvaluateStrategy(cfg, MarketContext{UnderlyingPrice: spot, Now: afterClose}, chains)
+	closedCands, err := EvaluateStrategySpec(spec, "SPY", MarketContext{UnderlyingPrice: spot, Now: afterClose}, chains)
 	if err != nil {
-		t.Fatalf("EvaluateStrategy after close error: %v", err)
+		t.Fatalf("EvaluateStrategySpec after close error: %v", err)
 	}
 	if len(closedCands) != 0 {
 		t.Fatalf("expected 0 candidates after 16:00 ET close, got %d", len(closedCands))
@@ -579,27 +583,34 @@ func TestEvaluateStrategy_FailedIVSolverRejectedWhenMinDeltaZero(t *testing.T) {
 		Now:             now,
 	}
 
-	for _, strat := range []StrategyType{StrategyCSP, StrategyCC, StrategyBullPutSpread, StrategyBearCallSpread, StrategyIronCondor} {
-		cfg := StrategyConfig{
-			Symbol:          "SPY",
-			Strategy:        strat,
-			MinDTE:          0,
-			MaxDTE:          0,
-			MinDelta:        0.0, // explicitly 0 — must NOT accept failed-IV Delta=0 contracts
-			MaxDelta:        0.40,
-			WingMode:        WingDelta,
-			LongMinDelta:    0.0,
-			LongMaxDelta:    0.15,
-			PricingMode:     PricingMid,
-			MinAnnualReturn: 0.0,
-			MaxSpreadPct:    0.50,
-		}
-		cands, err := EvaluateStrategy(cfg, ctx, chains)
+	for _, strat := range []string{"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"} {
+		spec, err := BuildPreset(strat, PresetOptions{
+			Symbols:  []string{"SPY"},
+			MinDTE:   0,
+			MaxDTE:   0,
+			MinDelta: 0.0,
+			MaxDelta: 0.40,
+		})
 		if err != nil {
-			t.Fatalf("EvaluateStrategy(%s) error: %v", strat, err)
+			t.Fatalf("BuildPreset(%s): %v", strat, err)
+		}
+		for i := range spec.Legs {
+			if spec.Legs[i].Selector.Mode == "offset_from" {
+				spec.Legs[i].Selector = LegSelector{
+					Mode:        "delta_from",
+					AnchorLegID: spec.Legs[i].Selector.AnchorLegID,
+					MinDelta:    0.0,
+					MaxDelta:    0.15,
+				}
+			}
+			spec.Legs[i].Liquidity.MaxSpreadPct = 0.50
+		}
+		cands, err := EvaluateStrategySpec(spec, "SPY", ctx, chains)
+		if err != nil {
+			t.Fatalf("EvaluateStrategySpec(%s) error: %v", strat, err)
 		}
 		if len(cands) != 0 {
-			t.Fatalf("EvaluateStrategy(%s) accepted %d failed-IV candidate(s) with MinDelta=0: %+v", strat, len(cands), cands[0])
+			t.Fatalf("EvaluateStrategySpec(%s) accepted %d failed-IV candidate(s) with MinDelta=0: %+v", strat, len(cands), cands[0])
 		}
 	}
 

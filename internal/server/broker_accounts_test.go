@@ -50,8 +50,8 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 		t.Fatalf("expected tradier_configured=false initially, got %v", health["tradier_configured"])
 	}
 
-	// Create broker account.
-	body := `{"name":"Paper Account","provider":"tradier","env":"sandbox","account_id":"VA100","token":"secret-1"}`
+	// Create broker account with portfolio risk policy.
+	body := `{"name":"Paper Account","provider":"tradier","env":"sandbox","account_id":"VA100","token":"secret-1","risk_policy":{"max_open_positions":5,"max_trades_per_day":3}}`
 	req = httptest.NewRequest(http.MethodPost, "/api/broker-accounts", bytes.NewBufferString(body))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -62,7 +62,7 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.ID == 0 || !created.IsDefault || !created.TokenSet {
+	if created.ID == 0 || !created.IsDefault || !created.TokenSet || created.RiskPolicy.MaxOpenPositions != 5 || created.RiskPolicy.MaxTradesPerDay != 3 {
 		t.Fatalf("unexpected created account: %+v", created)
 	}
 
@@ -78,7 +78,7 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	}
 
 	// Creating strategy with invalid broker_account_id returns 400.
-	badStrat := `{"name":"Bad","structure":"csp","symbols":["SPY"],"broker_account_id":9999}`
+	badStrat := `{"name":"Bad","broker_account_id":9999,"spec":{"symbols":["SPY"],"legs":[{"id":"short_put","side":"sell","right":"put","qty_ratio":1,"dte":{"min":14,"max":45},"selector":{"mode":"delta","min_delta":0.15,"max_delta":0.35}}]}}`
 	req = httptest.NewRequest(http.MethodPost, "/api/strategies", bytes.NewBufferString(badStrat))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -87,7 +87,7 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	}
 
 	// Creating strategy with valid broker_account_id succeeds.
-	goodStrat := `{"name":"Good","structure":"csp","symbols":["SPY"],"broker_account_id":1}`
+	goodStrat := `{"name":"Good","broker_account_id":1,"spec":{"symbols":["SPY"],"legs":[{"id":"short_put","side":"sell","right":"put","qty_ratio":1,"dte":{"min":14,"max":45},"selector":{"mode":"delta","min_delta":0.15,"max_delta":0.35}}]}}`
 	req = httptest.NewRequest(http.MethodPost, "/api/strategies", bytes.NewBufferString(goodStrat))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

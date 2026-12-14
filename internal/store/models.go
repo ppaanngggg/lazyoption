@@ -1,62 +1,35 @@
 package store
 
+import "lazyoption/internal/engine"
+
 // BrokerAccountRecord represents a configured brokerage profile (provider + credentials).
 type BrokerAccountRecord struct {
-	ID            int64  `json:"id"`
-	Name          string `json:"name"`
-	Provider      string `json:"provider"`
-	Env           string `json:"env"`
-	AccountID     string `json:"account_id"`
-	Token         string `json:"-"`
-	TokenSet      bool   `json:"token_set"`
-	IsDefault     bool   `json:"is_default"`
-	QuoteDelayMin int    `json:"quote_delay_min"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	ID            int64                    `json:"id"`
+	Name          string                   `json:"name"`
+	Provider      string                   `json:"provider"`
+	Env           string                   `json:"env"`
+	AccountID     string                   `json:"account_id"`
+	Token         string                   `json:"-"`
+	TokenSet      bool                     `json:"token_set"`
+	IsDefault     bool                     `json:"is_default"`
+	QuoteDelayMin int                      `json:"quote_delay_min"`
+	RiskPolicy    engine.PortfolioRiskSpec `json:"risk_policy"`
+	CreatedAt     string                   `json:"created_at"`
+	UpdatedAt     string                   `json:"updated_at"`
 }
 
 // StrategyRecord represents a persisted option-scanning and auto-execution strategy.
 type StrategyRecord struct {
-	ID               int64    `json:"id"`
-	Name             string   `json:"name"`
-	BrokerAccountID  *int64   `json:"broker_account_id"`
-	Structure        string   `json:"structure"`
-	Symbols          []string `json:"symbols"`
-	MinDTE           int      `json:"min_dte"`
-	MaxDTE           int      `json:"max_dte"`
-	MinDelta         float64  `json:"min_delta"`
-	MaxDelta         float64  `json:"max_delta"`
-	MinAnnualReturn  float64  `json:"min_annual_return"`
-	PricingMode           string   `json:"pricing_mode"`
-	MaxSpreadPct          float64  `json:"max_spread_pct"`
-	WingMode              string   `json:"wing_mode"`
-	WingWidth             float64  `json:"wing_width"`
-	LongMinDelta          float64  `json:"long_min_delta"`
-	LongMaxDelta          float64  `json:"long_max_delta"`
-	AutoCCPositions       bool     `json:"auto_cc_positions"`
-	FilterByBP            bool     `json:"filter_by_bp"`
-	RankBy                string   `json:"rank_by"`
-	Enabled               bool     `json:"enabled"`
-	AutoExecute           bool     `json:"auto_execute"`
-	OrderQuantity         int      `json:"order_quantity"`
-	MaxOpenPositions      int      `json:"max_open_positions"`
-	MaxOrdersPerRun       int      `json:"max_orders_per_run"`
-	MaxPositionsPerSymbol int      `json:"max_positions_per_symbol"`
-	OrderType             string   `json:"order_type"`
-	CancelAfterMin       int      `json:"cancel_after_min"`
-	ExitEnabled          bool     `json:"exit_enabled"`
-	TakeProfitPct        float64  `json:"take_profit_pct"`
-	StopLossPct          float64  `json:"stop_loss_pct"`
-	ExitDTE                int      `json:"exit_dte"`
-	ExitMinutesBeforeClose int      `json:"exit_minutes_before_close"`
-	ExitOrderType          string   `json:"exit_order_type"`
-	ORBFilter            string   `json:"orb_filter"`
-	ORBWindowMin         int      `json:"orb_window_min"`
-	ScheduleMode         string   `json:"schedule_mode"`
-	ScheduleIntervalMin  int      `json:"schedule_interval_min"`
-	ScheduleFixedTimes   []string `json:"schedule_fixed_times"`
-	CreatedAt            string   `json:"created_at"`
-	UpdatedAt            string   `json:"updated_at"`
+	ID              int64               `json:"id"`
+	Name            string              `json:"name"`
+	BrokerAccountID *int64              `json:"broker_account_id"`
+	Structure       string              `json:"structure"`
+	Enabled         bool                `json:"enabled"`
+	AutoExecute     bool                `json:"auto_execute"`
+	AutoCCPositions bool                `json:"auto_cc_positions"`
+	Spec            engine.StrategySpec `json:"spec"`
+	CreatedAt       string              `json:"created_at"`
+	UpdatedAt       string              `json:"updated_at"`
 }
 
 // ScanRunRecord represents a single scan execution batch.
@@ -130,7 +103,10 @@ type SignalFilter struct {
 	Structure      string
 	Symbol         string
 	OnlyAffordable bool
+	SortBy         string // "annual_return", "net_credit", "time" (default preserves rank order)
+	SortDir        string // "asc" or "desc"
 	Limit          int
+	Offset         int
 }
 
 // TradeOrderRecord represents a persisted broker order placed manually or automatically by a strategy.
@@ -202,14 +178,28 @@ type TradeGroupFilter struct {
 	StrategyID      *int64
 	Status          string
 	Limit           int
+	Offset          int
 }
 
 // TradeOrderFilter filters persisted trade orders when querying.
 type TradeOrderFilter struct {
 	BrokerAccountID *int64
 	StrategyID      *int64
+	TradeGroupID    *int64
 	Status          string
+	Symbol          string
+	SortDir         string // "desc" (default) or "asc"
 	Limit           int
+	Offset          int
+}
+
+// LedgerEventFilter filters and paginates persisted experiment ledger events.
+type LedgerEventFilter struct {
+	EventType string
+	Symbol    string
+	SortDir   string // "asc" (default) or "desc"
+	Limit     int
+	Offset    int
 }
 
 // StrategyPerformance aggregates execution metrics for a single strategy.
@@ -242,8 +232,9 @@ type ExperimentRecord struct {
 	Commission          float64          `json:"commission"`
 	Slippage            float64          `json:"slippage"`
 	RiskFreeRate        float64          `json:"risk_free_rate"`
-	StrategyIDs         []int64          `json:"strategy_ids"`
-	StrategiesSnapshot  []StrategyRecord `json:"strategies_snapshot"`
+	StrategyIDs         []int64                  `json:"strategy_ids"`
+	StrategiesSnapshot  []StrategyRecord         `json:"strategies_snapshot"`
+	RiskPolicy          engine.PortfolioRiskSpec `json:"risk_policy"`
 	ElapsedMs           int64            `json:"elapsed_ms"`
 	ScanRuns            int              `json:"scan_runs"`
 	TotalSignals        int              `json:"total_signals"`

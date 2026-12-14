@@ -197,7 +197,7 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 
 	// Create one strategy bound to acc1 (SPY) and one bound to acc2 (AAPL).
 	s1 := validCSPStrategy("Acc1 SPY CSP", &acc1.ID)
-	s1.Symbols = []string{"SPY"}
+	s1.Spec.Symbols = []string{"SPY"}
 	s1.AutoExecute = true
 	s1Rec, err := svc.CreateStrategy(s1)
 	if err != nil {
@@ -205,7 +205,7 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 	}
 
 	s2 := validCSPStrategy("Acc2 AAPL CSP", &acc2.ID)
-	s2.Symbols = []string{"AAPL"}
+	s2.Spec.Symbols = []string{"AAPL"}
 	s2.AutoExecute = true
 	s2Rec, err := svc.CreateStrategy(s2)
 	if err != nil {
@@ -268,7 +268,7 @@ func TestIsolation_ExperimentDoesNotPolluteLiveData(t *testing.T) {
 
 	strat := validCSPStrategy("Replay CSP", nil)
 	strat.AutoExecute = true
-	strat.OrderType = "market"
+	strat.Spec.Entry.OrderType = "market"
 	stratRec, err := svc.CreateStrategy(strat)
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

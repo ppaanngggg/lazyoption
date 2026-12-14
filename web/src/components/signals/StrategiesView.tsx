@@ -3,10 +3,18 @@ import { ArrowRight, Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { api, type Strategy, type StrategyPayload } from '../../lib/api'
-import { formatCurrency, formatPct, STRATEGY_META } from '../../lib/format'
+import { formatCurrency, formatPct, getStrategyMeta } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { StrategyDrawer } from './StrategyDrawer'
-import { strategyToPayload } from './strategyUtils'
+import {
+  formatExitChip,
+  formatFilterChip,
+  formatSpecDTE,
+  formatSpecSchedule,
+  formatSpecShortDelta,
+  formatSpecSizing,
+  strategyToPayload,
+} from './strategyUtils'
 
 export function StrategiesView() {
   const queryClient = useQueryClient()
@@ -216,10 +224,14 @@ export function StrategiesView() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {strategies.map((strat) => {
-              const meta = STRATEGY_META[strat.structure]
+              const meta = getStrategyMeta(strat.structure)
+              const spec = strat.spec
               const isScanningThis = scanMutation.isPending && scanningStrategyId === strat.id
               const perf = perfByStrategyId.get(strat.id)
               const openPosCount = openPositionsByStrategyId.get(strat.id) ?? 0
+              const symbols = spec?.symbols ?? []
+              const filters = spec?.filters ?? []
+              const exits = spec?.exits ?? []
 
               return (
                 <article
@@ -251,13 +263,14 @@ export function StrategiesView() {
                         </span>
                         {strat.auto_execute && (
                           <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
-                            Auto · {strat.order_quantity}x · Max {strat.max_open_positions}
+                            Auto · {formatSpecSizing(spec)}
+                            {spec?.max_open_positions ? ` · Max ${spec.max_open_positions}` : ''}
                           </span>
                         )}
                       </div>
                       <p className="text-xs font-mono-num text-(--e-muted) mt-1.5 truncate">
-                        {strat.symbols.length > 0
-                          ? strat.symbols.join(', ')
+                        {symbols.length > 0
+                          ? symbols.join(', ')
                           : strat.auto_cc_positions
                             ? 'Auto-detected Stock Positions'
                             : 'No symbols'}
@@ -302,71 +315,45 @@ export function StrategiesView() {
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm text-(--e-muted)">
                     <div>
                       DTE:{' '}
-                      <span className="text-(--e-ink) font-mono-num">
-                        {strat.min_dte}–{strat.max_dte}d
-                      </span>
+                      <span className="text-(--e-ink) font-mono-num">{formatSpecDTE(spec)}</span>
                     </div>
                     <div>
-                      Delta:{' '}
+                      Short:{' '}
                       <span className="text-(--e-ink) font-mono-num">
-                        {strat.min_delta.toFixed(2)}–{strat.max_delta.toFixed(2)}
+                        {formatSpecShortDelta(spec)}
                       </span>
                     </div>
                     <div>
                       Min Yield:{' '}
                       <span className="text-(--e-profit) font-mono-num">
-                        {formatPct(strat.min_annual_return)}
+                        {formatPct(spec?.constraints?.min_annual_return ?? 0)}
                       </span>
                     </div>
                     <div>
-                      Pricing:{' '}
-                      <span className="text-(--e-ink) capitalize">{strat.pricing_mode}</span>
+                      Entry:{' '}
+                      <span className="text-(--e-ink) capitalize">
+                        {spec?.entry?.pricing_mode ?? 'mid'} · {spec?.entry?.order_type ?? 'limit'}
+                      </span>
                     </div>
                     <div className="col-span-2 truncate">
                       Schedule:{' '}
                       <span className="text-(--e-ink) font-mono-num">
-                        {strat.schedule_mode === 'interval'
-                          ? `Every ${strat.schedule_interval_min}m`
-                          : strat.schedule_mode === 'fixed_times'
-                            ? `${(strat.schedule_fixed_times ?? []).join(', ') || '—'} ET`
-                            : 'Manual'}
+                        {formatSpecSchedule(spec)}
                       </span>
                     </div>
-                    {strat.exit_enabled &&
-                      (strat.take_profit_pct > 0 ||
-                        strat.stop_loss_pct > 0 ||
-                        strat.exit_dte > 0 ||
-                        strat.exit_minutes_before_close > 0) && (
-                        <div className="col-span-2 truncate">
-                          Exit:{' '}
-                          <span className="text-(--e-ink) font-mono-num">
-                            {[
-                              strat.take_profit_pct > 0
-                                ? `TP ${Math.round(strat.take_profit_pct * 100)}%`
-                                : null,
-                              strat.stop_loss_pct > 0
-                                ? `SL ${Math.round(strat.stop_loss_pct * 100)}%`
-                                : null,
-                              strat.exit_dte > 0 ? `≤${strat.exit_dte}d` : null,
-                              strat.exit_minutes_before_close > 0
-                                ? `-${strat.exit_minutes_before_close}m close`
-                                : null,
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </span>
-                        </div>
-                      )}
-                    {strat.orb_filter && (
+                    {exits.length > 0 && (
                       <div className="col-span-2 truncate">
-                        ORB:{' '}
+                        Exits:{' '}
                         <span className="text-(--e-ink) font-mono-num">
-                          {strat.orb_filter === 'breakout_up'
-                            ? 'Breakout Up'
-                            : strat.orb_filter === 'breakout_down'
-                              ? 'Breakout Down'
-                              : 'Inside Range'}{' '}
-                          ({strat.orb_window_min || 30}m)
+                          {exits.map(formatExitChip).join(' · ')}
+                        </span>
+                      </div>
+                    )}
+                    {filters.length > 0 && (
+                      <div className="col-span-2 truncate">
+                        Filters:{' '}
+                        <span className="text-(--e-ink) font-mono-num">
+                          {filters.map(formatFilterChip).join(' · ')}
                         </span>
                       </div>
                     )}

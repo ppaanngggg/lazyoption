@@ -15,6 +15,7 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/alpaca"
 	"lazyoption/internal/broker/tradier"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -51,6 +52,8 @@ type AutoExecuteInput struct {
 	Positions        []broker.Position
 	OptionBP         float64
 	HasAccountBP     bool
+	AccountEquity    float64
+	PortfolioRisk    engine.PortfolioRiskSpec
 	StrategyAccounts map[int64]AccountContext
 }
 
@@ -73,6 +76,8 @@ type Executor struct {
 	nowFunc               func() time.Time
 	acctLocksMu       sync.Mutex
 	acctLocks         map[int64]*sync.Mutex
+	peakProfitMu      sync.Mutex
+	peakProfit        map[int64]float64
 }
 
 // New constructs an Executor backed by the given store and settings manager.
@@ -85,6 +90,7 @@ func New(st store.Store, cfg *settings.Manager) *Executor {
 		marketHoursOnly:   true,
 		nowFunc:           time.Now,
 		acctLocks:         make(map[int64]*sync.Mutex),
+		peakProfit:        make(map[int64]float64),
 	}
 }
 
@@ -413,105 +419,92 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				return
 			}
 
-			activeCount, err := e.store.CountActiveOrdersForStrategy(strat.ID, today)
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count active orders: %v", strat.ID, strat.Name, err))
-				return
+			// Single-strategy max_open_positions check.
+			if strat.Spec.MaxOpenPositions > 0 {
+				activeCount, err := e.store.CountActiveOrdersForStrategy(strat.ID, today)
+				if err != nil {
+					warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count active orders: %v", strat.ID, strat.Name, err))
+					return
+				}
+				if activeCount >= strat.Spec.MaxOpenPositions {
+					return
+				}
 			}
 
-			slots := strat.MaxOpenPositions - activeCount
-			if slots <= 0 {
-				return
+			// Portfolio-level risk policy (BrokerAccount in live/paper, Experiment in replay).
+			riskPolicy := in.PortfolioRisk
+			if riskPolicy.MaxOpenPositions == 0 && riskPolicy.MaxTradesPerDay == 0 && strat.BrokerAccountID != nil {
+				if accRec, aErr := e.store.GetBrokerAccount(*strat.BrokerAccountID); aErr == nil && accRec != nil {
+					riskPolicy = accRec.RiskPolicy
+				}
 			}
-		limit := strat.MaxOrdersPerRun
-		if limit < 1 {
-			limit = 1
-		}
-		if slots < limit {
-			limit = slots
-		}
-
-		qty := strat.OrderQuantity
-		if qty < 1 {
-			qty = 1
-		}
-
-		allGroups, tgErr := e.store.ListTradeGroups(store.TradeGroupFilter{
-			StrategyID: &strat.ID,
-			Limit:      500,
-		})
-		if tgErr != nil {
-			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): list trade groups: %v", strat.ID, strat.Name, tgErr))
-			return
-		}
-		groupByOpenOrderID := make(map[int64]store.TradeGroupRecord, len(allGroups))
-		openGroupKeys := make(map[string]struct{}, len(allGroups))
-		for _, tg := range allGroups {
-			if tg.OpenOrderID != nil {
-				groupByOpenOrderID[*tg.OpenOrderID] = tg
+			if riskPolicy.MaxOpenPositions > 0 {
+				accActive, err := e.store.CountActiveOrdersForAccount(rt.acct.BrokerAccountID, today)
+				if err != nil {
+					warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count account active orders: %v", strat.ID, strat.Name, err))
+					return
+				}
+				if accActive >= riskPolicy.MaxOpenPositions {
+					return
+				}
 			}
-			if strings.EqualFold(tg.Status, "open") && tg.RemainingQuantity > 0 && tg.ContractKey != "" {
-				openGroupKeys[tg.ContractKey] = struct{}{}
+			if riskPolicy.MaxTradesPerDay > 0 {
+				loc := nyLocation()
+				etNow := e.now().In(loc)
+				dayStartUTC := time.Date(etNow.Year(), etNow.Month(), etNow.Day(), 0, 0, 0, 0, loc).UTC().Format("2006-01-02 15:04:05")
+				dayEndUTC := time.Date(etNow.Year(), etNow.Month(), etNow.Day()+1, 0, 0, 0, 0, loc).UTC().Format("2006-01-02 15:04:05")
+				todayTrades, err := e.store.CountOpeningOrdersBetween(rt.acct.BrokerAccountID, dayStartUTC, dayEndUTC)
+				if err != nil {
+					warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count daily trades: %v", strat.ID, strat.Name, err))
+					return
+				}
+				if todayTrades >= riskPolicy.MaxTradesPerDay {
+					return
+				}
 			}
-		}
 
-		var activeBySymbol map[string]int
-		if strat.MaxPositionsPerSymbol > 0 {
-			activeBySymbol = make(map[string]int)
-			existingOrders, oErr := e.store.ListTradeOrders(store.TradeOrderFilter{
+			allGroups, tgErr := e.store.ListTradeGroups(store.TradeGroupFilter{
 				StrategyID: &strat.ID,
 				Limit:      500,
 			})
-			if oErr != nil {
-				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): list orders for symbol cap: %v", strat.ID, strat.Name, oErr))
+			if tgErr != nil {
+				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): list trade groups: %v", strat.ID, strat.Name, tgErr))
 				return
 			}
-			for _, o := range existingOrders {
-				if strings.EqualFold(o.OrderIntent, "close") {
-					continue
+			openGroupKeys := make(map[string]struct{}, len(allGroups))
+			for _, tg := range allGroups {
+				if strings.EqualFold(tg.Status, "open") && tg.RemainingQuantity > 0 && tg.ContractKey != "" {
+					openGroupKeys[tg.ContractKey] = struct{}{}
 				}
-				if !isActiveOrderStatus(o.Status) {
-					continue
-				}
-				if strings.EqualFold(o.Status, "filled") {
-					if tg, hasTG := groupByOpenOrderID[o.ID]; hasTG {
-						if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
-							continue
-						}
-						if tg.Expiration != "" && tg.Expiration < today {
-							continue
-						}
-					} else if o.Expiration != "" && o.Expiration < today {
-						continue
-					}
-				} else if o.Expiration != "" && o.Expiration < today {
-					continue
-				}
-				sym := strings.ToUpper(strings.TrimSpace(o.Symbol))
-				if sym != "" {
-					activeBySymbol[sym]++
-				}
-			}
-		}
-
-		placedForStrategy := 0
-		for _, sig := range signalsByStrategy[strat.ID] {
-			if placedForStrategy >= limit {
-				break
-			}
-			if len(sig.Legs) == 0 {
-				continue
 			}
 
-			sym := strings.ToUpper(strings.TrimSpace(sig.Symbol))
-			if strat.MaxPositionsPerSymbol > 0 && activeBySymbol[sym] >= strat.MaxPositionsPerSymbol {
-				continue
+			accountEquity := in.AccountEquity
+			if accountEquity <= 0 && strat.Spec.Sizing.Mode == "risk_pct" {
+				if bal, aErr := rt.client.GetBalances(ctx, rt.acct.AccountID); aErr == nil && bal.TotalEquity > 0 {
+					accountEquity = bal.TotalEquity
+				} else if rt.acct.OptionBP > 0 {
+					accountEquity = rt.acct.OptionBP
+				}
 			}
 
-			requiredBP := sig.Collateral * float64(qty)
-			if rt.acct.HasAccountBP && requiredBP > rt.remainingBP {
-				continue
-			}
+			placedForStrategy := 0
+			for _, sig := range signalsByStrategy[strat.ID] {
+				if placedForStrategy >= 1 {
+					break
+				}
+				if len(sig.Legs) == 0 {
+					continue
+				}
+
+				qty := computeOrderQuantity(strat.Spec.Sizing, accountEquity, sig)
+				if qty < 1 {
+					continue
+				}
+
+				requiredBP := sig.Collateral * float64(qty)
+				if rt.acct.HasAccountBP && requiredBP > rt.remainingBP {
+					continue
+				}
 
 			sigKey := contractSignature(sig.Legs)
 			dup, err := e.store.HasActiveOrderForContracts(strat.ID, sigKey, today)
@@ -542,7 +535,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				continue
 			}
 
-			req := buildOrderRequest(sig, qty, strat.OrderType, "day", strat.ID)
+			req := buildOrderRequest(sig, qty, strat.Spec.Entry.OrderType, "day", strat.ID)
 			clientTag := nextClientTag(e.now())
 			req.Tag = clientTag
 			sigID := sig.ID
@@ -597,9 +590,6 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			if rt.acct.HasAccountBP {
 				rt.remainingBP -= requiredBP
 			}
-			if strat.MaxPositionsPerSymbol > 0 && sym != "" {
-				activeBySymbol[sym]++
-			}
 			openGroupKeys[sigKey] = struct{}{}
 			for _, leg := range sig.Legs {
 				contract := normalizeOCCContract(leg.ContractSymbol)
@@ -615,6 +605,35 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 	}
 
 	return totalPlaced, warnings
+}
+
+func computeOrderQuantity(sizing engine.SizingSpec, accountEquity float64, sig store.SignalRecord) int {
+	switch strings.ToLower(strings.TrimSpace(sizing.Mode)) {
+	case "risk_pct":
+		if sizing.RiskPct <= 0 || accountEquity <= 0 {
+			return 0
+		}
+		unitRisk := sig.MaxLoss
+		if unitRisk <= 0 {
+			unitRisk = sig.Collateral
+		}
+		if unitRisk <= 0 {
+			return 0
+		}
+		qty := int(math.Floor((accountEquity * sizing.RiskPct) / unitRisk))
+		if sizing.MinQty > 0 && qty < sizing.MinQty {
+			qty = sizing.MinQty
+		}
+		if sizing.MaxQty > 0 && qty > sizing.MaxQty {
+			qty = sizing.MaxQty
+		}
+		return qty
+	default:
+		if sizing.Quantity < 1 {
+			return 1
+		}
+		return sizing.Quantity
+	}
 }
 
 // ExecuteSignal manually submits a single signal as an order on Tradier Sandbox.

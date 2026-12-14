@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
@@ -16,19 +17,21 @@ type BrokerAccountInput struct {
 	Env           string `json:"env"`
 	AccountID     string `json:"account_id"`
 	Token         string `json:"token"`
-	IsDefault     bool   `json:"is_default"`
-	QuoteDelayMin *int   `json:"quote_delay_min"`
+	IsDefault     bool                     `json:"is_default"`
+	QuoteDelayMin *int                     `json:"quote_delay_min"`
+	RiskPolicy    engine.PortfolioRiskSpec `json:"risk_policy"`
 }
 
 // BrokerAccountPatch holds optional fields for partially updating an existing broker account.
 type BrokerAccountPatch struct {
-	Name          *string `json:"name,omitempty"`
-	Provider      *string `json:"provider,omitempty"`
-	Env           *string `json:"env,omitempty"`
-	AccountID     *string `json:"account_id,omitempty"`
-	Token         *string `json:"token,omitempty"`
-	IsDefault     *bool   `json:"is_default,omitempty"`
-	QuoteDelayMin *int    `json:"quote_delay_min,omitempty"`
+	Name          *string                   `json:"name,omitempty"`
+	Provider      *string                   `json:"provider,omitempty"`
+	Env           *string                   `json:"env,omitempty"`
+	AccountID     *string                   `json:"account_id,omitempty"`
+	Token         *string                   `json:"token,omitempty"`
+	IsDefault     *bool                     `json:"is_default,omitempty"`
+	QuoteDelayMin *int                      `json:"quote_delay_min,omitempty"`
+	RiskPolicy    *engine.PortfolioRiskSpec `json:"risk_policy,omitempty"`
 }
 
 func resolveBrokerQuoteDelay(env string, explicit *int) int {
@@ -71,12 +74,31 @@ func validateBrokerAccountInput(req *BrokerAccountInput, requireToken bool) stri
 	if requireToken && req.Token == "" {
 		return "token is required"
 	}
+	if err := engine.ValidatePortfolioRisk(req.RiskPolicy); err != nil {
+		return err.Error()
+	}
 	return ""
 }
 
 // ListBrokerAccounts returns all configured broker accounts (tokens omitted).
 func (s *Service) ListBrokerAccounts() ([]store.BrokerAccountRecord, error) {
 	return s.store.ListBrokerAccounts()
+}
+
+// GetBrokerAccount returns a single broker account by ID (token cleared for safe transport).
+func (s *Service) GetBrokerAccount(id int64) (store.BrokerAccountRecord, error) {
+	if id <= 0 {
+		return store.BrokerAccountRecord{}, invalidInput("invalid broker account id")
+	}
+	acc, err := s.store.GetBrokerAccount(id)
+	if err != nil {
+		return store.BrokerAccountRecord{}, err
+	}
+	if acc == nil {
+		return store.BrokerAccountRecord{}, ErrNotFound
+	}
+	acc.Token = ""
+	return *acc, nil
 }
 
 // CreateBrokerAccount validates and creates a new broker account.
@@ -92,6 +114,7 @@ func (s *Service) CreateBrokerAccount(input BrokerAccountInput) (store.BrokerAcc
 		Token:         input.Token,
 		IsDefault:     input.IsDefault,
 		QuoteDelayMin: resolveBrokerQuoteDelay(input.Env, input.QuoteDelayMin),
+		RiskPolicy:    input.RiskPolicy,
 	})
 	if err != nil {
 		return store.BrokerAccountRecord{}, err
@@ -118,6 +141,7 @@ func (s *Service) UpdateBrokerAccount(id int64, input BrokerAccountInput) (store
 		Token:         input.Token,
 		IsDefault:     input.IsDefault,
 		QuoteDelayMin: resolveBrokerQuoteDelay(input.Env, input.QuoteDelayMin),
+		RiskPolicy:    input.RiskPolicy,
 	})
 	if err != nil {
 		return store.BrokerAccountRecord{}, err
@@ -149,6 +173,7 @@ func (s *Service) PatchBrokerAccount(id int64, patch BrokerAccountPatch) (store.
 		Token:         "",
 		IsDefault:     existing.IsDefault,
 		QuoteDelayMin: &delay,
+		RiskPolicy:    existing.RiskPolicy,
 	}
 	if patch.Name != nil {
 		input.Name = *patch.Name
@@ -173,6 +198,9 @@ func (s *Service) PatchBrokerAccount(id int64, patch BrokerAccountPatch) (store.
 	}
 	if patch.QuoteDelayMin != nil {
 		input.QuoteDelayMin = patch.QuoteDelayMin
+	}
+	if patch.RiskPolicy != nil {
+		input.RiskPolicy = *patch.RiskPolicy
 	}
 
 	return s.UpdateBrokerAccount(id, input)

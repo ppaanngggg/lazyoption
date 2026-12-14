@@ -78,9 +78,72 @@ export const GLOSSARY = {
       'Mid uses the bid/ask midpoint to estimate credit and set limits; Natural uses the conservative bid (sell) / ask (buy) prices.',
   },
   max_spread: {
-    title: 'Max Bid-Ask Spread',
+    title: 'Max Bid-Ask Spread (%)',
     description:
-      'Maximum allowed (Ask − Bid) / Mid ratio per leg. Filters out illiquid contracts with wide spreads.',
+      'Maximum allowed (Ask − Bid) / Mid ratio per leg. Filters out illiquid contracts with wide percentage spreads.',
+  },
+  max_spread_abs: {
+    title: 'Max Bid-Ask Spread ($)',
+    description:
+      'Maximum allowed absolute Ask − Bid spread in USD per share for this leg (0 disables). Useful for low-priced 0DTE wings where relative percentages look wide.',
+  },
+  min_volume: {
+    title: 'Min Leg Volume',
+    description: 'Minimum contract trading volume required for this leg to qualify (0 disables).',
+  },
+  max_tolerance: {
+    title: 'Strike Offset Tolerance ($)',
+    description:
+      'Maximum allowed deviation in USD from the target strike offset when anchoring a leg to another leg (0 requires an exact strike match).',
+  },
+  min_net_credit: {
+    title: 'Min Net Credit ($/sh)',
+    description:
+      'Minimum net upfront credit per share required for a credit structure candidate to qualify.',
+  },
+  max_net_debit: {
+    title: 'Max Net Debit ($/sh)',
+    description:
+      'Maximum net upfront debit per share allowed for a debit structure candidate to qualify.',
+  },
+  min_credit_to_width: {
+    title: 'Min Credit / Width',
+    description:
+      'Minimum ratio of net credit to spread wing width (e.g., 0.20 requires $1.00 credit on a $5-wide spread).',
+  },
+  min_pop: {
+    title: 'Min Probability of Profit',
+    description: 'Minimum Black-Scholes expiration POP required for a candidate to qualify.',
+  },
+  sizing_mode: {
+    title: 'Position Sizing Mode',
+    description:
+      'Fixed uses a constant contract quantity per entry. Risk % sizes contracts as floor(Account Equity × Risk % / Max Loss per contract), clamped to Min/Max Qty.',
+  },
+  portfolio_risk: {
+    title: 'Portfolio Risk Caps',
+    description:
+      'Account-level (or experiment-level) guardrails applied across all strategies: Max Open Positions caps total concurrent positions, and Max Trades / Day caps total daily entries.',
+  },
+  entry_window: {
+    title: 'Entry Time Window (ET)',
+    description:
+      'Optional intraday start/end window in US Eastern HH:MM restricting when interval scans can enter new trades.',
+  },
+  weekdays: {
+    title: 'Allowed Weekdays',
+    description:
+      'Optional subset of trading days (Mon–Fri) when this strategy is allowed to scan and enter. Leave empty to allow all trading days.',
+  },
+  market_filters: {
+    title: 'Market Regime Filters',
+    description:
+      'Composable pre-scan gates evaluated on the underlying before option evaluation: Opening Range Breakout (ORB), Trend (VWAP / EMA), Overnight Gap %, and Volatility Regime (ATM IV / Expected Move %).',
+  },
+  exit_rules: {
+    title: 'Exit Rules',
+    description:
+      'Ordered whole-group exit rules evaluated during position monitoring. Each rule specifies its own trigger (Profit %, Loss %, Trailing Stop, Breakeven, Underlying Breach, Short Delta, DTE, or Time Before Close) and explicit Order Type (Market or Limit).',
   },
   min_annual_return: {
     title: 'Min Annualized Return',

@@ -29,7 +29,10 @@ export type TimelineFilter =
   | 'missed'
   | 'winners'
   | 'losers'
+  | 'assignment_risk'
   | 'pin_risk'
+  | 'near_pin'
+  | 'full_itm'
   | 'take_profit'
   | 'stop_loss'
   | 'time_exit'
@@ -205,7 +208,10 @@ export function ExperimentTimeline({
               ['winners', 'Winners'],
               ['losers', 'Losers'],
               ...(pinRiskRuns > 0
-                ? ([['pin_risk', `Assign / Pin (${pinRiskRuns})`]] as [TimelineFilter, string][])
+                ? ([['assignment_risk', `Assign / Pin (${pinRiskRuns})`]] as [
+                    TimelineFilter,
+                    string,
+                  ][])
                 : []),
               ['take_profit', 'TP'],
               ['stop_loss', 'SL'],

@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/engine"
 	mcpserver "lazyoption/internal/mcp"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
@@ -90,8 +91,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		// Trade Groups & Reconciliation (6)
 		"trade_group_list", "trade_group_close", "trade_group_mark",
 		"trade_group_delete", "broker_account_reconcile", "broker_position_claim",
-		// Strategies (5)
-		"strategy_list", "strategy_create", "strategy_update",
+		// Strategies (6)
+		"strategy_presets", "strategy_list", "strategy_create", "strategy_update",
 		"strategy_delete", "strategy_performance",
 		// Scans & Signals (4)
 		"scan_run", "scan_run_list", "signal_list", "signal_payoff",
@@ -149,8 +150,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools read-only: %v", err)
 	}
-	if len(roTools.Tools) != 22 {
-		t.Fatalf("expected 22 read-only tools, got %d", len(roTools.Tools))
+	if len(roTools.Tools) != 23 {
+		t.Fatalf("expected 23 read-only tools, got %d", len(roTools.Tools))
 	}
 	for _, tool := range roTools.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
@@ -206,16 +207,15 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 	}
 
 	// Strategy create + partial patch (preserving all other fields) + list + delete
+	cspSpec, err := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"AAPL", "MSFT"}, MinDTE: 14, MaxDTE: 45, MinDelta: 0.15, MaxDelta: 0.30})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
 	strat := callToolJSON[store.StrategyRecord](t, session, "strategy_create", map[string]any{
 		"name":              "AAPL CSP",
 		"broker_account_id": acc.ID,
-		"structure":         "csp",
-		"symbols":           []string{"AAPL", "MSFT"},
-		"min_dte":           14,
-		"max_dte":           45,
-		"min_delta":         0.15,
-		"max_delta":         0.30,
 		"enabled":           true,
+		"spec":              cspSpec,
 	})
 	if strat.ID <= 0 || strat.Name != "AAPL CSP" || !strat.Enabled {
 		t.Fatalf("unexpected created strategy: %+v", strat)
@@ -225,7 +225,7 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 		"id":      strat.ID,
 		"enabled": false,
 	})
-	if patchedStrat.Enabled || patchedStrat.Name != "AAPL CSP" || patchedStrat.MinDTE != 14 || len(patchedStrat.Symbols) != 2 {
+	if patchedStrat.Enabled || patchedStrat.Name != "AAPL CSP" || patchedStrat.Spec.Legs[0].DTE.Min != 14 || len(patchedStrat.Spec.Symbols) != 2 {
 		t.Fatalf("partial patch did not preserve existing strategy fields: %+v", patchedStrat)
 	}
 
@@ -290,10 +290,10 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 		return props
 	}
 
-	// Verify strategy_update has descriptions on all fields and real enum constraints
+	// Verify strategy_update has descriptions on all fields and exposes spec
 	stratUpdateProps := getProps("strategy_update")
-	if len(stratUpdateProps) < 35 {
-		t.Fatalf("expected 35+ fields in strategy_update schema, got %d", len(stratUpdateProps))
+	if len(stratUpdateProps) < 7 {
+		t.Fatalf("expected 7+ fields in strategy_update schema, got %d", len(stratUpdateProps))
 	}
 	for field, prop := range stratUpdateProps {
 		desc, _ := prop["description"].(string)
@@ -301,8 +301,8 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 			t.Errorf("strategy_update.%s is missing description", field)
 		}
 	}
-	if _, ok := stratUpdateProps["structure"]["enum"]; !ok {
-		t.Errorf("strategy_update.structure is missing enum constraint")
+	if _, ok := stratUpdateProps["spec"]; !ok {
+		t.Errorf("strategy_update.spec is missing")
 	}
 
 	// Verify trade_group_close clarifies per-share USD unit and constrains order_type enum
@@ -413,7 +413,7 @@ func TestExperimentCreate_RequiresStrategyAndAcceptsSnapshot(t *testing.T) {
 			"from_date": "2026-05-04",
 			"to_date":   "2026-05-05",
 			"strategies_snapshot": []map[string]any{
-				{"name": "", "structure": "csp", "symbols": []string{"SPY"}},
+				{"name": "", "spec": map[string]any{"symbols": []string{"SPY"}}},
 			},
 		},
 	})
