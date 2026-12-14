@@ -16,6 +16,7 @@ import (
 	"lazyoption/internal/marketdata/parquet"
 	databentosrc "lazyoption/internal/marketdata/sources/databento"
 	"lazyoption/internal/rates"
+	"lazyoption/internal/replay"
 	"lazyoption/internal/scanner"
 	"lazyoption/internal/scheduler"
 	"lazyoption/internal/settings"
@@ -50,9 +51,10 @@ type Service struct {
 	databentoBaseURL string
 	dataDir          string
 
-	expMu      sync.Mutex
-	expSem     chan struct{}
-	expCancels map[int64]context.CancelFunc
+	expMu       sync.Mutex
+	expSem      chan struct{}
+	expCancels  map[int64]context.CancelFunc
+	expProgress map[int64]replay.Progress
 }
 
 // New constructs a configured Service.
@@ -74,6 +76,7 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 		dataDir:         dataDir,
 		expSem:          make(chan struct{}, DefaultMaxConcurrentExperiments),
 		expCancels:      make(map[int64]context.CancelFunc),
+		expProgress:     make(map[int64]replay.Progress),
 	}
 
 	svc.mdManager = newMarketDataManager(svc)

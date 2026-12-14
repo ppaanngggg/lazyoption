@@ -14,6 +14,7 @@ import (
 	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
+	"lazyoption/internal/replay"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -574,5 +575,77 @@ func TestCreateExperiment_SlippageValidationAndPersistence(t *testing.T) {
 	got, err := svc.GetExperiment(created.ID)
 	if err != nil || got.Slippage != 0.5 {
 		t.Fatalf("expected persisted Slippage=0.5, got %+v (err=%v)", got, err)
+	}
+}
+
+func TestService_ExperimentProgressHydration(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	runningExp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:        "Running Progress Test",
+		Status:      "running",
+		FromDate:    "2026-01-02",
+		ToDate:      "2026-03-31",
+		InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment(running): %v", err)
+	}
+	doneExp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:        "Completed Progress Test",
+		Status:      "completed",
+		FromDate:    "2026-01-02",
+		ToDate:      "2026-01-02",
+		InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment(completed): %v", err)
+	}
+
+	svc.setExperimentProgress(runningExp.ID, replay.Progress{
+		CompletedDays: 298,
+		TotalDays:     479,
+		CurrentDate:   "2026-03-18",
+		ProgressPct:   62.2,
+	})
+
+	detail, err := svc.GetExperiment(runningExp.ID)
+	if err != nil {
+		t.Fatalf("GetExperiment(running): %v", err)
+	}
+	if detail.ProgressPct != 62.2 || detail.CompletedDays != 298 || detail.TotalDays != 479 || detail.CurrentDate != "2026-03-18" {
+		t.Fatalf("unexpected running detail progress: %+v", detail)
+	}
+
+	list, err := svc.ListExperiments(20)
+	if err != nil {
+		t.Fatalf("ListExperiments: %v", err)
+	}
+	foundRunning, foundDone := false, false
+	for _, item := range list {
+		if item.ID == runningExp.ID {
+			foundRunning = true
+			if item.ProgressPct != 62.2 || item.CompletedDays != 298 || item.TotalDays != 479 || item.CurrentDate != "2026-03-18" {
+				t.Fatalf("unexpected running list progress: %+v", item)
+			}
+		}
+		if item.ID == doneExp.ID {
+			foundDone = true
+			if item.ProgressPct != 100 {
+				t.Fatalf("expected completed experiment ProgressPct=100, got %v", item.ProgressPct)
+			}
+		}
+	}
+	if !foundRunning || !foundDone {
+		t.Fatalf("missing experiments in list: running=%v done=%v", foundRunning, foundDone)
+	}
+
+	svc.clearExperimentProgress(runningExp.ID)
+	cleared, err := svc.GetExperiment(runningExp.ID)
+	if err != nil {
+		t.Fatalf("GetExperiment(cleared): %v", err)
+	}
+	if cleared.ProgressPct != 0 || cleared.CompletedDays != 0 || cleared.TotalDays != 0 || cleared.CurrentDate != "" {
+		t.Fatalf("expected cleared progress to be zeroed, got %+v", cleared)
 	}
 }

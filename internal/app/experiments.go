@@ -197,6 +197,32 @@ type ExperimentDetail struct {
 	EquityCurve       []sim.EquityPoint           `json:"equity_curve"`
 	FinalPositions    []broker.Position           `json:"final_positions"`
 	Performance       []store.StrategyPerformance `json:"performance"`
+	ProgressPct       float64                     `json:"progress_pct,omitempty"`
+	CompletedDays     int                         `json:"completed_days,omitempty"`
+	TotalDays         int                         `json:"total_days,omitempty"`
+	CurrentDate       string                      `json:"current_date,omitempty"`
+}
+
+func (s *Service) setExperimentProgress(id int64, p replay.Progress) {
+	s.expMu.Lock()
+	if s.expProgress == nil {
+		s.expProgress = make(map[int64]replay.Progress)
+	}
+	s.expProgress[id] = p
+	s.expMu.Unlock()
+}
+
+func (s *Service) clearExperimentProgress(id int64) {
+	s.expMu.Lock()
+	delete(s.expProgress, id)
+	s.expMu.Unlock()
+}
+
+func (s *Service) getExperimentProgress(id int64) (replay.Progress, bool) {
+	s.expMu.Lock()
+	p, ok := s.expProgress[id]
+	s.expMu.Unlock()
+	return p, ok
 }
 
 // CreateExperimentInput holds parameters for creating and starting a replay experiment.
@@ -262,6 +288,20 @@ func (s *Service) toExperimentDetail(rec store.ExperimentRecord, includeEquityCu
 	}
 	if dto.Performance == nil {
 		dto.Performance = []store.StrategyPerformance{}
+	}
+	if rec.Status == "running" {
+		if p, ok := s.getExperimentProgress(rec.ID); ok {
+			dto.ProgressPct = p.ProgressPct
+			dto.CompletedDays = p.CompletedDays
+			dto.TotalDays = p.TotalDays
+			dto.CurrentDate = p.CurrentDate
+		}
+	} else if rec.Status == "completed" {
+		dto.ProgressPct = 100
+		if dto.EquityCurvePoints > 0 {
+			dto.CompletedDays = dto.EquityCurvePoints
+			dto.TotalDays = dto.EquityCurvePoints
+		}
 	}
 	return dto
 }
@@ -601,6 +641,9 @@ func (s *Service) executeExperimentAsync(
 		return
 	}
 
+	defer s.clearExperimentProgress(rec.ID)
+
+	var lastProgressPublish time.Time
 	provider := marketdata.NewReplayProvider(cache, clock)
 	runner := replay.New(scopedStore, expCfgMgr, clock, provider, replay.Config{
 		From:                  fromDate,
@@ -610,6 +653,14 @@ func (s *Service) executeExperimentAsync(
 		Slippage:              rec.Slippage,
 		RiskFreeRate:          rec.RiskFreeRate,
 		RiskPolicy:            rec.RiskPolicy,
+		OnProgress: func(p replay.Progress) {
+			s.setExperimentProgress(rec.ID, p)
+			nowWall := time.Now()
+			if lastProgressPublish.IsZero() || p.CompletedDays >= p.TotalDays || nowWall.Sub(lastProgressPublish) >= 500*time.Millisecond {
+				lastProgressPublish = nowWall
+				s.publish(TopicExperiments, "progress", rec.ID, "")
+			}
+		},
 	})
 
 	res, err := runner.Run(ctx)

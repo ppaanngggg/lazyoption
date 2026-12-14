@@ -47,6 +47,10 @@ type experimentSummary struct {
 	TradeSummary          *app.ExperimentTradeSummary `json:"trade_summary,omitempty"`
 	EquityCurve           []sim.EquityPoint           `json:"equity_curve,omitempty"`
 	StrategiesSnapshot    []store.StrategyRecord      `json:"strategies_snapshot,omitempty"`
+	ProgressPct           float64                     `json:"progress_pct,omitempty"`
+	CompletedDays         int                         `json:"completed_days,omitempty"`
+	TotalDays             int                         `json:"total_days,omitempty"`
+	CurrentDate           string                      `json:"current_date,omitempty"`
 	CreatedAt             string                      `json:"created_at"`
 	FinishedAt            *string                     `json:"finished_at,omitempty"`
 }
@@ -87,6 +91,10 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 		EquityCurvePoints:   eqPts,
 		FinalPositions:      exp.FinalPositions,
 		Performance:         exp.Performance,
+		ProgressPct:         exp.ProgressPct,
+		CompletedDays:       exp.CompletedDays,
+		TotalDays:           exp.TotalDays,
+		CurrentDate:         exp.CurrentDate,
 		CreatedAt:           exp.CreatedAt,
 		FinishedAt:          exp.FinishedAt,
 	}

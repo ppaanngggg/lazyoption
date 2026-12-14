@@ -25,6 +25,14 @@ type MarketDataSource interface {
 	TradingDates(from, to time.Time) (map[string]bool, error)
 }
 
+// Progress reports replay execution progress across trading days.
+type Progress struct {
+	CompletedDays int     `json:"completed_days"`
+	TotalDays     int     `json:"total_days"`
+	CurrentDate   string  `json:"current_date,omitempty"`
+	ProgressPct   float64 `json:"progress_pct"`
+}
+
 // Config configures a historical replay run.
 type Config struct {
 	From                  time.Time
@@ -36,6 +44,7 @@ type Config struct {
 	RiskFreeRate          float64
 	RiskPolicy            engine.PortfolioRiskSpec
 	StrategyID            *int64
+	OnProgress            func(Progress)
 }
 
 // Result summarizes an executed historical replay.
@@ -382,6 +391,35 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 	scanRuns := 0
 	totalSignals := 0
+	totalDays := len(sortedDates)
+	completedDays := 0
+	lastProgressEmit := time.Time{}
+
+	emitProgress := func(currentDate string, force bool) {
+		if r.cfg.OnProgress == nil || totalDays <= 0 {
+			return
+		}
+		nowWall := time.Now()
+		if !force && !lastProgressEmit.IsZero() && nowWall.Sub(lastProgressEmit) < 250*time.Millisecond {
+			return
+		}
+		lastProgressEmit = nowWall
+		pct := math.Round(float64(completedDays)*1000.0/float64(totalDays)) / 10.0
+		if pct < 0 {
+			pct = 0
+		} else if pct > 100 {
+			pct = 100
+		}
+		r.cfg.OnProgress(Progress{
+			CompletedDays: completedDays,
+			TotalDays:     totalDays,
+			CurrentDate:   currentDate,
+			ProgressPct:   pct,
+		})
+	}
+	if totalDays > 0 {
+		emitProgress(sortedDates[0], true)
+	}
 
 	for _, t := range timeline {
 		select {
@@ -485,7 +523,16 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 
 		if isClose[ns] {
 			simBroker.RecordEquityPoint(ctx, t)
+			completedDays++
+			if completedDays > totalDays {
+				completedDays = totalDays
+			}
+			emitProgress(t.In(loc).Format("2006-01-02"), completedDays == totalDays)
 		}
+	}
+	if totalDays > 0 && completedDays < totalDays {
+		completedDays = totalDays
+		emitProgress(sortedDates[totalDays-1], true)
 	}
 
 	sum := simBroker.Summary(ctx)

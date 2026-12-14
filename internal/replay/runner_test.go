@@ -959,3 +959,77 @@ func TestRunner_IntervalSchedule_NoScanAtOrAfterExitMinutesBeforeClose(t *testin
 		t.Fatalf("expected exactly 1 scan run (at 15:30, none at 15:45 or 16:00), got %d", res.ScanRuns)
 	}
 }
+
+func TestRunner_OnProgress_ReportsStartAndCompletion(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := nyLocation()
+
+	spec, err := engine.BuildPreset("csp", engine.PresetOptions{
+		Symbols:  []string{"SPY"},
+		MinDTE:   0,
+		MaxDTE:   0,
+		MinDelta: 0.10,
+		MaxDelta: 0.30,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name:        "Progress Test",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        spec,
+	}); err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	d1Open := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	d1Close := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+	d2Open := time.Date(2026, 5, 5, 10, 0, 0, 0, loc)
+	d2Close := time.Date(2026, 5, 5, 16, 0, 0, 0, loc)
+
+	clock := sim.NewClock(d1Open)
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{ts: d1Open, spot: 500.0, chains: map[string][]broker.OptionContract{}},
+			{ts: d1Close, spot: 500.0, chains: map[string][]broker.OptionContract{}},
+			{ts: d2Open, spot: 501.0, chains: map[string][]broker.OptionContract{}},
+			{ts: d2Close, spot: 501.0, chains: map[string][]broker.OptionContract{}},
+		},
+	}
+
+	var updates []Progress
+	runner := New(st, cfgMgr, clock, md, Config{
+		From:         d1Open,
+		To:           d2Close,
+		InitialCash:  100000,
+		RiskFreeRate: 0.045,
+		OnProgress: func(p Progress) {
+			updates = append(updates, p)
+		},
+	})
+	if _, err := runner.Run(context.Background()); err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if len(updates) < 2 {
+		t.Fatalf("expected >= 2 progress updates (start + completion), got %+v", updates)
+	}
+	first := updates[0]
+	if first.CompletedDays != 0 || first.TotalDays != 2 || first.ProgressPct != 0 || first.CurrentDate != "2026-05-04" {
+		t.Fatalf("unexpected initial progress: %+v", first)
+	}
+	last := updates[len(updates)-1]
+	if last.CompletedDays != 2 || last.TotalDays != 2 || last.ProgressPct != 100 || last.CurrentDate != "2026-05-05" {
+		t.Fatalf("unexpected final progress: %+v", last)
+	}
+}

@@ -304,15 +304,42 @@ export function ExperimentsView() {
                       </td>
 
                       <td className="py-3.5 pr-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
-                            exp.status,
-                          )}`}
-                        >
-                          {exp.status === 'running' && <Loader2 className="w-3 h-3 animate-spin" />}
-                          {exp.status === 'queued' && <Clock className="w-3 h-3" />}
-                          {exp.status}
-                        </span>
+                        <div className="flex flex-col gap-1.5 min-w-[132px]">
+                          <span
+                            className={`inline-flex items-center gap-1 self-start px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
+                              exp.status,
+                            )}`}
+                          >
+                            {exp.status === 'running' && (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            )}
+                            {exp.status === 'queued' && <Clock className="w-3 h-3" />}
+                            {exp.status}
+                          </span>
+                          {exp.status === 'running' && (
+                            <div className="space-y-1">
+                              <div
+                                className="h-1.5 w-full rounded-(--r-sm) border border-(--e-hairline) bg-(--e-subtle) overflow-hidden"
+                                role="progressbar"
+                                aria-valuenow={Math.round(exp.progress_pct ?? 0)}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                              >
+                                <div
+                                  className="h-full bg-(--e-ink) transition-[width] duration-300"
+                                  style={{
+                                    width: `${Math.min(100, Math.max(0, exp.progress_pct ?? 0))}%`,
+                                  }}
+                                />
+                              </div>
+                              <div className="font-mono-num text-xs text-(--e-muted)">
+                                {exp.total_days && exp.total_days > 0
+                                  ? `${Math.round(exp.progress_pct ?? 0)}% · ${exp.completed_days ?? 0}/${exp.total_days}d`
+                                  : 'Starting…'}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3.5 pl-2 pr-5 text-right whitespace-nowrap">

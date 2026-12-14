@@ -253,9 +253,34 @@ export function ExperimentDetailView() {
       )}
 
       {experiment.status === 'running' && (
-        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center text-sm text-(--e-secondary) flex items-center justify-center gap-2.5">
-          <Loader2 className="w-4 h-4 animate-spin text-(--e-ink)" />
-          <span>Replay is running. Results will appear automatically when completed.</span>
+        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <div className="flex items-center gap-2 text-(--e-ink)">
+              <Loader2 className="w-4 h-4 animate-spin text-(--e-ink)" />
+              <span>Replay is running. Results will appear automatically when completed.</span>
+            </div>
+            <div className="font-mono-num text-xs text-(--e-muted)">
+              {experiment.total_days && experiment.total_days > 0
+                ? `${Math.round(experiment.progress_pct ?? 0)}% · ${experiment.completed_days ?? 0}/${experiment.total_days} days${
+                    experiment.current_date ? ` · ${experiment.current_date}` : ''
+                  }`
+                : 'Initializing replay…'}
+            </div>
+          </div>
+          <div
+            className="h-2 w-full rounded-(--r-sm) border border-(--e-hairline) bg-(--e-subtle) overflow-hidden"
+            role="progressbar"
+            aria-valuenow={Math.round(experiment.progress_pct ?? 0)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className="h-full bg-(--e-ink) transition-[width] duration-300"
+              style={{
+                width: `${Math.min(100, Math.max(0, experiment.progress_pct ?? 0))}%`,
+              }}
+            />
+          </div>
         </div>
       )}
 

@@ -111,10 +111,12 @@ export function useRealtimeSync() {
         case 'experiments':
           queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
           queryClient.invalidateQueries({ queryKey: ['experiment'] })
-          queryClient.invalidateQueries({ queryKey: ['experiment-orders'] })
-          queryClient.invalidateQueries({ queryKey: ['experiment-signals'] })
-          queryClient.invalidateQueries({ queryKey: ['experiment-ledger'] })
-          queryClient.invalidateQueries({ queryKey: ['experiment-timeline'] })
+          if (evt.action !== 'progress') {
+            queryClient.invalidateQueries({ queryKey: ['experiment-orders'] })
+            queryClient.invalidateQueries({ queryKey: ['experiment-signals'] })
+            queryClient.invalidateQueries({ queryKey: ['experiment-ledger'] })
+            queryClient.invalidateQueries({ queryKey: ['experiment-timeline'] })
+          }
           break
         case 'market_data':
           queryClient.invalidateQueries({ queryKey: queryKeys.marketDataStatus })
@@ -129,7 +131,7 @@ export function useRealtimeSync() {
           break
       }
 
-      if (evt.summary) {
+      if (evt.summary && evt.action !== 'progress') {
         setLastEvent(evt)
         if (timerRef.current !== null) {
           window.clearTimeout(timerRef.current)

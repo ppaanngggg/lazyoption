@@ -676,6 +676,10 @@ export interface Experiment {
   equity_curve: EquityPoint[]
   final_positions: PositionRecord[]
   performance: StrategyPerformance[]
+  progress_pct?: number
+  completed_days?: number
+  total_days?: number
+  current_date?: string
   data_path: string
   created_at: string
   finished_at: string | null
