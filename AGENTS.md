@@ -15,7 +15,15 @@
 - **Clean v1 Schema (No Migrations)**: The SQLite database is currently a full v1 schema—define all tables and columns directly in `CREATE TABLE IF NOT EXISTS` statements. Do **not** design or add `ALTER TABLE` schema migrations or legacy data-migration logic unless the user explicitly requests migrations.
 - **API Documentation First**: Before implementing or modifying any external API integration, always consult the official API documentation (endpoints, auth headers, request/response schemas, pagination, sign conventions, and error codes)—never guess or fabricate API fields.
 
-## 3. UI Design Principles (Minimalist Editorial Pair)
+## 3. Query, API & MCP Design Principles
+- **List ≠ Detail (No N+1 / No Bulk Time-Series on Lists)**: List endpoints MUST return scalar summaries and counts only (e.g., `equity_curve_points` via a single `GROUP BY` query)—never load child time-series or run per-row subqueries inside a loop. Load heavy payloads (equity curves, strategy snapshots, trade summaries) only on single-resource detail calls or explicit `include_*` flags.
+- **SQL Pushdown & Point Lookups**: Push filtering (`WHERE`), sorting (`ORDER BY`), pagination (`LIMIT`/`OFFSET`), and `COUNT(*)` down to SQLite rather than fetching full tables into Go memory to slice. Single-entity lookups (e.g., `GetTradeGroup`, `GetTradeOrder`) MUST query by primary/foreign key directly—never scan a capped `List(Limit: N)` where exceeding `N` silently drops records.
+- **Single Source of Truth in Payloads (No Duplicate Nesting)**: Within composite/hierarchical responses (e.g., `ExperimentTimeline`), serialize each full `Signal`, `Order`, or `Legs` payload once and reference it by ID elsewhere—never duplicate large nested structs multiple times in the same response.
+- **Explicit Bounds & Extremum-Preserving Downsampling**: Every unbounded list or time-series (orders, signals, ledger, minute-level tracks) MUST enforce pagination or downsampling and report original `total` / `total_points`. Time-series downsampling MUST preserve financial extremes (first, last, min PnL, max PnL).
+- **AI-First Contracts (Strict Enums, Unambiguous Semantics, Single-Hop Summaries)**: Constrain every string enum input in MCP via JSON Schema `enum` (`schemaWithEnums`); keep filter names strictly aligned with summary metric definitions (e.g., `assignment_risk` vs. strict `pin_risk`); document non-obvious/static formulas (e.g., `estimated_roc`) explicitly; provide compact aggregated summaries (`include_summary`, `monthly_breakdown`) so LLMs can evaluate entities in one tool call.
+- **Uniform Timestamps & Units Across All Layers**: Standardize persisted and returned timestamps to RFC3339 UTC across all tables/endpoints, US Eastern `YYYY-MM-DD` for trading dates, and always distinguish per-share USD vs. total USD unambiguously.
+
+## 4. UI Design Principles (Minimalist Editorial Pair)
 - **Theme & Single Source of Truth**: Support Dark (default) and Light modes using `var(--e-*)` semantic tokens and `--r-*` radii defined in `web/src/index.css`—do not duplicate token tables or hardcode colors (`slate-*`, `gray-*`, `bg-white`, `text-white`, `bg-emerald-600`, `rounded-xl`).
 - **Editorial Restraint**: Use `1px` hairlines, small sharp corners, zero drop shadows, and zero decorative gradients.
 - **Typography & Readable Scale**: Editorial serif (`.font-serif-editorial`) for brand wordmark and major headings; system sans for UI copy; tabular monospace (`.font-mono-num`) for all prices, strikes, DTE, Greeks, yields, and order statuses. Never use sub-12px text (`text-[10px]`, `text-[11px]`, or chart `fontSize < 12`). Use `text-sm` (14px) as the default for body copy, navigation, buttons, form labels/inputs, and table cells; reserve `text-xs` (12px) strictly for compact badges, table column headers, helper hints, and secondary metadata; use `text-base`/`text-lg` for card/section headings and secondary KPIs, `text-xl`/`text-2xl` for modal/panel headings and primary KPIs, and `text-2xl`/`text-3xl` for page titles. Maintain accessible contrast on muted text (`--e-muted`) and comfortable line height (`1.5` base).
@@ -23,7 +31,7 @@
 - **Tailwind CSS v4 Syntax**: Use `utility-(--token)` shorthand (e.g. `bg-(--e-canvas)`, `text-(--e-ink)`, `border-(--e-hairline)`, `rounded-(--r-sm)`, `border-(--e-profit)/35`) instead of v3 `utility-[var(--token)]` arbitrary brackets, and avoid deprecated v3 utility names.
 - **Self-Explanatory Terminology & Controls**: Every financial abbreviation, technical metric, and non-obvious configuration option MUST use human-readable labels (never raw snake_case enums) and attach a concise English `<InfoTip />` backed by `web/src/lib/glossary.ts`.
 
-## 4. Verification, Testing & Build Rule
+## 5. Verification, Testing & Build Rule
 After **every** frontend change, run Biome lint + format (`cd web && npm run lint:fix`) before building. After **every** backend or frontend code change, verify and rebuild the single binary:
 
 ```bash
@@ -36,6 +44,6 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyop
 - **Sync Tests with Feature Changes**: Whenever adding or modifying a feature—or fixing a bug—add or update the corresponding unit tests in the same change (write a minimal failing regression test first when fixing bugs).
 - **Store Contract Test Coverage**: Every `store.Store` implementation must pass the full `Store` interface contract suite (`runStoreContractSuite` in `internal/store/store_contract_test.go`), ensuring 100% of `Store` methods have direct unit test coverage; any new `Store` method must be added to `runStoreContractSuite`.
 
-## 5. TODO & Git Hygiene
+## 6. TODO & Git Hygiene
 - **TODO Maintenance**: After **every** feature or implementation change, check `TODO.md` and update its checkboxes (`- [x]` / `- [ ]`) or items whenever an existing task is completed, partially completed, or a new follow-up is deferred.
 - **Feature-Grouped Commits**: Commit changes atomically by logical feature or cohesive concern using Conventional Commits (`<type>(<scope>): <summary>`), rather than bundling unrelated edits into a single catch-all commit.
