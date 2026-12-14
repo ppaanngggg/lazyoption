@@ -468,8 +468,8 @@ func TestDownsampleTrackPoints_PreservesExtremes(t *testing.T) {
 	pts[63].UnrealizedPL = 310.25 // global max
 
 	sampled := downsampleTrackPoints(pts, 20)
-	if len(sampled) > 24 || len(sampled) < 4 {
-		t.Fatalf("unexpected sampled len=%d", len(sampled))
+	if len(sampled) > 20 || len(sampled) < 4 {
+		t.Fatalf("unexpected sampled len=%d (want 4..20)", len(sampled))
 	}
 	if sampled[0].Timestamp != pts[0].Timestamp || sampled[len(sampled)-1].Timestamp != pts[99].Timestamp {
 		t.Fatalf("first/last points not preserved")
@@ -485,6 +485,31 @@ func TestDownsampleTrackPoints_PreservesExtremes(t *testing.T) {
 	}
 	if !hasMin || !hasMax {
 		t.Fatalf("expected min and max PnL extremes preserved, hasMin=%v hasMax=%v", hasMin, hasMax)
+	}
+
+	// Regression check for BUG-01: len(sampled) must never exceed maxPoints across boundary values.
+	for _, maxPts := range []int{1, 2, 3, 4, 10, 20} {
+		got := downsampleTrackPoints(pts, maxPts)
+		if len(got) > maxPts {
+			t.Fatalf("maxPoints=%d: got len=%d, exceeds maxPoints", maxPts, len(got))
+		}
+		if maxPts >= 2 && (got[0].Timestamp != pts[0].Timestamp || got[len(got)-1].Timestamp != pts[99].Timestamp) {
+			t.Fatalf("maxPoints=%d: first/last points not preserved", maxPts)
+		}
+		if maxPts >= 4 {
+			gotMin, gotMax := false, false
+			for _, p := range got {
+				if p.UnrealizedPL == -420.5 {
+					gotMin = true
+				}
+				if p.UnrealizedPL == 310.25 {
+					gotMax = true
+				}
+			}
+			if !gotMin || !gotMax {
+				t.Fatalf("maxPoints=%d: min/max not preserved (gotMin=%v gotMax=%v)", maxPts, gotMin, gotMax)
+			}
+		}
 	}
 }
 

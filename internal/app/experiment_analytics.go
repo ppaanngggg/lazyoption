@@ -1419,7 +1419,7 @@ func downsampleTrackPoints(pts []TradeTrackPoint, maxPoints int) []TradeTrackPoi
 	if maxPoints == 1 {
 		return []TradeTrackPoint{pts[n-1]}
 	}
-	keep := make(map[int]bool, maxPoints+4)
+	keep := make(map[int]bool, maxPoints)
 	keep[0] = true
 	keep[n-1] = true
 	minIdx, maxIdx := 0, 0
@@ -1431,12 +1431,16 @@ func downsampleTrackPoints(pts []TradeTrackPoint, maxPoints int) []TradeTrackPoi
 			maxIdx = i
 		}
 	}
-	keep[minIdx] = true
-	keep[maxIdx] = true
+	if len(keep) < maxPoints {
+		keep[minIdx] = true
+	}
+	if len(keep) < maxPoints {
+		keep[maxIdx] = true
+	}
 
-	if maxPoints > len(keep) {
-		step := float64(n-1) / float64(maxPoints-1)
-		for i := 0; i < maxPoints; i++ {
+	if remaining := maxPoints - len(keep); remaining > 0 {
+		step := float64(n-1) / float64(remaining+1)
+		for i := 1; i <= remaining; i++ {
 			idx := int(math.Round(float64(i) * step))
 			if idx < 0 {
 				idx = 0
