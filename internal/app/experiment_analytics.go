@@ -1142,12 +1142,12 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64) (TradeGroup
 				legQuotes = append(legQuotes, q)
 			}
 		}
-		sort.Slice(legQuotes, func(i, j int) bool { return legQuotes[i].TsNs < legQuotes[j].TsNs })
+		sort.Slice(legQuotes, func(i, j int) bool { return legQuotes[i].TsRecvNs < legQuotes[j].TsRecvNs })
 
 		qIdx := 0
 		for _, b := range bars {
 			// Advance option quotes up to this minute bar regardless of openNs so latestLegMid is primed.
-			for qIdx < len(legQuotes) && legQuotes[qIdx].TsNs <= b.TsNs {
+			for qIdx < len(legQuotes) && legQuotes[qIdx].TsRecvNs <= b.TsNs {
 				q := legQuotes[qIdx]
 				qIdx++
 				latestLegQuote[q.RawSymbol] = q

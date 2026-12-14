@@ -291,7 +291,6 @@ func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([
 			return nil
 		}
 		rows = append(rows, marketdata.UnderlyingBar{
-			Symbol: normSym,
 			TsNs:   tsNs,
 			Open:   parseFlexibleFloat(rec.Open),
 			High:   parseFlexibleFloat(rec.High),
@@ -309,8 +308,8 @@ func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([
 }
 
 // FetchOptionDefinitionsDay fetches OPRA instrument definitions for (sym, dateStr)
-// and groups active OCC raw symbols by expiration date (YYYY-MM-DD).
-func (s *Source) FetchOptionDefinitionsDay(ctx context.Context, sym, dateStr string) (map[string][]string, error) {
+// and returns sorted active OCC option definitions with contract metadata.
+func (s *Source) FetchOptionDefinitionsDay(ctx context.Context, sym, dateStr string) ([]marketdata.OptionDefinition, error) {
 	if err := s.requireAPIKey(); err != nil {
 		return nil, err
 	}
@@ -332,11 +331,17 @@ func (s *Source) FetchOptionDefinitionsDay(ctx context.Context, sym, dateStr str
 		"pretty_ts":   {"false"},
 	}
 
-	byExpSet := make(map[string]map[string]struct{})
+	byRaw := make(map[string]marketdata.OptionDefinition)
 	err = s.postGetRange(ctx, form, func(line []byte) error {
 		var rec struct {
-			RawSymbol string `json:"raw_symbol"`
-			Symbol    string `json:"symbol"`
+			Hd                *dbnHeaderJSON  `json:"hd"`
+			InstrumentID      json.RawMessage `json:"instrument_id"`
+			RawSymbol         string          `json:"raw_symbol"`
+			Symbol            string          `json:"symbol"`
+			InstrumentClass   string          `json:"instrument_class"`
+			StrikePrice       json.RawMessage `json:"strike_price"`
+			UnitOfMeasureQty  json.RawMessage `json:"unit_of_measure_qty"`
+			MinPriceIncrement json.RawMessage `json:"min_price_increment"`
 		}
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return fmt.Errorf("decode definition JSON: %w", err)
@@ -352,27 +357,50 @@ func (s *Source) FetchOptionDefinitionsDay(ctx context.Context, sym, dateStr str
 		if err != nil || occ.Expiration < dateStr {
 			return nil
 		}
-		m, ok := byExpSet[occ.Expiration]
-		if !ok {
-			m = make(map[string]struct{})
-			byExpSet[occ.Expiration] = m
+
+		instID := parseFlexibleUint32(rec.InstrumentID)
+		if instID == 0 && rec.Hd != nil {
+			instID = parseFlexibleUint32(rec.Hd.InstrumentID)
 		}
-		m[rawSym] = struct{}{}
+
+		optType := occ.OptionType
+		switch strings.ToUpper(strings.TrimSpace(rec.InstrumentClass)) {
+		case "C":
+			optType = "call"
+		case "P":
+			optType = "put"
+		}
+
+		strike := parseFlexibleFloat(rec.StrikePrice)
+		if strike <= 0 {
+			strike = occ.Strike
+		}
+
+		byRaw[rawSym] = marketdata.OptionDefinition{
+			RawSymbol:          rawSym,
+			InstrumentID:       instID,
+			Expiration:         occ.Expiration,
+			OptionType:         optType,
+			Strike:             strike,
+			ContractMultiplier: parseFlexibleFloat(rec.UnitOfMeasureQty),
+			MinPriceIncrement:  parseFlexibleFloat(rec.MinPriceIncrement),
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	out := make(map[string][]string, len(byExpSet))
-	for exp, set := range byExpSet {
-		syms := make([]string, 0, len(set))
-		for raw := range set {
-			syms = append(syms, raw)
-		}
-		sort.Strings(syms)
-		out[exp] = syms
+	out := make([]marketdata.OptionDefinition, 0, len(byRaw))
+	for _, def := range byRaw {
+		out = append(out, def)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Expiration != out[j].Expiration {
+			return out[i].Expiration < out[j].Expiration
+		}
+		return out[i].RawSymbol < out[j].RawSymbol
+	})
 	return out, nil
 }
 
@@ -426,25 +454,30 @@ func (s *Source) FetchOptionQuotesForExpiration(ctx context.Context, sym, dateSt
 			if exp != "" && occ.Expiration != exp {
 				return nil
 			}
-			tsNs := rec.recvOrEventTsNs()
-			if tsNs <= 0 {
+			tsRecvNs := rec.recvOrEventTsNs()
+			if tsRecvNs <= 0 {
 				return nil
 			}
+			tsEventNs := rec.strictEventTsNs()
 			bid, ask := rec.bidAsk()
 			if bid <= 0 && ask <= 0 {
 				return nil
 			}
+			bidSz, askSz := rec.bidAskSize()
 			rows = append(rows, marketdata.OptionQuote{
-				Underlying: occ.Underlying,
-				Expiration: occ.Expiration,
-				TsNs:       tsNs,
+				TsRecvNs:   tsRecvNs,
+				TsEventNs:  tsEventNs,
 				RawSymbol:  rawSym,
 				OptionType: occ.OptionType,
 				Strike:     occ.Strike,
 				Bid:        bid,
 				Ask:        ask,
+				BidSize:    bidSz,
+				AskSize:    askSz,
 				Last:       parseFlexibleFloat(rec.Price),
-				Volume:     parseFlexibleInt64(rec.Size),
+				LastSize:   parseFlexibleUint32(rec.Size),
+				Side:       strings.TrimSpace(rec.Side),
+				Flags:      parseFlexibleUint8(rec.Flags),
 			})
 			return nil
 		})
@@ -454,8 +487,8 @@ func (s *Source) FetchOptionQuotesForExpiration(ctx context.Context, sym, dateSt
 	}
 
 	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].TsNs != rows[j].TsNs {
-			return rows[i].TsNs < rows[j].TsNs
+		if rows[i].TsRecvNs != rows[j].TsRecvNs {
+			return rows[i].TsRecvNs < rows[j].TsRecvNs
 		}
 		return rows[i].RawSymbol < rows[j].RawSymbol
 	})
@@ -463,13 +496,16 @@ func (s *Source) FetchOptionQuotesForExpiration(ctx context.Context, sym, dateSt
 }
 
 type dbnHeaderJSON struct {
-	TsEvent json.RawMessage `json:"ts_event"`
-	TsRecv  json.RawMessage `json:"ts_recv"`
+	TsEvent      json.RawMessage `json:"ts_event"`
+	TsRecv       json.RawMessage `json:"ts_recv"`
+	InstrumentID json.RawMessage `json:"instrument_id"`
 }
 
 type dbnLevelJSON struct {
 	BidPx json.RawMessage `json:"bid_px"`
 	AskPx json.RawMessage `json:"ask_px"`
+	BidSz json.RawMessage `json:"bid_sz"`
+	AskSz json.RawMessage `json:"ask_sz"`
 }
 
 type dbnJSONRecord struct {
@@ -484,14 +520,18 @@ type dbnJSONRecord struct {
 	Volume   json.RawMessage `json:"volume"`
 	Price    json.RawMessage `json:"price"`
 	Size     json.RawMessage `json:"size"`
+	Side     string          `json:"side"`
+	Flags    json.RawMessage `json:"flags"`
 	BidPx00  json.RawMessage `json:"bid_px_00"`
 	AskPx00  json.RawMessage `json:"ask_px_00"`
+	BidSz00  json.RawMessage `json:"bid_sz_00"`
+	AskSz00  json.RawMessage `json:"ask_sz_00"`
 	Levels   []dbnLevelJSON  `json:"levels"`
 	StatType json.RawMessage `json:"stat_type"`
 	Quantity json.RawMessage `json:"quantity"`
 }
 
-func (r *dbnJSONRecord) eventTsNs() int64 {
+func (r *dbnJSONRecord) strictEventTsNs() int64 {
 	if ts := parseFlexibleInt64(r.TsEvent); ts > 0 {
 		return ts
 	}
@@ -499,6 +539,13 @@ func (r *dbnJSONRecord) eventTsNs() int64 {
 		if ts := parseFlexibleInt64(r.Hd.TsEvent); ts > 0 {
 			return ts
 		}
+	}
+	return 0
+}
+
+func (r *dbnJSONRecord) eventTsNs() int64 {
+	if ts := r.strictEventTsNs(); ts > 0 {
+		return ts
 	}
 	return parseFlexibleInt64(r.TsRecv)
 }
@@ -524,6 +571,39 @@ func (r *dbnJSONRecord) bidAsk() (float64, float64) {
 		}
 	}
 	return parseFlexibleFloat(r.BidPx00), parseFlexibleFloat(r.AskPx00)
+}
+
+func (r *dbnJSONRecord) bidAskSize() (uint32, uint32) {
+	if len(r.Levels) > 0 {
+		bidSz := parseFlexibleUint32(r.Levels[0].BidSz)
+		askSz := parseFlexibleUint32(r.Levels[0].AskSz)
+		if bidSz > 0 || askSz > 0 {
+			return bidSz, askSz
+		}
+	}
+	return parseFlexibleUint32(r.BidSz00), parseFlexibleUint32(r.AskSz00)
+}
+
+func parseFlexibleUint32(raw json.RawMessage) uint32 {
+	v := parseFlexibleInt64(raw)
+	if v <= 0 {
+		return 0
+	}
+	if v > int64(^uint32(0)) {
+		return ^uint32(0)
+	}
+	return uint32(v)
+}
+
+func parseFlexibleUint8(raw json.RawMessage) uint8 {
+	v := parseFlexibleInt64(raw)
+	if v <= 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return uint8(v)
 }
 
 func parseFlexibleInt64(raw json.RawMessage) int64 {

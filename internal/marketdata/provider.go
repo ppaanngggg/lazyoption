@@ -132,7 +132,7 @@ func (p *ReplayProvider) loadExpirationCursor(sym, dateStr, exp string) (*expira
 		return nil, err
 	}
 	if len(rows) > 1 {
-		sort.Slice(rows, func(i, j int) bool { return rows[i].TsNs < rows[j].TsNs })
+		sort.Slice(rows, func(i, j int) bool { return rows[i].TsRecvNs < rows[j].TsRecvNs })
 	}
 	cur := &expirationCursor{
 		quotes: rows,
@@ -329,12 +329,9 @@ func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*ex
 		cur.dirty = true
 	}
 
-	for cur.cursor < len(cur.quotes) && cur.quotes[cur.cursor].TsNs <= nowNs {
+	for cur.cursor < len(cur.quotes) && cur.quotes[cur.cursor].TsRecvNs <= nowNs {
 		q := cur.quotes[cur.cursor]
 		cur.cursor++
-		if q.Expiration != expiration {
-			continue
-		}
 		cur.latest[q.RawSymbol] = cachedOptionQuote{
 			contract: broker.OptionContract{
 				Symbol:         q.RawSymbol,
@@ -344,10 +341,12 @@ func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*ex
 				ExpirationDate: expiration,
 				Bid:            q.Bid,
 				Ask:            q.Ask,
+				BidSize:        q.BidSize,
+				AskSize:        q.AskSize,
 				Last:           q.Last,
-				Volume:         q.Volume,
+				Volume:         int64(q.LastSize),
 			},
-			tsNs: q.TsNs,
+			tsNs: q.TsRecvNs,
 		}
 		cur.dirty = true
 	}

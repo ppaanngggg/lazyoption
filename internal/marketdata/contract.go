@@ -23,22 +23,38 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		}
 
 		sz1, err := cs.WriteUnderlyingBars("SPY", "2026-11-02", []UnderlyingBar{
-			{Symbol: "SPY", TsNs: t0930.UnixNano(), Open: 580, High: 581, Low: 579, Close: 580.5, Volume: 100},
-			{Symbol: "SPY", TsNs: t1000.UnixNano(), Open: 580.5, High: 582, Low: 580, Close: 581.5, Volume: 200},
+			{TsNs: t0930.UnixNano(), Open: 580, High: 581, Low: 579, Close: 580.5, Volume: 100},
+			{TsNs: t1000.UnixNano(), Open: 580.5, High: 582, Low: 580, Close: 581.5, Volume: 200},
 		})
 		if err != nil || sz1 <= 0 {
 			t.Fatalf("WriteUnderlyingBars = (%d, %v)", sz1, err)
 		}
-		szDef, err := cs.WriteOptionDefinitions("SPY", "2026-11-02", map[string][]string{
-			"2026-11-02": {"SPY   261102P00570000"},
-			"2026-12-18": {"SPY   261218P00570000"},
+		szDef, err := cs.WriteOptionDefinitions("SPY", "2026-11-02", []OptionDefinition{
+			{
+				RawSymbol:          "SPY   261102P00570000",
+				InstrumentID:       1001,
+				Expiration:         "2026-11-02",
+				OptionType:         "put",
+				Strike:             570,
+				ContractMultiplier: 100,
+				MinPriceIncrement:  0.01,
+			},
+			{
+				RawSymbol:          "SPY   261218P00570000",
+				InstrumentID:       1002,
+				Expiration:         "2026-12-18",
+				OptionType:         "put",
+				Strike:             570,
+				ContractMultiplier: 100,
+				MinPriceIncrement:  0.01,
+			},
 		})
 		if err != nil || szDef <= 0 {
 			t.Fatalf("WriteOptionDefinitions = (%d, %v)", szDef, err)
 		}
 		sz3, err := cs.WriteOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02", []OptionQuote{
-			{Underlying: "SPY", Expiration: "2026-11-02", TsNs: t0930.UnixNano(), RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 0.9, Ask: 1.0},
-			{Underlying: "SPY", Expiration: "2026-11-02", TsNs: t1000.UnixNano(), RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1.1, Ask: 1.2},
+			{TsRecvNs: t0930.UnixNano(), TsEventNs: t0930.UnixNano() - 5_000_000_000, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 0.9, Ask: 1.0, BidSize: 42, AskSize: 55, Last: 0.95, LastSize: 3, Side: "B", Flags: 128},
+			{TsRecvNs: t1000.UnixNano(), TsEventNs: t1000.UnixNano() - 2_000_000_000, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1.1, Ask: 1.2, BidSize: 80, AskSize: 64, Last: 1.15, LastSize: 7, Side: "A", Flags: 128},
 		})
 		if err != nil || sz3 <= 0 {
 			t.Fatalf("WriteOptionExpirationQuotes = (%d, %v)", sz3, err)
@@ -53,7 +69,7 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			t.Fatalf("ReadUnderlyingBars = (%d, %v), want 2", len(bars), err)
 		}
 		defs, err := cs.ReadOptionDefinitions("SPY", "2026-11-02")
-		if err != nil || len(defs) != 2 || len(defs["2026-11-02"]) != 1 || defs["2026-11-02"][0] != "SPY   261102P00570000" {
+		if err != nil || len(defs) != 2 || defs[0].RawSymbol != "SPY   261102P00570000" || defs[0].InstrumentID != 1001 || defs[0].ContractMultiplier != 100 || defs[0].MinPriceIncrement != 0.01 {
 			t.Fatalf("ReadOptionDefinitions = (%+v, %v)", defs, err)
 		}
 		exps, err := cs.ListOptionExpirations("SPY", "2026-11-02")
@@ -61,7 +77,7 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			t.Fatalf("ListOptionExpirations = (%+v, %v)", exps, err)
 		}
 		quotes, err := cs.ReadOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02")
-		if err != nil || len(quotes) != 2 || quotes[0].Strike != 570 {
+		if err != nil || len(quotes) != 2 || quotes[0].Strike != 570 || quotes[0].BidSize != 42 || quotes[0].AskSize != 55 || quotes[0].LastSize != 3 || quotes[0].Side != "B" || quotes[0].Flags != 128 {
 			t.Fatalf("ReadOptionExpirationQuotes = (%+v, %v)", quotes, err)
 		}
 
@@ -83,8 +99,8 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		}
 		clock.Set(t1000)
 		chain, err := prov.GetOptionChain(context.Background(), "SPY", "2026-11-02")
-		if err != nil || len(chain) != 1 || chain[0].Strike != 570 || chain[0].Bid != 1.1 {
-			t.Fatalf("GetOptionChain = (%+v, %v), want bid=1.1", chain, err)
+		if err != nil || len(chain) != 1 || chain[0].Strike != 570 || chain[0].Bid != 1.1 || chain[0].BidSize != 80 || chain[0].AskSize != 64 || chain[0].Volume != 7 {
+			t.Fatalf("GetOptionChain = (%+v, %v), want bid=1.1 bidSz=80 askSz=64 vol=7", chain, err)
 		}
 		// Moving clock backwards resets the cursor and never leaks future quotes.
 		clock.Set(t0930)
@@ -104,8 +120,8 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			date string
 			ts   int64
 		}{{"2026-01-02", tJan}, {"2026-11-02", tNov}} {
-			_, _ = cs.WriteUnderlyingBars("SPY", tc.date, []UnderlyingBar{{Symbol: "SPY", TsNs: tc.ts, Close: 580}})
-			_, _ = cs.WriteOptionExpirationQuotes("SPY", tc.date, tc.date, []OptionQuote{{Underlying: "SPY", Expiration: tc.date, TsNs: tc.ts, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1, Ask: 1.1}})
+			_, _ = cs.WriteUnderlyingBars("SPY", tc.date, []UnderlyingBar{{TsNs: tc.ts, Close: 580}})
+			_, _ = cs.WriteOptionExpirationQuotes("SPY", tc.date, tc.date, []OptionQuote{{TsRecvNs: tc.ts, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1, Ask: 1.1}})
 		}
 
 		inv, err := cs.Inventory()

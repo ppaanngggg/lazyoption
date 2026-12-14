@@ -27,7 +27,7 @@ func TestParquetStore_OptionDateDirectoryLayoutAndPruning(t *testing.T) {
 	}
 
 	if _, err := s.WriteOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02", []marketdata.OptionQuote{
-		{Underlying: "SPY", Expiration: "2026-11-02", TsNs: 1, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1, Ask: 1.1},
+		{TsRecvNs: 1, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1, Ask: 1.1},
 	}); err != nil {
 		t.Fatalf("WriteOptionExpirationQuotes: %v", err)
 	}

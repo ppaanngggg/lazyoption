@@ -27,10 +27,10 @@ func (m *memCacheStore) WriteUnderlyingBars(symbol, date string, bars []Underlyi
 func (m *memCacheStore) ReadUnderlyingBars(symbol, date string) ([]UnderlyingBar, error) {
 	return append([]UnderlyingBar(nil), m.bars[symbol+"|"+date]...), nil
 }
-func (m *memCacheStore) WriteOptionDefinitions(string, string, map[string][]string) (int64, error) {
+func (m *memCacheStore) WriteOptionDefinitions(string, string, []OptionDefinition) (int64, error) {
 	return 0, nil
 }
-func (m *memCacheStore) ReadOptionDefinitions(string, string) (map[string][]string, error) {
+func (m *memCacheStore) ReadOptionDefinitions(string, string) ([]OptionDefinition, error) {
 	return nil, nil
 }
 func (m *memCacheStore) WriteOptionExpirationQuotes(string, string, string, []OptionQuote) (int64, error) {
@@ -63,13 +63,13 @@ func TestReplayProvider_GetQuotes_NoLookahead(t *testing.T) {
 	cache := &memCacheStore{
 		bars: map[string][]UnderlyingBar{
 			"SPY|" + dateStr: {
-				{Symbol: "SPY", TsNs: t0959.UnixNano(), Open: 580.0, High: 580.6, Low: 579.9, Close: 580.4, Volume: 100},
-				{Symbol: "SPY", TsNs: t1000.UnixNano(), Open: 580.5, High: 585.5, Low: 580.2, Close: 585.0, Volume: 200},
+				{TsNs: t0959.UnixNano(), Open: 580.0, High: 580.6, Low: 579.9, Close: 580.4, Volume: 100},
+				{TsNs: t1000.UnixNano(), Open: 580.5, High: 585.5, Low: 580.2, Close: 585.0, Volume: 200},
 			},
 			// Missing Open on in-progress bar must fall back to prior completed bar Close.
 			"QQQ|" + dateStr: {
-				{Symbol: "QQQ", TsNs: t0959.UnixNano(), Open: 490.0, High: 490.5, Low: 489.8, Close: 490.2, Volume: 100},
-				{Symbol: "QQQ", TsNs: t1000.UnixNano(), Open: 0, High: 495.0, Low: 490.0, Close: 494.8, Volume: 200},
+				{TsNs: t0959.UnixNano(), Open: 490.0, High: 490.5, Low: 489.8, Close: 490.2, Volume: 100},
+				{TsNs: t1000.UnixNano(), Open: 0, High: 495.0, Low: 490.0, Close: 494.8, Volume: 200},
 			},
 		},
 	}
@@ -128,9 +128,9 @@ func TestReplayProvider_GetIntradayBars_OnlyCompletedBars(t *testing.T) {
 	cache := &memCacheStore{
 		bars: map[string][]UnderlyingBar{
 			"SPY|" + dateStr: {
-				{Symbol: "SPY", TsNs: t0930.UnixNano(), Open: 500, High: 502, Low: 499, Close: 501, Volume: 100},
-				{Symbol: "SPY", TsNs: t0959.UnixNano(), Open: 501, High: 503, Low: 500, Close: 502, Volume: 100},
-				{Symbol: "SPY", TsNs: t1000.UnixNano(), Open: 502, High: 515, Low: 490, Close: 515, Volume: 200},
+				{TsNs: t0930.UnixNano(), Open: 500, High: 502, Low: 499, Close: 501, Volume: 100},
+				{TsNs: t0959.UnixNano(), Open: 501, High: 503, Low: 500, Close: 502, Volume: 100},
+				{TsNs: t1000.UnixNano(), Open: 502, High: 515, Low: 490, Close: 515, Volume: 200},
 			},
 		},
 	}
@@ -187,10 +187,10 @@ func TestReplayProvider_GetOptionContracts_FastLookup(t *testing.T) {
 	cache := &memCacheStore{
 		quotes: map[string][]OptionQuote{
 			"SPY|" + dateStr + "|" + dateStr: {
-				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: put500, OptionType: "put", Strike: 500, Bid: 1.00, Ask: 1.10},
-				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: put495, OptionType: "put", Strike: 495, Bid: 0.40, Ask: 0.46},
-				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: call520, OptionType: "call", Strike: 520, Bid: 0.80, Ask: 0.88},
-				{Underlying: "SPY", Expiration: dateStr, TsNs: t1001.UnixNano(), RawSymbol: put500, OptionType: "put", Strike: 500, Bid: 1.20, Ask: 1.30},
+				{TsRecvNs: t1000.UnixNano(), RawSymbol: put500, OptionType: "put", Strike: 500, Bid: 1.00, Ask: 1.10, BidSize: 12, AskSize: 15},
+				{TsRecvNs: t1000.UnixNano(), RawSymbol: put495, OptionType: "put", Strike: 495, Bid: 0.40, Ask: 0.46, BidSize: 20, AskSize: 25},
+				{TsRecvNs: t1000.UnixNano(), RawSymbol: call520, OptionType: "call", Strike: 520, Bid: 0.80, Ask: 0.88, BidSize: 10, AskSize: 14},
+				{TsRecvNs: t1001.UnixNano(), RawSymbol: put500, OptionType: "put", Strike: 500, Bid: 1.20, Ask: 1.30, BidSize: 30, AskSize: 35},
 			},
 		},
 	}
@@ -238,10 +238,10 @@ func TestReplayProvider_OptionQuoteTTL(t *testing.T) {
 	cache := &memCacheStore{
 		quotes: map[string][]OptionQuote{
 			"SPY|" + dateStr + "|" + dateStr: {
-				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: stalePut, OptionType: "put", Strike: 490, Bid: 0.20, Ask: 0.25},
-				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: freshPut, OptionType: "put", Strike: 500, Bid: 1.00, Ask: 1.10},
-				{Underlying: "SPY", Expiration: dateStr, TsNs: t1002.UnixNano(), RawSymbol: freshPut, OptionType: "put", Strike: 500, Bid: 1.05, Ask: 1.15},
-				{Underlying: "SPY", Expiration: dateStr, TsNs: t1005.UnixNano(), RawSymbol: stalePut, OptionType: "put", Strike: 490, Bid: 0.05, Ask: 0.08},
+				{TsRecvNs: t1000.UnixNano(), RawSymbol: stalePut, OptionType: "put", Strike: 490, Bid: 0.20, Ask: 0.25},
+				{TsRecvNs: t1000.UnixNano(), RawSymbol: freshPut, OptionType: "put", Strike: 500, Bid: 1.00, Ask: 1.10},
+				{TsRecvNs: t1002.UnixNano(), RawSymbol: freshPut, OptionType: "put", Strike: 500, Bid: 1.05, Ask: 1.15},
+				{TsRecvNs: t1005.UnixNano(), RawSymbol: stalePut, OptionType: "put", Strike: 490, Bid: 0.05, Ask: 0.08},
 			},
 		},
 	}

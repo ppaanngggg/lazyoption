@@ -44,6 +44,8 @@ type OptionContract struct {
 	ExpirationDate string  `json:"expiration_date"`
 	Bid            float64 `json:"bid"`
 	Ask            float64 `json:"ask"`
+	BidSize        uint32  `json:"bid_size,omitempty"`
+	AskSize        uint32  `json:"ask_size,omitempty"`
 	Last           float64 `json:"last"`
 	Volume         int64   `json:"volume"`
 	OpenInterest   int64   `json:"open_interest"`

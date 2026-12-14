@@ -36,13 +36,13 @@ func TestSource_FetchAllSchemas(t *testing.T) {
 		case "ohlcv-1m":
 			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"580","high":"581","low":"579","close":"580.5","volume":"100"}`+"\n", ts1000)
 		case "definition":
-			fmt.Fprintf(w, `{"raw_symbol":"SPY   261102P00570000"}`+"\n")
-			fmt.Fprintf(w, `{"raw_symbol":"SPY   261218P00570000"}`+"\n")
+			fmt.Fprintf(w, `{"hd":{"instrument_id":1001},"raw_symbol":"SPY   261102P00570000","instrument_class":"P","strike_price":"570.000000000","unit_of_measure_qty":"100.000000000","min_price_increment":"0.010000000"}`+"\n")
+			fmt.Fprintf(w, `{"hd":{"instrument_id":1002},"raw_symbol":"SPY   261218P00570000","instrument_class":"P","strike_price":"570.000000000","unit_of_measure_qty":"100.000000000","min_price_increment":"0.050000000"}`+"\n")
 		case "cbbo-1m":
 			if r.FormValue("stype_in") != "raw_symbol" {
 				t.Errorf("expected raw_symbol, got %q", r.FormValue("stype_in"))
 			}
-			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"symbol":"SPY   261102P00570000","levels":[{"bid_px":"1.10","ask_px":"1.20"}],"price":"1.15","size":"5"}`+"\n", ts1000)
+			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"ts_recv":"%d","symbol":"SPY   261102P00570000","levels":[{"bid_px":"1.10","ask_px":"1.20","bid_sz":45,"ask_sz":60}],"price":"1.15","size":"5","side":"A","flags":128}`+"\n", ts1000-5_000_000_000, ts1000)
 		default:
 			http.Error(w, "unknown schema", http.StatusBadRequest)
 		}
@@ -57,11 +57,12 @@ func TestSource_FetchAllSchemas(t *testing.T) {
 		t.Fatalf("FetchUnderlyingDay = (%+v, %v)", bars, err)
 	}
 	defs, err := src.FetchOptionDefinitionsDay(ctx, "SPY", "2026-11-02")
-	if err != nil || len(defs) != 2 || len(defs["2026-11-02"]) != 1 {
+	if err != nil || len(defs) != 2 || defs[0].InstrumentID != 1001 || defs[0].ContractMultiplier != 100 || defs[0].MinPriceIncrement != 0.01 || defs[1].MinPriceIncrement != 0.05 {
 		t.Fatalf("FetchOptionDefinitionsDay = (%+v, %v)", defs, err)
 	}
-	quotes, err := src.FetchOptionQuotesForExpiration(ctx, "SPY", "2026-11-02", "2026-11-02", defs["2026-11-02"])
-	if err != nil || len(quotes) != 1 || quotes[0].Bid != 1.10 || quotes[0].Ask != 1.20 {
+	grouped := marketdata.GroupDefinitionsByExpiration(defs)
+	quotes, err := src.FetchOptionQuotesForExpiration(ctx, "SPY", "2026-11-02", "2026-11-02", grouped["2026-11-02"])
+	if err != nil || len(quotes) != 1 || quotes[0].Bid != 1.10 || quotes[0].Ask != 1.20 || quotes[0].BidSize != 45 || quotes[0].AskSize != 60 || quotes[0].LastSize != 5 || quotes[0].Side != "A" || quotes[0].Flags != 128 || quotes[0].TsRecvNs != ts1000 || quotes[0].TsEventNs != ts1000-5_000_000_000 {
 		t.Fatalf("FetchOptionQuotesForExpiration = (%+v, %v)", quotes, err)
 	}
 	c1, err := src.EstimateUnderlyingDayCost(ctx, "SPY", "2026-11-02")
@@ -72,7 +73,7 @@ func TestSource_FetchAllSchemas(t *testing.T) {
 	if err != nil || c2 != 0.0202 {
 		t.Fatalf("EstimateOptionDefinitionsDayCost = (%v, %v)", c2, err)
 	}
-	c3, err := src.EstimateOptionQuotesCost(ctx, "SPY", "2026-11-02", defs["2026-11-02"])
+	c3, err := src.EstimateOptionQuotesCost(ctx, "SPY", "2026-11-02", grouped["2026-11-02"])
 	if err != nil || c3 != 0.0110 {
 		t.Fatalf("EstimateOptionQuotesCost = (%v, %v)", c3, err)
 	}

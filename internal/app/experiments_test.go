@@ -44,7 +44,7 @@ func seedMinimalLake(t *testing.T, dataDir string) {
 	loc := nyLocation()
 	ts := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
 	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-04", []marketdata.UnderlyingBar{
-		{Symbol: "SPY", TsNs: ts.UnixNano(), Open: 510, High: 510, Low: 510, Close: 510, Volume: 1000},
+		{TsNs: ts.UnixNano(), Open: 510, High: 510, Low: 510, Close: 510, Volume: 1000},
 	}); err != nil {
 		t.Fatal(err)
 	}

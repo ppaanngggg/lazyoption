@@ -7,7 +7,7 @@ import "context"
 type HistoricalSource interface {
 	Name() string
 	FetchUnderlyingDay(ctx context.Context, symbol, date string) ([]UnderlyingBar, error)
-	FetchOptionDefinitionsDay(ctx context.Context, symbol, date string) (map[string][]string, error)
+	FetchOptionDefinitionsDay(ctx context.Context, symbol, date string) ([]OptionDefinition, error)
 	FetchOptionQuotesForExpiration(ctx context.Context, symbol, date, expiration string, rawSymbols []string) ([]OptionQuote, error)
 }
 

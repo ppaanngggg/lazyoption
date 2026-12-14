@@ -8,8 +8,8 @@ import (
 )
 
 // UnderlyingBar represents a canonical 1-minute equity/ETF OHLCV bar.
+// Symbol is encoded by the partition directory path.
 type UnderlyingBar struct {
-	Symbol string  `parquet:"symbol" json:"symbol"`
 	TsNs   int64   `parquet:"ts_ns" json:"ts_ns"`
 	Open   float64 `parquet:"open" json:"open"`
 	High   float64 `parquet:"high" json:"high"`
@@ -18,25 +18,49 @@ type UnderlyingBar struct {
 	Volume int64   `parquet:"volume" json:"volume"`
 }
 
-// OptionQuote represents a canonical 1-minute OPRA option BBO/quote snapshot.
+// OptionQuote represents a canonical 1-minute OPRA option CBBO snapshot.
+// Underlying and Expiration are encoded by the partition directory path.
 type OptionQuote struct {
-	Underlying string  `parquet:"underlying" json:"underlying"`
-	Expiration string  `parquet:"expiration" json:"expiration"`
-	TsNs       int64   `parquet:"ts_ns" json:"ts_ns"`
+	TsRecvNs   int64   `parquet:"ts_recv_ns" json:"ts_recv_ns"`
+	TsEventNs  int64   `parquet:"ts_event_ns" json:"ts_event_ns"`
 	RawSymbol  string  `parquet:"raw_symbol" json:"raw_symbol"`
 	OptionType string  `parquet:"option_type" json:"option_type"`
 	Strike     float64 `parquet:"strike" json:"strike"`
 	Bid        float64 `parquet:"bid" json:"bid"`
 	Ask        float64 `parquet:"ask" json:"ask"`
+	BidSize    uint32  `parquet:"bid_size" json:"bid_size"`
+	AskSize    uint32  `parquet:"ask_size" json:"ask_size"`
 	Last       float64 `parquet:"last" json:"last"`
-	Volume     int64   `parquet:"volume" json:"volume"`
+	LastSize   uint32  `parquet:"last_size" json:"last_size"`
+	Side       string  `parquet:"side" json:"side"`
+	Flags      uint8   `parquet:"flags" json:"flags"`
 }
 
 // OptionDefinition represents a cached active OCC option contract definition for a trading date.
+// Underlying is encoded by the partition directory path.
 type OptionDefinition struct {
-	Underlying string `parquet:"underlying" json:"underlying"`
-	Expiration string `parquet:"expiration" json:"expiration"`
-	RawSymbol  string `parquet:"raw_symbol" json:"raw_symbol"`
+	RawSymbol          string  `parquet:"raw_symbol" json:"raw_symbol"`
+	InstrumentID       uint32  `parquet:"instrument_id" json:"instrument_id"`
+	Expiration         string  `parquet:"expiration" json:"expiration"`
+	OptionType         string  `parquet:"option_type" json:"option_type"`
+	Strike             float64 `parquet:"strike" json:"strike"`
+	ContractMultiplier float64 `parquet:"contract_multiplier" json:"contract_multiplier"`
+	MinPriceIncrement  float64 `parquet:"min_price_increment" json:"min_price_increment"`
+}
+
+// GroupDefinitionsByExpiration groups option definitions into sorted OCC raw symbol slices keyed by expiration date.
+func GroupDefinitionsByExpiration(defs []OptionDefinition) map[string][]string {
+	out := make(map[string][]string)
+	for _, d := range defs {
+		if d.Expiration == "" || d.RawSymbol == "" {
+			continue
+		}
+		out[d.Expiration] = append(out[d.Expiration], d.RawSymbol)
+	}
+	for exp := range out {
+		sort.Strings(out[exp])
+	}
+	return out
 }
 
 // Stats summarizes high-level cache presence and file counts.

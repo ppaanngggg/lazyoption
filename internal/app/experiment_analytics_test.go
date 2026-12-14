@@ -25,19 +25,19 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 	t1020 := time.Date(2026, 5, 4, 10, 20, 0, 0, loc)
 
 	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-04", []marketdata.UnderlyingBar{
-		{Symbol: "SPY", TsNs: t1000.UnixNano(), Open: 510, High: 510.5, Low: 509.5, Close: 510.0, Volume: 1000},
-		{Symbol: "SPY", TsNs: t1010.UnixNano(), Open: 510, High: 512.0, Low: 510.0, Close: 511.5, Volume: 1000},
-		{Symbol: "SPY", TsNs: t1020.UnixNano(), Open: 511.5, High: 513.0, Low: 511.0, Close: 512.8, Volume: 1000},
+		{TsNs: t1000.UnixNano(), Open: 510, High: 510.5, Low: 509.5, Close: 510.0, Volume: 1000},
+		{TsNs: t1010.UnixNano(), Open: 510, High: 512.0, Low: 510.0, Close: 511.5, Volume: 1000},
+		{TsNs: t1020.UnixNano(), Open: 511.5, High: 513.0, Low: 511.0, Close: 512.8, Volume: 1000},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cache.WriteOptionExpirationQuotes("SPY", "2026-05-04", "2026-05-04", []marketdata.OptionQuote{
-		{Underlying: "SPY", Expiration: "2026-05-04", TsNs: t1000.UnixNano(), RawSymbol: "SPY   260504P00505000", OptionType: "put", Strike: 505, Bid: 0.95, Ask: 1.05},
-		{Underlying: "SPY", Expiration: "2026-05-04", TsNs: t1000.UnixNano(), RawSymbol: "SPY   260504P00500000", OptionType: "put", Strike: 500, Bid: 0.45, Ask: 0.55},
-		{Underlying: "SPY", Expiration: "2026-05-04", TsNs: t1010.UnixNano(), RawSymbol: "SPY   260504P00505000", OptionType: "put", Strike: 505, Bid: 0.65, Ask: 0.75},
-		{Underlying: "SPY", Expiration: "2026-05-04", TsNs: t1010.UnixNano(), RawSymbol: "SPY   260504P00500000", OptionType: "put", Strike: 500, Bid: 0.30, Ask: 0.40},
-		{Underlying: "SPY", Expiration: "2026-05-04", TsNs: t1020.UnixNano(), RawSymbol: "SPY   260504P00505000", OptionType: "put", Strike: 505, Bid: 0.35, Ask: 0.45},
-		{Underlying: "SPY", Expiration: "2026-05-04", TsNs: t1020.UnixNano(), RawSymbol: "SPY   260504P00500000", OptionType: "put", Strike: 500, Bid: 0.15, Ask: 0.25},
+		{TsRecvNs: t1000.UnixNano(), RawSymbol: "SPY   260504P00505000", OptionType: "put", Strike: 505, Bid: 0.95, Ask: 1.05},
+		{TsRecvNs: t1000.UnixNano(), RawSymbol: "SPY   260504P00500000", OptionType: "put", Strike: 500, Bid: 0.45, Ask: 0.55},
+		{TsRecvNs: t1010.UnixNano(), RawSymbol: "SPY   260504P00505000", OptionType: "put", Strike: 505, Bid: 0.65, Ask: 0.75},
+		{TsRecvNs: t1010.UnixNano(), RawSymbol: "SPY   260504P00500000", OptionType: "put", Strike: 500, Bid: 0.30, Ask: 0.40},
+		{TsRecvNs: t1020.UnixNano(), RawSymbol: "SPY   260504P00505000", OptionType: "put", Strike: 505, Bid: 0.35, Ask: 0.45},
+		{TsRecvNs: t1020.UnixNano(), RawSymbol: "SPY   260504P00500000", OptionType: "put", Strike: 500, Bid: 0.15, Ask: 0.25},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -142,18 +142,9 @@ func (s *Store) WriteUnderlyingBars(symbol, date string, rows []marketdata.Under
 	return writeAtomicZstd(s.underlyingPath(symbol, date), rows)
 }
 
-func (s *Store) WriteOptionDefinitions(symbol, date string, defs map[string][]string) (int64, error) {
-	normSym := marketdata.NormalizeSymbol(symbol)
-	rows := make([]marketdata.OptionDefinition, 0)
-	for exp, syms := range defs {
-		for _, raw := range syms {
-			rows = append(rows, marketdata.OptionDefinition{
-				Underlying: normSym,
-				Expiration: exp,
-				RawSymbol:  raw,
-			})
-		}
-	}
+func (s *Store) WriteOptionDefinitions(symbol, date string, defs []marketdata.OptionDefinition) (int64, error) {
+	rows := make([]marketdata.OptionDefinition, len(defs))
+	copy(rows, defs)
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].Expiration != rows[j].Expiration {
 			return rows[i].Expiration < rows[j].Expiration
@@ -187,7 +178,7 @@ func (s *Store) ReadUnderlyingBars(symbol, date string) ([]marketdata.Underlying
 	return readFile[marketdata.UnderlyingBar](p)
 }
 
-func (s *Store) ReadOptionDefinitions(symbol, date string) (map[string][]string, error) {
+func (s *Store) ReadOptionDefinitions(symbol, date string) ([]marketdata.OptionDefinition, error) {
 	p := s.optionDefinitionsPath(symbol, date)
 	if !hasRegularFile(p) {
 		return nil, nil
@@ -196,14 +187,13 @@ func (s *Store) ReadOptionDefinitions(symbol, date string) (map[string][]string,
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string][]string)
-	for _, r := range rows {
-		out[r.Expiration] = append(out[r.Expiration], r.RawSymbol)
-	}
-	for exp := range out {
-		sort.Strings(out[exp])
-	}
-	return out, nil
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Expiration != rows[j].Expiration {
+			return rows[i].Expiration < rows[j].Expiration
+		}
+		return rows[i].RawSymbol < rows[j].RawSymbol
+	})
+	return rows, nil
 }
 
 func (s *Store) ReadOptionExpirationQuotes(symbol, date, expiration string) ([]marketdata.OptionQuote, error) {

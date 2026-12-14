@@ -238,10 +238,10 @@ func TestCheckORBFilter_ReplayProvider_NoLookahead(t *testing.T) {
 		t.Fatalf("parquet.Open: %v", err)
 	}
 	_, err = cs.WriteUnderlyingBars("SPY", dateStr, []marketdata.UnderlyingBar{
-		{Symbol: "SPY", TsNs: t0930.UnixNano(), Open: 500, High: 504.0, Low: 499.0, Close: 501.0, Volume: 100},
-		{Symbol: "SPY", TsNs: t0959.UnixNano(), Open: 501, High: 503.0, Low: 499.5, Close: 502.0, Volume: 100},
+		{TsNs: t0930.UnixNano(), Open: 500, High: 504.0, Low: 499.0, Close: 501.0, Volume: 100},
+		{TsNs: t0959.UnixNano(), Open: 501, High: 503.0, Low: 499.5, Close: 502.0, Volume: 100},
 		// 10:00 bar opens inside the ORB range (502.0) and spikes to 515.0 by 10:01:00.
-		{Symbol: "SPY", TsNs: t1000.UnixNano(), Open: 502.0, High: 515.0, Low: 490.0, Close: 515.0, Volume: 200},
+		{TsNs: t1000.UnixNano(), Open: 502.0, High: 515.0, Low: 490.0, Close: 515.0, Volume: 200},
 	})
 	if err != nil {
 		t.Fatalf("WriteUnderlyingBars: %v", err)

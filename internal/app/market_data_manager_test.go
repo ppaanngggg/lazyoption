@@ -173,8 +173,8 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 
 	// Add a distant cached day in Jan to verify gap-aware coverage ranges (2 separate ranges, not 1 fake span).
 	cache, _ := svc.openCacheStore()
-	_, _ = cache.WriteUnderlyingBars("SPY", "2026-01-02", []marketdata.UnderlyingBar{{Symbol: "SPY", TsNs: ts1000, Close: 550}})
-	_, _ = cache.WriteOptionExpirationQuotes("SPY", "2026-01-02", "2026-01-02", []marketdata.OptionQuote{{Underlying: "SPY", Expiration: "2026-01-02", TsNs: ts1000, RawSymbol: "SPY   260102P00540000", OptionType: "put", Strike: 540, Bid: 1, Ask: 1.1}})
+	_, _ = cache.WriteUnderlyingBars("SPY", "2026-01-02", []marketdata.UnderlyingBar{{TsNs: ts1000, Close: 550}})
+	_, _ = cache.WriteOptionExpirationQuotes("SPY", "2026-01-02", "2026-01-02", []marketdata.OptionQuote{{TsRecvNs: ts1000, RawSymbol: "SPY   260102P00540000", OptionType: "put", Strike: 540, Bid: 1, Ask: 1.1}})
 
 	inv2, err := svc.GetMarketDataInventory()
 	if err != nil {

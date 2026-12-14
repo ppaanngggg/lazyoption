@@ -48,28 +48,26 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	t2 := time.Date(2026, 5, 15, 16, 0, 0, 0, loc)
 
 	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-04", []marketdata.UnderlyingBar{
-		{Symbol: "SPY", TsNs: t1.UnixNano(), Open: 510, High: 510, Low: 510, Close: 510, Volume: 1000},
+		{TsNs: t1.UnixNano(), Open: 510, High: 510, Low: 510, Close: 510, Volume: 1000},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cache.WriteOptionExpirationQuotes("SPY", "2026-05-04", "2026-05-15", []marketdata.OptionQuote{
 		{
-			Underlying: "SPY",
-			Expiration: "2026-05-15",
-			TsNs:       t1.UnixNano(),
+			TsRecvNs:   t1.UnixNano(),
 			RawSymbol:  "SPY   260515P00500000",
 			OptionType: "put",
 			Strike:     500,
 			Bid:        2.40,
 			Ask:        2.60,
 			Last:       2.50,
-			Volume:     50,
+			LastSize:   50,
 		},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cache.WriteUnderlyingBars("SPY", "2026-05-15", []marketdata.UnderlyingBar{
-		{Symbol: "SPY", TsNs: t2.UnixNano(), Open: 505, High: 505, Low: 505, Close: 505, Volume: 1000},
+		{TsNs: t2.UnixNano(), Open: 505, High: 505, Low: 505, Close: 505, Volume: 1000},
 	}); err != nil {
 		t.Fatal(err)
 	}

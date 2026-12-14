@@ -503,7 +503,7 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 				if !job.Force && cache.HasOptionDefinitions(dt.sym, dt.date) {
 					cachedDefs, rErr := cache.ReadOptionDefinitions(dt.sym, dt.date)
 					if rErr == nil {
-						defs = cachedDefs
+						defs = marketdata.GroupDefinitionsByExpiration(cachedDefs)
 					}
 				}
 				if defs == nil {
@@ -511,7 +511,7 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 					defSz, defCost, fetchedDefs, dErr := m.doSingleflight(ctx, defKey, func() (int64, float64, map[string][]string, error) {
 						if !job.Force && cache.HasOptionDefinitions(dt.sym, dt.date) {
 							if cachedDefs, rErr := cache.ReadOptionDefinitions(dt.sym, dt.date); rErr == nil {
-								return 0, 0, cachedDefs, nil
+								return 0, 0, marketdata.GroupDefinitionsByExpiration(cachedDefs), nil
 							}
 						}
 						mDefs, err := src.FetchOptionDefinitionsDay(ctx, dt.sym, dt.date)
@@ -528,7 +528,7 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 								est = c
 							}
 						}
-						return written, est, mDefs, nil
+						return written, est, marketdata.GroupDefinitionsByExpiration(mDefs), nil
 					})
 					if dErr != nil {
 						if !errors.Is(dErr, context.Canceled) {
