@@ -8,6 +8,10 @@ import { EChart } from '../EChart'
 const EXIT_REASON_LABELS: Record<string, string> = {
   take_profit: 'Take Profit',
   stop_loss: 'Stop Loss',
+  trailing_stop: 'Trailing Stop',
+  breakeven: 'Breakeven',
+  underlying_breach: 'Underlying Breach',
+  delta_exit: 'Delta Exit',
   time_exit: 'Time Exit',
   dte_exit: 'DTE Exit',
   expired: 'Expired',

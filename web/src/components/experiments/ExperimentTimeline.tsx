@@ -35,6 +35,10 @@ export type TimelineFilter =
   | 'full_itm'
   | 'take_profit'
   | 'stop_loss'
+  | 'trailing_stop'
+  | 'breakeven'
+  | 'underlying_breach'
+  | 'delta_exit'
   | 'time_exit'
 
 export type TimelineSortBy = 'time' | 'realized_pl' | 'pl_pct' | 'hold_minutes'

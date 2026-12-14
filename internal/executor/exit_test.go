@@ -578,3 +578,69 @@ func (f *fakeDebitSettlementBroker) GetPositions(_ context.Context, _ string) ([
 func (f *fakeDebitSettlementBroker) SettlementInfo(_ string) (float64, bool, time.Time, bool) {
 	return f.spot, false, f.settledAt, true
 }
+
+func TestSyncTradeGroupOnFill_MapsAllAutoExitReasons(t *testing.T) {
+	cases := []struct {
+		trigger string
+		want    string
+	}{
+		{"auto_tp", "take_profit"},
+		{"auto_sl", "stop_loss"},
+		{"auto_dte", "dte_exit"},
+		{"auto_time", "time_exit"},
+		{"auto_trailing", "trailing_stop"},
+		{"auto_breakeven", "breakeven"},
+		{"auto_breach", "underlying_breach"},
+		{"auto_delta", "delta_exit"},
+	}
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	for _, tc := range cases {
+		tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
+			Symbol:            "SPY",
+			Structure:         "bull_put_spread",
+			Expiration:        "2026-05-04",
+			Legs:              []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY260504P00500000", Quantity: 1}},
+			OpenQuantity:      1,
+			RemainingQuantity: 1,
+			EntryCredit:       1.00,
+			Status:            "open",
+			Source:            "order",
+			OpenedAt:          "2026-05-04T14:00:00Z",
+		})
+		if err != nil {
+			t.Fatalf("%s: CreateTradeGroup: %v", tc.trigger, err)
+		}
+		closeOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+			TradeGroupID:  &tg.ID,
+			Symbol:        "SPY",
+			Structure:     "bull_put_spread",
+			Expiration:    "2026-05-04",
+			Legs:          tg.Legs,
+			Quantity:      1,
+			OrderType:     "market",
+			Duration:      "day",
+			Status:        "open",
+			OrderIntent:   "close",
+			TriggerSource: tc.trigger,
+		})
+		if err != nil {
+			t.Fatalf("%s: CreateTradeOrder: %v", tc.trigger, err)
+		}
+		if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 0.50, "2026-05-04T15:00:00Z", 0); err != nil {
+			t.Fatalf("%s: syncTradeGroupOnFill: %v", tc.trigger, err)
+		}
+		got, err := st.GetTradeGroup(tg.ID)
+		if err != nil || got == nil {
+			t.Fatalf("%s: GetTradeGroup: %v", tc.trigger, err)
+		}
+		if got.CloseReason != tc.want {
+			t.Fatalf("trigger=%q: got CloseReason=%q, want %q", tc.trigger, got.CloseReason, tc.want)
+		}
+	}
+}

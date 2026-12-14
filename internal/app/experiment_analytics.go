@@ -81,7 +81,7 @@ type ExperimentChartTrade struct {
 
 // ExperimentTimelineQuery configures backend filtering, sorting, and pagination for an experiment timeline.
 type ExperimentTimelineQuery struct {
-	Filter             string `json:"filter,omitempty"`    // all (default), filled, missed, winners, losers, assignment_risk, pin_risk, near_pin, full_itm, take_profit, stop_loss, time_exit, dte_exit, expired, assigned
+	Filter             string `json:"filter,omitempty"`    // all (default), filled, missed, winners, losers, assignment_risk, pin_risk, near_pin, full_itm, take_profit, stop_loss, trailing_stop, breakeven, underlying_breach, delta_exit, time_exit, dte_exit, expired, assigned
 	FromDate           string `json:"from_date,omitempty"` // Inclusive YYYY-MM-DD (US Eastern)
 	ToDate             string `json:"to_date,omitempty"`   // Inclusive YYYY-MM-DD (US Eastern)
 	StrategyID         *int64 `json:"strategy_id,omitempty"`
@@ -581,7 +581,7 @@ func matchesTimelineFilter(entry ExperimentLifecycleEntry, q ExperimentTimelineQ
 			}
 		}
 		return false
-	case "take_profit", "stop_loss", "time_exit", "dte_exit", "expired", "assigned":
+	case "take_profit", "stop_loss", "trailing_stop", "breakeven", "underlying_breach", "delta_exit", "time_exit", "dte_exit", "expired", "assigned":
 		for _, t := range entry.TradeGroups {
 			if strings.EqualFold(normalizeExitReason(t.TradeGroup), filter) {
 				return true

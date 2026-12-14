@@ -192,7 +192,7 @@ type experimentLedgerInput struct {
 
 type experimentTimelineInput struct {
 	ID                 int64  `json:"id" jsonschema:"Experiment ID"`
-	Filter             string `json:"filter,omitempty" jsonschema:"Optional lifecycle filter: all (default), filled, missed, winners, losers, assignment_risk (any pin/near_pin/full_itm/assigned), pin_risk (strictly pin_risk or assigned), near_pin, full_itm, take_profit, stop_loss, time_exit, dte_exit, expired, or assigned"`
+	Filter             string `json:"filter,omitempty" jsonschema:"Optional lifecycle filter: all (default), filled, missed, winners, losers, assignment_risk (any pin/near_pin/full_itm/assigned), pin_risk (strictly pin_risk or assigned), near_pin, full_itm, take_profit, stop_loss, trailing_stop, breakeven, underlying_breach, delta_exit, time_exit, dte_exit, expired, or assigned"`
 	FromDate           string `json:"from_date,omitempty" jsonschema:"Optional inclusive start date YYYY-MM-DD (US Eastern)"`
 	ToDate             string `json:"to_date,omitempty" jsonschema:"Optional inclusive end date YYYY-MM-DD (US Eastern)"`
 	StrategyID         *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID filter"`
@@ -334,7 +334,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "experiment_timeline",
 		Description: "Get the unified causal lifecycle timeline (scan runs -> candidate signals -> entry orders -> trade groups -> close orders & ledger) plus trade-level summary stats (including monthly_breakdown and pin_risk counts) with backend filtering (filter/from_date/to_date/strategy_id/trade_group_id), sorting, and pagination (default 50/page, max 200).",
 		InputSchema: schemaWithEnums[experimentTimelineInput](map[string][]any{
-			"filter":   {"all", "filled", "missed", "winners", "losers", "assignment_risk", "pin_risk", "near_pin", "full_itm", "take_profit", "stop_loss", "time_exit", "dte_exit", "expired", "assigned"},
+			"filter":   {"all", "filled", "missed", "winners", "losers", "assignment_risk", "pin_risk", "near_pin", "full_itm", "take_profit", "stop_loss", "trailing_stop", "breakeven", "underlying_breach", "delta_exit", "time_exit", "dte_exit", "expired", "assigned"},
 			"sort_by":  {"time", "realized_pl", "pl_pct", "hold_minutes"},
 			"sort_dir": {"asc", "desc"},
 		}),

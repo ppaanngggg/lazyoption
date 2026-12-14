@@ -441,6 +441,14 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 				tg.CloseReason = "dte_exit"
 			case "auto_time":
 				tg.CloseReason = "time_exit"
+			case "auto_trailing":
+				tg.CloseReason = "trailing_stop"
+			case "auto_breakeven":
+				tg.CloseReason = "breakeven"
+			case "auto_breach":
+				tg.CloseReason = "underlying_breach"
+			case "auto_delta":
+				tg.CloseReason = "delta_exit"
 			default:
 				tg.CloseReason = "order"
 			}
