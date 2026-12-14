@@ -613,3 +613,53 @@ func TestComputeLegsCloseMid_DebitSpreadNegativeCloseCost(t *testing.T) {
 		t.Fatalf("computeLegsCloseMid = %.4f, want -3.0000", got)
 	}
 }
+
+func TestExperimentTimeline_DebitTradePLPct(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+	t1000 := time.Date(2026, 5, 4, 14, 0, 0, 0, time.UTC)
+	exp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:        "debit-pl-pct-test",
+		Status:      "completed",
+		FromDate:    "2026-05-04",
+		ToDate:      "2026-05-04",
+		InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sq := st.(*store.SQLiteStore)
+	scoped := sq.ForExperiment(exp.ID, func() time.Time { return t1000 }, nil)
+	stratID := int64(-1)
+	closedAt := "2026-05-04T15:00:00Z"
+	_, err = scoped.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &stratID,
+		StrategyName:      "SPY Debit BCS",
+		Symbol:            "SPY",
+		Structure:         "bull_call_spread",
+		Expiration:        "2026-05-04",
+		Legs:              []store.SignalLegRecord{{Action: "buy", OptionType: "call", Strike: 500, ContractSymbol: "SPY260504C00500000", Quantity: 1}},
+		OpenQuantity:      1,
+		RemainingQuantity: 0,
+		EntryCredit:       -2.00,
+		RealizedPL:        100.0,
+		Status:            "closed",
+		CloseReason:       "take_profit",
+		OpenedAt:          "2026-05-04T14:00:00Z",
+		ClosedAt:          &closedAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tl, err := svc.GetExperimentTimeline(exp.ID, ExperimentTimelineQuery{})
+	if err != nil {
+		t.Fatalf("GetExperimentTimeline: %v", err)
+	}
+	if len(tl.Items) != 1 || len(tl.Items[0].TradeGroups) != 1 {
+		t.Fatalf("expected 1 entry with 1 trade group, got %+v", tl.Items)
+	}
+	gotPLPct := tl.Items[0].TradeGroups[0].PLPct
+	if math.Abs(gotPLPct-0.50) > 1e-6 {
+		t.Fatalf("debit TradeGroup PLPct = %.4f, want 0.5000", gotPLPct)
+	}
+}

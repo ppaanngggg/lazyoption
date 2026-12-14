@@ -843,7 +843,7 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			item.LedgerEvents = append(item.LedgerEvents, ev)
 		}
 
-		denom := tg.EntryCredit * float64(tg.OpenQuantity) * 100.0
+		denom := math.Abs(tg.EntryCredit) * float64(tg.OpenQuantity) * 100.0
 		if denom > 0 {
 			item.PLPct = tg.RealizedPL / denom
 		}
