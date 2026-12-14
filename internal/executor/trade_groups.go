@@ -230,7 +230,7 @@ func reconcileExpiredTradeGroups(
 				settleCloseCost -= intr * float64(legQty)
 			}
 		}
-		tg.RealizedPL += (tg.EntryCredit - settleCloseCost) * 100.0 * float64(tg.RemainingQuantity)
+		tg.RealizedPL = roundMoney(tg.RealizedPL + (tg.EntryCredit-settleCloseCost)*100.0*float64(tg.RemainingQuantity))
 		tg.RemainingQuantity = 0
 		tg.Collateral = 0
 		if assigned {
@@ -311,9 +311,21 @@ func isOpenOrderDebit(lo store.TradeOrderRecord) bool {
 	return false
 }
 
+func roundMoney(v float64) float64 {
+	r := math.Round(v*1e6) / 1e6
+	if r == 0 {
+		return 0
+	}
+	return r
+}
+
 // syncTradeGroupOnFill creates an open TradeGroup on opening fill (or partial fill settled on cancel/expire)
 // or reduces RemainingQuantity on closing fill.
 func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS string, commissionPerContract float64) error {
+	return syncTradeGroupOnFillSigned(st, lo, prevStatus, newStatus, filledQty, avgFill, nil, nowTS, commissionPerContract)
+}
+
+func syncTradeGroupOnFillSigned(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, netFillCredit *float64, nowTS string, commissionPerContract float64) error {
 	isFilled := strings.EqualFold(newStatus, "filled")
 	isTerminalWithPartial := (strings.EqualFold(newStatus, "canceled") || strings.EqualFold(newStatus, "expired")) && filledQty > 0
 	if !isFilled && !isTerminalWithPartial {
@@ -336,11 +348,12 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 		intent = "open"
 	}
 
+	isMarket := strings.EqualFold(strings.TrimSpace(lo.OrderType), "market")
 	fillPx := avgFill
 	if fillPx <= 0 {
 		fillPx = lo.AvgFillPrice
 	}
-	if fillPx <= 0 {
+	if fillPx <= 0 && !isMarket {
 		fillPx = lo.LimitPrice
 	}
 
@@ -367,9 +380,14 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			openedAt = nowTS
 		}
 
-		entryCredit := fillPx
-		if isOpenOrderDebit(lo) {
-			entryCredit = -fillPx
+		var entryCredit float64
+		if netFillCredit != nil {
+			entryCredit = *netFillCredit
+		} else {
+			entryCredit = fillPx
+			if isOpenOrderDebit(lo) {
+				entryCredit = -fillPx
+			}
 		}
 
 		openComm := commissionPerContract * float64(contractsPerPackage(lo.Legs)*settledQty)
@@ -396,7 +414,7 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			RemainingQuantity: settledQty,
 			EntryCredit:       entryCredit,
 			Collateral:        collateral,
-			RealizedPL:        -openComm,
+			RealizedPL:        roundMoney(-openComm),
 			Status:            "open",
 			Source:            "order",
 			StrategySpecJSON:  stratSpecJSON,
@@ -421,20 +439,25 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			closedQty = tg.RemainingQuantity
 		}
 
-		signedCloseCost := fillPx
-		switch strings.ToLower(strings.TrimSpace(lo.OrderType)) {
-		case "credit":
-			signedCloseCost = -fillPx
-		case "debit":
+		var signedCloseCost float64
+		if netFillCredit != nil {
+			signedCloseCost = -(*netFillCredit)
+		} else {
 			signedCloseCost = fillPx
-		default:
-			if tg.EntryCredit < 0 {
+			switch strings.ToLower(strings.TrimSpace(lo.OrderType)) {
+			case "credit":
 				signedCloseCost = -fillPx
+			case "debit":
+				signedCloseCost = fillPx
+			default:
+				if tg.EntryCredit < 0 {
+					signedCloseCost = -fillPx
+				}
 			}
 		}
 
 		closeComm := commissionPerContract * float64(contractsPerPackage(tg.Legs)*closedQty)
-		tg.RealizedPL += (tg.EntryCredit-signedCloseCost)*100.0*float64(closedQty) - closeComm
+		tg.RealizedPL = roundMoney(tg.RealizedPL + (tg.EntryCredit-signedCloseCost)*100.0*float64(closedQty) - closeComm)
 		tg.RemainingQuantity -= closedQty
 		if tg.OpenQuantity > 0 && tg.Collateral > 0 {
 			tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(tg.OpenQuantity))

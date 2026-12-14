@@ -1495,3 +1495,80 @@ func TestSimBroker_DebitVerticalSpread_CollateralAndExpirationCashSettle(t *test
 		t.Fatalf("expected spread_settle ledger event for debit bull_call_spread, got %+v", b.Ledger())
 	}
 }
+
+func TestMarketOrder_SignedNetFillCredit_NegativeAndZero(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 5, 4, 10, 0, 0, 0, time.UTC)
+	clock := NewClock(t0)
+
+	shortPut := "SPY   260504P00500000"
+	longPut := "SPY   260504P00495000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 505.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-04": {
+				// Short leg has bid=0, long leg has ask=0.05 -> market sell spread fills at -0.05 (net debit!)
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-04", Bid: 0.00, Ask: 0.05},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: "2026-05-04", Bid: 0.01, Ask: 0.05},
+			},
+		},
+	}
+	b := New(clock, md, Config{InitialCash: 100000})
+
+	// 1. Negative fill (-0.05 net debit on credit spread market order).
+	negResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder(neg): %v", err)
+	}
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step(neg): %v", err)
+	}
+
+	// 2. Exact $0.00 fill (short Bid=0.05, long Ask=0.05 -> net credit = 0.00).
+	md.chains["SPY|2026-05-04"][0].Bid = 0.05
+	zeroResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder(zero): %v", err)
+	}
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step(zero): %v", err)
+	}
+
+	orders, err := b.GetOrders(ctx, "sim")
+	if err != nil {
+		t.Fatalf("GetOrders: %v", err)
+	}
+	byID := make(map[string]broker.BrokerOrder, len(orders))
+	for _, o := range orders {
+		byID[o.ID] = o
+	}
+	negOrd := byID[negResp.ID]
+	if negOrd.Status != "filled" || negOrd.NetFillCredit == nil || math.Abs(*negOrd.NetFillCredit-(-0.05)) > 1e-6 {
+		t.Fatalf("neg market order: got status=%q avg=%.4f net=%v, want -0.05", negOrd.Status, negOrd.AvgFillPrice, negOrd.NetFillCredit)
+	}
+	if math.Abs(negOrd.AvgFillPrice-0.05) > 1e-6 {
+		t.Fatalf("neg market order AvgFillPrice=%.4f, want 0.05", negOrd.AvgFillPrice)
+	}
+	zeroOrd := byID[zeroResp.ID]
+	if zeroOrd.Status != "filled" || zeroOrd.NetFillCredit == nil || *zeroOrd.NetFillCredit != 0.0 {
+		t.Fatalf("zero market order: got status=%q avg=%.4f net=%v, want 0.00", zeroOrd.Status, zeroOrd.AvgFillPrice, zeroOrd.NetFillCredit)
+	}
+}

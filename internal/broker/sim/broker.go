@@ -1262,7 +1262,9 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		}
 
 		o.record.Status = "filled"
-		o.record.AvgFillPrice = math.Round(math.Abs(execCredit)*10000) / 10000
+		signedCredit := math.Round(execCredit*10000) / 10000
+		o.record.AvgFillPrice = math.Abs(signedCredit)
+		o.record.NetFillCredit = &signedCredit
 		o.record.ExecQuantity = float64(orderQty)
 		o.record.TransactionDate = t.Format(time.RFC3339)
 

@@ -981,8 +981,9 @@ func buildOrderRequestWithTick(sig store.SignalRecord, qty int, orderType, durat
 		}
 	}
 
-	price := math.Round(math.Abs(sig.NetCredit)*100+1e-9) / 100
+	price := 0.0
 	if brokerOrderType != "market" {
+		price = math.Round(math.Abs(sig.NetCredit)*100+1e-9) / 100
 		price = engine.AlignOptionPrice(sig.Symbol, price, isPenny, len(legs) > 1, 0)
 	}
 
@@ -1105,13 +1106,13 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 					if err := st.UpdateTradeOrderSubmission(lo.ID, bo.ID, newStatus, errMsg); err != nil {
 						return updated, err
 					}
-					if bo.AvgFillPrice > 0 || filledQty > 0 {
+					if bo.AvgFillPrice > 0 || filledQty > 0 || bo.NetFillCredit != nil {
 						if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, filledQty, bo.AvgFillPrice, errMsg); err != nil {
 							return updated, err
 						}
 					}
 					lo.BrokerOrderID = bo.ID
-					if err := syncTradeGroupOnFill(st, lo, lo.Status, newStatus, filledQty, bo.AvgFillPrice, nowTS, e.commissionPerContract); err != nil {
+					if err := syncTradeGroupOnFillSigned(st, lo, lo.Status, newStatus, filledQty, bo.AvgFillPrice, bo.NetFillCredit, nowTS, e.commissionPerContract); err != nil {
 						return updated, err
 					}
 					updated++
@@ -1179,7 +1180,7 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 			}
 			updated++
 		}
-		if err := syncTradeGroupOnFill(st, lo, prevStatus, newStatus, filledQty, avgFill, nowTS, e.commissionPerContract); err != nil {
+		if err := syncTradeGroupOnFillSigned(st, lo, prevStatus, newStatus, filledQty, avgFill, bo.NetFillCredit, nowTS, e.commissionPerContract); err != nil {
 			return updated, err
 		}
 	}

@@ -97,9 +97,10 @@ type BrokerOrder struct {
 	Quantity        float64 `json:"quantity"`
 	Type            string  `json:"type"`
 	Duration        string  `json:"duration"`
-	Price           float64 `json:"price"`
-	AvgFillPrice    float64 `json:"avg_fill_price"`
-	ExecQuantity    float64 `json:"exec_quantity"`
+	Price           float64  `json:"price"`
+	AvgFillPrice    float64  `json:"avg_fill_price"`
+	NetFillCredit   *float64 `json:"net_fill_credit,omitempty"` // optional signed per-share net credit (>0 credit, <0 debit, 0 exact zero fill)
+	ExecQuantity    float64  `json:"exec_quantity"`
 	Status          string  `json:"status"`
 	Tag             string  `json:"tag"`
 	ReplacedBy      string  `json:"replaced_by"`

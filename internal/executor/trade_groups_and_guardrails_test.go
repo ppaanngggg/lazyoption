@@ -556,3 +556,112 @@ func TestSyncTradeGroupOnFill_DeductsCommission(t *testing.T) {
 		t.Fatalf("after partial close: RealizedPL=%.4f, want %.4f", updated.RealizedPL, wantNet)
 	}
 }
+
+func TestMarketOrder_ZeroAndNegativeFill_NoLimitFallback(t *testing.T) {
+	// 1. buildOrderRequest for market order must leave Price == 0 (never sig.NetCredit).
+	req := buildOrderRequest(store.SignalRecord{
+		Symbol:    "SPY",
+		NetCredit: 0.55,
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", ContractSymbol: "SPY260504P00500000", Quantity: 1},
+			{Action: "buy", ContractSymbol: "SPY260504P00495000", Quantity: 1},
+		},
+	}, 1, "market", "day", 1)
+	if req.Price != 0 {
+		t.Fatalf("market order buildOrderRequest Price=%.2f, want 0.00", req.Price)
+	}
+
+	// 2. Market order filling at $0.00 must NOT fall back to LimitPrice even if LimitPrice > 0.
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	nowTS := "2026-05-04T14:30:00Z"
+	legs := []store.SignalLegRecord{
+		{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY260504P00500000", Quantity: 1, Mid: 0.20},
+		{Action: "buy", OptionType: "put", Strike: 495, ContractSymbol: "SPY260504P00495000", Quantity: 1, Mid: 0.05},
+	}
+	zeroOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		Symbol:      "SPY",
+		Structure:   "bull_put_spread",
+		Expiration:  "2026-05-04",
+		Legs:        legs,
+		Quantity:    1,
+		OrderType:   "market",
+		LimitPrice:  0.15, // simulate stale/non-zero limit price
+		OrderIntent: "open",
+		Status:      "open",
+		CreatedAt:   nowTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder: %v", err)
+	}
+	if err := syncTradeGroupOnFill(st, zeroOrd, "open", "filled", 1, 0.0, nowTS, 0); err != nil {
+		t.Fatalf("syncTradeGroupOnFill(zero): %v", err)
+	}
+	tg, err := st.GetTradeGroupByOpenOrderID(zeroOrd.ID)
+	if err != nil || tg == nil {
+		t.Fatalf("GetTradeGroupByOpenOrderID: tg=%v err=%v", tg, err)
+	}
+	if tg.EntryCredit != 0.0 {
+		t.Fatalf("market $0.00 fill EntryCredit=%.4f, want 0.0000 (must not fall back to LimitPrice)", tg.EntryCredit)
+	}
+
+	// 3. Credit spread market order filling at negative net credit (-0.05) must record EntryCredit = -0.05,
+	// and closing at -0.20 net credit (paying 0.20 debit) must compute RealizedPL = (-0.05 - 0.20)*100 = -25.00.
+	negOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		Symbol:      "SPY",
+		Structure:   "bull_put_spread",
+		Expiration:  "2026-05-04",
+		Legs:        legs,
+		Quantity:    1,
+		OrderType:   "market",
+		OrderIntent: "open",
+		Status:      "open",
+		CreatedAt:   nowTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(neg): %v", err)
+	}
+	negFill := -0.05
+	if err := syncTradeGroupOnFillSigned(st, negOrd, "open", "filled", 1, 0.05, &negFill, nowTS, 0); err != nil {
+		t.Fatalf("syncTradeGroupOnFillSigned(neg open): %v", err)
+	}
+	negTG, err := st.GetTradeGroupByOpenOrderID(negOrd.ID)
+	if err != nil || negTG == nil {
+		t.Fatalf("GetTradeGroupByOpenOrderID(neg): tg=%v err=%v", negTG, err)
+	}
+	if math.Abs(negTG.EntryCredit-(-0.05)) > 1e-6 {
+		t.Fatalf("neg market fill EntryCredit=%.4f, want -0.0500", negTG.EntryCredit)
+	}
+
+	closeNegOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		TradeGroupID:  &negTG.ID,
+		Symbol:        "SPY",
+		Structure:     "bull_put_spread",
+		Expiration:    "2026-05-04",
+		Legs:          legs,
+		Quantity:      1,
+		OrderType:     "market",
+		OrderIntent:   "close",
+		TriggerSource: "auto_sl",
+		Status:        "open",
+		CreatedAt:     nowTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(closeNeg): %v", err)
+	}
+	closeFill := -0.20 // paid $0.20 debit to close
+	if err := syncTradeGroupOnFillSigned(st, closeNegOrd, "open", "filled", 1, 0.20, &closeFill, nowTS, 0); err != nil {
+		t.Fatalf("syncTradeGroupOnFillSigned(closeNeg): %v", err)
+	}
+	closedTG, err := st.GetTradeGroup(negTG.ID)
+	if err != nil || closedTG == nil {
+		t.Fatalf("GetTradeGroup(neg): %v", err)
+	}
+	if math.Abs(closedTG.RealizedPL-(-25.0)) > 1e-6 {
+		t.Fatalf("neg open + debit close RealizedPL=%.4f, want -25.0000", closedTG.RealizedPL)
+	}
+}
