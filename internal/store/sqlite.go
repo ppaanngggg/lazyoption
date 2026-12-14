@@ -1765,13 +1765,9 @@ func (s *SQLiteStore) HasActiveOrderForContracts(strategyID int64, contractKey s
 	return count > 0, err
 }
 
-// GetStrategyPerformance aggregates order metrics per strategy.
+// GetStrategyPerformance aggregates order metrics per strategy directly in SQL without row-limit truncation.
 func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 	strategies, err := s.ListStrategies()
-	if err != nil {
-		return nil, err
-	}
-	orders, err := s.ListTradeOrders(TradeOrderFilter{Limit: 1000})
 	if err != nil {
 		return nil, err
 	}
@@ -1791,45 +1787,90 @@ func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 		ordered = append(ordered, perf)
 	}
 
-	for _, o := range orders {
-		if o.StrategyID == nil {
-			continue
+	whereExp, expArgs := s.expWhere("experiment_id")
+	query := `SELECT
+		strategy_id,
+		MAX(strategy_name),
+		MAX(broker_account_id),
+		MAX(structure),
+		COUNT(*) AS total_orders,
+		SUM(CASE WHEN LOWER(status) = 'filled' THEN 1 ELSE 0 END) AS filled_orders,
+		SUM(CASE WHEN LOWER(status) IN ('open', 'pending', 'partially_filled') THEN 1 ELSE 0 END) AS open_orders,
+		SUM(CASE WHEN LOWER(status) IN ('rejected', 'error') THEN 1 ELSE 0 END) AS rejected_orders,
+		SUM(CASE WHEN LOWER(status) IN ('canceled', 'expired') THEN 1 ELSE 0 END) AS canceled_orders,
+		COALESCE(SUM(CASE
+			WHEN LOWER(status) = 'filled' AND LOWER(order_intent) != 'close' THEN
+				(CASE WHEN avg_fill_price > 0 THEN avg_fill_price WHEN LOWER(order_type) != 'market' THEN limit_price ELSE 0 END) * 100.0 * quantity
+			ELSE 0 END), 0) AS credit_collected,
+		COALESCE(SUM(CASE
+			WHEN LOWER(status) IN ('filled', 'open', 'pending', 'partially_filled') AND LOWER(order_intent) != 'close' THEN collateral
+			ELSE 0 END), 0) AS collateral_deployed
+	FROM trade_orders
+	WHERE ` + whereExp + ` AND strategy_id IS NOT NULL
+	GROUP BY strategy_id
+	ORDER BY strategy_id ASC`
+
+	rows, err := s.db.Query(query, expArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			stratID         int64
+			stratName       sql.NullString
+			brokerAccountID sql.NullInt64
+			structure       sql.NullString
+			totalOrders     int
+			filledOrders    int
+			openOrders      int
+			rejectedOrders  int
+			canceledOrders  int
+			creditCollected float64
+			collateralDep   float64
+		)
+		if err := rows.Scan(
+			&stratID,
+			&stratName,
+			&brokerAccountID,
+			&structure,
+			&totalOrders,
+			&filledOrders,
+			&openOrders,
+			&rejectedOrders,
+			&canceledOrders,
+			&creditCollected,
+			&collateralDep,
+		); err != nil {
+			return nil, err
 		}
-		perf, ok := byID[*o.StrategyID]
+		perf, ok := byID[stratID]
 		if !ok {
-			perf = &StrategyPerformance{
-				StrategyID:      *o.StrategyID,
-				StrategyName:    o.StrategyName,
-				BrokerAccountID: o.BrokerAccountID,
-				Structure:       o.Structure,
+			var accIDPtr *int64
+			if brokerAccountID.Valid {
+				v := brokerAccountID.Int64
+				accIDPtr = &v
 			}
-			byID[*o.StrategyID] = perf
+			perf = &StrategyPerformance{
+				StrategyID:      stratID,
+				StrategyName:    stratName.String,
+				BrokerAccountID: accIDPtr,
+				Structure:       structure.String,
+			}
+			byID[stratID] = perf
 			ordered = append(ordered, perf)
 		}
-		perf.TotalOrders++
-		isCloseOrder := strings.EqualFold(o.OrderIntent, "close")
-		status := strings.ToLower(o.Status)
-		switch status {
-		case "filled":
-			perf.FilledOrders++
-			if !isCloseOrder {
-				price := o.AvgFillPrice
-				if price <= 0 {
-					price = o.LimitPrice
-				}
-				perf.CreditCollected += price * 100.0 * float64(o.Quantity)
-				perf.CollateralDeployed += o.Collateral
-			}
-		case "open", "pending", "partially_filled":
-			perf.OpenOrders++
-			if !isCloseOrder {
-				perf.CollateralDeployed += o.Collateral
-			}
-		case "rejected", "error":
-			perf.RejectedOrders++
-		case "canceled", "expired":
-			perf.CanceledOrders++
-		}
+		perf.TotalOrders = totalOrders
+		perf.FilledOrders = filledOrders
+		perf.OpenOrders = openOrders
+		perf.RejectedOrders = rejectedOrders
+		perf.CanceledOrders = canceledOrders
+		perf.CreditCollected = creditCollected
+		perf.CollateralDeployed = collateralDep
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	out := make([]StrategyPerformance, 0, len(ordered))

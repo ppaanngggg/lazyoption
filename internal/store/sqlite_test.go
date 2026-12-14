@@ -363,6 +363,57 @@ func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
 	}
 }
 
+func TestGetStrategyPerformance_UncappedOver1000Orders(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	strat, err := st.CreateStrategy(StrategyRecord{
+		Name:      "High Volume 0DTE",
+		Structure: "bull_put_spread",
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	const nOrders = 1050
+	sqlSt := st.(*SQLiteStore)
+	tx, err := sqlSt.db.Begin()
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	stmt, err := tx.Prepare(`INSERT INTO trade_orders
+		(strategy_id, strategy_name, symbol, structure, quantity, filled_quantity, order_type, limit_price, avg_fill_price, collateral, status, order_intent, created_at, updated_at)
+		VALUES (?, ?, 'SPY', 'bull_put_spread', 1, 1, 'limit', 1.0, 1.0, 400.0, 'filled', 'open', '2026-05-01T14:00:00Z', '2026-05-01T14:00:00Z')`)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	for i := 0; i < nOrders; i++ {
+		if _, err := stmt.Exec(strat.ID, strat.Name); err != nil {
+			t.Fatalf("Exec #%d: %v", i, err)
+		}
+	}
+	_ = stmt.Close()
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	perfs, err := st.GetStrategyPerformance()
+	if err != nil || len(perfs) != 1 {
+		t.Fatalf("GetStrategyPerformance: %+v err=%v", perfs, err)
+	}
+	if perfs[0].TotalOrders != nOrders || perfs[0].FilledOrders != nOrders {
+		t.Fatalf("GetStrategyPerformance truncated: got total=%d filled=%d, want %d", perfs[0].TotalOrders, perfs[0].FilledOrders, nOrders)
+	}
+	wantCredit := float64(nOrders) * 100.0
+	if math.Abs(perfs[0].CreditCollected-wantCredit) > 1e-6 {
+		t.Fatalf("CreditCollected=%.2f, want %.2f", perfs[0].CreditCollected, wantCredit)
+	}
+}
+
 func TestTreasuryYieldCurvesHistory(t *testing.T) {
 	dir := t.TempDir()
 	st, err := Open(dir)
