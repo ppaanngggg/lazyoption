@@ -1202,33 +1202,31 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		b.totalCommissions += commission
 		b.realizedPL -= commission
 
-		// Allocate position cost basis across legs proportionally.
-		// For single-leg short, costBasis = -grossCash (cash received).
-		// For multi-leg, use each leg's fill price adjusted so sum(costBasis) == -grossCash.
-		var rawSum float64
-		for _, r := range resolved {
+		// Allocate position cost basis across legs proportionally while preserving each leg's
+		// economic sign (sell legs <= 0, buy legs >= 0) so sum(costBasis) == -grossCash.
+		rawBases := make([]float64, len(resolved))
+		legSells := make([]bool, len(resolved))
+		legQtys := make([]int, len(resolved))
+		for i, r := range resolved {
+			sell := isSellAction(r.leg.Action)
 			sign := 1.0
-			if isSellAction(r.leg.Action) {
+			if sell {
 				sign = -1.0
 			}
-			rawSum += sign * r.fillPrice * 100.0 * float64(r.leg.Quantity)
+			rawBases[i] = sign * r.fillPrice * 100.0 * float64(r.leg.Quantity)
+			legSells[i] = sell
+			legQtys[i] = r.leg.Quantity
 		}
-		adjPerContract := 0.0
-		if totalContracts > 0 {
-			adjPerContract = (-grossCash - rawSum) / float64(totalContracts)
-		}
+		legBases := allocateLegCostBases(rawBases, legSells, legQtys, -grossCash)
 
 		dateStr := t.Format("2006-01-02")
 		closedPL := 0.0
-		for _, r := range resolved {
+		for i, r := range resolved {
 			deltaQty := r.leg.Quantity
-			sign := 1.0
-			if isSellAction(r.leg.Action) {
+			if legSells[i] {
 				deltaQty = -r.leg.Quantity
-				sign = -1.0
 			}
-			legBasis := sign*r.fillPrice*100.0*float64(r.leg.Quantity) + adjPerContract*float64(r.leg.Quantity)
-			closedPL += b.applyOptionFillLocked(r.leg.OptionSymbol, r.occ, deltaQty, legBasis, dateStr)
+			closedPL += b.applyOptionFillLocked(r.leg.OptionSymbol, r.occ, deltaQty, legBases[i], dateStr)
 		}
 
 		o.record.Status = "filled"
@@ -1259,6 +1257,113 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 	}
 
 	return changed, nil
+}
+
+// allocateLegCostBases distributes targetBasis (= -grossCash) across legs proportionally
+// while preserving each leg's economic sign (sell legs <= 0, buy legs >= 0).
+func allocateLegCostBases(rawBases []float64, isSell []bool, qtys []int, targetBasis float64) []float64 {
+	n := len(rawBases)
+	if n == 0 {
+		return nil
+	}
+	if n == 1 {
+		return []float64{targetBasis}
+	}
+
+	allSell, allBuy := true, true
+	rawSum := 0.0
+	totalQty := 0
+	for i := 0; i < n; i++ {
+		if isSell[i] {
+			allBuy = false
+		} else {
+			allSell = false
+		}
+		rawSum += rawBases[i]
+		totalQty += qtys[i]
+	}
+
+	if (allSell && targetBasis <= 0 && rawSum < -1e-9) || (allBuy && targetBasis >= 0 && rawSum > 1e-9) {
+		scale := targetBasis / rawSum
+		out := make([]float64, n)
+		for i := 0; i < n; i++ {
+			out[i] = rawBases[i] * scale
+		}
+		return out
+	}
+
+	bases := make([]float64, n)
+	copy(bases, rawBases)
+	clamped := make([]bool, n)
+
+	for iter := 0; iter <= n; iter++ {
+		curSum := 0.0
+		for _, b := range bases {
+			curSum += b
+		}
+		residual := targetBasis - curSum
+		if math.Abs(residual) <= 1e-9 {
+			return bases
+		}
+
+		weightSum := 0.0
+		useQtyWeight := false
+		for i := 0; i < n; i++ {
+			if !clamped[i] {
+				weightSum += math.Abs(rawBases[i])
+			}
+		}
+		if weightSum <= 1e-9 {
+			useQtyWeight = true
+			for i := 0; i < n; i++ {
+				if !clamped[i] {
+					weightSum += float64(qtys[i])
+				}
+			}
+		}
+		if weightSum <= 1e-9 {
+			break
+		}
+
+		anyClamped := false
+		for i := 0; i < n; i++ {
+			if clamped[i] {
+				continue
+			}
+			w := math.Abs(rawBases[i])
+			if useQtyWeight {
+				w = float64(qtys[i])
+			}
+			candidate := bases[i] + residual*(w/weightSum)
+			if isSell[i] && candidate > 0 {
+				bases[i] = 0
+				clamped[i] = true
+				anyClamped = true
+			} else if !isSell[i] && candidate < 0 {
+				bases[i] = 0
+				clamped[i] = true
+				anyClamped = true
+			} else {
+				bases[i] = candidate
+			}
+		}
+		if !anyClamped {
+			return bases
+		}
+	}
+
+	// Fallback if all legs were clamped and a residual still remains: preserve exact sum.
+	curSum := 0.0
+	for _, b := range bases {
+		curSum += b
+	}
+	if rem := targetBasis - curSum; math.Abs(rem) > 1e-9 && totalQty > 0 {
+		perQty := rem / float64(totalQty)
+		for i := 0; i < n; i++ {
+			bases[i] += perQty * float64(qtys[i])
+		}
+	}
+	return bases
 }
 
 func (b *Broker) applyOptionFillLocked(symbol string, occ OCCContract, deltaQty int, deltaBasis float64, dateAcq string) float64 {

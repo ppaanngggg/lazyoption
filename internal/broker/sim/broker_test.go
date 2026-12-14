@@ -1339,3 +1339,88 @@ func TestApplyOptionFill_PartialCloseRealizesImmediately(t *testing.T) {
 		t.Fatalf("expected position deleted after full close")
 	}
 }
+
+func TestSimBroker_RestingLimitMultiLegCostBasis_PreservesLegSigns(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	t1 := time.Date(2026, 5, 4, 10, 1, 0, 0, loc)
+	tExp := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	putSym := "SPY   260504P00585000"
+	callSym := "SPY   260504C00591000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 588.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-04": {
+				// At t0: mid credit = 0.60 + 0.60 = 1.20 < limit 1.50 -> rests.
+				{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 585, ExpirationDate: "2026-05-04", Bid: 0.55, Ask: 0.65},
+				{Symbol: callSym, Underlying: "SPY", OptionType: "call", Strike: 591, ExpirationDate: "2026-05-04", Bid: 0.55, Ask: 0.65},
+			},
+		},
+	}
+	b := New(clock, md, Config{InitialCash: 250000})
+
+	_, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     1.50,
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: putSym, Quantity: 1},
+			{Action: "sell_to_open", OptionSymbol: callSym, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder: %v", err)
+	}
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step(t0): %v", err)
+	}
+
+	// At t1: underlying rallies so 585P drops to $0.20 while 591C jumps to $1.80 (sum $2.00 >= $1.50 limit).
+	// Resting limit fills at $1.50 credit (grossCash = +$150).
+	clock.Set(t1)
+	md.quotes["SPY"] = 591.5
+	md.chains["SPY|2026-05-04"] = []broker.OptionContract{
+		{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 585, ExpirationDate: "2026-05-04", Bid: 0.20, Ask: 0.20},
+		{Symbol: callSym, Underlying: "SPY", OptionType: "call", Strike: 591, ExpirationDate: "2026-05-04", Bid: 1.80, Ask: 1.80},
+	}
+	if _, err := b.Step(ctx, t1); err != nil {
+		t.Fatalf("Step(t1): %v", err)
+	}
+
+	// Verify both short legs have non-positive cost basis summing to -$150.00.
+	putPos := b.options[putSym]
+	callPos := b.options[callSym]
+	if putPos == nil || callPos == nil {
+		t.Fatalf("expected both option positions open, got put=%v call=%v", putPos, callPos)
+	}
+	if putPos.costBasis > 0 || callPos.costBasis > 0 {
+		t.Fatalf("short leg cost basis flipped positive: put=%.2f call=%.2f", putPos.costBasis, callPos.costBasis)
+	}
+	if math.Abs((putPos.costBasis+callPos.costBasis)-(-150.0)) > 1e-6 {
+		t.Fatalf("sum of leg cost basis = %.2f, want -150.00", putPos.costBasis+callPos.costBasis)
+	}
+
+	// At expiration (spot 591.90): 585P expires OTM with positive realized P&L (never negative).
+	clock.Set(tExp)
+	md.quotes["SPY"] = 591.90
+	if _, err := b.Step(ctx, tExp); err != nil {
+		t.Fatalf("Step(tExp): %v", err)
+	}
+	foundOTM := false
+	for _, ev := range b.Ledger() {
+		if ev.EventType == "expire_otm" && ev.ContractSymbol == putSym {
+			foundOTM = true
+			if ev.RealizedPLDelta <= 0 {
+				t.Fatalf("expected positive expire_otm RealizedPLDelta for short 585P, got %.2f", ev.RealizedPLDelta)
+			}
+		}
+	}
+	if !foundOTM {
+		t.Fatalf("expected expire_otm ledger event for %s", putSym)
+	}
+}
