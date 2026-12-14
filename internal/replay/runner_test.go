@@ -479,7 +479,7 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 	}
 
 	// computeMaxDrawdownPct edge cases
-	if dd := computeMaxDrawdownPct(nil); dd != 0 {
+	if dd := computeMaxDrawdownPct(nil, 100); dd != 0 {
 		t.Fatalf("expected 0 drawdown for empty curve, got %f", dd)
 	}
 	dd := computeMaxDrawdownPct([]sim.EquityPoint{
@@ -487,9 +487,17 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 		{TotalEquity: 120},
 		{TotalEquity: 90}, // 25% drawdown from 120
 		{TotalEquity: 110},
-	})
+	}, 100)
 	if math.Abs(dd-25.0) > 1e-6 {
 		t.Fatalf("expected 25%% max drawdown, got %.4f%%", dd)
+	}
+	// Day-1 drawdown from initialEquity > curve[0].TotalEquity must be captured.
+	ddDay1 := computeMaxDrawdownPct([]sim.EquityPoint{
+		{TotalEquity: 95000}, // 5% loss on day 1 from 100,000 initial equity
+		{TotalEquity: 98000},
+	}, 100000)
+	if math.Abs(ddDay1-5.0) > 1e-6 {
+		t.Fatalf("expected 5%% Day-1 drawdown from initialEquity, got %.4f%%", ddDay1)
 	}
 }
 
@@ -1031,5 +1039,54 @@ func TestRunner_OnProgress_ReportsStartAndCompletion(t *testing.T) {
 	last := updates[len(updates)-1]
 	if last.CompletedDays != 2 || last.TotalDays != 2 || last.ProgressPct != 100 || last.CurrentDate != "2026-05-05" {
 		t.Fatalf("unexpected final progress: %+v", last)
+	}
+}
+
+func TestRunner_EarlyCloseSkipsExactCloseTrigger(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Strategy scheduled strictly at 13:00 ET. On 2025-07-03 (NYSE 13:00 ET early close),
+	// 13:00 ET == closeT must be skipped so zero wasted scan runs execute at close.
+	spec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.10, MaxDelta: 0.30})
+	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"13:00"}}
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name:        "13:00 Fixed",
+		Enabled:     true,
+		AutoExecute: true,
+		Spec:        spec,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	openT := time.Date(2025, 7, 3, 9, 30, 0, 0, loc)
+	closeT := time.Date(2025, 7, 3, 13, 0, 0, 0, loc)
+	clock := sim.NewClock(openT)
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{ts: openT, spot: 600.0, chains: map[string][]broker.OptionContract{}},
+			{ts: closeT, spot: 600.0, chains: map[string][]broker.OptionContract{}},
+		},
+	}
+	res, err := New(st, cfgMgr, clock, md, Config{
+		From:         openT,
+		To:           closeT,
+		InitialCash:  100000,
+		RiskFreeRate: 0.045,
+	}).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if res.ScanRuns != 0 {
+		t.Fatalf("early-close 13:00 ET exact-close trigger ran %d scan(s), want 0", res.ScanRuns)
 	}
 }

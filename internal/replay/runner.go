@@ -293,7 +293,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 						continue
 					}
 					trigT := time.Date(d.Year(), d.Month(), d.Day(), h, m, 0, 0, loc)
-					if trigT.Before(openT) || trigT.After(closeT) || !inEntryWindow(trigT) {
+					if trigT.Before(openT) || !trigT.Before(closeT) || !inEntryWindow(trigT) {
 						continue
 					}
 					if stratMaxExitMin > 0 && !trigT.Before(cutoff) {
@@ -320,7 +320,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 				if hasCutoff {
 					cutoff = closeT.Add(-time.Duration(stratMaxExitMin) * time.Minute)
 				}
-				for trigT := openT; !trigT.After(closeT); trigT = trigT.Add(step) {
+				for trigT := openT; trigT.Before(closeT); trigT = trigT.Add(step) {
 					if hasCutoff && !trigT.Before(cutoff) {
 						break
 					}
@@ -566,7 +566,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		FinalEquity:         sum.FinalEquity,
 		TotalReturnPct:      totalRetPct,
 		AnnualizedReturnPct: annRetPct,
-		MaxDrawdownPct:      computeMaxDrawdownPct(curve),
+		MaxDrawdownPct:      computeMaxDrawdownPct(curve, sum.InitialEquity),
 		RealizedPL:          sum.RealizedPL,
 		UnrealizedPL:        sum.UnrealizedPL,
 		TotalCommissions:    sum.TotalCommissions,
@@ -632,11 +632,14 @@ func CopySelectedStrategies(src, dst store.Store, ids []int64) ([]store.Strategy
 	return snapshots, nil
 }
 
-func computeMaxDrawdownPct(curve []sim.EquityPoint) float64 {
+func computeMaxDrawdownPct(curve []sim.EquityPoint, initialEquity float64) float64 {
 	if len(curve) == 0 {
 		return 0
 	}
 	peak := curve[0].TotalEquity
+	if initialEquity > 0 {
+		peak = initialEquity
+	}
 	maxDD := 0.0
 	for _, pt := range curve {
 		if pt.TotalEquity > peak {
