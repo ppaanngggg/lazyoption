@@ -291,3 +291,79 @@ func TestCheckORBFilter_ReplayProvider_NoLookahead(t *testing.T) {
 		t.Fatalf("expected breakout_up=true at 10:01 (spot %.2f > ORB high 504.0), got false", quotes["SPY"])
 	}
 }
+
+func TestCandidateToSignalRecord_PreservesQtyRatioAndWeightsGreeks(t *testing.T) {
+	now := time.Date(2026, 5, 4, 14, 0, 0, 0, time.UTC)
+	exp := "2026-05-04"
+	spec := engine.StrategySpec{
+		Symbols: []string{"SPY"},
+		Legs: []engine.LegSpec{
+			{
+				ID:       "long_put",
+				Side:     "buy",
+				Right:    "put",
+				QtyRatio: 1,
+				DTE:      engine.DTERange{Min: 0, Max: 0},
+				Selector: engine.LegSelector{Mode: "delta", MinDelta: 0.35, MaxDelta: 0.50},
+			},
+			{
+				ID:       "short_put",
+				Side:     "sell",
+				Right:    "put",
+				QtyRatio: 2,
+				DTE:      engine.DTERange{Min: 0, Max: 0},
+				Selector: engine.LegSelector{Mode: "offset_from", AnchorLegID: "long_put", StrikeOffset: -5},
+			},
+		},
+		Entry: engine.EntrySpec{
+			OrderType:   "limit",
+			PricingMode: engine.PricingMid,
+		},
+		Sizing: engine.SizingSpec{Mode: "fixed", Quantity: 1},
+	}
+
+	chains := map[string][]broker.OptionContract{
+		exp: {
+			{
+				Symbol: "SPY260504P00500000", Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: exp,
+				Bid: 1.90, Ask: 2.10, Volume: 500, OpenInterest: 1000,
+				Greeks: broker.Greeks{Delta: -0.42, Theta: -0.80, MidIV: 0.20},
+			},
+			{
+				Symbol: "SPY260504P00495000", Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: exp,
+				Bid: 1.15, Ask: 1.25, Volume: 500, OpenInterest: 1000,
+				Greeks: broker.Greeks{Delta: -0.22, Theta: -0.60, MidIV: 0.20},
+			},
+		},
+	}
+	mktCtx := engine.MarketContext{
+		UnderlyingPrice: 501.0,
+		OptionBP:        50000,
+		HasAccountBP:    true,
+		RiskFreeRate:    0.045,
+		Now:             now,
+	}
+
+	cands, err := engine.EvaluateStrategySpec(spec, "SPY", mktCtx, chains)
+	if err != nil {
+		t.Fatalf("EvaluateStrategySpec: %v", err)
+	}
+	if len(cands) != 1 {
+		t.Fatalf("expected 1 candidate, got %d", len(cands))
+	}
+	sig := candidateToSignalRecord(1, 1, cands[0], mktCtx, engine.PricingMid)
+	if len(sig.Legs) != 2 {
+		t.Fatalf("expected 2 signal legs, got %d", len(sig.Legs))
+	}
+	if sig.Legs[0].Quantity != 1 || sig.Legs[1].Quantity != 2 {
+		t.Fatalf("expected leg quantities [1, 2], got [%d, %d]", sig.Legs[0].Quantity, sig.Legs[1].Quantity)
+	}
+	// netDelta = +1*(-0.42) + (-2)*(-0.22) = +0.02
+	// netTheta = +1*(-0.80) + (-2)*(-0.60) = +0.40
+	if diff := sig.Delta - 0.02; diff < -1e-6 || diff > 1e-6 {
+		t.Fatalf("expected weighted netDelta=0.02, got %.6f", sig.Delta)
+	}
+	if diff := sig.NetTheta - 0.40; diff < -1e-6 || diff > 1e-6 {
+		t.Fatalf("expected weighted netTheta=0.40, got %.6f", sig.NetTheta)
+	}
+}

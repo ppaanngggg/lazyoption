@@ -699,12 +699,16 @@ func candidateToSignalRecord(
 	var netDelta, netTheta float64
 
 	for i, l := range cand.Legs {
+		legQty := l.Quantity
+		if legQty < 1 {
+			legQty = 1
+		}
 		sign := 1.0
 		if strings.EqualFold(l.Action, "sell") {
 			sign = -1.0
 		}
-		netDelta += sign * l.Delta
-		netTheta += sign * l.Theta
+		netDelta += sign * l.Delta * float64(legQty)
+		netTheta += sign * l.Theta * float64(legQty)
 
 		spreadPct := 0.0
 		if l.Mid > 0 {
@@ -718,7 +722,7 @@ func candidateToSignalRecord(
 			ContractSymbol: l.ContractSymbol,
 			Strike:         l.Strike,
 			Expiration:     l.Expiration,
-			Quantity:       1,
+			Quantity:       legQty,
 			Bid:            l.Bid,
 			Ask:            l.Ask,
 			Mid:            l.Mid,

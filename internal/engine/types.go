@@ -68,11 +68,12 @@ type MarketContext struct {
 
 // Leg represents a single option leg in a strategy candidate.
 type Leg struct {
-	Action         string  `json:"action"` // "sell" or "buy"
+	Action         string  `json:"action"`      // "sell" or "buy"
 	OptionType     string  `json:"option_type"` // "put" or "call"
 	Strike         float64 `json:"strike"`
 	Expiration     string  `json:"expiration"`
 	ContractSymbol string  `json:"contract_symbol"`
+	Quantity       int     `json:"quantity,omitempty"`
 	Delta          float64 `json:"delta"`
 	Theta          float64 `json:"theta"`
 	IV             float64 `json:"iv"`

@@ -426,7 +426,11 @@ func buildCandidateFromLegs(
 		c := rl.contract
 		mid := (c.Bid + c.Ask) / 2.0
 		px := legPriceForSide(c, rl.spec.Side, pricing)
-		ratio := float64(rl.spec.QtyRatio)
+		qtyRatio := rl.spec.QtyRatio
+		if qtyRatio <= 0 {
+			qtyRatio = 1
+		}
+		ratio := float64(qtyRatio)
 		if rl.spec.Side == "sell" {
 			netCredit += px * ratio
 		} else {
@@ -446,6 +450,7 @@ func buildCandidateFromLegs(
 			Strike:         c.Strike,
 			Expiration:     rl.exp,
 			ContractSymbol: c.Symbol,
+			Quantity:       qtyRatio,
 			Delta:          c.Greeks.Delta,
 			Theta:          c.Greeks.Theta,
 			IV:             c.Greeks.MidIV,
