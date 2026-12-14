@@ -18,7 +18,7 @@ import (
 
 // DefaultMaxConcurrentExperiments is the maximum number of replay experiments
 // allowed to execute simultaneously; additional experiments wait in "queued" state.
-const DefaultMaxConcurrentExperiments = 4
+const DefaultMaxConcurrentExperiments = 8
 
 const (
 	// DefaultExperimentPageLimit is the default page size for experiment sub-resource lists.

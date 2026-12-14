@@ -373,12 +373,12 @@ func TestCreateExperiment_ConcurrencyLimitAndQueue(t *testing.T) {
 	svc, _, dir := setupTestAppService(t)
 	seedMinimalLake(t, dir)
 
-	if got := svc.MaxConcurrentExperiments(); got != 4 {
-		t.Fatalf("expected default max concurrent experiments = 4, got %d", got)
+	if got := svc.MaxConcurrentExperiments(); got != 8 {
+		t.Fatalf("expected default max concurrent experiments = 8, got %d", got)
 	}
 
 	// Wrap the real parquet store with a gate so we can deterministically observe
-	// queued vs running status and verify active concurrency never exceeds 4.
+	// queued vs running status and verify active concurrency never exceeds 8.
 	realCache, err := svc.openCacheStore()
 	if err != nil {
 		t.Fatalf("openCacheStore: %v", err)
@@ -408,8 +408,8 @@ func TestCreateExperiment_ConcurrencyLimitAndQueue(t *testing.T) {
 		}
 	}
 
-	// Launch 6 experiments: first 4 must start running immediately, last 2 must be queued.
-	created := make([]ExperimentDetail, 6)
+	// Launch 10 experiments: first 8 must start running immediately, last 2 must be queued.
+	created := make([]ExperimentDetail, 10)
 	for i := range created {
 		exp, err := svc.CreateExperiment(makeReq(fmt.Sprintf("Exp %d", i+1)))
 		if err != nil {
@@ -418,39 +418,39 @@ func TestCreateExperiment_ConcurrencyLimitAndQueue(t *testing.T) {
 		created[i] = exp
 	}
 
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 8; i++ {
 		if created[i].Status != "running" {
 			t.Fatalf("expected experiment %d status=running, got %q", i+1, created[i].Status)
 		}
 	}
-	for i := 4; i < 6; i++ {
+	for i := 8; i < 10; i++ {
 		if created[i].Status != "queued" {
 			t.Fatalf("expected experiment %d status=queued, got %q", i+1, created[i].Status)
 		}
 	}
 
-	// Wait until all 4 running experiments reach the barrier.
-	for i := 0; i < 4; i++ {
+	// Wait until all 8 running experiments reach the barrier.
+	for i := 0; i < 8; i++ {
 		select {
 		case <-gate.entered:
 		case <-time.After(3 * time.Second):
 			t.Fatalf("timed out waiting for running experiment %d to enter gate", i+1)
 		}
 	}
-	if got := gate.maxSeen.Load(); got != 4 {
-		t.Fatalf("expected max active = 4 while gated, got %d", got)
+	if got := gate.maxSeen.Load(); got != 8 {
+		t.Fatalf("expected max active = 8 while gated, got %d", got)
 	}
 
-	// Delete the 6th (queued) experiment before releasing; it must never execute.
-	if err := svc.DeleteExperiment(created[5].ID); err != nil {
+	// Delete the 10th (queued) experiment before releasing; it must never execute.
+	if err := svc.DeleteExperiment(created[9].ID); err != nil {
 		t.Fatalf("DeleteExperiment(queued): %v", err)
 	}
 
 	// Release all running + remaining queued experiments.
 	close(gate.release)
 
-	// Experiments 0..4 should all complete cleanly.
-	for i := 0; i < 5; i++ {
+	// Experiments 0..8 should all complete cleanly.
+	for i := 0; i < 9; i++ {
 		deadline := time.Now().Add(5 * time.Second)
 		var detail ExperimentDetail
 		for time.Now().Before(deadline) {
@@ -468,11 +468,11 @@ func TestCreateExperiment_ConcurrencyLimitAndQueue(t *testing.T) {
 		}
 	}
 
-	if maxSeen := gate.maxSeen.Load(); maxSeen > 4 {
-		t.Fatalf("concurrency limit exceeded: maxSeen=%d > 4", maxSeen)
+	if maxSeen := gate.maxSeen.Load(); maxSeen > 8 {
+		t.Fatalf("concurrency limit exceeded: maxSeen=%d > 8", maxSeen)
 	}
-	if total := gate.totalRan.Load(); total != 5 {
-		t.Fatalf("expected exactly 5 experiments to execute (deleted queued one skipped), got %d", total)
+	if total := gate.totalRan.Load(); total != 9 {
+		t.Fatalf("expected exactly 9 experiments to execute (deleted queued one skipped), got %d", total)
 	}
 }
 
