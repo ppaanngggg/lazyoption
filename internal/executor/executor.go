@@ -972,11 +972,15 @@ func buildOrderRequest(sig store.SignalRecord, qty int, orderType, duration stri
 	if len(legs) > 1 {
 		class = "multileg"
 		if orderType == "limit" {
-			brokerOrderType = "credit"
+			if sig.NetCredit < 0 {
+				brokerOrderType = "debit"
+			} else {
+				brokerOrderType = "credit"
+			}
 		}
 	}
 
-	price := math.Round(sig.NetCredit*100+1e-9) / 100
+	price := math.Round(math.Abs(sig.NetCredit)*100+1e-9) / 100
 	if brokerOrderType != "market" && price < 0.01 {
 		price = 0.01
 	}

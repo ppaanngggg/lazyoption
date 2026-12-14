@@ -428,3 +428,153 @@ func TestComputeTradeGroupCloseCost_ZeroBidWingConsistency(t *testing.T) {
 		t.Fatalf("CSP close cost = (mid=%.4f, nat=%.4f), want (0.0100, 0.0200)", closeMid2, closeNat2)
 	}
 }
+
+func TestDebitSpread_Lifecycle_OpenLimit_CloseCost_TPClose_AndExpiration(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	exp := "2026-05-04"
+	longCall := "SPY   260504C00500000"
+	shortCall := "SPY   260504C00505000"
+
+	// 1. Opening order request for debit bull_call_spread must be order_type="debit" @ abs(NetCredit)=2.00.
+	sig := store.SignalRecord{
+		Symbol:     "SPY",
+		Structure:  "bull_call_spread",
+		Expiration: exp,
+		NetCredit:  -2.00,
+		Legs: []store.SignalLegRecord{
+			{Action: "buy", OptionType: "call", Strike: 500, Expiration: exp, ContractSymbol: longCall, Quantity: 1, Mid: 3.00},
+			{Action: "sell", OptionType: "call", Strike: 505, Expiration: exp, ContractSymbol: shortCall, Quantity: 1, Mid: 1.00},
+		},
+	}
+	req := buildOrderRequest(sig, 1, "limit", "day", 1)
+	if req.OrderType != "debit" || req.Price != 2.00 {
+		t.Fatalf("debit buildOrderRequest: got type=%q price=%.2f, want debit / 2.00", req.OrderType, req.Price)
+	}
+
+	// 2. computeTradeGroupCloseCost must return negative close cost (-3.00 mid) for profitable debit spread.
+	tg := store.TradeGroupRecord{
+		Symbol:      "SPY",
+		Structure:   "bull_call_spread",
+		Expiration:  exp,
+		EntryCredit: -2.00,
+		Legs:        sig.Legs,
+	}
+	chain := []broker.OptionContract{
+		{Symbol: longCall, OptionType: "call", Strike: 500, Bid: 3.95, Ask: 4.05},
+		{Symbol: shortCall, OptionType: "call", Strike: 505, Bid: 0.95, Ask: 1.05},
+	}
+	closeMid, closeNat, ok := computeTradeGroupCloseCost(tg, chain)
+	if !ok {
+		t.Fatalf("computeTradeGroupCloseCost ok=false")
+	}
+	if closeMid > -2.99 || closeMid < -3.01 || closeNat > -2.89 || closeNat < -2.91 {
+		t.Fatalf("debit close cost = (mid=%.4f, nat=%.4f), want (-3.0000, -2.9000)", closeMid, closeNat)
+	}
+
+	// 3. syncTradeGroupOnFill on open debit fill stores negative EntryCredit = -2.00;
+	//    on close credit fill @ 3.00 records RealizedPL = +$100.00 (with 0 comm).
+	openOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		Symbol:      "SPY",
+		Structure:   "bull_call_spread",
+		Expiration:  exp,
+		Legs:        sig.Legs,
+		ContractKey: contractSignature(sig.Legs),
+		Quantity:    1,
+		OrderType:   "debit",
+		Duration:    "day",
+		LimitPrice:  2.00,
+		Status:      "open",
+		OrderIntent: "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(open): %v", err)
+	}
+	nowTS := "2026-05-04T14:00:00Z"
+	if err := syncTradeGroupOnFill(st, openOrd, "open", "filled", 1, 2.00, nowTS, 0); err != nil {
+		t.Fatalf("syncTradeGroupOnFill(open): %v", err)
+	}
+	createdTG, err := st.GetTradeGroupByOpenOrderID(openOrd.ID)
+	if err != nil || createdTG == nil {
+		t.Fatalf("GetTradeGroupByOpenOrderID: %v / %v", createdTG, err)
+	}
+	if createdTG.EntryCredit != -2.00 {
+		t.Fatalf("debit TradeGroup EntryCredit = %.2f, want -2.00", createdTG.EntryCredit)
+	}
+
+	closeOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		TradeGroupID: &createdTG.ID,
+		Symbol:       "SPY",
+		Structure:    "bull_call_spread",
+		Expiration:   exp,
+		Legs:         sig.Legs,
+		Quantity:     1,
+		OrderType:    "credit",
+		Duration:     "day",
+		LimitPrice:   3.00,
+		Status:       "open",
+		OrderIntent:  "close",
+		TriggerSource: "auto_tp",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(close): %v", err)
+	}
+	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 3.00, "2026-05-04T15:00:00Z", 0); err != nil {
+		t.Fatalf("syncTradeGroupOnFill(close): %v", err)
+	}
+	closedTG, err := st.GetTradeGroup(createdTG.ID)
+	if err != nil || closedTG == nil {
+		t.Fatalf("GetTradeGroup: %v / %v", closedTG, err)
+	}
+	if closedTG.RealizedPL < 99.99 || closedTG.RealizedPL > 100.01 {
+		t.Fatalf("debit close RealizedPL = %.2f, want +100.00", closedTG.RealizedPL)
+	}
+
+	// 4. reconcileExpiredTradeGroups on an ITM expired debit spread (spot 510 -> $5.00 intrinsic) must record +$300.00 PnL.
+	expTG, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		Symbol:            "SPY",
+		Structure:         "bull_call_spread",
+		Expiration:        exp,
+		Legs:              sig.Legs,
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       -2.00,
+		Status:            "open",
+		Source:            "order",
+		OpenedAt:          nowTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup(exp): %v", err)
+	}
+	settleTime := time.Date(2026, 5, 4, 20, 0, 0, 0, time.UTC)
+	sb := &fakeDebitSettlementBroker{spot: 510.0, settledAt: settleTime}
+	updated, err := reconcileExpiredTradeGroups(context.Background(), st, sb, "sim", nil, settleTime, "2026-05-04T20:00:00Z")
+	if err != nil || updated != 1 {
+		t.Fatalf("reconcileExpiredTradeGroups: updated=%d err=%v", updated, err)
+	}
+	settledTG, err := st.GetTradeGroup(expTG.ID)
+	if err != nil || settledTG == nil {
+		t.Fatalf("GetTradeGroup(exp): %v / %v", settledTG, err)
+	}
+	if settledTG.RealizedPL < 299.99 || settledTG.RealizedPL > 300.01 {
+		t.Fatalf("debit expired ITM RealizedPL = %.2f, want +300.00", settledTG.RealizedPL)
+	}
+}
+
+type fakeDebitSettlementBroker struct {
+	broker.TradingBroker
+	spot      float64
+	settledAt time.Time
+}
+
+func (f *fakeDebitSettlementBroker) GetPositions(_ context.Context, _ string) ([]broker.Position, error) {
+	return nil, nil
+}
+
+func (f *fakeDebitSettlementBroker) SettlementInfo(_ string) (float64, bool, time.Time, bool) {
+	return f.spot, false, f.settledAt, true
+}

@@ -595,3 +595,21 @@ func TestMatchesTimelineFilter_DateStrategyAndAssignmentRisk(t *testing.T) {
 		t.Fatalf("strategy_id filter mismatch")
 	}
 }
+
+func TestComputeLegsCloseMid_DebitSpreadNegativeCloseCost(t *testing.T) {
+	legs := []store.SignalLegRecord{
+		{Action: "buy", OptionType: "call", Strike: 500, ContractSymbol: "SPY260504C00500000", Quantity: 1},
+		{Action: "sell", OptionType: "call", Strike: 505, ContractSymbol: "SPY260504C00505000", Quantity: 1},
+	}
+	mids := map[string]float64{
+		"SPY260504C00500000": 4.00,
+		"SPY260504C00505000": 1.00,
+	}
+	got, ok := computeLegsCloseMid(legs, mids)
+	if !ok {
+		t.Fatalf("expected ok=true")
+	}
+	if math.Abs(got-(-3.00)) > 1e-6 {
+		t.Fatalf("computeLegsCloseMid = %.4f, want -3.0000", got)
+	}
+}

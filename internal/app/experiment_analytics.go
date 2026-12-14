@@ -1373,8 +1373,8 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64, opts ...Tra
 			}
 			unrealPL := (tg.EntryCredit - markCost) * float64(tg.OpenQuantity) * 100.0
 			plPct := 0.0
-			if tg.EntryCredit > 0 {
-				plPct = (tg.EntryCredit - markCost) / tg.EntryCredit
+			if math.Abs(tg.EntryCredit) > 1e-9 {
+				plPct = (tg.EntryCredit - markCost) / math.Abs(tg.EntryCredit)
 			}
 			points = append(points, TradeTrackPoint{
 				Timestamp:       time.Unix(0, b.TsNs).In(loc).Format(time.RFC3339),
@@ -1594,7 +1594,7 @@ func computeLegsCloseMid(legs []store.SignalLegRecord, legMids map[string]float6
 			total -= mid * float64(qty)
 		}
 	}
-	return math.Max(0, total), true
+	return total, true
 }
 
 // FormatTrackError formats an informative hint when cached market data is unavailable for a track.

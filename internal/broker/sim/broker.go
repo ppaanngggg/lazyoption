@@ -662,12 +662,12 @@ func sideCollateralWithCovered(legs []*optionPos, optType string, spot float64, 
 	sortOptionLegs(longs, optType)
 
 	collateral := 0.0
+	// 1. Pair credit vertical spreads first (short put > long put, or long call > short call).
 	for _, sh := range shorts {
 		for _, lg := range longs {
 			if shortRem[sh] == 0 || longRem[lg] == 0 {
 				continue
 			}
-			// Valid risk-defined vertical spread pairing
 			if optType == "put" && sh.strike > lg.strike {
 				paired := minInt(shortRem[sh], longRem[lg])
 				collateral += (sh.strike - lg.strike) * 100.0 * float64(paired)
@@ -676,6 +676,20 @@ func sideCollateralWithCovered(legs []*optionPos, optType string, spot float64, 
 			} else if optType == "call" && lg.strike > sh.strike {
 				paired := minInt(shortRem[sh], longRem[lg])
 				collateral += (lg.strike - sh.strike) * 100.0 * float64(paired)
+				shortRem[sh] -= paired
+				longRem[lg] -= paired
+			}
+		}
+	}
+	// 2. Pair debit vertical spreads (long put > short put, or short call > long call):
+	//    debit is already paid in cash at entry, so additional margin collateral is $0.
+	for _, sh := range shorts {
+		for _, lg := range longs {
+			if shortRem[sh] == 0 || longRem[lg] == 0 {
+				continue
+			}
+			if (optType == "put" && lg.strike > sh.strike) || (optType == "call" && sh.strike > lg.strike) {
+				paired := minInt(shortRem[sh], longRem[lg])
 				shortRem[sh] -= paired
 				longRem[lg] -= paired
 			}
@@ -852,45 +866,63 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 		sortOptionLegs(shorts, k.optionType)
 		sortOptionLegs(longs, k.optionType)
 
-		// Cash-settle paired vertical spreads first so defined-risk spreads don't trigger share assignment.
+		// Cash-settle paired vertical spreads (credit spreads first, then debit spreads)
+		// so defined-risk spreads don't trigger share assignment.
+		settleSpreadPair := func(sh, lg *optionPos) {
+			paired := minInt(shortRem[sh], longRem[lg])
+			if paired <= 0 {
+				return
+			}
+			shIntr := optionIntrinsic(k.optionType, sh.strike, spot)
+			lgIntr := optionIntrinsic(k.optionType, lg.strike, spot)
+			netCash := (lgIntr - shIntr) * 100.0 * float64(paired)
+			b.cash += netCash
+
+			shBasisSlice := sh.costBasis * (float64(paired) / float64(-sh.quantity))
+			lgBasisSlice := lg.costBasis * (float64(paired) / float64(lg.quantity))
+			plDelta := netCash - (shBasisSlice + lgBasisSlice)
+			b.realizedPL += plDelta
+			b.ledger = append(b.ledger, LedgerEvent{
+				Timestamp:       t,
+				EventType:       "spread_settle",
+				Symbol:          k.underlying,
+				ContractSymbol:  fmt.Sprintf("%s / %s", sh.symbol, lg.symbol),
+				UnderlyingPrice: spot,
+				Quantity:        float64(paired),
+				CashDelta:       netCash,
+				RealizedPLDelta: plDelta,
+				CashAfter:       b.cash,
+				Note:            fmt.Sprintf("Spread settled at %s (spot %.2f)", k.expiration, spot),
+			})
+
+			shortRem[sh] -= paired
+			longRem[lg] -= paired
+			b.expirations += 2
+			b.recordSettlementLocked(sh.symbol, spot, false, t)
+			b.recordSettlementLocked(lg.symbol, spot, false, t)
+		}
 		for _, sh := range shorts {
 			for _, lg := range longs {
 				if shortRem[sh] == 0 || longRem[lg] == 0 {
 					continue
 				}
-				isSpread := (k.optionType == "put" && sh.strike > lg.strike) ||
+				isCreditSpread := (k.optionType == "put" && sh.strike > lg.strike) ||
 					(k.optionType == "call" && lg.strike > sh.strike)
-				if !isSpread {
+				if isCreditSpread {
+					settleSpreadPair(sh, lg)
+				}
+			}
+		}
+		for _, sh := range shorts {
+			for _, lg := range longs {
+				if shortRem[sh] == 0 || longRem[lg] == 0 {
 					continue
 				}
-				paired := minInt(shortRem[sh], longRem[lg])
-				shIntr := optionIntrinsic(k.optionType, sh.strike, spot)
-				lgIntr := optionIntrinsic(k.optionType, lg.strike, spot)
-				netCash := (lgIntr - shIntr) * 100.0 * float64(paired)
-				b.cash += netCash
-
-				shBasisSlice := sh.costBasis * (float64(paired) / float64(-sh.quantity))
-				lgBasisSlice := lg.costBasis * (float64(paired) / float64(lg.quantity))
-				plDelta := netCash - (shBasisSlice + lgBasisSlice)
-				b.realizedPL += plDelta
-				b.ledger = append(b.ledger, LedgerEvent{
-					Timestamp:       t,
-					EventType:       "spread_settle",
-					Symbol:          k.underlying,
-					ContractSymbol:  fmt.Sprintf("%s / %s", sh.symbol, lg.symbol),
-					UnderlyingPrice: spot,
-					Quantity:        float64(paired),
-					CashDelta:       netCash,
-					RealizedPLDelta: plDelta,
-					CashAfter:       b.cash,
-					Note:            fmt.Sprintf("Spread settled at %s (spot %.2f)", k.expiration, spot),
-				})
-
-				shortRem[sh] -= paired
-				longRem[lg] -= paired
-				b.expirations += 2
-				b.recordSettlementLocked(sh.symbol, spot, false, t)
-				b.recordSettlementLocked(lg.symbol, spot, false, t)
+				isDebitSpread := (k.optionType == "put" && lg.strike > sh.strike) ||
+					(k.optionType == "call" && sh.strike > lg.strike)
+				if isDebitSpread {
+					settleSpreadPair(sh, lg)
+				}
 			}
 		}
 

@@ -228,10 +228,6 @@ func reconcileExpiredTradeGroups(
 				settleCloseCost -= intr * float64(legQty)
 			}
 		}
-		if settleCloseCost < 0 {
-			settleCloseCost = 0
-		}
-
 		tg.RealizedPL += (tg.EntryCredit - settleCloseCost) * 100.0 * float64(tg.RemainingQuantity)
 		tg.RemainingQuantity = 0
 		tg.Collateral = 0
@@ -269,6 +265,48 @@ func contractsPerPackage(legs []store.SignalLegRecord) int {
 		total += q
 	}
 	return total
+}
+
+// isOpenOrderDebit determines whether an opening order is a net debit entry so
+// TradeGroup.EntryCredit is stored with the proper negative sign.
+func isOpenOrderDebit(lo store.TradeOrderRecord) bool {
+	switch strings.ToLower(strings.TrimSpace(lo.OrderType)) {
+	case "debit":
+		return true
+	case "credit":
+		return false
+	}
+	if len(lo.Legs) == 1 {
+		act := strings.ToLower(strings.TrimSpace(lo.Legs[0].Action))
+		return act == "buy" || act == "buy_to_open"
+	}
+	if len(lo.Legs) > 1 {
+		netMid := 0.0
+		hasMid := false
+		for _, l := range lo.Legs {
+			if l.Mid > 0 {
+				hasMid = true
+			}
+			q := l.Quantity
+			if q < 1 {
+				q = 1
+			}
+			act := strings.ToLower(strings.TrimSpace(l.Action))
+			if act == "sell" || act == "sell_to_open" {
+				netMid += l.Mid * float64(q)
+			} else {
+				netMid -= l.Mid * float64(q)
+			}
+		}
+		if hasMid && math.Abs(netMid) > 1e-9 {
+			return netMid < 0
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(lo.Structure)) {
+	case "bull_call_spread", "bear_put_spread", "long_call", "long_put", "long_straddle", "long_strangle", "calendar_spread", "diagonal_spread":
+		return true
+	}
+	return false
 }
 
 // syncTradeGroupOnFill creates an open TradeGroup on opening fill (or partial fill settled on cancel/expire)
@@ -327,6 +365,11 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			openedAt = nowTS
 		}
 
+		entryCredit := fillPx
+		if isOpenOrderDebit(lo) {
+			entryCredit = -fillPx
+		}
+
 		openComm := commissionPerContract * float64(contractsPerPackage(lo.Legs)*settledQty)
 		_, err = st.CreateTradeGroup(store.TradeGroupRecord{
 			BrokerAccountID:   lo.BrokerAccountID,
@@ -341,7 +384,7 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			ContractKey:       lo.ContractKey,
 			OpenQuantity:      settledQty,
 			RemainingQuantity: settledQty,
-			EntryCredit:       fillPx,
+			EntryCredit:       entryCredit,
 			Collateral:        collateral,
 			RealizedPL:        -openComm,
 			Status:            "open",
@@ -367,8 +410,20 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			closedQty = tg.RemainingQuantity
 		}
 
+		signedCloseCost := fillPx
+		switch strings.ToLower(strings.TrimSpace(lo.OrderType)) {
+		case "credit":
+			signedCloseCost = -fillPx
+		case "debit":
+			signedCloseCost = fillPx
+		default:
+			if tg.EntryCredit < 0 {
+				signedCloseCost = -fillPx
+			}
+		}
+
 		closeComm := commissionPerContract * float64(contractsPerPackage(tg.Legs)*closedQty)
-		tg.RealizedPL += (tg.EntryCredit-fillPx)*100.0*float64(closedQty) - closeComm
+		tg.RealizedPL += (tg.EntryCredit-signedCloseCost)*100.0*float64(closedQty) - closeComm
 		tg.RemainingQuantity -= closedQty
 		if tg.OpenQuantity > 0 && tg.Collateral > 0 {
 			tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(tg.OpenQuantity))
@@ -501,7 +556,11 @@ func (e *Executor) submitCloseTradeGroupLocked(
 	if len(brokerLegs) > 1 {
 		class = "multileg"
 		if orderType == "limit" {
-			brokerOrderType = "debit"
+			if opts.LimitPrice < 0 || tg.EntryCredit < 0 {
+				brokerOrderType = "credit"
+			} else {
+				brokerOrderType = "debit"
+			}
 		}
 	}
 

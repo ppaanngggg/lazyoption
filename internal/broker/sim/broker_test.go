@@ -1424,3 +1424,74 @@ func TestSimBroker_RestingLimitMultiLegCostBasis_PreservesLegSigns(t *testing.T)
 		t.Fatalf("expected expire_otm ledger event for %s", putSym)
 	}
 }
+
+func TestSimBroker_DebitVerticalSpread_CollateralAndExpirationCashSettle(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	tExp := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	longCall := "SPY   260504C00500000"
+	shortCall := "SPY   260504C00505000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 501.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-04": {
+				{Symbol: longCall, Underlying: "SPY", OptionType: "call", Strike: 500, ExpirationDate: "2026-05-04", Bid: 2.95, Ask: 3.05},
+				{Symbol: shortCall, Underlying: "SPY", OptionType: "call", Strike: 505, ExpirationDate: "2026-05-04", Bid: 0.95, Ask: 1.05},
+			},
+		},
+	}
+	b := New(clock, md, Config{InitialCash: 10000})
+
+	// Open bull_call_spread (debit $2.00 = $200 cash paid). Must NOT reserve $50,500 naked short collateral!
+	_, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     2.00,
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_open", OptionSymbol: longCall, Quantity: 1},
+			{Action: "sell_to_open", OptionSymbol: shortCall, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder(debit): %v", err)
+	}
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step(t0): %v", err)
+	}
+
+	bal, err := b.GetBalances(ctx, "sim")
+	if err != nil {
+		t.Fatalf("GetBalances: %v", err)
+	}
+	// Cash = 10000 - 200 = 9800; debit vertical requires $0 extra margin collateral -> OptionBP should be ~9800.
+	if bal.OptionBP < 9799.0 {
+		t.Fatalf("debit spread OptionBP = %.2f, want ~9800.00 (no naked short collateral)", bal.OptionBP)
+	}
+
+	// Settle ITM at spot 510: must cash-settle via spread_settle (+$500 cash, +$300 realized PL), NOT assign_call!
+	clock.Set(tExp)
+	md.quotes["SPY"] = 510.0
+	if _, err := b.Step(ctx, tExp); err != nil {
+		t.Fatalf("Step(tExp): %v", err)
+	}
+	foundSpreadSettle := false
+	for _, ev := range b.Ledger() {
+		if ev.EventType == "assign_call" {
+			t.Fatalf("unexpected assign_call on debit bull_call_spread: %+v", ev)
+		}
+		if ev.EventType == "spread_settle" {
+			foundSpreadSettle = true
+			if math.Abs(ev.CashDelta-500.0) > 1e-6 || math.Abs(ev.RealizedPLDelta-300.0) > 1e-6 {
+				t.Fatalf("spread_settle = (cash=%.2f, pl=%.2f), want (500.00, 300.00)", ev.CashDelta, ev.RealizedPLDelta)
+			}
+		}
+	}
+	if !foundSpreadSettle {
+		t.Fatalf("expected spread_settle ledger event for debit bull_call_spread, got %+v", b.Ledger())
+	}
+}

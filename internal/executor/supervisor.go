@@ -239,13 +239,21 @@ func computeTradeGroupCloseCost(tg store.TradeGroupRecord, chain []broker.Option
 			closeNatural -= c.Bid * float64(legQty)
 		}
 	}
-	if closeMid < 0 {
-		closeMid = 0
-	}
-	if closeNatural < 0 {
-		closeNatural = 0
-	}
 	return closeMid, closeNatural, true
+}
+
+func signedCloseLimitPrice(markCost float64) float64 {
+	px := math.Round(markCost*100) / 100
+	if markCost < 0 {
+		if px > -0.01 {
+			px = -0.01
+		}
+		return px
+	}
+	if px < 0.01 {
+		px = 0.01
+	}
+	return px
 }
 
 func (e *Executor) updatePeakProfit(groupID int64, plFrac float64) float64 {
@@ -379,7 +387,7 @@ func (e *Executor) evaluateTradeGroupExit(
 	}
 
 	markCost := closeMid
-	if strat.Spec.Entry.PricingMode == engine.PricingNatural && closeNatural > 0 {
+	if strat.Spec.Entry.PricingMode == engine.PricingNatural && hasQuote {
 		markCost = closeNatural
 	}
 
@@ -555,10 +563,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					continue
 				}
 
-				limitPx := math.Round(markCost*100) / 100
-				if limitPx < 0.01 {
-					limitPx = 0.01
-				}
+				limitPx := signedCloseLimitPrice(markCost)
 
 				_, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
 					Quantity:      tg.RemainingQuantity,
@@ -709,10 +714,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		return res, true, nil
 	}
 
-	limitPx := math.Round(markCost*100) / 100
-	if limitPx < 0.01 {
-		limitPx = 0.01
-	}
+	limitPx := signedCloseLimitPrice(markCost)
 
 	accName := tg.BrokerAccountName
 	if acc != nil {
