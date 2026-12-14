@@ -154,3 +154,31 @@ func TestTrailingStop_ArmAtZeroRequiresPositivePeak(t *testing.T) {
 		t.Fatalf("trailing_stop with ArmAt=0 should trigger after positive peak pullback, got %+v", dec2)
 	}
 }
+
+func TestComputeGenericPOP_UsesSideSpecificShortIV(t *testing.T) {
+	spot := 500.0
+	tYears := 3.0 / (365.0 * 24.0)
+	r := DefaultRiskFreeRate
+	credit := 1.00
+
+	// Strongly skewed IC: short put IV=0.28, far-OTM long put IV=0.60, short call IV=0.15, far-OTM long call IV=0.45.
+	icLegs := []Leg{
+		{Action: "sell", OptionType: "put", Strike: 495, IV: 0.28, Quantity: 1},
+		{Action: "buy", OptionType: "put", Strike: 490, IV: 0.60, Quantity: 1},
+		{Action: "sell", OptionType: "call", Strike: 505, IV: 0.15, Quantity: 1},
+		{Action: "buy", OptionType: "call", Strike: 510, IV: 0.45, Quantity: 1},
+	}
+	wantIC := ComputeCandidatePOP(StrategyIronCondor, icLegs, spot, 0, credit, tYears, r)
+	gotIC := computeGenericPOP(icLegs, spot, credit, []float64{494.0, 506.0}, tYears, r, true)
+	if math.Abs(gotIC-wantIC) > 1e-9 {
+		t.Fatalf("computeGenericPOP(IC) = %.6f, want %.6f (matching side-specific short IVs)", gotIC, wantIC)
+	}
+
+	// Single-sided BPS with skewed wing IV: must match short put IV (0.28), not avg(0.28, 0.60)=0.44.
+	bpsLegs := icLegs[:2]
+	wantBPS := ComputeCandidatePOP(StrategyBullPutSpread, bpsLegs, spot, 0, 0.50, tYears, r)
+	gotBPS := computeGenericPOP(bpsLegs, spot, 0.50, []float64{494.5}, tYears, r, true)
+	if math.Abs(gotBPS-wantBPS) > 1e-9 {
+		t.Fatalf("computeGenericPOP(BPS) = %.6f, want %.6f (matching short put IV)", gotBPS, wantBPS)
+	}
+}

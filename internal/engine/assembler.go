@@ -717,12 +717,44 @@ func computeGenericPOP(legs []Leg, spot, netCredit float64, breakevens []float64
 			ivCnt++
 		}
 	}
-	sigma := 0.30
+	avgSigma := 0.30
 	if ivCnt > 0 {
-		sigma = ivSum / float64(ivCnt)
+		avgSigma = ivSum / float64(ivCnt)
+	}
+	shortSideIV := func(optType string) float64 {
+		sum, cnt := 0.0, 0
+		for _, l := range legs {
+			if strings.EqualFold(l.Action, "sell") && strings.EqualFold(l.OptionType, optType) && l.IV > 0 {
+				sum += l.IV
+				cnt++
+			}
+		}
+		if cnt > 0 {
+			return sum / float64(cnt)
+		}
+		return avgSigma
 	}
 	if len(breakevens) == 1 {
 		be := breakevens[0]
+		hasPut, hasCall := false, false
+		for _, l := range legs {
+			if strings.EqualFold(l.OptionType, "put") {
+				hasPut = true
+			} else if strings.EqualFold(l.OptionType, "call") {
+				hasCall = true
+			}
+		}
+		sigma := avgSigma
+		switch {
+		case hasPut && !hasCall:
+			sigma = shortSideIV("put")
+		case hasCall && !hasPut:
+			sigma = shortSideIV("call")
+		case be <= spot:
+			sigma = shortSideIV("put")
+		default:
+			sigma = shortSideIV("call")
+		}
 		pAbove := probAbove(spot, be, tYears, r, sigma)
 		// Check whether payoff is positive above or below breakeven.
 		abovePL := netCredit
@@ -734,10 +766,14 @@ func computeGenericPOP(legs []Leg, spot, netCredit float64, breakevens []float64
 			} else {
 				intr = math.Max(0, l.Strike-sTest)
 			}
+			q := l.Quantity
+			if q < 1 {
+				q = 1
+			}
 			if l.Action == "buy" {
-				abovePL += intr
+				abovePL += intr * float64(q)
 			} else {
-				abovePL -= intr
+				abovePL -= intr * float64(q)
 			}
 		}
 		if abovePL >= 0 {
@@ -746,8 +782,8 @@ func computeGenericPOP(legs []Leg, spot, netCredit float64, breakevens []float64
 		return 1.0 - pAbove
 	}
 	if len(breakevens) == 2 {
-		pLow := probAbove(spot, breakevens[0], tYears, r, sigma)
-		pHigh := probAbove(spot, breakevens[1], tYears, r, sigma)
+		pLow := probAbove(spot, breakevens[0], tYears, r, shortSideIV("put"))
+		pHigh := probAbove(spot, breakevens[1], tYears, r, shortSideIV("call"))
 		pBetween := math.Max(0, pLow-pHigh)
 		if isCredit {
 			return pBetween
