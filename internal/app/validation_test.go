@@ -71,7 +71,7 @@ func TestValidation_Strategies(t *testing.T) {
 	t.Run("patch merges fields and clears broker account", func(t *testing.T) {
 		acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
 			Name:      "Paper Acc",
-			Provider:  "tradier",
+			Provider:  "alpaca",
 			Env:       "sandbox",
 			AccountID: "VA001",
 			Token:     "tok-1",
@@ -127,9 +127,9 @@ func TestValidation_BrokerAccounts(t *testing.T) {
 		}{
 			{"empty name", app.BrokerAccountInput{AccountID: "VA1", Token: "t"}},
 			{"bad provider", app.BrokerAccountInput{Name: "A", Provider: "ibkr", AccountID: "VA1", Token: "t"}},
-			{"bad env", app.BrokerAccountInput{Name: "A", Provider: "tradier", Env: "staging", AccountID: "VA1", Token: "t"}},
-			{"empty account_id", app.BrokerAccountInput{Name: "A", Provider: "tradier", Env: "sandbox", Token: "t"}},
-			{"empty token on create", app.BrokerAccountInput{Name: "A", Provider: "tradier", Env: "sandbox", AccountID: "VA1"}},
+			{"bad env", app.BrokerAccountInput{Name: "A", Provider: "alpaca", Env: "staging", AccountID: "VA1", Token: "t"}},
+			{"empty account_id", app.BrokerAccountInput{Name: "A", Provider: "alpaca", Env: "sandbox", Token: "t"}},
+			{"empty token on create", app.BrokerAccountInput{Name: "A", Provider: "alpaca", Env: "sandbox", AccountID: "VA1"}},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -160,16 +160,16 @@ func TestValidation_BrokerAccounts(t *testing.T) {
 			t.Fatalf("GetBrokerAccountPortfolio(0) err=%v, want ErrInvalidInput", err)
 		}
 
-		// Default delay for sandbox is 15; switching env to production recomputes to 0.
+		// Defaults: provider="alpaca", env="sandbox".
 		created, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
 			Name:      "Sandbox Default",
-			AccountID: "VA1",
+			AccountID: "PK1",
 			Token:     "secret-1",
 		})
 		if err != nil {
 			t.Fatalf("CreateBrokerAccount: %v", err)
 		}
-		if created.Provider != "tradier" || created.Env != "sandbox" || created.QuoteDelayMin != 15 {
+		if created.Provider != "alpaca" || created.Env != "sandbox" {
 			t.Fatalf("unexpected defaults: %+v", created)
 		}
 
@@ -179,19 +179,8 @@ func TestValidation_BrokerAccounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PatchBrokerAccount(env=production): %v", err)
 		}
-		if patched.QuoteDelayMin != 0 {
-			t.Fatalf("expected quote_delay_min=0 for production, got %d", patched.QuoteDelayMin)
-		}
-
-		// Negative explicit quote_delay_min is clamped to 0.
-		clamped, err := svc.PatchBrokerAccount(created.ID, app.BrokerAccountPatch{
-			QuoteDelayMin: intPtr(-5),
-		})
-		if err != nil {
-			t.Fatalf("PatchBrokerAccount(negative delay): %v", err)
-		}
-		if clamped.QuoteDelayMin != 0 {
-			t.Fatalf("expected negative quote_delay_min clamped to 0, got %d", clamped.QuoteDelayMin)
+		if patched.Env != "production" {
+			t.Fatalf("expected env=production, got %+v", patched)
 		}
 	})
 }

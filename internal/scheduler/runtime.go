@@ -153,7 +153,6 @@ func (r *Runtime) Reconcile() {
 		return
 	}
 
-	delayByAcc, defaultDelay := r.loadAccountDelays()
 	strategies, err := r.cfg.Store.ListStrategies()
 	if err != nil {
 		log.Printf("runtime: list strategies failed: %v", err)
@@ -164,62 +163,31 @@ func (r *Runtime) Reconcile() {
 		stratByID[st.ID] = st
 	}
 
-	r.reconcileStrategies(rootCtx, strategies, delayByAcc, defaultDelay)
-	r.reconcileTradeGroups(rootCtx, stratByID, delayByAcc, defaultDelay)
+	r.reconcileStrategies(rootCtx, strategies)
+	r.reconcileTradeGroups(rootCtx, stratByID)
 }
 
-func (r *Runtime) loadAccountDelays() (map[int64]int, int) {
-	accounts, err := r.cfg.Store.ListBrokerAccounts()
-	if err != nil {
-		return nil, 15
-	}
-	delays := make(map[int64]int, len(accounts))
-	defaultDelay := 15
-	hasDefault := false
-	for _, acc := range accounts {
-		delays[acc.ID] = acc.QuoteDelayMin
-		if acc.IsDefault || !hasDefault {
-			defaultDelay = acc.QuoteDelayMin
-			hasDefault = true
-		}
-	}
-	return delays, defaultDelay
-}
-
-func resolveQuoteDelay(accID *int64, delayByAcc map[int64]int, defaultDelay int) int {
-	if accID != nil {
-		if d, ok := delayByAcc[*accID]; ok {
-			return d
-		}
-	}
-	return defaultDelay
-}
-
-func strategySpecHash(st store.StrategyRecord, quoteDelayMin int) string {
+func strategySpecHash(st store.StrategyRecord) string {
 	win := ""
 	if st.Spec.Schedule.EntryWindow != nil {
 		win = st.Spec.Schedule.EntryWindow.Start + "-" + st.Spec.Schedule.EntryWindow.End
 	}
-	return fmt.Sprintf("%s|%d|%s|%s|%v|%d",
+	return fmt.Sprintf("%s|%d|%s|%s|%v",
 		st.Spec.Schedule.Mode,
 		st.Spec.Schedule.IntervalMin,
 		strings.Join(st.Spec.Schedule.FixedTimes, ","),
 		win,
 		st.Spec.Schedule.Weekdays,
-		quoteDelayMin,
 	)
 }
 
 func (r *Runtime) reconcileStrategies(
 	rootCtx context.Context,
 	strategies []store.StrategyRecord,
-	delayByAcc map[int64]int,
-	defaultDelay int,
 ) {
 	desired := make(map[int64]struct {
-		strat         store.StrategyRecord
-		quoteDelayMin int
-		hash          string
+		strat store.StrategyRecord
+		hash  string
 	})
 	for _, st := range strategies {
 		if !st.Enabled {
@@ -231,15 +199,12 @@ func (r *Runtime) reconcileStrategies(
 		if st.Spec.Schedule.Mode == "fixed_times" && len(st.Spec.Schedule.FixedTimes) == 0 {
 			continue
 		}
-		delay := resolveQuoteDelay(st.BrokerAccountID, delayByAcc, defaultDelay)
 		desired[st.ID] = struct {
-			strat         store.StrategyRecord
-			quoteDelayMin int
-			hash          string
+			strat store.StrategyRecord
+			hash  string
 		}{
-			strat:         st,
-			quoteDelayMin: delay,
-			hash:          strategySpecHash(st, delay),
+			strat: st,
+			hash:  strategySpecHash(st),
 		}
 	}
 
@@ -271,7 +236,7 @@ func (r *Runtime) reconcileStrategies(
 		}
 		r.strategyWorkers[id] = handle
 		r.wg.Add(1)
-		go r.runStrategyWorker(wCtx, done, want.strat, want.quoteDelayMin)
+		go r.runStrategyWorker(wCtx, done, want.strat)
 	}
 	r.mu.Unlock()
 
@@ -283,8 +248,6 @@ func (r *Runtime) reconcileStrategies(
 func (r *Runtime) reconcileTradeGroups(
 	rootCtx context.Context,
 	stratByID map[int64]store.StrategyRecord,
-	delayByAcc map[int64]int,
-	defaultDelay int,
 ) {
 	openGroups, err := r.cfg.Store.ListTradeGroups(store.TradeGroupFilter{
 		Status: "open",
@@ -295,10 +258,7 @@ func (r *Runtime) reconcileTradeGroups(
 		return
 	}
 
-	desired := make(map[int64]struct {
-		quoteDelayMin int
-		hash          string
-	})
+	desired := make(map[int64]string)
 	for _, tg := range openGroups {
 		if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
 			continue
@@ -310,14 +270,7 @@ func (r *Runtime) reconcileTradeGroups(
 		if !ok || len(st.Spec.Exits) == 0 {
 			continue
 		}
-		delay := resolveQuoteDelay(tg.BrokerAccountID, delayByAcc, defaultDelay)
-		desired[tg.ID] = struct {
-			quoteDelayMin int
-			hash          string
-		}{
-			quoteDelayMin: delay,
-			hash:          fmt.Sprintf("tg|%d|%d", tg.ID, delay),
-		}
+		desired[tg.ID] = fmt.Sprintf("tg|%d", tg.ID)
 	}
 
 	var toStop []*workerHandle
@@ -328,27 +281,27 @@ func (r *Runtime) reconcileTradeGroups(
 		return
 	}
 	for id, h := range r.positionWorkers {
-		want, ok := desired[id]
-		if !ok || h.specHash != want.hash {
+		wantHash, ok := desired[id]
+		if !ok || h.specHash != wantHash {
 			h.cancel()
 			toStop = append(toStop, h)
 			delete(r.positionWorkers, id)
 		}
 	}
-	for id, want := range desired {
+	for id, wantHash := range desired {
 		if _, exists := r.positionWorkers[id]; exists {
 			continue
 		}
 		wCtx, wCancel := context.WithCancel(rootCtx)
 		done := make(chan struct{})
 		handle := &workerHandle{
-			specHash: want.hash,
+			specHash: wantHash,
 			cancel:   wCancel,
 			done:     done,
 		}
 		r.positionWorkers[id] = handle
 		r.wg.Add(1)
-		go r.runPositionWorker(wCtx, done, handle, id, want.quoteDelayMin)
+		go r.runPositionWorker(wCtx, done, handle, id)
 	}
 	r.mu.Unlock()
 
@@ -361,7 +314,6 @@ func (r *Runtime) runStrategyWorker(
 	ctx context.Context,
 	done chan struct{},
 	strat store.StrategyRecord,
-	quoteDelayMin int,
 ) {
 	defer r.wg.Done()
 	defer close(done)
@@ -379,11 +331,10 @@ func (r *Runtime) runStrategyWorker(
 
 	evaluate := func() {
 		now := r.cfg.Clock()
-		if !r.cfg.DisableMarketHoursCheck &&
-			!IsEffectiveRegularMarketHours(now, quoteDelayMin) {
+		if !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(now) {
 			return
 		}
-		eff := EffectiveMarketTime(now, quoteDelayMin).In(NYLocation())
+		eff := now.In(NYLocation())
 		if len(weekdaySet) > 0 && !weekdaySet[eff.Weekday()] {
 			return
 		}
@@ -448,7 +399,6 @@ func (r *Runtime) runPositionWorker(
 	done chan struct{},
 	self *workerHandle,
 	groupID int64,
-	quoteDelayMin int,
 ) {
 	defer r.wg.Done()
 	defer close(done)
@@ -461,7 +411,7 @@ func (r *Runtime) runPositionWorker(
 	}()
 
 	evaluate := func() bool {
-		if !r.cfg.DisableMarketHoursCheck && !IsEffectiveRegularMarketHours(r.cfg.Clock(), quoteDelayMin) {
+		if !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(r.cfg.Clock()) {
 			return true
 		}
 		if r.cfg.OnMonitorTradeGroup == nil {

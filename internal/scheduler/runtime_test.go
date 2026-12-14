@@ -190,13 +190,11 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Create a default broker account with 15m quote delay (e.g. Tradier Sandbox).
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name:          "Sandbox",
-		Provider:      "tradier",
-		Env:           "sandbox",
-		QuoteDelayMin: 15,
-		IsDefault:     true,
+		Name:      "Sandbox",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("create broker account: %v", err)
@@ -230,8 +228,8 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 	}
 
 	loc := NYLocation()
-	// Start at 10:00 ET wall time -> with 15m delay, effective time is 09:45 ET (not 10:00).
-	clk := newFakeClock(time.Date(2026, 7, 7, 10, 0, 0, 0, loc))
+	// Start at 09:45 ET (not 10:00).
+	clk := newFakeClock(time.Date(2026, 7, 7, 9, 45, 0, 0, loc))
 
 	var scans atomic.Int32
 	rt := NewRuntime(RuntimeConfig{
@@ -254,22 +252,22 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 		t.Fatalf("expected 1 strategy worker (empty fixed_times skipped), got %d", sw)
 	}
 
-	// Should NOT fire at 10:00 wall (effective 09:45).
+	// Should NOT fire at 09:45 ET.
 	time.Sleep(40 * time.Millisecond)
 	if got := scans.Load(); got != 0 {
-		t.Fatalf("expected 0 scans at effective 09:45 ET, got %d", got)
+		t.Fatalf("expected 0 scans at 09:45 ET, got %d", got)
 	}
 
-	// Advance to 10:15 ET wall -> effective 10:00 ET -> fires ONCE even across multiple ticks.
-	clk.Set(time.Date(2026, 7, 7, 10, 15, 0, 0, loc))
-	waitUntil(t, time.Second, func() bool { return scans.Load() == 1 }, "expected fixed_times scan at effective 10:00 ET")
+	// Advance to 10:00 ET -> fires ONCE even across multiple ticks.
+	clk.Set(time.Date(2026, 7, 7, 10, 0, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return scans.Load() == 1 }, "expected fixed_times scan at 10:00 ET")
 	time.Sleep(40 * time.Millisecond)
 	if got := scans.Load(); got != 1 {
 		t.Fatalf("expected deduplicated 1 scan in same 10:00 slot, got %d", got)
 	}
 
-	// Advance to next trading day 10:15 ET wall -> effective 10:00 ET -> prunes old slot and fires 2nd time.
-	clk.Set(time.Date(2026, 7, 8, 10, 15, 0, 0, loc))
+	// Advance to next trading day 10:00 ET -> prunes old slot and fires 2nd time.
+	clk.Set(time.Date(2026, 7, 8, 10, 0, 0, 0, loc))
 	waitUntil(t, time.Second, func() bool { return scans.Load() == 2 }, "expected fixed_times scan on next day")
 }
 
@@ -280,13 +278,11 @@ func TestRuntimeIntervalGatingAndClockAdvance(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Realtime account (delay=0).
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name:          "Live",
-		Provider:      "alpaca",
-		Env:           "paper",
-		QuoteDelayMin: 0,
-		IsDefault:     true,
+		Name:      "Live",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("create broker account: %v", err)
@@ -357,11 +353,10 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 	defer st.Close()
 
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name:          "Paper",
-		Provider:      "alpaca",
-		Env:           "paper",
-		QuoteDelayMin: 0,
-		IsDefault:     true,
+		Name:      "Paper",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("create account: %v", err)

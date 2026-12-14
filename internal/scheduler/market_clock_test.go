@@ -5,22 +5,6 @@ import (
 	"time"
 )
 
-func TestEffectiveMarketTime(t *testing.T) {
-	loc := NYLocation()
-	base := time.Date(2026, 7, 7, 10, 30, 0, 0, loc)
-
-	if got := EffectiveMarketTime(base, 0); !got.Equal(base) {
-		t.Fatalf("delay=0: want %v, got %v", base, got)
-	}
-	if got := EffectiveMarketTime(base, -10); !got.Equal(base) {
-		t.Fatalf("delay=-10: want %v, got %v", base, got)
-	}
-	want := time.Date(2026, 7, 7, 10, 15, 0, 0, loc)
-	if got := EffectiveMarketTime(base, 15); !got.Equal(want) {
-		t.Fatalf("delay=15: want %v, got %v", want, got)
-	}
-}
-
 func TestSessionBoundsAndHolidays(t *testing.T) {
 	loc := NYLocation()
 
@@ -86,33 +70,28 @@ func TestSessionBoundsAndHolidays(t *testing.T) {
 	}
 }
 
-func TestIsEffectiveRegularMarketHours(t *testing.T) {
+func TestIsRegularMarketHours(t *testing.T) {
 	loc := NYLocation()
 
 	cases := []struct {
-		name  string
-		wall  time.Time
-		delay int
-		want  bool
+		name string
+		wall time.Time
+		want bool
 	}{
-		{"before open", time.Date(2026, 7, 7, 9, 29, 59, 0, loc), 0, false},
-		{"exact open inclusive", time.Date(2026, 7, 7, 9, 30, 0, 0, loc), 0, true},
-		{"just before close", time.Date(2026, 7, 7, 15, 59, 59, 0, loc), 0, true},
-		{"exact close exclusive", time.Date(2026, 7, 7, 16, 0, 0, 0, loc), 0, false},
-		{"delayed before effective open", time.Date(2026, 7, 7, 9, 44, 59, 0, loc), 15, false},
-		{"delayed at effective open", time.Date(2026, 7, 7, 9, 45, 0, 0, loc), 15, true},
-		{"delayed before effective close", time.Date(2026, 7, 7, 16, 14, 59, 0, loc), 15, true},
-		{"delayed at effective close", time.Date(2026, 7, 7, 16, 15, 0, 0, loc), 15, false},
-		{"early close inside", time.Date(2026, 11, 27, 12, 59, 0, 0, loc), 0, true},
-		{"early close exact close", time.Date(2026, 11, 27, 13, 0, 0, 0, loc), 0, false},
-		{"holiday closed", time.Date(2026, 11, 26, 11, 0, 0, 0, loc), 0, false},
-		{"weekend closed", time.Date(2026, 7, 11, 11, 0, 0, 0, loc), 0, false},
+		{"before open", time.Date(2026, 7, 7, 9, 29, 59, 0, loc), false},
+		{"exact open inclusive", time.Date(2026, 7, 7, 9, 30, 0, 0, loc), true},
+		{"just before close", time.Date(2026, 7, 7, 15, 59, 59, 0, loc), true},
+		{"exact close exclusive", time.Date(2026, 7, 7, 16, 0, 0, 0, loc), false},
+		{"early close inside", time.Date(2026, 11, 27, 12, 59, 0, 0, loc), true},
+		{"early close exact close", time.Date(2026, 11, 27, 13, 0, 0, 0, loc), false},
+		{"holiday closed", time.Date(2026, 11, 26, 11, 0, 0, 0, loc), false},
+		{"weekend closed", time.Date(2026, 7, 11, 11, 0, 0, 0, loc), false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := IsEffectiveRegularMarketHours(tc.wall, tc.delay); got != tc.want {
-				t.Fatalf("IsEffectiveRegularMarketHours(%v, %d) = %v, want %v", tc.wall, tc.delay, got, tc.want)
+			if got := IsRegularMarketHours(tc.wall); got != tc.want {
+				t.Fatalf("IsRegularMarketHours(%v) = %v, want %v", tc.wall, got, tc.want)
 			}
 		})
 	}

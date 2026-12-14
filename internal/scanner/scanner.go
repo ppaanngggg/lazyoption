@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -11,7 +12,6 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/alpaca"
-	"lazyoption/internal/broker/tradier"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/settings"
@@ -26,9 +26,32 @@ type AccountContext struct {
 	Mode              string
 	Credentials       broker.Credentials
 	Positions         []broker.Position
+	Balance           broker.Balance
 	OptionBP          float64
 	HasAccountBP      bool
-	QuoteDelayMin     int
+}
+
+// SymbolDiagnostic captures filter inputs and skip reasons for one (strategy, symbol) evaluation.
+type SymbolDiagnostic struct {
+	StrategyID  int64   `json:"strategy_id"`
+	Symbol      string  `json:"symbol"`
+	Spot        float64 `json:"spot,omitempty"`
+	SessionOpen float64 `json:"session_open,omitempty"`
+	PriorClose  float64 `json:"prior_close,omitempty"`
+	VWAP        float64 `json:"vwap,omitempty"`
+	ORBHigh     float64 `json:"orb_high,omitempty"`
+	ORBLow      float64 `json:"orb_low,omitempty"`
+	GapPct      float64 `json:"gap_pct,omitempty"`
+	ATMIV       float64 `json:"atm_iv,omitempty"`
+	SignalCount int     `json:"signal_count"`
+	SkipReason  string  `json:"skip_reason,omitempty"`
+}
+
+// ScanDiagnostics is serialized into scan_runs.diagnostics_json for live-vs-backtest auditing.
+type ScanDiagnostics struct {
+	EvaluatedAt string             `json:"evaluated_at"`
+	Symbols     []SymbolDiagnostic `json:"symbols,omitempty"`
+	Warnings    []string           `json:"warnings,omitempty"`
 }
 
 // ScanOutcome holds the persisted scan run and the context needed by downstream execution.
@@ -42,6 +65,7 @@ type ScanOutcome struct {
 	AccountID        string
 	StrategyAccounts map[int64]AccountContext
 	ScanErrors       []string
+	Diagnostics      ScanDiagnostics
 }
 
 // Scanner orchestrates option-chain fetching, strategy evaluation, and signal persistence.
@@ -209,23 +233,16 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		var key int64
 		var accIDPtr *int64
 		var accName string
-		quoteDelayMin := 0
 		if acc != nil {
 			key = acc.ID
 			idCopy := acc.ID
 			accIDPtr = &idCopy
 			accName = acc.Name
-			quoteDelayMin = acc.QuoteDelayMin
-		} else if !strings.EqualFold(creds.Env, "production") {
-			quoteDelayMin = 15
 		}
 
 		tradingClient, mode, err := trFactory(creds)
 		if err != nil {
 			return 0, nil, err
-		}
-		if mode == "replay" {
-			quoteDelayMin = 0
 		}
 		mdClient, err := mdFactory(creds)
 		if err != nil {
@@ -252,9 +269,9 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 				Mode:              mode,
 				Credentials:       creds,
 				Positions:         pos,
+				Balance:           bal,
 				OptionBP:          optionBP,
 				HasAccountBP:      hasAccountBP,
-				QuoteDelayMin:     quoteDelayMin,
 			},
 			mdClient: mdClient,
 		}, nil
@@ -313,6 +330,9 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	rateForDTE := sc.resolveRateForDTEFunc(ctx, cfg, now)
 	var allSignals []store.SignalRecord
 	var scanErrors []string
+	diag := ScanDiagnostics{
+		EvaluatedAt: now.UTC().Format(time.RFC3339),
+	}
 
 	for _, strat := range strategies {
 		acc, _ := strategyAccounts[strat.ID]
@@ -321,11 +341,8 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 			key = *acc.BrokerAccountID
 		}
 		grp := groupsByKey[key]
-		evalNow := now
-		if grp.ctx.QuoteDelayMin > 0 {
-			evalNow = now.Add(-time.Duration(grp.ctx.QuoteDelayMin) * time.Minute)
-		}
-		stratSignals, err := sc.evaluateStrategy(ctx, grp.mdClient, strat, grp.ctx.Positions, grp.ctx.OptionBP, grp.ctx.HasAccountBP, evalNow, run.ID, rateForDTE)
+		stratSignals, stratDiags, err := sc.evaluateStrategy(ctx, grp.mdClient, strat, grp.ctx.Positions, grp.ctx.OptionBP, grp.ctx.HasAccountBP, now, run.ID, rateForDTE)
+		diag.Symbols = append(diag.Symbols, stratDiags...)
 		if err != nil {
 			scanErrors = append(scanErrors, fmt.Sprintf("strategy %d (%s): %v", strat.ID, strat.Name, err))
 			continue
@@ -336,6 +353,13 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	if err := sc.store.SaveScanSignals(run.ID, allSignals); err != nil {
 		_ = sc.store.FinishScanRun(run.ID, "failed", 0, 0, err.Error())
 		return nil, fmt.Errorf("save scan signals: %w", err)
+	}
+
+	if len(scanErrors) > 0 {
+		diag.Warnings = append(diag.Warnings, scanErrors...)
+	}
+	if diagBytes, mErr := json.Marshal(diag); mErr == nil {
+		_ = sc.store.SaveScanRunDiagnostics(run.ID, string(diagBytes))
 	}
 
 	status := "completed"
@@ -364,6 +388,7 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		AccountID:        firstGroup.ctx.AccountID,
 		StrategyAccounts: strategyAccounts,
 		ScanErrors:       scanErrors,
+		Diagnostics:      diag,
 	}, nil
 }
 
@@ -377,35 +402,108 @@ func (sc *Scanner) evaluateStrategy(
 	now time.Time,
 	runID int64,
 	rateForDTE func(dte int) float64,
-) ([]store.SignalRecord, error) {
+) ([]store.SignalRecord, []SymbolDiagnostic, error) {
 	symbols, costBasisBySym := resolveStrategyTargets(strat, positions)
 	if len(symbols) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	quotes, err := client.GetQuotes(ctx, symbols)
-	if err != nil {
-		return nil, fmt.Errorf("get quotes: %w", err)
+	var (
+		quotes    map[string]float64
+		snapshots map[string]broker.UnderlyingSnapshot
+		err       error
+	)
+	if snapProv, ok := client.(broker.UnderlyingSnapshotProvider); ok {
+		snapshots, err = snapProv.GetUnderlyingSnapshots(ctx, symbols)
+		if err != nil {
+			return nil, nil, fmt.Errorf("get underlying snapshots: %w", err)
+		}
+		quotes = make(map[string]float64, len(snapshots))
+		for sym, s := range snapshots {
+			if s.Price > 0 {
+				quotes[sym] = s.Price
+			}
+		}
+	} else {
+		quotes, err = client.GetQuotes(ctx, symbols)
+		if err != nil {
+			return nil, nil, fmt.Errorf("get quotes: %w", err)
+		}
 	}
 
 	minDTE, maxDTE := strat.Spec.DTEBounds()
 	var out []store.SignalRecord
+	diags := make([]SymbolDiagnostic, 0, len(symbols))
 	for _, sym := range symbols {
-		needsBars, needsGap, needsVol := filterRequirements(strat.Spec.Filters)
-		var snapBars []engine.IntradayBar
-		var openET time.Time
-		var priorClose float64
-		if needsBars {
-			loc := scannerNYLocation()
-			nowET := now.In(loc)
-			openET = time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, loc)
+		symDiag := SymbolDiagnostic{
+			StrategyID: strat.ID,
+			Symbol:     sym,
+			Spot:       quotes[sym],
+		}
+		needsORB, needsVWAP, needsGap, needsVol := filterRequirements(strat.Spec.Filters)
+		loc := scannerNYLocation()
+		nowET := now.In(loc)
+		openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, loc)
+
+		snapInfo := snapshots[sym]
+		var (
+			snapBars      []engine.IntradayBar
+			priorClose    = snapInfo.PriorClose
+			sessionOpenPx = snapInfo.SessionOpen
+			snapshotVWAP  = snapInfo.VWAP
+			preseededORBs map[int]engine.ORBLevels
+			orbFromBroker bool
+		)
+		symDiag.SessionOpen = sessionOpenPx
+		symDiag.PriorClose = priorClose
+		symDiag.VWAP = snapshotVWAP
+
+		if needsORB {
+			if orbProv, ok := client.(broker.ORBProvider); ok {
+				orbFromBroker = true
+				preseededORBs = make(map[int]engine.ORBLevels)
+				for _, f := range strat.Spec.Filters {
+					if f.Type != "orb" {
+						continue
+					}
+					w := f.WindowMin
+					if w <= 0 {
+						w = 30
+					}
+					if _, done := preseededORBs[w]; done {
+						continue
+					}
+					if nowET.Before(openET.Add(time.Duration(w) * time.Minute)) {
+						preseededORBs[w] = engine.ORBLevels{Ready: false}
+						continue
+					}
+					rng, oErr := orbProv.GetORBRange(ctx, sym, openET, w)
+					if oErr != nil {
+						log.Printf("scanner: get ORB(%dm) for %s failed: %v", w, sym, oErr)
+						preseededORBs[w] = engine.ORBLevels{Ready: false}
+						continue
+					}
+					preseededORBs[w] = engine.ORBLevels{High: rng.High, Low: rng.Low, Ready: rng.Ready}
+				}
+			}
+		}
+
+		needFallbackBars := (needsORB && !orbFromBroker) ||
+			(needsVWAP && snapshotVWAP <= 0) ||
+			(needsGap && (priorClose <= 0 || sessionOpenPx <= 0))
+
+		if needFallbackBars {
 			barProvider, ok := client.(broker.IntradayBarProvider)
 			if !ok {
-				log.Printf("scanner: bar-based filter for %s requires intraday bars (unsupported by %s)", sym, client.Name())
+				symDiag.SkipReason = fmt.Sprintf("intraday bars unavailable from %s", client.Name())
+				diags = append(diags, symDiag)
+				log.Printf("scanner: filter for %s requires intraday data unavailable from %s", sym, client.Name())
 				continue
 			}
 			rawBars, bErr := barProvider.GetIntradayBars(ctx, sym, openET, nowET)
 			if bErr != nil {
+				symDiag.SkipReason = fmt.Sprintf("get intraday bars failed: %v", bErr)
+				diags = append(diags, symDiag)
 				log.Printf("scanner: get intraday bars for %s failed: %v", sym, bErr)
 				continue
 			}
@@ -420,21 +518,59 @@ func (sc *Scanner) evaluateStrategy(
 					Volume:    b.Volume,
 				}
 			}
-			if needsGap {
+			if needsGap && priorClose <= 0 {
 				priorClose = sc.resolvePriorClose(ctx, barProvider, sym, nowET)
+				symDiag.PriorClose = priorClose
+			}
+		}
+
+		buildSnapshot := func(chains map[string][]broker.OptionContract, r float64) *engine.MarketSnapshot {
+			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], priorClose, openET, snapBars, chains, r)
+			snap.SessionOpenPrice = sessionOpenPx
+			snap.SnapshotVWAP = snapshotVWAP
+			for w, lvl := range preseededORBs {
+				snap.SetORB(w, lvl)
+			}
+			return snap
+		}
+
+		populateDiagFromSnap := func(snap *engine.MarketSnapshot) {
+			if v, ok := snap.VWAP(); ok {
+				symDiag.VWAP = v
+			}
+			if g, ok := snap.GapPct(); ok {
+				symDiag.GapPct = g
+			}
+			for _, f := range strat.Spec.Filters {
+				if f.Type == "orb" {
+					if orb := snap.ORB(f.WindowMin); orb.Ready {
+						symDiag.ORBHigh = orb.High
+						symDiag.ORBLow = orb.Low
+					}
+					break
+				}
+			}
+			if iv, _, ok := snap.VolRegime(); ok {
+				symDiag.ATMIV = iv
 			}
 		}
 
 		// Evaluate non-vol_regime filters before fetching option chains to avoid wasted chain reads.
 		if len(strat.Spec.Filters) > 0 && !needsVol {
-			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], priorClose, openET, snapBars, nil, rateForDTE(minDTE))
-			if ok, _ := engine.EvaluateFilters(strat.Spec.Filters, snap); !ok {
+			snap := buildSnapshot(nil, rateForDTE(minDTE))
+			ok, reason := engine.EvaluateFilters(strat.Spec.Filters, snap)
+			populateDiagFromSnap(snap)
+			if !ok {
+				symDiag.SkipReason = reason
+				diags = append(diags, symDiag)
 				continue
 			}
 		}
 
 		expirations, err := client.GetExpirations(ctx, sym)
 		if err != nil {
+			symDiag.SkipReason = fmt.Sprintf("get expirations failed: %v", err)
+			diags = append(diags, symDiag)
 			log.Printf("scanner: get expirations for %s failed: %v", sym, err)
 			continue
 		}
@@ -462,12 +598,18 @@ func (sc *Scanner) evaluateStrategy(
 		}
 
 		if len(chains) == 0 {
+			symDiag.SkipReason = "no matching option chains in DTE window"
+			diags = append(diags, symDiag)
 			continue
 		}
 
 		if len(strat.Spec.Filters) > 0 && needsVol {
-			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], priorClose, openET, snapBars, chains, lastRate)
-			if ok, _ := engine.EvaluateFilters(strat.Spec.Filters, snap); !ok {
+			snap := buildSnapshot(chains, lastRate)
+			ok, reason := engine.EvaluateFilters(strat.Spec.Filters, snap)
+			populateDiagFromSnap(snap)
+			if !ok {
+				symDiag.SkipReason = reason
+				diags = append(diags, symDiag)
 				continue
 			}
 		}
@@ -483,30 +625,37 @@ func (sc *Scanner) evaluateStrategy(
 
 		candidates, err := engine.EvaluateStrategySpec(strat.Spec, sym, mktCtx, chains)
 		if err != nil {
-			return nil, err
+			return nil, diags, err
 		}
+
+		symDiag.SignalCount = len(candidates)
+		if len(candidates) == 0 {
+			symDiag.SkipReason = "no candidates matched leg/entry rules"
+		}
+		diags = append(diags, symDiag)
 
 		for _, cand := range candidates {
 			out = append(out, candidateToSignalRecord(strat.ID, runID, cand, mktCtx, strat.Spec.Entry.PricingMode))
 		}
 	}
 
-	return out, nil
+	return out, diags, nil
 }
 
-func filterRequirements(filters []engine.FilterSpec) (needsBars bool, needsGap bool, needsVol bool) {
+func filterRequirements(filters []engine.FilterSpec) (needsORB, needsVWAP, needsGap, needsVol bool) {
 	for _, f := range filters {
 		switch f.Type {
-		case "orb", "trend":
-			needsBars = true
+		case "orb":
+			needsORB = true
+		case "trend":
+			needsVWAP = true
 		case "gap":
-			needsBars = true
 			needsGap = true
 		case "vol_regime":
 			needsVol = true
 		}
 	}
-	return needsBars, needsGap, needsVol
+	return needsORB, needsVWAP, needsGap, needsVol
 }
 
 func (sc *Scanner) resolvePriorClose(ctx context.Context, barProvider broker.IntradayBarProvider, sym string, nowET time.Time) float64 {
@@ -614,12 +763,10 @@ func selectBroker(creds broker.Credentials) (broker.Broker, string, error) {
 		env = "sandbox"
 	}
 	switch strings.ToLower(strings.TrimSpace(creds.Provider)) {
-	case "alpaca":
-		return alpaca.NewClient(env, accountID, token), env, nil
-	case "", "tradier":
-		return tradier.NewClient(env, token), env, nil
+	case "", "alpaca":
+		return alpaca.SharedClient(env, accountID, token), env, nil
 	default:
-		return nil, "", fmt.Errorf("unsupported broker provider %q", creds.Provider)
+		return nil, "", fmt.Errorf("unsupported broker provider %q (supported: 'alpaca')", creds.Provider)
 	}
 }
 

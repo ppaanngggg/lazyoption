@@ -29,7 +29,7 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 
 	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
 		Name:      "E2E Sandbox",
-		Provider:  "tradier",
+		Provider:  "alpaca",
 		Env:       "sandbox",
 		AccountID: "VA-E2E",
 		Token:     "tok-e2e",

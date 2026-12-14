@@ -23,7 +23,6 @@ interface AccountFormState {
   env: 'sandbox' | 'production'
   accountId: string
   token: string
-  quoteDelayMin: string
   maxOpenPositions: string
   maxTradesPerDay: string
   isDefault: boolean
@@ -32,11 +31,10 @@ interface AccountFormState {
 function emptyAccountForm(makeDefault: boolean): AccountFormState {
   return {
     name: '',
-    provider: 'tradier',
+    provider: 'alpaca',
     env: 'sandbox',
     accountId: '',
     token: '',
-    quoteDelayMin: '15',
     maxOpenPositions: '0',
     maxTradesPerDay: '0',
     isDefault: makeDefault,
@@ -153,11 +151,10 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
     setEditingAccount(acc)
     setAccForm({
       name: acc.name,
-      provider: acc.provider || 'tradier',
+      provider: acc.provider || 'alpaca',
       env: acc.env || 'sandbox',
       accountId: acc.account_id,
       token: '',
-      quoteDelayMin: String(acc.quote_delay_min ?? (acc.env === 'production' ? 0 : 15)),
       maxOpenPositions: String(acc.risk_policy?.max_open_positions ?? 0),
       maxTradesPerDay: String(acc.risk_policy?.max_trades_per_day ?? 0),
       isDefault: acc.is_default,
@@ -178,22 +175,18 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
       return
     }
     if ((formMode === 'create' || resettingAccountToken) && !accForm.token.trim()) {
-      setAccError(
-        `${accForm.provider === 'alpaca' ? 'API Secret Key' : 'Access Token'} is required.`,
-      )
+      setAccError('API Secret Key is required.')
       return
     }
-    const parsedDelay = Math.max(0, Math.floor(Number(accForm.quoteDelayMin) || 0))
     const maxOpen = Math.max(0, Math.floor(Number(accForm.maxOpenPositions) || 0))
     const maxDaily = Math.max(0, Math.floor(Number(accForm.maxTradesPerDay) || 0))
     saveAccountMutation.mutate({
       name: accForm.name.trim(),
-      provider: accForm.provider,
+      provider: 'alpaca',
       env: accForm.env,
       account_id: accForm.accountId.trim(),
       token: accForm.token.trim() || undefined,
       is_default: accForm.isDefault,
-      quote_delay_min: parsedDelay,
       risk_policy: {
         max_open_positions: maxOpen,
         max_trades_per_day: maxDaily,
@@ -286,7 +279,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
           ) : accounts.length === 0 && formMode === 'closed' ? (
             <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) px-4 py-4 text-sm text-(--e-muted) flex items-center justify-between gap-3">
               <span>
-                No broker accounts configured yet. Add a Tradier account to scan &amp; trade.
+                No broker accounts configured yet. Add an Alpaca account to scan &amp; trade.
               </span>
               <button
                 type="button"
@@ -319,11 +312,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                         {acc.is_default && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) text-xs font-medium text-(--e-ink)">
                             Default
-                          </span>
-                        )}
-                        {acc.quote_delay_min > 0 && (
-                          <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) font-mono-num text-xs text-(--e-muted)">
-                            {acc.quote_delay_min}m delayed
                           </span>
                         )}
                       </div>
@@ -403,11 +391,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                     type="text"
                     value={accForm.name}
                     onChange={(e) => setAccForm((f) => ({ ...f, name: e.target.value }))}
-                    placeholder={
-                      accForm.provider === 'alpaca'
-                        ? 'e.g. Alpaca Paper #1'
-                        : 'e.g. Tradier Paper #1'
-                    }
+                    placeholder="e.g. Alpaca Paper #1"
                     className={inputClass}
                   />
                 </label>
@@ -419,7 +403,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                     onChange={(e) => setAccForm((f) => ({ ...f, provider: e.target.value }))}
                     className={inputClass}
                   >
-                    <option value="tradier">Tradier</option>
                     <option value="alpaca">Alpaca</option>
                   </select>
                 </label>
@@ -433,7 +416,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                       setAccForm((f) => ({
                         ...f,
                         env: nextEnv,
-                        quoteDelayMin: nextEnv === 'production' ? '0' : '15',
                       }))
                     }}
                     className={inputClass}
@@ -444,38 +426,14 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                 </label>
 
                 <label className="block text-sm">
-                  <span className="text-(--e-secondary) font-medium">
-                    {accForm.provider === 'alpaca' ? 'API Key ID' : 'Account ID'}
-                  </span>
+                  <span className="text-(--e-secondary) font-medium">API Key ID</span>
                   <input
                     type="text"
                     value={accForm.accountId}
                     onChange={(e) => setAccForm((f) => ({ ...f, accountId: e.target.value }))}
-                    placeholder={
-                      accForm.provider === 'alpaca'
-                        ? 'e.g. PK... (Paper) or AK... (Live)'
-                        : 'e.g. VA00000000'
-                    }
+                    placeholder="e.g. PK... (Paper) or AK... (Live)"
                     className={`${inputClass} font-mono-num`}
                   />
-                </label>
-
-                <label className="block text-sm sm:col-span-2">
-                  <span className="inline-flex items-center gap-1 text-(--e-secondary) font-medium">
-                    Quote Delay (min) <InfoTip term="quote_delay" />
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={accForm.quoteDelayMin}
-                    onChange={(e) => setAccForm((f) => ({ ...f, quoteDelayMin: e.target.value }))}
-                    className={`${inputClass} font-mono-num`}
-                  />
-                  <span className="text-xs text-(--e-muted) mt-1 block">
-                    Sandbox feeds are typically delayed 15 min (0 = real-time). Strategy market
-                    windows and 0DTE Greeks automatically shift to effective quote time.
-                  </span>
                 </label>
 
                 <label className="block text-sm">
@@ -530,11 +488,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                   <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm">
                     <span className="inline-flex items-center gap-2 text-(--e-ink) min-w-0">
                       <CheckCircle2 className="w-4 h-4 text-(--e-profit) shrink-0" />
-                      <span className="truncate">
-                        {accForm.provider === 'alpaca'
-                          ? 'API secret key configured'
-                          : 'Access token configured'}
-                      </span>
+                      <span className="truncate">API secret key configured</span>
                     </span>
                     <button
                       type="button"
@@ -552,11 +506,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                     type="password"
                     value={accForm.token}
                     onChange={(e) => setAccForm((f) => ({ ...f, token: e.target.value }))}
-                    placeholder={
-                      accForm.provider === 'alpaca'
-                        ? 'Paste Alpaca Secret Key'
-                        : 'Paste Tradier Bearer Token'
-                    }
+                    placeholder="Paste Alpaca Secret Key"
                     className={`${inputClass} mt-0 font-mono-num`}
                   />
                 )}

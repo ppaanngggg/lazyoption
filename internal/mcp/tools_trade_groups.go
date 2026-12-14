@@ -127,7 +127,7 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 	if !opts.DisableTrading {
 		mcp.AddTool(s, &mcp.Tool{
 			Name:        "trade_group_close",
-			Description: "Submit a REAL closing broker order for an open trade group (subject to sandbox-only execution safeguards). Use this ONLY when you want to place a closing order at the broker; do NOT use for local bookkeeping (use trade_group_mark instead). Always call order_sync and broker_account_reconcile first, and obtain explicit user confirmation.",
+			Description: "Submit a REAL closing broker order for an open trade group (supports both sandbox and production Alpaca accounts). Use this ONLY when you want to place a closing order at the broker; do NOT use for local bookkeeping (use trade_group_mark instead). Always call order_sync and broker_account_reconcile first, and obtain explicit user confirmation.",
 			InputSchema: schemaWithEnums[closeTradeGroupInput](map[string][]any{
 				"order_type": {"limit", "market"},
 				"duration":   {"day", "gtc"},

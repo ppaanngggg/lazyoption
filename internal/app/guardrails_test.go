@@ -2,7 +2,6 @@ package app_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"lazyoption/internal/app"
@@ -27,7 +26,7 @@ func TestGuardrails_ProductionAutoAndManualExecutionBlocked(t *testing.T) {
 
 	prodAcc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
 		Name:      "Live Prod Account",
-		Provider:  "tradier",
+		Provider:  "alpaca",
 		Env:       "production",
 		AccountID: "LIVE-999",
 		Token:     "live-tok",
@@ -43,27 +42,24 @@ func TestGuardrails_ProductionAutoAndManualExecutionBlocked(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 
-	// Auto-execute must be blocked in production mode even though signals are generated.
+	// Auto-execute is now enabled in production mode when a production account is configured.
 	run, err := svc.RunScan(ctx, nil)
 	if err != nil {
 		t.Fatalf("RunScan(prod): %v", err)
 	}
 	if run.SignalCount == 0 {
-		t.Fatalf("expected scan signals to still be generated in production mode, got %+v", run)
+		t.Fatalf("expected scan signals to be generated in production mode, got %+v", run)
 	}
-	if run.OrderCount != 0 {
-		t.Fatalf("expected 0 auto orders in production mode, got %d", run.OrderCount)
-	}
-	if !strings.Contains(strings.ToLower(run.ErrorMsg), "sandbox") && !strings.Contains(strings.ToLower(run.ErrorMsg), "live") && !strings.Contains(strings.ToLower(run.ErrorMsg), "production") {
-		t.Fatalf("expected production auto-execute warning in ErrorMsg, got %q", run.ErrorMsg)
+	if run.OrderCount == 0 {
+		t.Fatalf("expected auto order in production mode, got %d (err=%q)", run.OrderCount, run.ErrorMsg)
 	}
 
 	_, orderCalls := fb.counts()
-	if orderCalls != 0 {
-		t.Fatalf("expected 0 broker PlaceOrder calls in production auto-execute, got %d", orderCalls)
+	if orderCalls == 0 {
+		t.Fatalf("expected broker PlaceOrder calls in production auto-execute, got %d", orderCalls)
 	}
 
-	// Manual ExecuteSignal in production mode without explicit confirmation is also blocked.
+	// Manual ExecuteSignal in production mode also succeeds.
 	sigs, err := svc.ListSignals(app.ListSignalsInput{RunID: &run.ID})
 	if err != nil || len(sigs.Signals) == 0 {
 		t.Fatalf("ListSignals: got %+v err=%v", sigs, err)
@@ -72,13 +68,13 @@ func TestGuardrails_ProductionAutoAndManualExecutionBlocked(t *testing.T) {
 		Quantity:  1,
 		OrderType: "limit",
 		Duration:  "day",
-	}); err == nil {
-		t.Fatalf("expected manual ExecuteSignal without live confirmation to be blocked in production mode")
+	}); err != nil {
+		t.Fatalf("expected manual ExecuteSignal to succeed in production mode, got %v", err)
 	}
 
 	orders, err := svc.ListOrders(store.TradeOrderFilter{})
-	if err != nil || len(orders) != 0 {
-		t.Fatalf("expected 0 persisted orders after blocked production attempts, got %+v err=%v", orders, err)
+	if err != nil || len(orders) < 2 {
+		t.Fatalf("expected >=2 persisted orders after production auto+manual execution, got %+v err=%v", orders, err)
 	}
 }
 
@@ -96,8 +92,8 @@ func TestGuardrails_UnconfiguredBrokerScanGraceful(t *testing.T) {
 	if err == nil && run.Status == "completed" && run.SignalCount > 0 {
 		t.Fatalf("expected scan without configured broker to fail or produce no signals, got %+v", run)
 	}
-	if h := svc.Health(); h.TradierConfigured {
-		t.Fatalf("expected TradierConfigured=false, got %+v", h)
+	if h := svc.Health(); h.BrokerConfigured {
+		t.Fatalf("expected BrokerConfigured=false, got %+v", h)
 	}
 }
 

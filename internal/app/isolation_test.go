@@ -16,13 +16,13 @@ func TestIsolation_BrokerAccountDefaultsAndHealth(t *testing.T) {
 	svc := env.svc
 
 	h0 := svc.Health()
-	if h0.Status != "ok" || h0.TradierConfigured || h0.BrokerAccountsCount != 0 || h0.DefaultBrokerAccount != nil {
+	if h0.Status != "ok" || h0.BrokerConfigured || h0.BrokerAccountsCount != 0 || h0.DefaultBrokerAccount != nil {
 		t.Fatalf("unexpected initial health: %+v", h0)
 	}
 
 	acc1, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
 		Name:      "Tradier Sandbox",
-		Provider:  "tradier",
+		Provider:  "alpaca",
 		Env:       "sandbox",
 		AccountID: "VA-SANDBOX-1",
 		Token:     "tok-sandbox-1",
@@ -42,7 +42,7 @@ func TestIsolation_BrokerAccountDefaultsAndHealth(t *testing.T) {
 	}
 
 	h1 := svc.Health()
-	if !h1.TradierConfigured || h1.BrokerAccountsCount != 2 || h1.Mode != "sandbox" {
+	if !h1.BrokerConfigured || h1.BrokerAccountsCount != 2 || h1.Mode != "sandbox" {
 		t.Fatalf("unexpected health with sandbox default: %+v", h1)
 	}
 	if h1.DefaultBrokerAccount == nil || h1.DefaultBrokerAccount.ID != acc1.ID {
@@ -97,7 +97,7 @@ func TestIsolation_SplitMarketDataAndTradingBroker(t *testing.T) {
 
 	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
 		Name:      "Split Paper",
-		Provider:  "tradier",
+		Provider:  "alpaca",
 		Env:       "sandbox",
 		AccountID: "VA-SPLIT",
 		Token:     "tok-split",
@@ -167,13 +167,13 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 	})
 
 	acc1, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
-		Name: "Account One", Provider: "tradier", Env: "sandbox", AccountID: "ACC-1", Token: "tok-1", IsDefault: true,
+		Name: "Account One", Provider: "alpaca", Env: "sandbox", AccountID: "ACC-1", Token: "tok-1", IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount acc1: %v", err)
 	}
 	acc2, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
-		Name: "Account Two", Provider: "tradier", Env: "sandbox", AccountID: "ACC-2", Token: "tok-2",
+		Name: "Account Two", Provider: "alpaca", Env: "sandbox", AccountID: "ACC-2", Token: "tok-2",
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount acc2: %v", err)

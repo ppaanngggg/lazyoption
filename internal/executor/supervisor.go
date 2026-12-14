@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"math"
 	"strings"
@@ -72,13 +73,10 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 				log.Printf("supervisor: resolve account credentials failed: %v", err)
 				return
 			}
-			client, mode, err := e.ResolveTradingBroker(creds)
+			client, _, err := e.ResolveTradingBroker(creds)
 			if err != nil {
 				res.Errors++
 				log.Printf("supervisor: resolve trading broker failed: %v", err)
-				return
-			}
-			if !isSimulatedMode(mode) {
 				return
 			}
 
@@ -256,16 +254,30 @@ func signedCloseLimitPrice(markCost float64) float64 {
 	return px
 }
 
-func (e *Executor) updatePeakProfit(groupID int64, plFrac float64) float64 {
+func (e *Executor) updatePeakProfit(tg *store.TradeGroupRecord, plFrac float64) float64 {
 	e.peakProfitMu.Lock()
-	defer e.peakProfitMu.Unlock()
 	if e.peakProfit == nil {
 		e.peakProfit = make(map[int64]float64)
 	}
-	prev, ok := e.peakProfit[groupID]
-	if !ok || plFrac > prev {
-		e.peakProfit[groupID] = plFrac
-		return plFrac
+	prev, ok := e.peakProfit[tg.ID]
+	if !ok {
+		prev = tg.PeakProfitFrac
+		e.peakProfit[tg.ID] = prev
+	} else if tg.PeakProfitFrac > prev {
+		prev = tg.PeakProfitFrac
+		e.peakProfit[tg.ID] = prev
+	}
+	updated := false
+	if plFrac > prev {
+		e.peakProfit[tg.ID] = plFrac
+		prev = plFrac
+		updated = true
+	}
+	e.peakProfitMu.Unlock()
+
+	if updated && e.store != nil && plFrac > tg.PeakProfitFrac {
+		tg.PeakProfitFrac = plFrac
+		_ = e.store.UpdateTradeGroupPeakProfit(tg.ID, plFrac)
 	}
 	return prev
 }
@@ -421,10 +433,26 @@ func (e *Executor) evaluateTradeGroupExit(
 		HasTimeToClose:   hasTimeToClose,
 	}
 	if plFrac, ok := state.ProfitFraction(); ok {
-		state.PeakProfitFrac = e.updatePeakProfit(tg.ID, plFrac)
+		state.PeakProfitFrac = e.updatePeakProfit(tg, plFrac)
 	}
 
 	dec := engine.EvaluateExitRules(strat.Spec.Exits, state)
+	if dec.Triggered && e.store != nil {
+		snapBytes, _ := json.Marshal(map[string]any{
+			"triggered_at":        now.UTC().Format(time.RFC3339),
+			"rule_name":           dec.RuleName,
+			"close_reason":        dec.CloseReason,
+			"order_type":          dec.OrderType,
+			"spot":                spot,
+			"close_cost":          markCost,
+			"peak_profit_frac":    state.PeakProfitFrac,
+			"max_short_abs_delta": maxShortAbsDelta,
+			"remaining_dte":       remDTE,
+			"minutes_to_close":    minsToClose,
+		})
+		tg.ExitSnapshotJSON = string(snapBytes)
+		_, _ = e.store.UpdateTradeGroup(*tg)
+	}
 	return dec, markCost, hasQuote
 }
 
@@ -484,9 +512,6 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 			if err != nil {
 				res.Errors++
 				log.Printf("supervisor: exit rules resolve trading broker failed: %v", err)
-				return
-			}
-			if !isSimulatedMode(mode) {
 				return
 			}
 
@@ -661,12 +686,8 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		res.Errors++
 		return res, true, err
 	}
-	if !isSimulatedMode(mode) {
-		return res, true, nil
-	}
 
-	delayMin := quoteDelayForResolvedAccount(acc, mode)
-	if e.marketHoursOnly && !scheduler.IsEffectiveRegularMarketHours(now, delayMin) {
+	if e.marketHoursOnly && !scheduler.IsRegularMarketHours(now) {
 		return res, true, nil
 	}
 
@@ -698,7 +719,6 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	}
 
 	res.Checked++
-	effectiveNow := scheduler.EffectiveMarketTime(now, delayMin)
 
 	var mdClient broker.MarketDataProvider
 	needsChain, needsSpot, _ := exitRulesNeedQuotes(strat.Spec.Exits)
@@ -706,7 +726,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		mdClient, _ = e.ResolveMarketData(creds)
 	}
 
-	dec, markCost, hasQuote := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, effectiveNow, nil)
+	dec, markCost, hasQuote := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, now, nil)
 	if !dec.Triggered {
 		return res, true, nil
 	}
@@ -735,34 +755,6 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	e.clearPeakProfit(tg.ID)
 	res.ExitsTriggered++
 	return res, true, nil
-}
-
-func quoteDelayForResolvedAccount(acc *store.BrokerAccountRecord, mode string) int {
-	if mode == "replay" {
-		return 0
-	}
-	if acc != nil {
-		return acc.QuoteDelayMin
-	}
-	if mode == "sandbox" {
-		return 15
-	}
-	return 0
-}
-
-func quoteDelayForAccount(st store.Store, accID *int64, mode string) int {
-	if mode == "replay" {
-		return 0
-	}
-	if accID != nil && st != nil {
-		if acc, err := st.GetBrokerAccount(*accID); err == nil && acc != nil {
-			return acc.QuoteDelayMin
-		}
-	}
-	if mode == "sandbox" {
-		return 15
-	}
-	return 0
 }
 
 // OrderSupervisor runs a non-overlapping background ticker to supervise open orders.

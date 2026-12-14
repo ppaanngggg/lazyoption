@@ -62,20 +62,19 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 
 		// First account is auto-marked default.
 		acc1, err := st.CreateBrokerAccount(BrokerAccountRecord{
-			Name:          "Tradier Paper",
-			Provider:      "tradier",
-			Env:           "sandbox",
-			AccountID:     "VA100",
-			Token:         "tok-1",
-			QuoteDelayMin: 15,
+			Name:      "Alpaca Paper 1",
+			Provider:  "alpaca",
+			Env:       "sandbox",
+			AccountID: "PK100",
+			Token:     "tok-1",
 		})
-		if err != nil || !acc1.IsDefault || !acc1.TokenSet || acc1.QuoteDelayMin != 15 {
+		if err != nil || !acc1.IsDefault || !acc1.TokenSet {
 			t.Fatalf("CreateBrokerAccount acc1 = %+v (err=%v)", acc1, err)
 		}
 
 		// Second account with IsDefault=false keeps acc1 as default.
 		acc2, err := st.CreateBrokerAccount(BrokerAccountRecord{
-			Name:      "Alpaca Paper",
+			Name:      "Alpaca Paper 2",
 			Provider:  "alpaca",
 			Env:       "sandbox",
 			AccountID: "PK200",
@@ -88,10 +87,10 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 
 		// Third account with IsDefault=true takes over default.
 		acc3, err := st.CreateBrokerAccount(BrokerAccountRecord{
-			Name:      "Tradier Live",
-			Provider:  "tradier",
+			Name:      "Alpaca Live",
+			Provider:  "alpaca",
 			Env:       "production",
-			AccountID: "VA300",
+			AccountID: "AK300",
 			Token:     "tok-3",
 			IsDefault: true,
 		})
@@ -106,15 +105,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 
 		// Update acc2 with blank token preserves existing token.
 		upd2, err := st.UpdateBrokerAccount(BrokerAccountRecord{
-			ID:            acc2.ID,
-			Name:          "Alpaca Updated",
-			Provider:      "alpaca",
-			Env:           "sandbox",
-			AccountID:     "PK200-NEW",
-			Token:         "",
-			QuoteDelayMin: 10,
+			ID:        acc2.ID,
+			Name:      "Alpaca Updated",
+			Provider:  "alpaca",
+			Env:       "sandbox",
+			AccountID: "PK200-NEW",
+			Token:     "",
 		})
-		if err != nil || upd2.Token != "sec-2" || upd2.Name != "Alpaca Updated" || upd2.QuoteDelayMin != 10 {
+		if err != nil || upd2.Token != "sec-2" || upd2.Name != "Alpaca Updated" {
 			t.Fatalf("UpdateBrokerAccount = %+v (err=%v)", upd2, err)
 		}
 		if _, err := st.UpdateBrokerAccount(BrokerAccountRecord{ID: 9999, Name: "X", AccountID: "X"}); !errors.Is(err, ErrNotFound) {
@@ -1036,6 +1034,100 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 		}
 		if missing, err := st.GetMarketDataJob(job.ID); err != nil || missing != nil {
 			t.Fatalf("expected nil after delete, got (%+v, %v)", missing, err)
+		}
+	})
+
+	t.Run("AuditDiagnosticsPeakProfitAndEquitySnapshots", func(t *testing.T) {
+		st, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatalf("Open store: %v", err)
+		}
+		defer st.Close()
+
+		// SaveScanRunDiagnostics
+		run, err := st.CreateScanRun("manual", nil, "sandbox")
+		if err != nil {
+			t.Fatalf("CreateScanRun: %v", err)
+		}
+		diag := `{"SPY":{"spot":600.5,"skip_reason":"orb not ready"}}`
+		if err := st.SaveScanRunDiagnostics(run.ID, diag); err != nil {
+			t.Fatalf("SaveScanRunDiagnostics: %v", err)
+		}
+		gotRun, err := st.GetScanRun(run.ID)
+		if err != nil || gotRun == nil || gotRun.DiagnosticsJSON != diag {
+			t.Fatalf("GetScanRun diagnostics = %+v (err=%v)", gotRun, err)
+		}
+
+		// TradeOrder ChaseCount & FilledAt
+		ord, err := st.CreateTradeOrder(TradeOrderRecord{
+			Symbol:     "SPY",
+			Structure:  "csp",
+			LimitPrice: 1.50,
+		})
+		if err != nil {
+			t.Fatalf("CreateTradeOrder: %v", err)
+		}
+		if err := st.UpdateTradeOrderReplacement(ord.ID, "ord-rep-1", 1.45); err != nil {
+			t.Fatalf("UpdateTradeOrderReplacement: %v", err)
+		}
+		if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 1, 1.46, ""); err != nil {
+			t.Fatalf("UpdateTradeOrderStatus: %v", err)
+		}
+		gotOrd, err := st.GetTradeOrder(ord.ID)
+		if err != nil || gotOrd == nil || gotOrd.ChaseCount != 1 || gotOrd.FilledAt == nil || *gotOrd.FilledAt == "" {
+			t.Fatalf("GetTradeOrder chase/filled_at = %+v (err=%v)", gotOrd, err)
+		}
+
+		// TradeGroup PeakProfitFrac, StrategySpecJSON, ExitSnapshotJSON
+		tg, err := st.CreateTradeGroup(TradeGroupRecord{
+			Symbol:            "SPY",
+			Structure:         "csp",
+			OpenQuantity:      1,
+			RemainingQuantity: 1,
+			EntryCredit:       1.46,
+			StrategySpecJSON:  `{"symbols":["SPY"]}`,
+		})
+		if err != nil {
+			t.Fatalf("CreateTradeGroup: %v", err)
+		}
+		if err := st.UpdateTradeGroupPeakProfit(tg.ID, 0.42); err != nil {
+			t.Fatalf("UpdateTradeGroupPeakProfit: %v", err)
+		}
+		if err := st.UpdateTradeGroupPeakProfit(999999, 0.50); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("UpdateTradeGroupPeakProfit missing err = %v, want ErrNotFound", err)
+		}
+		gotTG, err := st.GetTradeGroup(tg.ID)
+		if err != nil || gotTG == nil || gotTG.PeakProfitFrac != 0.42 || gotTG.StrategySpecJSON != `{"symbols":["SPY"]}` {
+			t.Fatalf("GetTradeGroup peak/spec = %+v (err=%v)", gotTG, err)
+		}
+
+		// AccountEquitySnapshots upsert & range list
+		if err := st.UpsertAccountEquitySnapshot(AccountEquitySnapshotRecord{
+			BrokerAccountID: 1,
+			TradingDate:     "2026-06-10",
+			TotalEquity:     100500,
+			TotalCash:       95000,
+			OptionBP:        95000,
+			UnrealizedPL:    200,
+			RealizedPL:      300,
+		}); err != nil {
+			t.Fatalf("UpsertAccountEquitySnapshot 1: %v", err)
+		}
+		// Upsert same (account, date) updates in place.
+		if err := st.UpsertAccountEquitySnapshot(AccountEquitySnapshotRecord{
+			BrokerAccountID: 1,
+			TradingDate:     "2026-06-10",
+			TotalEquity:     100800,
+			TotalCash:       95300,
+			OptionBP:        95300,
+			UnrealizedPL:    500,
+			RealizedPL:      300,
+		}); err != nil {
+			t.Fatalf("UpsertAccountEquitySnapshot 2: %v", err)
+		}
+		snaps, err := st.ListAccountEquitySnapshots(1, "2026-06-01", "2026-06-30", 10)
+		if err != nil || len(snaps) != 1 || snaps[0].TotalEquity != 100800 {
+			t.Fatalf("ListAccountEquitySnapshots = %+v (err=%v)", snaps, err)
 		}
 	})
 }

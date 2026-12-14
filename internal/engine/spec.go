@@ -49,8 +49,7 @@ type FilterSpec struct {
 	Type      string  `json:"type"` // "orb" | "trend" | "gap" | "vol_regime"
 	WindowMin int     `json:"window_min,omitempty"`
 	Mode      string  `json:"mode,omitempty"`      // orb: "breakout_up" | "breakout_down" | "inside_range"
-	Indicator string  `json:"indicator,omitempty"` // trend: "vwap" | "ema"
-	Period    int     `json:"period,omitempty"`    // trend(ema): bar count
+	Indicator string  `json:"indicator,omitempty"` // trend: "vwap"
 	Relation  string  `json:"relation,omitempty"`  // trend: "above" | "below"
 	Metric    string  `json:"metric,omitempty"`    // vol_regime: "atm_iv" | "expected_move_pct"
 	Min       float64 `json:"min,omitempty"`
@@ -321,12 +320,8 @@ func ValidateSpec(spec StrategySpec) error {
 		case "trend":
 			switch f.Indicator {
 			case "vwap":
-			case "ema":
-				if f.Period <= 0 {
-					return fmt.Errorf("filters[%d]: trend ema requires period > 0", i)
-				}
 			default:
-				return fmt.Errorf("filters[%d]: invalid trend indicator %q", i, f.Indicator)
+				return fmt.Errorf("filters[%d]: invalid trend indicator %q (expected vwap)", i, f.Indicator)
 			}
 			switch f.Relation {
 			case "above", "below":

@@ -23,7 +23,7 @@ type BrokerAccountSummary struct {
 type HealthStatus struct {
 	Status               string                `json:"status"`
 	Version              string                `json:"version"`
-	TradierConfigured    bool                  `json:"tradier_configured"`
+	BrokerConfigured     bool                  `json:"broker_configured"`
 	Mode                 string                `json:"mode"`
 	BrokerAccountsCount  int                   `json:"broker_accounts_count"`
 	DefaultBrokerAccount *BrokerAccountSummary `json:"default_broker_account"`
@@ -36,7 +36,7 @@ func (s *Service) Health() HealthStatus {
 	accounts, _ := s.store.ListBrokerAccounts()
 
 	var defaultSummary *BrokerAccountSummary
-	tradierConfigured := false
+	brokerConfigured := false
 	mode := "unconfigured"
 
 	if len(accounts) > 0 {
@@ -47,7 +47,7 @@ func (s *Service) Health() HealthStatus {
 				break
 			}
 		}
-		tradierConfigured = true
+		brokerConfigured = true
 		if strings.EqualFold(def.Env, "production") {
 			mode = "live"
 		} else {
@@ -64,7 +64,7 @@ func (s *Service) Health() HealthStatus {
 	return HealthStatus{
 		Status:               "ok",
 		Version:              Version,
-		TradierConfigured:    tradierConfigured,
+		BrokerConfigured:     brokerConfigured,
 		Mode:                 mode,
 		BrokerAccountsCount:  len(accounts),
 		DefaultBrokerAccount: defaultSummary,

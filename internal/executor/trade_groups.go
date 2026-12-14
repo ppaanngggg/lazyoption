@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/scheduler"
 	"lazyoption/internal/store"
 )
@@ -371,6 +373,14 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 		}
 
 		openComm := commissionPerContract * float64(contractsPerPackage(lo.Legs)*settledQty)
+		var stratSpecJSON string
+		if lo.StrategyID != nil {
+			if strat, sErr := st.GetStrategy(*lo.StrategyID); sErr == nil && strat != nil {
+				if rawSpec, mErr := json.Marshal(strat.Spec); mErr == nil {
+					stratSpecJSON = string(rawSpec)
+				}
+			}
+		}
 		_, err = st.CreateTradeGroup(store.TradeGroupRecord{
 			BrokerAccountID:   lo.BrokerAccountID,
 			BrokerAccountName: lo.BrokerAccountName,
@@ -389,6 +399,7 @@ func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus,
 			RealizedPL:        -openComm,
 			Status:            "open",
 			Source:            "order",
+			StrategySpecJSON:  stratSpecJSON,
 			OpenedAt:          openedAt,
 		})
 		return err
@@ -504,9 +515,6 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 	if err != nil {
 		return store.TradeOrderRecord{}, err
 	}
-	if !isSimulatedMode(mode) {
-		return store.TradeOrderRecord{}, ErrSandboxOnly
-	}
 
 	return e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, opts)
 }
@@ -572,9 +580,15 @@ func (e *Executor) submitCloseTradeGroupLocked(
 		}
 	}
 
+	isPenny := true
+	if pp, ok := client.(broker.PennyProgramProvider); ok {
+		if v, known := pp.IsPennyProgram(tg.Symbol); known {
+			isPenny = v
+		}
+	}
 	price := math.Round(math.Abs(opts.LimitPrice)*100) / 100
-	if orderType == "limit" && price < 0.01 {
-		price = 0.01
+	if orderType == "limit" {
+		price = engine.AlignOptionPrice(tg.Symbol, price, isPenny, len(brokerLegs) > 1, 0)
 	}
 	if orderType == "market" {
 		price = 0

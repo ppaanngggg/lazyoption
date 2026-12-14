@@ -24,15 +24,6 @@ func NYLocation() *time.Location {
 	return nyLoc
 }
 
-// EffectiveMarketTime shifts wallNow backwards by quoteDelayMin to align with delayed market data feeds
-// (e.g., 15-minute delayed Tradier Sandbox quotes).
-func EffectiveMarketTime(wallNow time.Time, quoteDelayMin int) time.Time {
-	if quoteDelayMin <= 0 {
-		return wallNow
-	}
-	return wallNow.Add(-time.Duration(quoteDelayMin) * time.Minute)
-}
-
 // SessionBounds returns the US equity regular trading session open/close timestamps in America/New_York
 // for the date of t, and whether that date is a NYSE trading day.
 // Early-close sessions (day after Thanksgiving, Christmas Eve, July 3 when weekday) close at 13:00 ET.
@@ -57,15 +48,13 @@ func SessionBounds(t time.Time) (openTime, closeTime time.Time, tradingDay bool)
 	return openTime, closeTime, true
 }
 
-// IsEffectiveRegularMarketHours reports whether the effective market time (wallNow - quoteDelayMin)
-// falls inside the US regular trading session [open, close).
-func IsEffectiveRegularMarketHours(wallNow time.Time, quoteDelayMin int) bool {
-	eff := EffectiveMarketTime(wallNow, quoteDelayMin)
-	openTime, closeTime, ok := SessionBounds(eff)
+// IsRegularMarketHours reports whether t falls inside the US regular trading session [open, close).
+func IsRegularMarketHours(t time.Time) bool {
+	openTime, closeTime, ok := SessionBounds(t)
 	if !ok {
 		return false
 	}
-	return !eff.Before(openTime) && eff.Before(closeTime)
+	return !t.Before(openTime) && t.Before(closeTime)
 }
 
 // IsPastMinutesBeforeClose reports whether t (in US Eastern) is on or after

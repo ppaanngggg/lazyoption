@@ -7,7 +7,7 @@ import (
 )
 
 // ErrNotConfigured is returned when no real brokerage credentials are configured.
-var ErrNotConfigured = errors.New("broker is not configured; please configure Tradier credentials in Settings")
+var ErrNotConfigured = errors.New("broker is not configured; please configure Alpaca credentials in Settings")
 
 // Balance represents account equity and buying power.
 type Balance struct {
@@ -48,8 +48,10 @@ type OptionContract struct {
 	AskSize        uint32  `json:"ask_size,omitempty"`
 	Last           float64 `json:"last"`
 	Volume         int64   `json:"volume"`
-	OpenInterest   int64   `json:"open_interest"`
-	Greeks         Greeks  `json:"greeks"`
+	OpenInterest      int64   `json:"open_interest"`
+	PennyProgram      bool    `json:"penny_program,omitempty"`
+	MinPriceIncrement float64 `json:"min_price_increment,omitempty"`
+	Greeks            Greeks  `json:"greeks"`
 }
 
 // OrderLeg represents a single leg in a broker order request.
@@ -120,6 +122,41 @@ type UnderlyingBar struct {
 // 1-minute intraday underlying bars in the half-open interval [from, to).
 type IntradayBarProvider interface {
 	GetIntradayBars(ctx context.Context, symbol string, from, to time.Time) ([]UnderlyingBar, error)
+}
+
+// UnderlyingSnapshot holds point-in-time underlying quote and session summary metrics
+// (e.g., from Alpaca /v2/stocks/snapshots) used by gap and VWAP filters without extra bar requests.
+type UnderlyingSnapshot struct {
+	Price       float64 `json:"price"`
+	SessionOpen float64 `json:"session_open"`
+	PriorClose  float64 `json:"prior_close"`
+	VWAP        float64 `json:"vwap"`
+}
+
+// UnderlyingSnapshotProvider is an optional MarketDataProvider extension that supplies
+// underlying price, session open, prior close, and cumulative VWAP in one snapshot call.
+type UnderlyingSnapshotProvider interface {
+	GetUnderlyingSnapshots(ctx context.Context, symbols []string) (map[string]UnderlyingSnapshot, error)
+}
+
+// ORBRange holds the Opening Range High/Low over [sessionOpen, sessionOpen + windowMin).
+type ORBRange struct {
+	High  float64 `json:"high"`
+	Low   float64 `json:"low"`
+	Ready bool    `json:"ready"`
+}
+
+// ORBProvider is an optional MarketDataProvider extension that fetches (and caches)
+// the opening range high/low for a symbol once the opening window has completed.
+type ORBProvider interface {
+	GetORBRange(ctx context.Context, symbol string, sessionOpen time.Time, windowMin int) (ORBRange, error)
+}
+
+// PennyProgramProvider is an optional MarketDataProvider extension that reports
+// whether an underlying's options participate in the OCC Penny Interval Program
+// (typically cached from /v2/options/contracts ppind metadata with zero extra requests).
+type PennyProgramProvider interface {
+	IsPennyProgram(symbol string) (isPenny bool, known bool)
 }
 
 // OptionContractLookup is an optional MarketDataProvider extension that fetches

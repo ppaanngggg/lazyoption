@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"lazyoption/internal/app"
 )
@@ -92,4 +94,28 @@ func (s *Server) handleGetBrokerAccountPortfolio(w http.ResponseWriter, r *http.
 		return
 	}
 	writeJSON(w, http.StatusOK, portfolio)
+}
+
+func (s *Server) handleListBrokerAccountEquitySnapshots(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid broker account id")
+		return
+	}
+	q := r.URL.Query()
+	limit := 365
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			limit = v
+		}
+	}
+	snaps, err := s.svc.ListBrokerAccountEquitySnapshots(id, q.Get("from_date"), q.Get("to_date"), limit)
+	if err != nil {
+		writeAppError(w, err, "broker account not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"snapshots": snaps,
+		"count":     len(snaps),
+	})
 }

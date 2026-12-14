@@ -8,7 +8,7 @@ export interface BrokerAccountSummary {
 export interface HealthResponse {
   status: string
   version: string
-  tradier_configured: boolean
+  broker_configured: boolean
   mode: 'unconfigured' | 'live' | 'sandbox'
   broker_accounts_count?: number
   default_broker_account?: BrokerAccountSummary | null
@@ -28,7 +28,6 @@ export interface BrokerAccount {
   account_id: string
   token_set: boolean
   is_default: boolean
-  quote_delay_min: number
   risk_policy?: PortfolioRiskSpec
   created_at: string
   updated_at: string
@@ -41,7 +40,6 @@ export interface BrokerAccountPayload {
   account_id: string
   token?: string
   is_default?: boolean
-  quote_delay_min?: number
   risk_policy?: PortfolioRiskSpec
 }
 

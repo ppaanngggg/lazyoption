@@ -843,25 +843,23 @@ export function StrategyDrawer({
                           )}
 
                           {f.type === 'trend' && (
-                            <div className="grid grid-cols-3 gap-3">
+                            <div className="grid grid-cols-2 gap-3">
                               <div>
                                 <span className="block text-xs text-(--e-muted) mb-1">
                                   Indicator
                                 </span>
                                 <select
-                                  value={f.indicator ?? 'vwap'}
+                                  value="vwap"
                                   disabled={readOnly}
-                                  onChange={(e) =>
+                                  onChange={() =>
                                     updateFilter(idx, {
                                       ...f,
-                                      indicator: e.target.value,
-                                      period: e.target.value === 'ema' ? f.period || 20 : undefined,
+                                      indicator: 'vwap',
                                     })
                                   }
                                   className={INPUT_CLASS}
                                 >
                                   <option value="vwap">VWAP</option>
-                                  <option value="ema">EMA</option>
                                 </select>
                               </div>
                               <div>
@@ -880,26 +878,6 @@ export function StrategyDrawer({
                                   <option value="below">Spot Below</option>
                                 </select>
                               </div>
-                              {f.indicator === 'ema' && (
-                                <div>
-                                  <span className="block text-xs text-(--e-muted) mb-1">
-                                    Period (bars)
-                                  </span>
-                                  <input
-                                    type="number"
-                                    min={2}
-                                    value={f.period ?? 20}
-                                    disabled={readOnly}
-                                    onChange={(e) =>
-                                      updateFilter(idx, {
-                                        ...f,
-                                        period: intOrZero(e.target.value),
-                                      })
-                                    }
-                                    className={`${INPUT_CLASS} font-mono-num`}
-                                  />
-                                </div>
-                              )}
                             </div>
                           )}
 

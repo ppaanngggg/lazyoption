@@ -314,13 +314,13 @@ func TestUnconfiguredBroker(t *testing.T) {
 		t.Fatalf("GET /api/health status=%d", rec.Code)
 	}
 	var health struct {
-		Mode              string `json:"mode"`
-		TradierConfigured bool   `json:"tradier_configured"`
+		Mode             string `json:"mode"`
+		BrokerConfigured bool   `json:"broker_configured"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
 		t.Fatalf("unmarshal health: %v", err)
 	}
-	if health.Mode != "unconfigured" || health.TradierConfigured {
+	if health.Mode != "unconfigured" || health.BrokerConfigured {
 		t.Fatalf("expected unconfigured health, got %+v", health)
 	}
 
@@ -677,7 +677,7 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 		t.Fatalf("unexpected strategy performance: %+v", perfs)
 	}
 
-	// 4. Production mode guardrail -> 0 orders placed, warning recorded
+	// 4. Production mode scan completes with diagnostics (no sandbox-only block; dedupe prevents duplicate NVDA order)
 	mode = "production"
 	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
 	if rec.Code != http.StatusOK {
@@ -685,8 +685,8 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 	}
 	var prodRun store.ScanRunRecord
 	_ = json.Unmarshal(rec.Body.Bytes(), &prodRun)
-	if prodRun.OrderCount != 0 || !strings.Contains(prodRun.ErrorMsg, "sandbox") {
-		t.Fatalf("expected production guardrail warning, got %+v", prodRun)
+	if prodRun.ErrorMsg != "" || prodRun.DiagnosticsJSON == "" || prodRun.DiagnosticsJSON == "{}" {
+		t.Fatalf("expected clean production scan with diagnostics, got %+v", prodRun)
 	}
 
 	// 5. Manual signal execution on sandbox & cancel order

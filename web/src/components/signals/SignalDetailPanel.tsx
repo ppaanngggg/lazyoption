@@ -208,7 +208,7 @@ export function SignalDetailPanel({
             }}
             disabled={executeMutation.isPending}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
-            title="Submit 1x limit order to Tradier Sandbox"
+            title="Submit 1x limit order to broker"
           >
             {executeMutation.isPending ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -11,9 +11,8 @@ type BrokerAccountRecord struct {
 	AccountID     string                   `json:"account_id"`
 	Token         string                   `json:"-"`
 	TokenSet      bool                     `json:"token_set"`
-	IsDefault     bool                     `json:"is_default"`
-	QuoteDelayMin int                      `json:"quote_delay_min"`
-	RiskPolicy    engine.PortfolioRiskSpec `json:"risk_policy"`
+	IsDefault  bool                     `json:"is_default"`
+	RiskPolicy engine.PortfolioRiskSpec `json:"risk_policy"`
 	CreatedAt     string                   `json:"created_at"`
 	UpdatedAt     string                   `json:"updated_at"`
 }
@@ -41,9 +40,10 @@ type ScanRunRecord struct {
 	Status      string  `json:"status"`
 	SignalCount int     `json:"signal_count"`
 	OrderCount  int     `json:"order_count"`
-	ErrorMsg    string  `json:"error_msg"`
-	StartedAt   string  `json:"started_at"`
-	FinishedAt  *string `json:"finished_at"`
+	ErrorMsg        string  `json:"error_msg"`
+	DiagnosticsJSON string  `json:"diagnostics_json,omitempty"`
+	StartedAt       string  `json:"started_at"`
+	FinishedAt      *string `json:"finished_at"`
 }
 
 // SignalLegRecord represents one option leg of a multi-leg signal.
@@ -140,9 +140,11 @@ type TradeOrderRecord struct {
 	TriggerSource string            `json:"trigger_source"`
 	OrderIntent   string            `json:"order_intent"`
 	TradeGroupID  *int64            `json:"trade_group_id"`
-	ErrorMsg      string            `json:"error_msg"`
-	CreatedAt     string            `json:"created_at"`
-	UpdatedAt     string            `json:"updated_at"`
+	ErrorMsg      string  `json:"error_msg"`
+	ChaseCount    int     `json:"chase_count"`
+	FilledAt      *string `json:"filled_at"`
+	CreatedAt     string  `json:"created_at"`
+	UpdatedAt     string  `json:"updated_at"`
 }
 
 // TradeGroupRecord represents a strategy-level virtual position (lot) created from an opening fill or claimed broker position.
@@ -163,10 +165,13 @@ type TradeGroupRecord struct {
 	EntryCredit       float64           `json:"entry_credit"`
 	Collateral        float64           `json:"collateral"`
 	RealizedPL        float64           `json:"realized_pl"`
+	PeakProfitFrac    float64           `json:"peak_profit_frac"`
 	Status            string            `json:"status"`
 	Source            string            `json:"source"`
 	CloseReason       string            `json:"close_reason"`
 	Notes             string            `json:"notes"`
+	StrategySpecJSON  string            `json:"strategy_spec_json,omitempty"`
+	ExitSnapshotJSON  string            `json:"exit_snapshot_json,omitempty"`
 	OpenedAt          string            `json:"opened_at"`
 	ClosedAt          *string           `json:"closed_at"`
 	UpdatedAt         string            `json:"updated_at"`
@@ -317,4 +322,17 @@ type TreasuryCurveRecord struct {
 	Source     string `json:"source"`
 	PointsJSON string `json:"points_json"`
 	FetchedAt  string `json:"fetched_at"`
+}
+
+// AccountEquitySnapshotRecord stores a daily equity snapshot for a live/sandbox broker account.
+type AccountEquitySnapshotRecord struct {
+	ID              int64   `json:"id"`
+	BrokerAccountID int64   `json:"broker_account_id"`
+	TradingDate     string  `json:"trading_date"` // YYYY-MM-DD US Eastern
+	Timestamp       string  `json:"ts"`           // RFC3339 UTC
+	TotalEquity     float64 `json:"total_equity"`
+	TotalCash       float64 `json:"total_cash"`
+	OptionBP        float64 `json:"option_bp"`
+	UnrealizedPL    float64 `json:"unrealized_pl"`
+	RealizedPL      float64 `json:"realized_pl"`
 }

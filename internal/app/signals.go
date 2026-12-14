@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
+	"lazyoption/internal/scheduler"
 	"lazyoption/internal/store"
 )
 
@@ -84,6 +87,13 @@ func (s *Service) runScanAndExecute(ctx context.Context, triggerType string, str
 	})
 
 	finalRun := outcome.Run
+	if len(execWarnings) > 0 {
+		diag := outcome.Diagnostics
+		diag.Warnings = append(diag.Warnings, execWarnings...)
+		if diagBytes, mErr := json.Marshal(diag); mErr == nil {
+			_ = s.store.SaveScanRunDiagnostics(outcome.Run.ID, string(diagBytes))
+		}
+	}
 	if orderCount > 0 || len(execWarnings) > 0 {
 		allErrors := append(append([]string{}, outcome.ScanErrors...), execWarnings...)
 		errMsg := strings.Join(allErrors, "; ")
@@ -95,6 +105,35 @@ func (s *Service) runScanAndExecute(ctx context.Context, triggerType string, str
 		} else {
 			finalRun.OrderCount = orderCount
 			finalRun.ErrorMsg = errMsg
+		}
+	}
+
+	// Persist daily equity snapshots for scanned live/sandbox accounts (zero extra API calls).
+	if outcome.Mode != "replay" {
+		now := time.Now()
+		tradingDate := now.In(scheduler.NYLocation()).Format("2006-01-02")
+		tsUTC := now.UTC().Format(time.RFC3339)
+		recorded := make(map[int64]struct{})
+		for _, acc := range outcome.StrategyAccounts {
+			if acc.BrokerAccountID == nil || acc.Mode == "replay" {
+				continue
+			}
+			id := *acc.BrokerAccountID
+			if _, seen := recorded[id]; seen {
+				continue
+			}
+			recorded[id] = struct{}{}
+			if acc.Balance.TotalEquity > 0 || acc.Balance.TotalCash > 0 {
+				_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
+					BrokerAccountID: id,
+					TradingDate:     tradingDate,
+					Timestamp:       tsUTC,
+					TotalEquity:     acc.Balance.TotalEquity,
+					TotalCash:       acc.Balance.TotalCash,
+					OptionBP:        acc.Balance.OptionBP,
+					UnrealizedPL:    acc.Balance.UnrealizedPL,
+				})
+			}
 		}
 	}
 

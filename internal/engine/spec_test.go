@@ -249,12 +249,20 @@ func TestMarketSnapshot_AndEvaluateFilters(t *testing.T) {
 	filters := []FilterSpec{
 		{Type: "orb", WindowMin: 30, Mode: "breakout_up"},
 		{Type: "trend", Indicator: "vwap", Relation: "above"},
-		{Type: "trend", Indicator: "ema", Period: 10, Relation: "above"},
 		{Type: "gap", Min: 0.001, Max: 0.02, HasMin: true, HasMax: true},
 		{Type: "vol_regime", Metric: "atm_iv", Min: 0.15, Max: 0.40, HasMin: true, HasMax: true},
 	}
 	if ok, reason := EvaluateFilters(filters, snap); !ok {
 		t.Fatalf("expected all filters to pass, failed with: %s", reason)
+	}
+
+	// Direct snapshot fields (Alpaca path without 1m bars) must also pass gap/vwap/orb.
+	directSnap := NewMarketSnapshot("SPY", now, 604.0, 598.0, openT, nil, map[string][]broker.OptionContract{"2026-06-10": chain}, 0.045)
+	directSnap.SessionOpenPrice = 600.0
+	directSnap.SnapshotVWAP = 601.5
+	directSnap.SetORB(30, ORBLevels{High: 603.1, Low: 599.8, Ready: true})
+	if ok, reason := EvaluateFilters(filters, directSnap); !ok {
+		t.Fatalf("expected direct snapshot filters to pass, failed with: %s", reason)
 	}
 
 	// Failing filter returns clear reason.

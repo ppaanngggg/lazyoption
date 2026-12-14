@@ -14,7 +14,6 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/alpaca"
-	"lazyoption/internal/broker/tradier"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -216,12 +215,10 @@ func selectTradingBroker(creds broker.Credentials) (broker.TradingBroker, string
 		env = "sandbox"
 	}
 	switch strings.ToLower(strings.TrimSpace(creds.Provider)) {
-	case "alpaca":
-		return alpaca.NewClient(env, accountID, token), env, nil
-	case "", "tradier":
-		return tradier.NewClient(env, token), env, nil
+	case "", "alpaca":
+		return alpaca.SharedClient(env, accountID, token), env, nil
 	default:
-		return nil, "", fmt.Errorf("unsupported broker provider %q", creds.Provider)
+		return nil, "", fmt.Errorf("unsupported broker provider %q (supported: 'alpaca')", creds.Provider)
 	}
 }
 
@@ -236,12 +233,10 @@ func selectMarketData(creds broker.Credentials) (broker.MarketDataProvider, erro
 		env = "sandbox"
 	}
 	switch strings.ToLower(strings.TrimSpace(creds.Provider)) {
-	case "alpaca":
-		return alpaca.NewClient(env, accountID, token), nil
-	case "", "tradier":
-		return tradier.NewClient(env, token), nil
+	case "", "alpaca":
+		return alpaca.SharedClient(env, accountID, token), nil
 	default:
-		return nil, fmt.Errorf("unsupported broker provider %q", creds.Provider)
+		return nil, fmt.Errorf("unsupported broker provider %q (supported: 'alpaca')", creds.Provider)
 	}
 }
 
@@ -352,13 +347,6 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 
 		if rt, ok := runtimes[key]; ok {
 			return rt, !rt.skipped
-		}
-
-		if !isSimulatedMode(acct.Mode) {
-			warnings = append(warnings, fmt.Sprintf("auto-execution skipped for account %s: only allowed in Tradier sandbox mode", acct.AccountID))
-			rt := &accountRuntime{acct: acct, skipped: true}
-			runtimes[key] = rt
-			return nil, false
 		}
 
 		client, _, err := e.ResolveTradingBroker(acct.Credentials)
@@ -535,7 +523,13 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				continue
 			}
 
-			req := buildOrderRequest(sig, qty, strat.Spec.Entry.OrderType, "day", strat.ID)
+			isPenny := true
+			if pp, ok := rt.client.(broker.PennyProgramProvider); ok {
+				if v, known := pp.IsPennyProgram(sig.Symbol); known {
+					isPenny = v
+				}
+			}
+			req := buildOrderRequestWithTick(sig, qty, strat.Spec.Entry.OrderType, "day", strat.ID, isPenny)
 			clientTag := nextClientTag(e.now())
 			req.Tag = clientTag
 			sigID := sig.ID
@@ -681,9 +675,6 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 	if err != nil {
 		return store.TradeOrderRecord{}, err
 	}
-	if !isSimulatedMode(mode) {
-		return store.TradeOrderRecord{}, ErrSandboxOnly
-	}
 
 	var accIDPtr *int64
 	var accName string
@@ -696,7 +687,13 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 	unlock := e.lockAccount(accIDPtr)
 	defer unlock()
 
-	req := buildOrderRequest(*sig, opts.Quantity, opts.OrderType, opts.Duration, stratID)
+	isPenny := true
+	if pp, ok := client.(broker.PennyProgramProvider); ok {
+		if v, known := pp.IsPennyProgram(sig.Symbol); known {
+			isPenny = v
+		}
+	}
+	req := buildOrderRequestWithTick(*sig, opts.Quantity, opts.OrderType, opts.Duration, stratID, isPenny)
 	clientTag := nextClientTag(e.now())
 	req.Tag = clientTag
 	sigIDCopy := sig.ID
@@ -940,6 +937,10 @@ func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.Trade
 }
 
 func buildOrderRequest(sig store.SignalRecord, qty int, orderType, duration string, strategyID int64) broker.OrderRequest {
+	return buildOrderRequestWithTick(sig, qty, orderType, duration, strategyID, true)
+}
+
+func buildOrderRequestWithTick(sig store.SignalRecord, qty int, orderType, duration string, strategyID int64, isPenny bool) broker.OrderRequest {
 	if qty < 1 {
 		qty = 1
 	}
@@ -981,8 +982,8 @@ func buildOrderRequest(sig store.SignalRecord, qty int, orderType, duration stri
 	}
 
 	price := math.Round(math.Abs(sig.NetCredit)*100+1e-9) / 100
-	if brokerOrderType != "market" && price < 0.01 {
-		price = 0.01
+	if brokerOrderType != "market" {
+		price = engine.AlignOptionPrice(sig.Symbol, price, isPenny, len(legs) > 1, 0)
 	}
 
 	tag := "lazyoption-manual"

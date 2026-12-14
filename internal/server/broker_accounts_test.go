@@ -46,12 +46,12 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
 		t.Fatal(err)
 	}
-	if health["tradier_configured"] != false {
-		t.Fatalf("expected tradier_configured=false initially, got %v", health["tradier_configured"])
+	if health["broker_configured"] != false {
+		t.Fatalf("expected broker_configured=false initially, got %v", health["broker_configured"])
 	}
 
 	// Create broker account with portfolio risk policy.
-	body := `{"name":"Paper Account","provider":"tradier","env":"sandbox","account_id":"VA100","token":"secret-1","risk_policy":{"max_open_positions":5,"max_trades_per_day":3}}`
+	body := `{"name":"Paper Account","provider":"alpaca","env":"sandbox","account_id":"PK100","token":"secret-1","risk_policy":{"max_open_positions":5,"max_trades_per_day":3}}`
 	req = httptest.NewRequest(http.MethodPost, "/api/broker-accounts", bytes.NewBufferString(body))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -73,7 +73,7 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
 		t.Fatal(err)
 	}
-	if health["tradier_configured"] != true || health["broker_accounts_count"] != float64(1) {
+	if health["broker_configured"] != true || health["broker_accounts_count"] != float64(1) {
 		t.Fatalf("unexpected health after create: %+v", health)
 	}
 

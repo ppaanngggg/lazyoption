@@ -29,17 +29,18 @@ type ORBLevels struct {
 // MarketSnapshot caches lazily computed market regime features for a single (symbol, timestamp).
 // Multiple strategies scanning the same symbol at the same timestamp share one MarketSnapshot.
 type MarketSnapshot struct {
-	Symbol        string
-	Now           time.Time
-	Spot          float64
-	PriorClose    float64
-	SessionOpen   time.Time
-	CompletedBars []IntradayBar
-	Chains        map[string][]broker.OptionContract
-	RiskFreeRate  float64
+	Symbol           string
+	Now              time.Time
+	Spot             float64
+	SessionOpenPrice float64
+	PriorClose       float64
+	SnapshotVWAP     float64
+	SessionOpen      time.Time
+	CompletedBars    []IntradayBar
+	Chains           map[string][]broker.OptionContract
+	RiskFreeRate     float64
 
 	orbCache  map[int]ORBLevels
-	emaCache  map[int]float64
 	vwapReady bool
 	vwapVal   float64
 	ivReady   bool
@@ -59,8 +60,18 @@ func NewMarketSnapshot(symbol string, now time.Time, spot, priorClose float64, s
 		Chains:        chains,
 		RiskFreeRate:  riskFreeRate,
 		orbCache:      make(map[int]ORBLevels),
-		emaCache:      make(map[int]float64),
 	}
+}
+
+// SetORB seeds a precomputed opening range for windowMin (e.g., from a broker ORBProvider cache).
+func (s *MarketSnapshot) SetORB(windowMin int, lvl ORBLevels) {
+	if windowMin <= 0 {
+		windowMin = 30
+	}
+	if s.orbCache == nil {
+		s.orbCache = make(map[int]ORBLevels)
+	}
+	s.orbCache[windowMin] = lvl
 }
 
 // ORB computes (and caches) the Opening Range High/Low over the first windowMin minutes from SessionOpen.
@@ -97,8 +108,11 @@ func (s *MarketSnapshot) ORB(windowMin int) ORBLevels {
 	return res
 }
 
-// VWAP computes (and caches) cumulative intraday VWAP over CompletedBars.
+// VWAP returns the snapshot's direct VWAP when supplied, otherwise computes cumulative intraday VWAP over CompletedBars.
 func (s *MarketSnapshot) VWAP() (float64, bool) {
+	if s.SnapshotVWAP > 0 {
+		return s.SnapshotVWAP, true
+	}
 	if s.vwapReady {
 		return s.vwapVal, s.vwapVal > 0
 	}
@@ -121,34 +135,15 @@ func (s *MarketSnapshot) VWAP() (float64, bool) {
 	return s.vwapVal, true
 }
 
-// EMA computes (and caches) an exponential moving average of CompletedBars closes over period bars.
-func (s *MarketSnapshot) EMA(period int) (float64, bool) {
-	if period <= 0 || len(s.CompletedBars) < period {
-		return 0, false
-	}
-	if val, ok := s.emaCache[period]; ok {
-		return val, true
-	}
-	// Seed with SMA of first `period` bars, then apply standard EMA multiplier.
-	sum := 0.0
-	for i := 0; i < period; i++ {
-		sum += s.CompletedBars[i].Close
-	}
-	ema := sum / float64(period)
-	k := 2.0 / float64(period+1)
-	for i := period; i < len(s.CompletedBars); i++ {
-		ema = s.CompletedBars[i].Close*k + ema*(1.0-k)
-	}
-	s.emaCache[period] = ema
-	return ema, true
-}
-
 // GapPct returns the session opening gap percentage: (sessionOpenPrice - priorClose) / priorClose.
 func (s *MarketSnapshot) GapPct() (float64, bool) {
-	if s.PriorClose <= 0 || len(s.CompletedBars) == 0 {
+	if s.PriorClose <= 0 {
 		return 0, false
 	}
-	openPx := s.CompletedBars[0].Open
+	openPx := s.SessionOpenPrice
+	if openPx <= 0 && len(s.CompletedBars) > 0 {
+		openPx = s.CompletedBars[0].Open
+	}
 	if openPx <= 0 {
 		return 0, false
 	}
@@ -256,8 +251,6 @@ func EvaluateFilters(filters []FilterSpec, snap *MarketSnapshot) (bool, string) 
 			switch f.Indicator {
 			case "vwap":
 				ref, ok = snap.VWAP()
-			case "ema":
-				ref, ok = snap.EMA(f.Period)
 			}
 			if !ok {
 				return false, fmt.Sprintf("trend %s unavailable", f.Indicator)

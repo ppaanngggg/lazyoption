@@ -291,7 +291,7 @@ export function MarkTradeGroupModal({
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="e.g. Closed in Tradier web app"
+              placeholder="e.g. Closed in Alpaca dashboard"
               className={INPUT_CLASS}
             />
           </label>

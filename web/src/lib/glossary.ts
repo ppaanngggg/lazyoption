@@ -336,11 +336,6 @@ export const GLOSSARY = {
     description:
       'Number of parallel (symbol, date) worker slots fetching historical data simultaneously.',
   },
-  quote_delay: {
-    title: 'Quote Delay (min)',
-    description:
-      'Market data feed delay in minutes (e.g., 15 for Tradier Sandbox). The scheduler and exit supervisor shift market hours accordingly so scans align with available quotes.',
-  },
   order_trigger: {
     title: 'Order Trigger',
     description:

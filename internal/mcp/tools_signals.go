@@ -127,7 +127,7 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "scan_run",
-		Description: "Trigger an option chain scan (all enabled strategies or one specific strategy_id). WARNING: also automatically submits broker orders for any scanned strategy that has auto_execute=true (subject to sandbox-only safeguards). Call strategy_list first to check auto_execute flags if you only want a dry scan.",
+		Description: "Trigger an option chain scan (all enabled strategies or one specific strategy_id). WARNING: also automatically submits broker orders for any scanned strategy that has auto_execute=true (on both sandbox and production accounts). Call strategy_list first to check auto_execute flags if you only want a dry scan.",
 		Annotations: writeAnn("Run Option Scan", false, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runScanInput) (*mcp.CallToolResult, store.ScanRunRecord, error) {
 		run, err := svc.RunScan(ctx, in.StrategyID)

@@ -69,6 +69,7 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Delete("/broker-accounts/{id}", s.handleDeleteBrokerAccount)
 		r.Post("/broker-accounts/{id}/default", s.handleSetDefaultBrokerAccount)
 		r.Get("/broker-accounts/{id}/portfolio", s.handleGetBrokerAccountPortfolio)
+		r.Get("/broker-accounts/{id}/equity-snapshots", s.handleListBrokerAccountEquitySnapshots)
 		r.Get("/broker-accounts/{id}/reconciliation", s.handleReconcileBrokerAccount)
 		r.Post("/broker-accounts/{id}/trade-groups/claim", s.handleClaimBrokerPosition)
 

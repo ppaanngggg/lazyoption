@@ -20,27 +20,37 @@ type brokerAccountIDInput struct {
 	ID int64 `json:"id" jsonschema:"Broker account ID"`
 }
 
+type brokerAccountEquitySnapshotsInput struct {
+	ID       int64  `json:"id" jsonschema:"Broker account ID"`
+	FromDate string `json:"from_date,omitempty" jsonschema:"Optional inclusive start date (YYYY-MM-DD US Eastern)"`
+	ToDate   string `json:"to_date,omitempty" jsonschema:"Optional inclusive end date (YYYY-MM-DD US Eastern)"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"Maximum number of daily snapshots to return (default 365)"`
+}
+
+type brokerAccountEquitySnapshotsOutput struct {
+	Snapshots []store.AccountEquitySnapshotRecord `json:"snapshots"`
+	Count     int                                 `json:"count"`
+}
+
 type createBrokerAccountInput struct {
-	Name          string `json:"name" jsonschema:"Display name for this broker account"`
-	Provider      string `json:"provider,omitempty" jsonschema:"Broker provider: tradier (default) or alpaca"`
-	Env           string `json:"env,omitempty" jsonschema:"Environment: sandbox (default) or production"`
-	AccountID     string `json:"account_id" jsonschema:"Broker account identifier (for Alpaca, API Key ID)"`
-	Token         string `json:"token" jsonschema:"Broker API token or secret key (write-only)"`
-	IsDefault     bool                     `json:"is_default,omitempty" jsonschema:"Set as the default broker account"`
-	QuoteDelayMin *int                     `json:"quote_delay_min,omitempty" jsonschema:"Quote delay in minutes (defaults to 15 for sandbox, 0 for production)"`
-	RiskPolicy    engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Account-level portfolio risk limits (max_open_positions, max_trades_per_day)"`
+	Name       string                   `json:"name" jsonschema:"Display name for this broker account"`
+	Provider   string                   `json:"provider,omitempty" jsonschema:"Broker provider: alpaca (default)"`
+	Env        string                   `json:"env,omitempty" jsonschema:"Environment: sandbox (default) or production"`
+	AccountID  string                   `json:"account_id" jsonschema:"Alpaca API Key ID"`
+	Token      string                   `json:"token" jsonschema:"Alpaca API Secret Key (write-only)"`
+	IsDefault  bool                     `json:"is_default,omitempty" jsonschema:"Set as the default broker account"`
+	RiskPolicy engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Account-level portfolio risk limits (max_open_positions, max_trades_per_day)"`
 }
 
 type updateBrokerAccountInput struct {
-	ID            int64                     `json:"id" jsonschema:"Broker account ID to update"`
-	Name          *string                   `json:"name,omitempty" jsonschema:"New display name"`
-	Provider      *string                   `json:"provider,omitempty" jsonschema:"Broker provider: tradier or alpaca"`
-	Env           *string                   `json:"env,omitempty" jsonschema:"Environment: sandbox or production"`
-	AccountID     *string                   `json:"account_id,omitempty" jsonschema:"Broker account identifier"`
-	Token         *string                   `json:"token,omitempty" jsonschema:"New API token (omit to keep existing token)"`
-	IsDefault     *bool                     `json:"is_default,omitempty" jsonschema:"Whether this account is default"`
-	QuoteDelayMin *int                      `json:"quote_delay_min,omitempty" jsonschema:"Quote delay in minutes"`
-	RiskPolicy    *engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Updated account-level portfolio risk limits"`
+	ID         int64                     `json:"id" jsonschema:"Broker account ID to update"`
+	Name       *string                   `json:"name,omitempty" jsonschema:"New display name"`
+	Provider   *string                   `json:"provider,omitempty" jsonschema:"Broker provider: alpaca"`
+	Env        *string                   `json:"env,omitempty" jsonschema:"Environment: sandbox or production"`
+	AccountID  *string                   `json:"account_id,omitempty" jsonschema:"Alpaca API Key ID"`
+	Token      *string                   `json:"token,omitempty" jsonschema:"New API Secret Key (omit to keep existing)"`
+	IsDefault  *bool                     `json:"is_default,omitempty" jsonschema:"Whether this account is default"`
+	RiskPolicy *engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Updated account-level portfolio risk limits"`
 }
 
 func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
@@ -71,28 +81,42 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 		return nil, portfolio, nil
 	})
 
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "broker_account_equity_snapshots",
+		Description: "List persisted daily equity snapshots (equity, cash, option BP, unrealized/realized P&L) for a live or sandbox broker account to compare against backtest equity curves.",
+		Annotations: readOnlyAnn("List Broker Account Equity Snapshots", false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in brokerAccountEquitySnapshotsInput) (*mcp.CallToolResult, brokerAccountEquitySnapshotsOutput, error) {
+		snaps, err := svc.ListBrokerAccountEquitySnapshots(in.ID, in.FromDate, in.ToDate, in.Limit)
+		if err != nil {
+			return nil, brokerAccountEquitySnapshotsOutput{}, wrapToolError("broker_account_equity_snapshots", err)
+		}
+		if snaps == nil {
+			snaps = []store.AccountEquitySnapshotRecord{}
+		}
+		return nil, brokerAccountEquitySnapshotsOutput{Snapshots: snaps, Count: len(snaps)}, nil
+	})
+
 	if opts.ReadOnly {
 		return
 	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_create",
-		Description: "Create a new broker account profile (Tradier or Alpaca, sandbox or production).",
+		Description: "Create a new Alpaca broker account profile (sandbox or production).",
 		InputSchema: schemaWithEnums[createBrokerAccountInput](map[string][]any{
-			"provider": {"tradier", "alpaca"},
+			"provider": {"alpaca"},
 			"env":      {"sandbox", "production"},
 		}),
 		Annotations: writeAnn("Create Broker Account", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in createBrokerAccountInput) (*mcp.CallToolResult, store.BrokerAccountRecord, error) {
 		created, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
-			Name:          in.Name,
-			Provider:      in.Provider,
-			Env:           in.Env,
-			AccountID:     in.AccountID,
-			Token:         in.Token,
-			IsDefault:     in.IsDefault,
-			QuoteDelayMin: in.QuoteDelayMin,
-			RiskPolicy:    in.RiskPolicy,
+			Name:       in.Name,
+			Provider:   in.Provider,
+			Env:        in.Env,
+			AccountID:  in.AccountID,
+			Token:      in.Token,
+			IsDefault:  in.IsDefault,
+			RiskPolicy: in.RiskPolicy,
 		})
 		if err != nil {
 			return nil, store.BrokerAccountRecord{}, wrapToolError("broker_account_create", err)
@@ -104,20 +128,19 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "broker_account_update",
 		Description: "Partially update an existing broker account. Only supplied fields are modified; omitted fields retain their current values.",
 		InputSchema: schemaWithEnums[updateBrokerAccountInput](map[string][]any{
-			"provider": {"tradier", "alpaca"},
+			"provider": {"alpaca"},
 			"env":      {"sandbox", "production"},
 		}),
 		Annotations: writeAnn("Update Broker Account", true, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in updateBrokerAccountInput) (*mcp.CallToolResult, store.BrokerAccountRecord, error) {
 		updated, err := svc.PatchBrokerAccount(in.ID, app.BrokerAccountPatch{
-			Name:          in.Name,
-			Provider:      in.Provider,
-			Env:           in.Env,
-			AccountID:     in.AccountID,
-			Token:         in.Token,
-			IsDefault:     in.IsDefault,
-			QuoteDelayMin: in.QuoteDelayMin,
-			RiskPolicy:    in.RiskPolicy,
+			Name:       in.Name,
+			Provider:   in.Provider,
+			Env:        in.Env,
+			AccountID:  in.AccountID,
+			Token:      in.Token,
+			IsDefault:  in.IsDefault,
+			RiskPolicy: in.RiskPolicy,
 		})
 		if err != nil {
 			return nil, store.BrokerAccountRecord{}, wrapToolError("broker_account_update", err)

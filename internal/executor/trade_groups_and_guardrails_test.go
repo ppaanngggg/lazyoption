@@ -289,7 +289,7 @@ func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 	exec.SetMarketHoursOnly(true)
 
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name: "Exit Sandbox", Provider: "tradier", Env: "sandbox", AccountID: "VA-EXIT", Token: "tok", IsDefault: true, QuoteDelayMin: 0,
+		Name: "Exit Sandbox", Provider: "alpaca", Env: "sandbox", AccountID: "PK-EXIT", Token: "tok", IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
@@ -428,9 +428,10 @@ func TestExecuteSignalAndCancelOrder_Guardrails(t *testing.T) {
 		t.Fatalf("ExecuteSignal(legless) err=%v, want ErrNoLegs", err)
 	}
 
-	// Production account -> ErrSandboxOnly.
-	if _, err := exec.ExecuteSignal(ctx, validSigID, ExecuteOptions{BrokerAccountID: &prodAcc.ID}); !errors.Is(err, ErrSandboxOnly) {
-		t.Fatalf("ExecuteSignal(prod) err=%v, want ErrSandboxOnly", err)
+	// Production account execution is allowed.
+	prodOrd, err := exec.ExecuteSignal(ctx, validSigID, ExecuteOptions{BrokerAccountID: &prodAcc.ID, Quantity: 1, OrderType: "limit"})
+	if err != nil || (prodOrd.Mode != "production" && prodOrd.Mode != "live") {
+		t.Fatalf("ExecuteSignal(prod) = (%+v, %v), want production/live order", prodOrd, err)
 	}
 
 	// Broker rejection persists rejected order in store and returns ErrBrokerRejected.

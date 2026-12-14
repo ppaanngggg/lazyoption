@@ -9,9 +9,11 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lazyoption/internal/broker"
@@ -34,13 +36,37 @@ type Client struct {
 	apiSecret      string
 	httpClient     *http.Client
 	nowFunc        func() time.Time
+	cache          *marketDataCache
+	limiter        *tokenBucket
+	maxRetries     int
+	retryBaseDelay time.Duration
 }
 
 var (
-	_ broker.MarketDataProvider = (*Client)(nil)
-	_ broker.TradingBroker      = (*Client)(nil)
-	_ broker.Broker             = (*Client)(nil)
+	_ broker.MarketDataProvider         = (*Client)(nil)
+	_ broker.TradingBroker              = (*Client)(nil)
+	_ broker.Broker                     = (*Client)(nil)
+	_ broker.UnderlyingSnapshotProvider = (*Client)(nil)
+	_ broker.ORBProvider                = (*Client)(nil)
+	_ broker.OptionContractLookup       = (*Client)(nil)
+	_ broker.PennyProgramProvider       = (*Client)(nil)
 )
+
+var (
+	alpacaNYOnce sync.Once
+	alpacaNYLoc  *time.Location
+)
+
+func alpacaNYLocation() *time.Location {
+	alpacaNYOnce.Do(func() {
+		loc, err := time.LoadLocation("America/New_York")
+		if err != nil {
+			loc = time.FixedZone("EST", -5*3600)
+		}
+		alpacaNYLoc = loc
+	})
+	return alpacaNYLoc
+}
 
 // NewClient creates an Alpaca API client for "sandbox" (paper) or "production" (live).
 func NewClient(env, apiKey, apiSecret string) *Client {
@@ -55,6 +81,10 @@ func NewClient(env, apiKey, apiSecret string) *Client {
 		apiSecret:      strings.TrimSpace(apiSecret),
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
 		nowFunc:        time.Now,
+		cache:          newMarketDataCache(),
+		limiter:        newTokenBucket(defaultRatePerSec, defaultRateBurst),
+		maxRetries:     2,
+		retryBaseDelay: 250 * time.Millisecond,
 	}
 }
 
@@ -70,6 +100,10 @@ func NewClientWithBaseURLs(tradingURL, dataURL, apiKey, apiSecret string, hc *ht
 		apiSecret:      strings.TrimSpace(apiSecret),
 		httpClient:     hc,
 		nowFunc:        time.Now,
+		cache:          newMarketDataCache(),
+		limiter:        nil,
+		maxRetries:     2,
+		retryBaseDelay: 5 * time.Millisecond,
 	}
 }
 
@@ -88,34 +122,103 @@ func (e *apiError) Error() string {
 }
 
 func (c *Client) doRequest(ctx context.Context, method, fullURL string, body io.Reader) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, fullURL, body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("APCA-API-KEY-ID", c.apiKey)
-	req.Header.Set("APCA-API-SECRET-KEY", c.apiSecret)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	// Only retry idempotent GET requests on 429 / 5xx; never blindly retry POST/PATCH/DELETE.
+	attempts := 1
+	if method == http.MethodGet && c.maxRetries > 0 {
+		attempts += c.maxRetries
 	}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if err := c.limiter.Wait(ctx); err != nil {
+			return nil, err
+		}
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		return nil, &apiError{
+		req, err := http.NewRequestWithContext(ctx, method, fullURL, body)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("APCA-API-KEY-ID", c.apiKey)
+		req.Header.Set("APCA-API-SECRET-KEY", c.apiSecret)
+		req.Header.Set("Accept", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+			if attempt+1 < attempts && ctx.Err() == nil {
+				if err := sleepWithContext(ctx, c.backoffDelay(attempt, "")); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			return nil, err
+		}
+
+		respBody, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+
+		if resp.StatusCode < 400 {
+			return respBody, nil
+		}
+
+		lastErr = &apiError{
 			Status: resp.StatusCode,
 			Body:   strings.TrimSpace(string(respBody)),
 		}
+		if attempt+1 < attempts && isRetryableHTTPStatus(resp.StatusCode) {
+			if err := sleepWithContext(ctx, c.backoffDelay(attempt, resp.Header.Get("Retry-After"))); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		return nil, lastErr
 	}
-	return respBody, nil
+	return nil, lastErr
+}
+
+func isRetryableHTTPStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusInternalServerError ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+func (c *Client) backoffDelay(attempt int, retryAfterHeader string) time.Duration {
+	if s := strings.TrimSpace(retryAfterHeader); s != "" {
+		if secs, err := strconv.Atoi(s); err == nil && secs > 0 {
+			d := time.Duration(secs) * time.Second
+			if d > 5*time.Second {
+				d = 5 * time.Second
+			}
+			return d
+		}
+	}
+	base := c.retryBaseDelay
+	if base <= 0 {
+		base = 250 * time.Millisecond
+	}
+	return base * time.Duration(1<<attempt)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // --- TradingBroker: Balances, Positions, Orders ---
@@ -201,15 +304,18 @@ type stockSnapshot struct {
 		AP float64 `json:"ap"`
 	} `json:"latestQuote"`
 	DailyBar *struct {
-		C float64 `json:"c"`
+		O  float64 `json:"o"`
+		C  float64 `json:"c"`
+		VW float64 `json:"vw"`
 	} `json:"dailyBar"`
 	PrevDailyBar *struct {
 		C float64 `json:"c"`
 	} `json:"prevDailyBar"`
 }
 
-// GetQuotes fetches latest underlying prices via GET /v2/stocks/snapshots (falling back to feed=iex on 403).
-func (c *Client) GetQuotes(ctx context.Context, symbols []string) (map[string]float64, error) {
+// GetUnderlyingSnapshots fetches price, session open, prior close, and cumulative VWAP
+// via GET /v2/stocks/snapshots (falling back to feed=iex on 403) with per-symbol short-TTL caching.
+func (c *Client) GetUnderlyingSnapshots(ctx context.Context, symbols []string) (map[string]broker.UnderlyingSnapshot, error) {
 	cleaned := make([]string, 0, len(symbols))
 	seen := make(map[string]struct{}, len(symbols))
 	for _, s := range symbols {
@@ -224,28 +330,110 @@ func (c *Client) GetQuotes(ctx context.Context, symbols []string) (map[string]fl
 		cleaned = append(cleaned, u)
 	}
 	if len(cleaned) == 0 {
-		return map[string]float64{}, nil
+		return map[string]broker.UnderlyingSnapshot{}, nil
 	}
 
-	raw, err := c.fetchStockSnapshots(ctx, cleaned, "")
-	if err != nil {
-		if aErr, ok := err.(*apiError); ok && aErr.Status == http.StatusForbidden {
-			raw, err = c.fetchStockSnapshots(ctx, cleaned, "iex")
+	now := c.nowFunc()
+	out := make(map[string]broker.UnderlyingSnapshot, len(cleaned))
+	var missing []string
+
+	if c.cache != nil && c.cache.snapshotTTL > 0 {
+		c.cache.mu.RLock()
+		for _, sym := range cleaned {
+			if entry, ok := c.cache.snapshots[sym]; ok && now.Before(entry.expiresAt) {
+				out[sym] = entry.snap
+			} else {
+				missing = append(missing, sym)
+			}
 		}
+		c.cache.mu.RUnlock()
+	} else {
+		missing = cleaned
+	}
+
+	if len(missing) == 0 {
+		return out, nil
+	}
+
+	sort.Strings(missing)
+	flightKey := "snap:" + strings.Join(missing, ",")
+	fetchFn := func() (any, error) {
+		raw, err := c.fetchStockSnapshots(ctx, missing, "")
 		if err != nil {
-			return nil, err
+			if aErr, ok := err.(*apiError); ok && aErr.Status == http.StatusForbidden {
+				raw, err = c.fetchStockSnapshots(ctx, missing, "iex")
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
+
+		var snapshots map[string]stockSnapshot
+		if err := json.Unmarshal(raw, &snapshots); err != nil {
+			return nil, fmt.Errorf("decode alpaca stock snapshots: %w", err)
+		}
+
+		fetched := make(map[string]broker.UnderlyingSnapshot, len(snapshots))
+		for sym, snap := range snapshots {
+			normSym := strings.ToUpper(strings.TrimSpace(sym))
+			px := extractStockPrice(snap)
+			var sessOpen, priorClose, vwap float64
+			if snap.DailyBar != nil {
+				sessOpen = snap.DailyBar.O
+				vwap = snap.DailyBar.VW
+			}
+			if snap.PrevDailyBar != nil {
+				priorClose = snap.PrevDailyBar.C
+			}
+			if px > 0 || sessOpen > 0 || priorClose > 0 || vwap > 0 {
+				fetched[normSym] = broker.UnderlyingSnapshot{
+					Price:       px,
+					SessionOpen: sessOpen,
+					PriorClose:  priorClose,
+					VWAP:        vwap,
+				}
+			}
+		}
+
+		if c.cache != nil && c.cache.snapshotTTL > 0 {
+			exp := c.nowFunc().Add(c.cache.snapshotTTL)
+			c.cache.mu.Lock()
+			for sym, v := range fetched {
+				c.cache.snapshots[sym] = cachedSnapshot{snap: v, expiresAt: exp}
+			}
+			c.cache.mu.Unlock()
+		}
+		return fetched, nil
 	}
 
-	var snapshots map[string]stockSnapshot
-	if err := json.Unmarshal(raw, &snapshots); err != nil {
-		return nil, fmt.Errorf("decode alpaca stock snapshots: %w", err)
+	var (
+		val any
+		err error
+	)
+	if c.cache != nil {
+		val, err = c.cache.flights.Do(flightKey, fetchFn)
+	} else {
+		val, err = fetchFn()
 	}
+	if err != nil {
+		return nil, err
+	}
+	for sym, v := range val.(map[string]broker.UnderlyingSnapshot) {
+		out[sym] = v
+	}
+	return out, nil
+}
 
-	out := make(map[string]float64, len(snapshots))
-	for sym, snap := range snapshots {
-		if px := extractStockPrice(snap); px > 0 {
-			out[strings.ToUpper(strings.TrimSpace(sym))] = px
+// GetQuotes fetches latest underlying prices via GetUnderlyingSnapshots.
+func (c *Client) GetQuotes(ctx context.Context, symbols []string) (map[string]float64, error) {
+	snaps, err := c.GetUnderlyingSnapshots(ctx, symbols)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]float64, len(snaps))
+	for sym, snap := range snaps {
+		if snap.Price > 0 {
+			out[sym] = snap.Price
 		}
 	}
 	return out, nil
@@ -284,6 +472,7 @@ type alpacaOptionContract struct {
 	ExpirationDate   string `json:"expiration_date"`
 	OpenInterest     string `json:"open_interest"`
 	ClosePrice       string `json:"close_price"`
+	PPInd            bool   `json:"ppind"`
 }
 
 type optionContractsResponse struct {
@@ -293,37 +482,88 @@ type optionContractsResponse struct {
 
 const maxOptionPages = 20
 
-// GetExpirations returns sorted unique option expiration dates (YYYY-MM-DD) for symbol within the next 365 days.
+// IsPennyProgram reports whether symbol participates in the OCC Penny Interval Program
+// based on cached /v2/options/contracts ppind metadata.
+func (c *Client) IsPennyProgram(symbol string) (bool, bool) {
+	return c.cache.getPenny(symbol)
+}
+
+// GetExpirations returns sorted unique option expiration dates (YYYY-MM-DD) for symbol within the next 365 days (US Eastern).
 func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, error) {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
-	today := c.nowFunc().UTC().Format("2006-01-02")
-	maxDate := c.nowFunc().UTC().AddDate(1, 0, 0).Format("2006-01-02")
+	now := c.nowFunc()
 
-	contracts, err := c.fetchOptionContracts(ctx, sym, "", today, maxDate)
+	if c.cache != nil && c.cache.expirationsTTL > 0 {
+		c.cache.mu.RLock()
+		if entry, ok := c.cache.expirations[sym]; ok && now.Before(entry.expiresAt) {
+			out := slices.Clone(entry.dates)
+			c.cache.mu.RUnlock()
+			return out, nil
+		}
+		c.cache.mu.RUnlock()
+	}
+
+	fetchFn := func() (any, error) {
+		nowET := c.nowFunc().In(alpacaNYLocation())
+		today := nowET.Format("2006-01-02")
+		maxDate := nowET.AddDate(1, 0, 0).Format("2006-01-02")
+
+		contracts, err := c.fetchOptionContracts(ctx, sym, "", today, maxDate)
+		if err != nil {
+			return nil, err
+		}
+
+		seen := make(map[string]struct{})
+		out := make([]string, 0)
+		for _, ct := range contracts {
+			if ct.PPInd {
+				c.cache.setPenny(sym, true)
+			} else if _, known := c.cache.getPenny(sym); !known {
+				c.cache.setPenny(sym, false)
+			}
+			exp := strings.TrimSpace(ct.ExpirationDate)
+			if exp == "" {
+				continue
+			}
+			if _, ok := seen[exp]; !ok {
+				seen[exp] = struct{}{}
+				out = append(out, exp)
+			}
+		}
+		sort.Strings(out)
+
+		if c.cache != nil && c.cache.expirationsTTL > 0 {
+			c.cache.mu.Lock()
+			c.cache.expirations[sym] = cachedExpirations{
+				dates:     slices.Clone(out),
+				expiresAt: c.nowFunc().Add(c.cache.expirationsTTL),
+			}
+			c.cache.mu.Unlock()
+		}
+		return out, nil
+	}
+
+	var (
+		val any
+		err error
+	)
+	if c.cache != nil {
+		val, err = c.cache.flights.Do("exp:"+sym, fetchFn)
+	} else {
+		val, err = fetchFn()
+	}
 	if err != nil {
 		return nil, err
 	}
-
-	seen := make(map[string]struct{})
-	out := make([]string, 0)
-	for _, ct := range contracts {
-		exp := strings.TrimSpace(ct.ExpirationDate)
-		if exp == "" {
-			continue
-		}
-		if _, ok := seen[exp]; !ok {
-			seen[exp] = struct{}{}
-			out = append(out, exp)
-		}
-	}
-	sort.Strings(out)
-	return out, nil
+	return slices.Clone(val.([]string)), nil
 }
 
 type optionSnapshot struct {
 	LatestQuote *struct {
 		BP float64 `json:"bp"`
 		AP float64 `json:"ap"`
+		BS uint32  `json:"bs"`
+		AS uint32  `json:"as"`
 	} `json:"latestQuote"`
 	LatestTrade *struct {
 		P float64 `json:"p"`
@@ -341,64 +581,387 @@ type optionSnapshotsResponse struct {
 func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) ([]broker.OptionContract, error) {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	exp := strings.TrimSpace(expiration)
+	cacheKey := sym + "|" + exp
+	now := c.nowFunc()
 
-	contracts, err := c.fetchOptionContracts(ctx, sym, exp, "", "")
+	if c.cache != nil && c.cache.chainTTL > 0 {
+		c.cache.mu.RLock()
+		if entry, ok := c.cache.chains[cacheKey]; ok && now.Before(entry.expiresAt) {
+			out := slices.Clone(entry.contracts)
+			c.cache.mu.RUnlock()
+			return out, nil
+		}
+		c.cache.mu.RUnlock()
+	}
+
+	fetchFn := func() (any, error) {
+		contracts, err := c.fetchOptionContracts(ctx, sym, exp, "", "")
+		if err != nil {
+			return nil, err
+		}
+		if len(contracts) == 0 {
+			return []broker.OptionContract{}, nil
+		}
+
+		snaps, err := c.fetchOptionSnapshots(ctx, sym, exp)
+		if err != nil {
+			return nil, err
+		}
+
+		out := make([]broker.OptionContract, 0, len(contracts))
+		for _, ct := range contracts {
+			occ := normalizeOCCSymbol(ct.Symbol)
+			if occ == "" {
+				continue
+			}
+			underlying := strings.ToUpper(strings.TrimSpace(ct.UnderlyingSymbol))
+			if underlying == "" {
+				underlying = sym
+			}
+			if ct.PPInd {
+				c.cache.setPenny(underlying, true)
+			} else if _, known := c.cache.getPenny(underlying); !known {
+				c.cache.setPenny(underlying, false)
+			}
+			optType := strings.ToLower(strings.TrimSpace(ct.Type))
+			strike := parseFloat(ct.StrikePrice)
+			oi, _ := strconv.ParseInt(strings.TrimSpace(ct.OpenInterest), 10, 64)
+
+			var bid, ask, last float64
+			var bidSz, askSz uint32
+			var vol int64
+			if snap, ok := snaps[occ]; ok {
+				if snap.LatestQuote != nil {
+					bid = snap.LatestQuote.BP
+					ask = snap.LatestQuote.AP
+					bidSz = snap.LatestQuote.BS
+					askSz = snap.LatestQuote.AS
+				}
+				if snap.LatestTrade != nil {
+					last = snap.LatestTrade.P
+					vol = snap.LatestTrade.S
+				}
+			}
+			if last <= 0 {
+				last = parseFloat(ct.ClosePrice)
+			}
+
+			out = append(out, broker.OptionContract{
+				Symbol:         occ,
+				Underlying:     underlying,
+				OptionType:     optType,
+				Strike:         strike,
+				ExpirationDate: strings.TrimSpace(ct.ExpirationDate),
+				Bid:            bid,
+				Ask:            ask,
+				BidSize:        bidSz,
+				AskSize:        askSz,
+				Last:           last,
+				Volume:         vol,
+				OpenInterest:   oi,
+				PennyProgram:   ct.PPInd,
+			})
+		}
+
+		if c.cache != nil && c.cache.chainTTL > 0 {
+			c.cache.mu.Lock()
+			c.cache.chains[cacheKey] = cachedChain{
+				contracts: slices.Clone(out),
+				expiresAt: c.nowFunc().Add(c.cache.chainTTL),
+			}
+			c.cache.mu.Unlock()
+		}
+		return out, nil
+	}
+
+	var (
+		val any
+		err error
+	)
+	if c.cache != nil {
+		val, err = c.cache.flights.Do("chain:"+cacheKey, fetchFn)
+	} else {
+		val, err = fetchFn()
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(contracts) == 0 {
-		return []broker.OptionContract{}, nil
-	}
+	return slices.Clone(val.([]broker.OptionContract)), nil
+}
 
-	snaps, err := c.fetchOptionSnapshots(ctx, sym, exp)
-	if err != nil {
-		return nil, err
-	}
-
-	out := make([]broker.OptionContract, 0, len(contracts))
-	for _, ct := range contracts {
-		occ := normalizeOCCSymbol(ct.Symbol)
+// GetOptionContracts fetches latest quotes for specific OCC option contract symbols via
+// GET /v1beta1/options/snapshots?symbols=... (checking unexpired chain & contract caches first).
+func (c *Client) GetOptionContracts(ctx context.Context, symbol, expiration string, contractSymbols []string) ([]broker.OptionContract, error) {
+	cleaned := make([]string, 0, len(contractSymbols))
+	seen := make(map[string]struct{}, len(contractSymbols))
+	for _, s := range contractSymbols {
+		occ := normalizeOCCSymbol(s)
 		if occ == "" {
 			continue
 		}
-		underlying := strings.ToUpper(strings.TrimSpace(ct.UnderlyingSymbol))
-		if underlying == "" {
-			underlying = sym
+		if _, ok := seen[occ]; ok {
+			continue
 		}
-		optType := strings.ToLower(strings.TrimSpace(ct.Type))
-		strike := parseFloat(ct.StrikePrice)
-		oi, _ := strconv.ParseInt(strings.TrimSpace(ct.OpenInterest), 10, 64)
+		seen[occ] = struct{}{}
+		cleaned = append(cleaned, occ)
+	}
+	if len(cleaned) == 0 {
+		return []broker.OptionContract{}, nil
+	}
 
-		var bid, ask, last float64
-		var vol int64
-		if snap, ok := snaps[occ]; ok {
-			if snap.LatestQuote != nil {
-				bid = snap.LatestQuote.BP
-				ask = snap.LatestQuote.AP
-			}
-			if snap.LatestTrade != nil {
-				last = snap.LatestTrade.P
-				vol = snap.LatestTrade.S
+	now := c.nowFunc()
+	found := make(map[string]broker.OptionContract, len(cleaned))
+	var missing []string
+
+	if c.cache != nil {
+		sym := strings.ToUpper(strings.TrimSpace(symbol))
+		exp := strings.TrimSpace(expiration)
+		c.cache.mu.RLock()
+		// 1. Prefer an unexpired full-chain cache entry if available.
+		if sym != "" && exp != "" {
+			if chainEntry, ok := c.cache.chains[sym+"|"+exp]; ok && now.Before(chainEntry.expiresAt) {
+				bySym := make(map[string]broker.OptionContract, len(chainEntry.contracts))
+				for _, ct := range chainEntry.contracts {
+					bySym[ct.Symbol] = ct
+				}
+				for _, occ := range cleaned {
+					if ct, ok := bySym[occ]; ok {
+						found[occ] = ct
+					}
+				}
 			}
 		}
-		if last <= 0 {
-			last = parseFloat(ct.ClosePrice)
+		// 2. Check per-contract short-TTL cache for any remaining symbols.
+		for _, occ := range cleaned {
+			if _, ok := found[occ]; ok {
+				continue
+			}
+			if c.cache.contractsTTL > 0 {
+				if entry, ok := c.cache.optionContracts[occ]; ok && now.Before(entry.expiresAt) {
+					found[occ] = entry.contract
+					continue
+				}
+			}
+			missing = append(missing, occ)
+		}
+		c.cache.mu.RUnlock()
+	} else {
+		missing = cleaned
+	}
+
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		flightKey := "contracts:" + strings.Join(missing, ",")
+		fetchFn := func() (any, error) {
+			fetched := make(map[string]broker.OptionContract, len(missing))
+			const chunkSize = 100
+			for start := 0; start < len(missing); start += chunkSize {
+				end := start + chunkSize
+				if end > len(missing) {
+					end = len(missing)
+				}
+				q := url.Values{}
+				q.Set("symbols", strings.Join(missing[start:end], ","))
+				endpoint := fmt.Sprintf("%s/v1beta1/options/snapshots?%s", c.dataBaseURL, q.Encode())
+				raw, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+				if err != nil {
+					return nil, err
+				}
+				var resp optionSnapshotsResponse
+				if err := json.Unmarshal(raw, &resp); err != nil {
+					return nil, fmt.Errorf("decode alpaca option contract snapshots: %w", err)
+				}
+				for k, snap := range resp.Snapshots {
+					occ := normalizeOCCSymbol(k)
+					if occ == "" {
+						continue
+					}
+					und, expDate, optType, strike, pErr := parseOCCSymbol(occ)
+					if pErr != nil {
+						und = strings.ToUpper(strings.TrimSpace(symbol))
+						expDate = strings.TrimSpace(expiration)
+					}
+					var bid, ask, last float64
+					var bidSz, askSz uint32
+					var vol int64
+					if snap.LatestQuote != nil {
+						bid = snap.LatestQuote.BP
+						ask = snap.LatestQuote.AP
+						bidSz = snap.LatestQuote.BS
+						askSz = snap.LatestQuote.AS
+					}
+					if snap.LatestTrade != nil {
+						last = snap.LatestTrade.P
+						vol = snap.LatestTrade.S
+					}
+					isPenny, _ := c.cache.getPenny(und)
+					fetched[occ] = broker.OptionContract{
+						Symbol:         occ,
+						Underlying:     und,
+						OptionType:     optType,
+						Strike:         strike,
+						ExpirationDate: expDate,
+						Bid:            bid,
+						Ask:            ask,
+						BidSize:        bidSz,
+						AskSize:        askSz,
+						Last:           last,
+						Volume:         vol,
+						PennyProgram:   isPenny,
+					}
+				}
+			}
+			if c.cache != nil && c.cache.contractsTTL > 0 {
+				expAt := c.nowFunc().Add(c.cache.contractsTTL)
+				c.cache.mu.Lock()
+				for occ, ct := range fetched {
+					c.cache.optionContracts[occ] = cachedOptionQuote{contract: ct, expiresAt: expAt}
+				}
+				c.cache.mu.Unlock()
+			}
+			return fetched, nil
 		}
 
-		out = append(out, broker.OptionContract{
-			Symbol:         occ,
-			Underlying:     underlying,
-			OptionType:     optType,
-			Strike:         strike,
-			ExpirationDate: strings.TrimSpace(ct.ExpirationDate),
-			Bid:            bid,
-			Ask:            ask,
-			Last:           last,
-			Volume:         vol,
-			OpenInterest:   oi,
-		})
+		var (
+			val any
+			err error
+		)
+		if c.cache != nil {
+			val, err = c.cache.flights.Do(flightKey, fetchFn)
+		} else {
+			val, err = fetchFn()
+		}
+		if err != nil {
+			return nil, err
+		}
+		for occ, ct := range val.(map[string]broker.OptionContract) {
+			found[occ] = ct
+		}
+	}
+
+	out := make([]broker.OptionContract, 0, len(found))
+	for _, occ := range cleaned {
+		if ct, ok := found[occ]; ok {
+			out = append(out, ct)
+		}
 	}
 	return out, nil
+}
+
+type stockBarItem struct {
+	T string  `json:"t"`
+	O float64 `json:"o"`
+	H float64 `json:"h"`
+	L float64 `json:"l"`
+	C float64 `json:"c"`
+	V int64   `json:"v"`
+}
+
+type stockBarsResponse struct {
+	Bars          []stockBarItem `json:"bars"`
+	NextPageToken *string        `json:"next_page_token"`
+}
+
+// GetORBRange fetches (and permanently caches per trading day & window) the Opening Range High/Low
+// over [sessionOpen, sessionOpen + windowMin) via GET /v2/stocks/{symbol}/bars?timeframe=1Min.
+func (c *Client) GetORBRange(ctx context.Context, symbol string, sessionOpen time.Time, windowMin int) (broker.ORBRange, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if windowMin <= 0 {
+		windowMin = 30
+	}
+	end := sessionOpen.Add(time.Duration(windowMin) * time.Minute)
+	if c.nowFunc().Before(end) {
+		return broker.ORBRange{Ready: false}, nil
+	}
+
+	dateKey := sessionOpen.In(alpacaNYLocation()).Format("2006-01-02")
+	cacheKey := fmt.Sprintf("%s|%s|%d", sym, dateKey, windowMin)
+
+	if c.cache != nil {
+		c.cache.mu.RLock()
+		if rng, ok := c.cache.orb[cacheKey]; ok {
+			c.cache.mu.RUnlock()
+			return rng, nil
+		}
+		c.cache.mu.RUnlock()
+	}
+
+	fetchFn := func() (any, error) {
+		bars, err := c.fetchStockBars(ctx, sym, sessionOpen, end, "")
+		if err != nil {
+			if aErr, ok := err.(*apiError); ok && aErr.Status == http.StatusForbidden {
+				bars, err = c.fetchStockBars(ctx, sym, sessionOpen, end, "iex")
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		high := -math.MaxFloat64
+		low := math.MaxFloat64
+		count := 0
+		for _, b := range bars {
+			ts, pErr := time.Parse(time.RFC3339, b.T)
+			if pErr == nil {
+				if ts.Before(sessionOpen) || !ts.Before(end) {
+					continue
+				}
+			}
+			if b.H > high {
+				high = b.H
+			}
+			if b.L < low {
+				low = b.L
+			}
+			count++
+		}
+		if count == 0 {
+			return broker.ORBRange{Ready: false}, nil
+		}
+		rng := broker.ORBRange{High: high, Low: low, Ready: true}
+		if c.cache != nil {
+			c.cache.mu.Lock()
+			c.cache.orb[cacheKey] = rng
+			c.cache.mu.Unlock()
+		}
+		return rng, nil
+	}
+
+	var (
+		val any
+		err error
+	)
+	if c.cache != nil {
+		val, err = c.cache.flights.Do("orb:"+cacheKey, fetchFn)
+	} else {
+		val, err = fetchFn()
+	}
+	if err != nil {
+		return broker.ORBRange{}, err
+	}
+	return val.(broker.ORBRange), nil
+}
+
+func (c *Client) fetchStockBars(ctx context.Context, symbol string, start, end time.Time, feed string) ([]stockBarItem, error) {
+	q := url.Values{}
+	q.Set("timeframe", "1Min")
+	q.Set("start", start.UTC().Format(time.RFC3339))
+	// Alpaca bars `end` is inclusive on bar start timestamps; subtract 1s so [start, end) excludes the bar starting at `end`.
+	q.Set("end", end.Add(-time.Second).UTC().Format(time.RFC3339))
+	q.Set("limit", "1000")
+	if feed != "" {
+		q.Set("feed", feed)
+	}
+	endpoint := fmt.Sprintf("%s/v2/stocks/%s/bars?%s", c.dataBaseURL, url.PathEscape(symbol), q.Encode())
+	raw, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp stockBarsResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("decode alpaca stock bars: %w", err)
+	}
+	return resp.Bars, nil
 }
 
 func (c *Client) fetchOptionContracts(ctx context.Context, symbol, exactExp, expGTE, expLTE string) ([]alpacaOptionContract, error) {

@@ -108,8 +108,7 @@ export function formatFilterChip(f: FilterSpec): string {
     return `ORB ${f.window_min || 15}m ${modeLabel}`.trim()
   }
   if (f.type === 'trend') {
-    const ind = f.indicator === 'ema' ? `EMA(${f.period || 20})` : 'VWAP'
-    return `${f.relation === 'below' ? 'Below' : 'Above'} ${ind}`
+    return `${f.relation === 'below' ? 'Below' : 'Above'} VWAP`
   }
   if (f.type === 'gap') {
     const parts: string[] = []

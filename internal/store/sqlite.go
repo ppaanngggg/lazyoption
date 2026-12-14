@@ -120,12 +120,11 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS broker_accounts (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
-	provider TEXT NOT NULL DEFAULT 'tradier',
+	provider TEXT NOT NULL DEFAULT 'alpaca',
 	env TEXT NOT NULL DEFAULT 'sandbox',
 	account_id TEXT NOT NULL,
 	token TEXT NOT NULL,
 	is_default INTEGER NOT NULL DEFAULT 0,
-	quote_delay_min INTEGER NOT NULL DEFAULT 15,
 	risk_policy_json TEXT NOT NULL DEFAULT '{}',
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -152,6 +151,7 @@ CREATE TABLE IF NOT EXISTS scan_runs (
 	signal_count INTEGER NOT NULL DEFAULT 0,
 	order_count INTEGER NOT NULL DEFAULT 0,
 	error_msg TEXT NOT NULL DEFAULT '',
+	diagnostics_json TEXT NOT NULL DEFAULT '{}',
 	started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	finished_at DATETIME
 );
@@ -223,6 +223,8 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 	order_intent TEXT NOT NULL DEFAULT 'open',
 	trade_group_id INTEGER,
 	error_msg TEXT NOT NULL DEFAULT '',
+	chase_count INTEGER NOT NULL DEFAULT 0,
+	filled_at DATETIME,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -250,14 +252,32 @@ CREATE TABLE IF NOT EXISTS trade_groups (
 	entry_credit REAL NOT NULL DEFAULT 0,
 	collateral REAL NOT NULL DEFAULT 0,
 	realized_pl REAL NOT NULL DEFAULT 0,
+	peak_profit_frac REAL NOT NULL DEFAULT 0,
 	status TEXT NOT NULL DEFAULT 'open',
 	source TEXT NOT NULL DEFAULT 'order',
 	close_reason TEXT NOT NULL DEFAULT '',
 	notes TEXT NOT NULL DEFAULT '',
+	strategy_spec_json TEXT NOT NULL DEFAULT '{}',
+	exit_snapshot_json TEXT NOT NULL DEFAULT '{}',
 	opened_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	closed_at DATETIME,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS account_equity_snapshots (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	broker_account_id INTEGER NOT NULL,
+	trading_date TEXT NOT NULL,
+	ts TEXT NOT NULL,
+	total_equity REAL NOT NULL,
+	total_cash REAL NOT NULL,
+	option_bp REAL NOT NULL,
+	unrealized_pl REAL NOT NULL,
+	realized_pl REAL NOT NULL,
+	UNIQUE(broker_account_id, trading_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_acct_equity_acc_date ON account_equity_snapshots(broker_account_id, trading_date);
 
 CREATE INDEX IF NOT EXISTS idx_trade_groups_exp_acc_status ON trade_groups(experiment_id, broker_account_id, status);
 CREATE INDEX IF NOT EXISTS idx_trade_groups_open_order_id ON trade_groups(open_order_id);
@@ -403,7 +423,7 @@ func (s *SQLiteStore) GetAllSettings() (map[string]string, error) {
 
 // --- Broker Accounts CRUD ---
 
-const brokerAccountSelectCols = `id, name, provider, env, account_id, token, is_default, quote_delay_min, risk_policy_json, created_at, updated_at`
+const brokerAccountSelectCols = `id, name, provider, env, account_id, token, is_default, risk_policy_json, created_at, updated_at`
 
 func scanBrokerAccount(sc rowScanner) (BrokerAccountRecord, error) {
 	var (
@@ -414,7 +434,7 @@ func scanBrokerAccount(sc rowScanner) (BrokerAccountRecord, error) {
 	)
 	err := sc.Scan(
 		&rec.ID, &rec.Name, &rec.Provider, &rec.Env, &rec.AccountID, &rec.Token,
-		&isDefault, &rec.QuoteDelayMin, &riskPolicyJSON, &rec.CreatedAt, &updatedAt,
+		&isDefault, &riskPolicyJSON, &rec.CreatedAt, &updatedAt,
 	)
 	if err != nil {
 		return BrokerAccountRecord{}, err
@@ -498,23 +518,19 @@ func (s *SQLiteStore) CreateBrokerAccount(a BrokerAccountRecord) (BrokerAccountR
 
 	provider := strings.ToLower(strings.TrimSpace(a.Provider))
 	if provider == "" {
-		provider = "tradier"
+		provider = "alpaca"
 	}
 	env := strings.ToLower(strings.TrimSpace(a.Env))
 	if env != "production" {
 		env = "sandbox"
 	}
 
-	delayMin := a.QuoteDelayMin
-	if delayMin < 0 {
-		delayMin = 0
-	}
 	riskBytes, _ := json.Marshal(a.RiskPolicy)
 
 	res, err := tx.Exec(
-		`INSERT INTO broker_accounts (name, provider, env, account_id, token, is_default, quote_delay_min, risk_policy_json, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), strings.TrimSpace(a.Token), boolToInt(isDefault), delayMin, string(riskBytes),
+		`INSERT INTO broker_accounts (name, provider, env, account_id, token, is_default, risk_policy_json, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), strings.TrimSpace(a.Token), boolToInt(isDefault), string(riskBytes),
 	)
 	if err != nil {
 		return BrokerAccountRecord{}, err
@@ -552,7 +568,7 @@ func (s *SQLiteStore) UpdateBrokerAccount(a BrokerAccountRecord) (BrokerAccountR
 	}
 	provider := strings.ToLower(strings.TrimSpace(a.Provider))
 	if provider == "" {
-		provider = "tradier"
+		provider = "alpaca"
 	}
 	env := strings.ToLower(strings.TrimSpace(a.Env))
 	if env != "production" {
@@ -572,17 +588,13 @@ func (s *SQLiteStore) UpdateBrokerAccount(a BrokerAccountRecord) (BrokerAccountR
 		}
 	}
 
-	delayMin := a.QuoteDelayMin
-	if delayMin < 0 {
-		delayMin = 0
-	}
 	riskBytes, _ := json.Marshal(a.RiskPolicy)
 
 	if _, err := tx.Exec(
 		`UPDATE broker_accounts SET
-			name = ?, provider = ?, env = ?, account_id = ?, token = ?, is_default = ?, quote_delay_min = ?, risk_policy_json = ?, updated_at = CURRENT_TIMESTAMP
+			name = ?, provider = ?, env = ?, account_id = ?, token = ?, is_default = ?, risk_policy_json = ?, updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ?`,
-		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), tok, boolToInt(isDefault), delayMin, string(riskBytes), a.ID,
+		strings.TrimSpace(a.Name), provider, env, strings.TrimSpace(a.AccountID), tok, boolToInt(isDefault), string(riskBytes), a.ID,
 	); err != nil {
 		return BrokerAccountRecord{}, err
 	}
@@ -986,7 +998,7 @@ func (s *SQLiteStore) DeleteStrategy(id int64) error {
 
 // --- ScanRuns CRUD ---
 
-const scanRunSelectCols = `id, trigger_type, strategy_id, mode, status, signal_count, order_count, error_msg, started_at, finished_at`
+const scanRunSelectCols = `id, trigger_type, strategy_id, mode, status, signal_count, order_count, error_msg, diagnostics_json, started_at, finished_at`
 
 func scanScanRun(sc rowScanner) (ScanRunRecord, error) {
 	var (
@@ -996,7 +1008,7 @@ func scanScanRun(sc rowScanner) (ScanRunRecord, error) {
 	)
 	err := sc.Scan(
 		&sr.ID, &sr.TriggerType, &strategyID, &sr.Mode, &sr.Status,
-		&sr.SignalCount, &sr.OrderCount, &sr.ErrorMsg, &sr.StartedAt, &finishedAt,
+		&sr.SignalCount, &sr.OrderCount, &sr.ErrorMsg, &sr.DiagnosticsJSON, &sr.StartedAt, &finishedAt,
 	)
 	if err != nil {
 		return ScanRunRecord{}, err
@@ -1046,6 +1058,15 @@ func (s *SQLiteStore) FinishScanRun(id int64, status string, signalCount int, or
 		`UPDATE scan_runs SET status = ?, signal_count = ?, order_count = ?, error_msg = ?, finished_at = ? WHERE id = ?`,
 		status, signalCount, orderCount, errMsg, s.nowUTC(), id,
 	)
+	return err
+}
+
+// SaveScanRunDiagnostics persists structured filter/risk diagnostic JSON for a scan run.
+func (s *SQLiteStore) SaveScanRunDiagnostics(id int64, diagnosticsJSON string) error {
+	if strings.TrimSpace(diagnosticsJSON) == "" {
+		diagnosticsJSON = "{}"
+	}
+	_, err := s.db.Exec(`UPDATE scan_runs SET diagnostics_json = ? WHERE id = ?`, diagnosticsJSON, id)
 	return err
 }
 
@@ -1366,7 +1387,7 @@ func (s *SQLiteStore) GetSignalByID(id int64) (*SignalRecord, error) {
 const tradeOrderSelectCols = `id, strategy_id, strategy_name, broker_account_id, broker_account_name, signal_id, run_id, broker_order_id, client_tag, mode,
 	symbol, structure, expiration, legs_json, contract_key, quantity, filled_quantity, order_type, duration,
 	limit_price, initial_limit_price, avg_fill_price, collateral, max_profit, max_loss, status, trigger_source,
-	order_intent, trade_group_id, error_msg, created_at, updated_at`
+	order_intent, trade_group_id, error_msg, chase_count, filled_at, created_at, updated_at`
 
 func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 	var (
@@ -1376,13 +1397,14 @@ func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 		signalID        sql.NullInt64
 		runID           sql.NullInt64
 		tradeGroupID    sql.NullInt64
+		filledAt        sql.NullString
 		legsJSON        string
 	)
 	err := sc.Scan(
 		&rec.ID, &strategyID, &rec.StrategyName, &brokerAccountID, &rec.BrokerAccountName, &signalID, &runID, &rec.BrokerOrderID, &rec.ClientTag, &rec.Mode,
 		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.Quantity, &rec.FilledQuantity, &rec.OrderType, &rec.Duration,
 		&rec.LimitPrice, &rec.InitialLimitPrice, &rec.AvgFillPrice, &rec.Collateral, &rec.MaxProfit, &rec.MaxLoss, &rec.Status, &rec.TriggerSource,
-		&rec.OrderIntent, &tradeGroupID, &rec.ErrorMsg, &rec.CreatedAt, &rec.UpdatedAt,
+		&rec.OrderIntent, &tradeGroupID, &rec.ErrorMsg, &rec.ChaseCount, &filledAt, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if err != nil {
 		return TradeOrderRecord{}, err
@@ -1406,6 +1428,10 @@ func scanTradeOrder(sc rowScanner) (TradeOrderRecord, error) {
 	if tradeGroupID.Valid {
 		v := tradeGroupID.Int64
 		rec.TradeGroupID = &v
+	}
+	if filledAt.Valid {
+		v := normalizeTimestampRFC3339(filledAt.String)
+		rec.FilledAt = &v
 	}
 	rec.CreatedAt = normalizeTimestampRFC3339(rec.CreatedAt)
 	rec.UpdatedAt = normalizeTimestampRFC3339(rec.UpdatedAt)
@@ -1597,9 +1623,17 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 
 // UpdateTradeOrderStatus updates the status, filled_quantity, avg_fill_price, and error_msg for a trade order.
 func (s *SQLiteStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error {
+	nowTS := s.nowUTC()
+	if strings.EqualFold(strings.TrimSpace(status), "filled") {
+		_, err := s.db.Exec(
+			`UPDATE trade_orders SET status = ?, filled_quantity = ?, avg_fill_price = ?, error_msg = ?, filled_at = COALESCE(filled_at, ?), updated_at = ? WHERE id = ?`,
+			status, filledQuantity, avgFillPrice, errMsg, nowTS, nowTS, id,
+		)
+		return err
+	}
 	_, err := s.db.Exec(
 		`UPDATE trade_orders SET status = ?, filled_quantity = ?, avg_fill_price = ?, error_msg = ?, updated_at = ? WHERE id = ?`,
-		status, filledQuantity, avgFillPrice, errMsg, s.nowUTC(), id,
+		status, filledQuantity, avgFillPrice, errMsg, nowTS, id,
 	)
 	return err
 }
@@ -1613,10 +1647,10 @@ func (s *SQLiteStore) UpdateTradeOrderSubmission(id int64, brokerOrderID string,
 	return err
 }
 
-// UpdateTradeOrderReplacement updates broker_order_id and limit_price when a broker replaces an order.
+// UpdateTradeOrderReplacement updates broker_order_id, limit_price, and increments chase_count when a broker replaces an order.
 func (s *SQLiteStore) UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error {
 	_, err := s.db.Exec(
-		`UPDATE trade_orders SET broker_order_id = ?, limit_price = ?, updated_at = ? WHERE id = ?`,
+		`UPDATE trade_orders SET broker_order_id = ?, limit_price = ?, chase_count = chase_count + 1, updated_at = ? WHERE id = ?`,
 		brokerOrderID, newLimitPrice, s.nowUTC(), id,
 	)
 	return err
@@ -1812,8 +1846,8 @@ func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 
 const tradeGroupSelectCols = `id, broker_account_id, broker_account_name, strategy_id, strategy_name, open_order_id,
 	symbol, structure, expiration, legs_json, contract_key, open_quantity, remaining_quantity,
-	entry_credit, collateral, realized_pl, status, source, close_reason, notes,
-	opened_at, closed_at, updated_at`
+	entry_credit, collateral, realized_pl, peak_profit_frac, status, source, close_reason, notes,
+	strategy_spec_json, exit_snapshot_json, opened_at, closed_at, updated_at`
 
 func scanTradeGroup(sc rowScanner) (TradeGroupRecord, error) {
 	var (
@@ -1827,8 +1861,8 @@ func scanTradeGroup(sc rowScanner) (TradeGroupRecord, error) {
 	err := sc.Scan(
 		&rec.ID, &brokerAccountID, &rec.BrokerAccountName, &strategyID, &rec.StrategyName, &openOrderID,
 		&rec.Symbol, &rec.Structure, &rec.Expiration, &legsJSON, &rec.ContractKey, &rec.OpenQuantity, &rec.RemainingQuantity,
-		&rec.EntryCredit, &rec.Collateral, &rec.RealizedPL, &rec.Status, &rec.Source, &rec.CloseReason, &rec.Notes,
-		&rec.OpenedAt, &closedAt, &rec.UpdatedAt,
+		&rec.EntryCredit, &rec.Collateral, &rec.RealizedPL, &rec.PeakProfitFrac, &rec.Status, &rec.Source, &rec.CloseReason, &rec.Notes,
+		&rec.StrategySpecJSON, &rec.ExitSnapshotJSON, &rec.OpenedAt, &closedAt, &rec.UpdatedAt,
 	)
 	if err != nil {
 		return TradeGroupRecord{}, err
@@ -1906,17 +1940,26 @@ func (s *SQLiteStore) CreateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, er
 		openedAt = nowTS
 	}
 
+	stratSpecJSON := strings.TrimSpace(g.StrategySpecJSON)
+	if stratSpecJSON == "" {
+		stratSpecJSON = "{}"
+	}
+	exitSnapJSON := strings.TrimSpace(g.ExitSnapshotJSON)
+	if exitSnapJSON == "" {
+		exitSnapJSON = "{}"
+	}
+
 	res, err := s.db.Exec(
 		`INSERT INTO trade_groups (
 			experiment_id, broker_account_id, broker_account_name, strategy_id, strategy_name, open_order_id,
 			symbol, structure, expiration, legs_json, contract_key, open_quantity, remaining_quantity,
-			entry_credit, collateral, realized_pl, status, source, close_reason, notes,
-			opened_at, closed_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			entry_credit, collateral, realized_pl, peak_profit_frac, status, source, close_reason, notes,
+			strategy_spec_json, exit_snapshot_json, opened_at, closed_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.expIDArg(), brokerAccArg, g.BrokerAccountName, stratArg, g.StrategyName, openOrdArg,
 		strings.ToUpper(strings.TrimSpace(g.Symbol)), g.Structure, g.Expiration, string(legsBytes), g.ContractKey,
-		g.OpenQuantity, g.RemainingQuantity, g.EntryCredit, g.Collateral, g.RealizedPL,
-		g.Status, g.Source, g.CloseReason, g.Notes, openedAt, closedAtArg, nowTS,
+		g.OpenQuantity, g.RemainingQuantity, g.EntryCredit, g.Collateral, g.RealizedPL, g.PeakProfitFrac,
+		g.Status, g.Source, g.CloseReason, g.Notes, stratSpecJSON, exitSnapJSON, openedAt, closedAtArg, nowTS,
 	)
 	if err != nil {
 		return TradeGroupRecord{}, err
@@ -2054,14 +2097,21 @@ func (s *SQLiteStore) UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, er
 		closedAtArg = *g.ClosedAt
 	}
 
+	exitSnapJSON := strings.TrimSpace(g.ExitSnapshotJSON)
+	if exitSnapJSON == "" {
+		exitSnapJSON = "{}"
+	}
+
 	whereExp, expArgs := s.expWhere("experiment_id")
 	args := []any{
 		g.RemainingQuantity,
 		g.Collateral,
 		g.RealizedPL,
+		g.PeakProfitFrac,
 		g.Status,
 		g.CloseReason,
 		g.Notes,
+		exitSnapJSON,
 		string(legsBytes),
 		g.ContractKey,
 		closedAtArg,
@@ -2072,8 +2122,8 @@ func (s *SQLiteStore) UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, er
 
 	res, err := s.db.Exec(
 		`UPDATE trade_groups
-		 SET remaining_quantity = ?, collateral = ?, realized_pl = ?, status = ?, close_reason = ?, notes = ?,
-		     legs_json = ?, contract_key = ?, closed_at = ?, updated_at = ?
+		 SET remaining_quantity = ?, collateral = ?, realized_pl = ?, peak_profit_frac = ?, status = ?, close_reason = ?, notes = ?,
+		     exit_snapshot_json = ?, legs_json = ?, contract_key = ?, closed_at = ?, updated_at = ?
 		 WHERE id = ? AND `+whereExp,
 		args...,
 	)
@@ -3026,4 +3076,90 @@ func (s *SQLiteStore) FailInterruptedExperiments() (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// UpdateTradeGroupPeakProfit updates the peak profit fraction watermark for an open trade group.
+func (s *SQLiteStore) UpdateTradeGroupPeakProfit(id int64, peakProfitFrac float64) error {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := append([]any{peakProfitFrac, s.nowUTC(), id}, expArgs...)
+	res, err := s.db.Exec(
+		`UPDATE trade_groups SET peak_profit_frac = ?, updated_at = ? WHERE id = ? AND `+whereExp,
+		args...,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpsertAccountEquitySnapshot inserts or updates the daily equity snapshot for (broker_account_id, trading_date).
+func (s *SQLiteStore) UpsertAccountEquitySnapshot(snap AccountEquitySnapshotRecord) error {
+	ts := strings.TrimSpace(snap.Timestamp)
+	if ts == "" {
+		ts = s.nowUTC()
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO account_equity_snapshots (
+			broker_account_id, trading_date, ts, total_equity, total_cash, option_bp, unrealized_pl, realized_pl
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(broker_account_id, trading_date) DO UPDATE SET
+			ts = excluded.ts,
+			total_equity = excluded.total_equity,
+			total_cash = excluded.total_cash,
+			option_bp = excluded.option_bp,
+			unrealized_pl = excluded.unrealized_pl,
+			realized_pl = excluded.realized_pl`,
+		snap.BrokerAccountID, strings.TrimSpace(snap.TradingDate), ts,
+		snap.TotalEquity, snap.TotalCash, snap.OptionBP, snap.UnrealizedPL, snap.RealizedPL,
+	)
+	return err
+}
+
+// ListAccountEquitySnapshots returns daily equity snapshots for brokerAccountID ordered by trading_date ascending.
+func (s *SQLiteStore) ListAccountEquitySnapshots(brokerAccountID int64, fromDate, toDate string, limit int) ([]AccountEquitySnapshotRecord, error) {
+	if limit <= 0 {
+		limit = 365
+	}
+	clauses := []string{"broker_account_id = ?"}
+	args := []any{brokerAccountID}
+	if d := strings.TrimSpace(fromDate); d != "" {
+		clauses = append(clauses, "trading_date >= ?")
+		args = append(args, d)
+	}
+	if d := strings.TrimSpace(toDate); d != "" {
+		clauses = append(clauses, "trading_date <= ?")
+		args = append(args, d)
+	}
+	args = append(args, limit)
+	query := `SELECT id, broker_account_id, trading_date, ts, total_equity, total_cash, option_bp, unrealized_pl, realized_pl
+		FROM account_equity_snapshots
+		WHERE ` + strings.Join(clauses, " AND ") + `
+		ORDER BY trading_date ASC
+		LIMIT ?`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []AccountEquitySnapshotRecord{}
+	for rows.Next() {
+		var rec AccountEquitySnapshotRecord
+		if err := rows.Scan(
+			&rec.ID, &rec.BrokerAccountID, &rec.TradingDate, &rec.Timestamp,
+			&rec.TotalEquity, &rec.TotalCash, &rec.OptionBP, &rec.UnrealizedPL, &rec.RealizedPL,
+		); err != nil {
+			return nil, err
+		}
+		rec.Timestamp = normalizeTimestampRFC3339(rec.Timestamp)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
 }

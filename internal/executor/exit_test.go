@@ -273,7 +273,7 @@ func TestSuperviseExitRules_ProductionBlocked(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 
-	_, err = st.CreateTradeGroup(store.TradeGroupRecord{
+	tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
 		BrokerAccountID:   &prodAcc.ID,
 		BrokerAccountName: prodAcc.Name,
 		StrategyID:        &strat.ID,
@@ -306,15 +306,19 @@ func TestSuperviseExitRules_ProductionBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SuperviseExitRules: %v", err)
 	}
-	if res.ExitsTriggered != 0 {
-		t.Fatalf("expected 0 exits in production mode, got %d", res.ExitsTriggered)
+	if res.ExitsTriggered != 1 {
+		t.Fatalf("expected 1 exit in production mode, got %d", res.ExitsTriggered)
 	}
 	orders, err := st.ListTradeOrders(store.TradeOrderFilter{})
 	if err != nil {
 		t.Fatalf("ListTradeOrders: %v", err)
 	}
-	if len(orders) != 0 {
-		t.Fatalf("expected 0 orders in production mode, got %d", len(orders))
+	if len(orders) != 1 {
+		t.Fatalf("expected 1 exit order in production mode, got %d", len(orders))
+	}
+	gotTG, err := st.GetTradeGroup(tg.ID)
+	if err != nil || gotTG == nil || gotTG.ExitSnapshotJSON == "" || gotTG.ExitSnapshotJSON == "{}" {
+		t.Fatalf("expected exit_snapshot_json to be populated on auto-exit, got %+v (err=%v)", gotTG, err)
 	}
 }
 

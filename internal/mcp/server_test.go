@@ -85,9 +85,10 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	expectedAll := []string{
 		// System & Settings (4)
 		"system_health", "settings_get", "settings_update", "treasury_rates_sync",
-		// Broker Accounts (6)
+		// Broker Accounts (7)
 		"broker_account_list", "broker_account_create", "broker_account_update",
 		"broker_account_delete", "broker_account_set_default", "broker_account_portfolio",
+		"broker_account_equity_snapshots",
 		// Trade Groups & Reconciliation (6)
 		"trade_group_list", "trade_group_close", "trade_group_mark",
 		"trade_group_delete", "broker_account_reconcile", "broker_position_claim",
@@ -150,8 +151,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools read-only: %v", err)
 	}
-	if len(roTools.Tools) != 23 {
-		t.Fatalf("expected 23 read-only tools, got %d", len(roTools.Tools))
+	if len(roTools.Tools) != 24 {
+		t.Fatalf("expected 24 read-only tools, got %d", len(roTools.Tools))
 	}
 	for _, tool := range roTools.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
@@ -188,9 +189,9 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 	// Broker account create + partial patch + delete
 	acc := callToolJSON[store.BrokerAccountRecord](t, session, "broker_account_create", map[string]any{
 		"name":       "Sandbox Paper",
-		"provider":   "tradier",
+		"provider":   "alpaca",
 		"env":        "sandbox",
-		"account_id": "VA12345",
+		"account_id": "PK12345",
 		"token":      "super-secret-token",
 		"is_default": true,
 	})
@@ -202,7 +203,7 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 		"id":   acc.ID,
 		"name": "Sandbox Paper Renamed",
 	})
-	if patchedAcc.Name != "Sandbox Paper Renamed" || patchedAcc.AccountID != "VA12345" || !patchedAcc.TokenSet {
+	if patchedAcc.Name != "Sandbox Paper Renamed" || patchedAcc.AccountID != "PK12345" || !patchedAcc.TokenSet {
 		t.Fatalf("unexpected patched broker account: %+v", patchedAcc)
 	}
 

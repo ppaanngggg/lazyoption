@@ -41,6 +41,7 @@ type Store interface {
 	// Scan runs
 	CreateScanRun(triggerType string, strategyID *int64, mode string) (ScanRunRecord, error)
 	FinishScanRun(id int64, status string, signalCount int, orderCount int, errMsg string) error
+	SaveScanRunDiagnostics(id int64, diagnosticsJSON string) error
 	ListScanRuns(limit int) ([]ScanRunRecord, error)
 	GetLatestCompletedScanRun() (*ScanRunRecord, error)
 	GetScanRun(id int64) (*ScanRunRecord, error)
@@ -72,7 +73,12 @@ type Store interface {
 	ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, error)
 	CountTradeGroups(f TradeGroupFilter) (int, error)
 	UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
+	UpdateTradeGroupPeakProfit(id int64, peakProfitFrac float64) error
 	DeleteTradeGroup(id int64) error
+
+	// Account equity snapshots (live/sandbox daily equity history)
+	UpsertAccountEquitySnapshot(s AccountEquitySnapshotRecord) error
+	ListAccountEquitySnapshots(brokerAccountID int64, fromDate, toDate string, limit int) ([]AccountEquitySnapshotRecord, error)
 
 	// Experiments
 	CreateExperiment(e ExperimentRecord) (ExperimentRecord, error)

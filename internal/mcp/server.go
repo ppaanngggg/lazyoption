@@ -12,8 +12,8 @@ import (
 	"lazyoption/internal/app"
 )
 
-const serverInstructions = `LazyOption is an options scanning, paper/sandbox trading, trade-group reconciliation, and Databento historical replay server.
-All IV and Greeks are computed locally via Black-Scholes. Automated order execution is sandbox-only by default.
+const serverInstructions = `LazyOption is an options scanning, Alpaca sandbox/live trading, trade-group reconciliation, and Databento historical replay server.
+All IV and Greeks are computed locally via Black-Scholes. Both sandbox (paper) and production (live) Alpaca accounts support order execution — always verify broker_account_portfolio env before submitting orders.
 
 DOMAIN MODEL & TOOL BOUNDARIES:
 - Core flow: BrokerAccount (sandbox/production) -> Strategy -> ScanRun -> Signal -> Order -> TradeGroup.
