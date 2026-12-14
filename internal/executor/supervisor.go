@@ -564,18 +564,8 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					continue
 				}
 				restingCloses := activeCloseByGroup[tg.ID]
-				if len(restingCloses) > 0 {
-					hasNonPreemptable := false
-					for _, rc := range restingCloses {
-						stLower := strings.ToLower(strings.TrimSpace(rc.Status))
-						if strings.EqualFold(rc.OrderType, "market") || stLower == "pending_cancel" || stLower == "submitting" {
-							hasNonPreemptable = true
-							break
-						}
-					}
-					if hasNonPreemptable {
-						continue
-					}
+				if hasNonPreemptableActiveClose(restingCloses) {
+					continue
 				}
 				if tg.StrategyID == nil || len(tg.Legs) == 0 {
 					continue
@@ -601,60 +591,11 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				}
 
 				if len(restingCloses) > 0 {
-					shouldPreempt := true
-					for _, rc := range restingCloses {
-						if !shouldPreemptRestingClose(rc, dec) {
-							shouldPreempt = false
-							break
-						}
-					}
-					if !shouldPreempt {
+					updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, dec, client, creds.AccountID, accIDPtr, nowTS, &res)
+					if !proceed {
 						continue
 					}
-					// Cancel resting limit close order(s) before submitting the more urgent exit.
-					cancelFailed := false
-					for _, rc := range restingCloses {
-						if rc.BrokerOrderID != "" {
-							if cErr := client.CancelOrder(ctx, creds.AccountID, rc.BrokerOrderID); cErr != nil {
-								res.Errors++
-								log.Printf("supervisor: cancel resting close order #%d (%s) for %s failed: %v", rc.ID, rc.BrokerOrderID, dec.CloseReason, cErr)
-								cancelFailed = true
-								break
-							}
-						}
-						if uErr := e.store.UpdateTradeOrderStatus(rc.ID, "pending_cancel", rc.FilledQuantity, rc.AvgFillPrice, fmt.Sprintf("superseded by %s exit", dec.CloseReason)); uErr != nil {
-							res.Errors++
-							log.Printf("supervisor: mark pending_cancel on order #%d failed: %v", rc.ID, uErr)
-							cancelFailed = true
-							break
-						}
-						res.Canceled++
-					}
-					if cancelFailed {
-						continue
-					}
-					if _, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); sErr != nil {
-						log.Printf("supervisor: post-preempt cancel sync for trade group #%d failed: %v", tg.ID, sErr)
-						continue
-					}
-					// Confirm all canceled resting orders are terminal and TradeGroup is still open before placing urgent close.
-					stillActive := false
-					for _, rc := range restingCloses {
-						if curOrd, gErr := e.store.GetTradeOrder(rc.ID); gErr == nil && curOrd != nil {
-							stLower := strings.ToLower(strings.TrimSpace(curOrd.Status))
-							if stLower != "canceled" && stLower != "expired" && stLower != "rejected" && stLower != "filled" {
-								stillActive = true
-								break
-							}
-						}
-					}
-					if stillActive {
-						continue
-					}
-					tg, err = e.store.GetTradeGroup(item.ID)
-					if err != nil || tg == nil || !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
-						continue
-					}
+					tg = updatedTG
 				}
 
 				limitPx := signedCloseLimitPrice(markCost)
@@ -717,6 +658,69 @@ func shouldPreemptRestingClose(resting store.TradeOrderRecord, dec engine.ExitDe
 		return false
 	}
 	return exitTriggerUrgency(dec.CloseReason) > exitTriggerUrgency(resting.TriggerSource)
+}
+
+func hasNonPreemptableActiveClose(restingCloses []store.TradeOrderRecord) bool {
+	for _, rc := range restingCloses {
+		stLower := strings.ToLower(strings.TrimSpace(rc.Status))
+		if strings.EqualFold(rc.OrderType, "market") || stLower == "pending_cancel" || stLower == "submitting" {
+			return true
+		}
+	}
+	return false
+}
+
+// preemptRestingClosesLocked cancels unfilled resting limit close orders when a more urgent exit triggers,
+// syncs with the broker, confirms terminal cancel status, and re-fetches the TradeGroup.
+// Caller must hold the per-account lock.
+func (e *Executor) preemptRestingClosesLocked(
+	ctx context.Context,
+	tgID int64,
+	restingCloses []store.TradeOrderRecord,
+	dec engine.ExitDecision,
+	client broker.TradingBroker,
+	brokerAccountID string,
+	accIDPtr *int64,
+	nowTS string,
+	res *SuperviseResult,
+) (*store.TradeGroupRecord, bool) {
+	for _, rc := range restingCloses {
+		if !shouldPreemptRestingClose(rc, dec) {
+			return nil, false
+		}
+	}
+	for _, rc := range restingCloses {
+		if rc.BrokerOrderID != "" {
+			if cErr := client.CancelOrder(ctx, brokerAccountID, rc.BrokerOrderID); cErr != nil {
+				res.Errors++
+				log.Printf("supervisor: cancel resting close order #%d (%s) for %s failed: %v", rc.ID, rc.BrokerOrderID, dec.CloseReason, cErr)
+				return nil, false
+			}
+		}
+		if uErr := e.store.UpdateTradeOrderStatus(rc.ID, "pending_cancel", rc.FilledQuantity, rc.AvgFillPrice, fmt.Sprintf("superseded by %s exit", dec.CloseReason)); uErr != nil {
+			res.Errors++
+			log.Printf("supervisor: mark pending_cancel on order #%d failed: %v", rc.ID, uErr)
+			return nil, false
+		}
+		res.Canceled++
+	}
+	if _, sErr := e.syncOrdersWithBroker(ctx, client, brokerAccountID, accIDPtr, nowTS); sErr != nil {
+		log.Printf("supervisor: post-preempt cancel sync for trade group #%d failed: %v", tgID, sErr)
+		return nil, false
+	}
+	for _, rc := range restingCloses {
+		if curOrd, gErr := e.store.GetTradeOrder(rc.ID); gErr == nil && curOrd != nil {
+			stLower := strings.ToLower(strings.TrimSpace(curOrd.Status))
+			if stLower != "canceled" && stLower != "expired" && stLower != "rejected" && stLower != "filled" {
+				return nil, false
+			}
+		}
+	}
+	tg, err := e.store.GetTradeGroup(tgID)
+	if err != nil || tg == nil || !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+		return tg, false
+	}
+	return tg, true
 }
 
 func nyLocation() *time.Location {
@@ -816,10 +820,14 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		res.Errors++
 		return res, true, err
 	}
+	var restingCloses []store.TradeOrderRecord
 	for _, ord := range activeOrders {
 		if strings.EqualFold(ord.OrderIntent, "close") && ord.TradeGroupID != nil && *ord.TradeGroupID == tg.ID {
-			return res, true, nil
+			restingCloses = append(restingCloses, ord)
 		}
+	}
+	if hasNonPreemptableActiveClose(restingCloses) {
+		return res, true, nil
 	}
 
 	res.Checked++
@@ -836,6 +844,17 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	}
 	if !strings.EqualFold(dec.OrderType, "market") && !hasQuote {
 		return res, true, nil
+	}
+
+	if len(restingCloses) > 0 {
+		updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, dec, client, creds.AccountID, accIDPtr, nowTS, &res)
+		if !proceed {
+			if updatedTG != nil && (!strings.EqualFold(updatedTG.Status, "open") || updatedTG.RemainingQuantity <= 0) {
+				return res, false, nil
+			}
+			return res, true, nil
+		}
+		tg = updatedTG
 	}
 
 	limitPx := signedCloseLimitPrice(markCost)

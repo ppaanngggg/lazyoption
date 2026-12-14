@@ -818,3 +818,88 @@ func TestSuperviseExitRules_ShortDeltaOverwritesStaleGreeksAndMatchesSellToOpen(
 		t.Fatalf("short_delta_gte with stale Greeks + sell_to_open: ExitsTriggered=%d, want 1", res.ExitsTriggered)
 	}
 }
+
+func TestSuperviseTradeGroup_UrgentExitSupersedesRestingLimitClose(t *testing.T) {
+	ctx := context.Background()
+	nowMarket := time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	putSym := "SPY   260501P00500000"
+
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	*nowPtr = nowMarket
+
+	accs, err := st.ListBrokerAccounts()
+	if err != nil || len(accs) == 0 {
+		t.Fatalf("ListBrokerAccounts: %v", err)
+	}
+	accID := accs[0].ID
+
+	// Start with TP triggered (markCost = 0.95 -> +52.5% profit >= 50% TP).
+	mock.quotes["SPY"] = 505.0
+	mock.chains["SPY|2026-05-01"] = []broker.OptionContract{
+		{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-01", Bid: 0.90, Ask: 1.00},
+	}
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:            "Live TP+SL Preempt",
+		BrokerAccountID: &accID,
+		Structure:       "csp",
+		Enabled:         true,
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+				{Name: "SL", Trigger: engine.ExitTrigger{Type: "loss_pct", Value: 1.00}, OrderType: "market"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+	tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   &accID,
+		BrokerAccountName: accs[0].Name,
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-01",
+		Legs:              []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, Expiration: "2026-05-01", ContractSymbol: putSym, Quantity: 1}},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       2.00,
+		Collateral:        50000,
+		Status:            "open",
+		Source:            "order",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	// 1. Resting TP limit close order submitted.
+	res1, keep1, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || !keep1 || res1.ExitsTriggered != 1 {
+		t.Fatalf("step 1 (TP): res=%+v keep=%v err=%v, want ExitsTriggered=1 keep=true", res1, keep1, err)
+	}
+
+	// 2. Same TP still triggered -> must NOT duplicate resting TP limit order.
+	resDup, keepDup, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || !keepDup || resDup.ExitsTriggered != 0 {
+		t.Fatalf("step 2 (no dup TP): res=%+v keep=%v err=%v, want ExitsTriggered=0 keep=true", resDup, keepDup, err)
+	}
+
+	// 3. Market crashes -> SL triggers (markCost = 4.50 -> -125% loss >= 100% SL).
+	// SuperviseTradeGroup MUST cancel resting TP limit and submit SL market close.
+	mock.chains["SPY|2026-05-01"] = []broker.OptionContract{
+		{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-01", Bid: 4.40, Ask: 4.60},
+	}
+	res2, keep2, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || !keep2 || res2.ExitsTriggered != 1 || res2.Canceled != 1 {
+		t.Fatalf("step 3 (SL preempt): res=%+v keep=%v err=%v, want ExitsTriggered=1 Canceled=1 keep=true", res2, keep2, err)
+	}
+
+	// 4. Subsequent tick with active market SL must NOT duplicate SL.
+	res3, keep3, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || !keep3 || res3.ExitsTriggered != 0 {
+		t.Fatalf("step 4 (no dup SL): res=%+v keep=%v err=%v, want ExitsTriggered=0 keep=true", res3, keep3, err)
+	}
+}
