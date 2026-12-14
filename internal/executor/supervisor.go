@@ -248,6 +248,46 @@ func computeTradeGroupCloseCost(tg store.TradeGroupRecord, chain []broker.Option
 	return closeMid, closeNatural, true
 }
 
+// evaluateTimeExitTrigger checks exit_dte and exit_minutes_before_close in a unified, orthogonal way:
+//   - exit_dte == 0 && exit_minutes_before_close > 0: close N minutes before NYSE close on expiration day (dte == 0).
+//   - exit_dte > 0  && exit_minutes_before_close == 0: close immediately once remaining DTE <= exit_dte.
+//   - exit_dte > 0  && exit_minutes_before_close > 0: close N minutes before NYSE close on the exit_dte day
+//     (or immediately if already past it, i.e. dte < exit_dte).
+func evaluateTimeExitTrigger(strat *store.StrategyRecord, expiration string, now time.Time) string {
+	if strat == nil || (strat.ExitDTE <= 0 && strat.ExitMinutesBeforeClose <= 0) {
+		return ""
+	}
+	if expiration == "" {
+		// Defensive fallback for imported trade groups without an expiration date.
+		if strat.ExitMinutesBeforeClose > 0 && scheduler.IsPastMinutesBeforeClose(now, strat.ExitMinutesBeforeClose) {
+			return "auto_time"
+		}
+		return ""
+	}
+	dte, err := engine.DaysToExpiration(expiration, now)
+	if err != nil {
+		return ""
+	}
+	switch {
+	case strat.ExitDTE > 0 && strat.ExitMinutesBeforeClose > 0:
+		if dte < strat.ExitDTE {
+			return "auto_dte"
+		}
+		if dte == strat.ExitDTE && scheduler.IsPastMinutesBeforeClose(now, strat.ExitMinutesBeforeClose) {
+			return "auto_time"
+		}
+	case strat.ExitDTE > 0:
+		if dte <= strat.ExitDTE {
+			return "auto_dte"
+		}
+	case strat.ExitMinutesBeforeClose > 0:
+		if dte == 0 && scheduler.IsPastMinutesBeforeClose(now, strat.ExitMinutesBeforeClose) {
+			return "auto_time"
+		}
+	}
+	return ""
+}
+
 // SuperviseExitRules evaluates open TradeGroups against strategy take-profit, stop-loss, and DTE exit rules.
 func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, error) {
 	var res SuperviseResult
@@ -423,15 +463,8 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 						triggerSource = "auto_tp"
 					}
 				}
-				if triggerSource == "" && strat.ExitDTE > 0 && tg.Expiration != "" {
-					if dte, dErr := engine.DaysToExpiration(tg.Expiration, now); dErr == nil && dte <= strat.ExitDTE {
-						triggerSource = "auto_dte"
-					}
-				}
-				if triggerSource == "" && strat.ExitMinutesBeforeClose > 0 {
-					if scheduler.IsPastMinutesBeforeClose(now, strat.ExitMinutesBeforeClose) {
-						triggerSource = "auto_time"
-					}
+				if triggerSource == "" {
+					triggerSource = evaluateTimeExitTrigger(strat, tg.Expiration, now)
 				}
 				if triggerSource == "" {
 					continue
@@ -609,15 +642,8 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 			triggerSource = "auto_tp"
 		}
 	}
-	if triggerSource == "" && strat.ExitDTE > 0 && tg.Expiration != "" {
-		if dte, dErr := engine.DaysToExpiration(tg.Expiration, effectiveNow); dErr == nil && dte <= strat.ExitDTE {
-			triggerSource = "auto_dte"
-		}
-	}
-	if triggerSource == "" && strat.ExitMinutesBeforeClose > 0 {
-		if scheduler.IsPastMinutesBeforeClose(effectiveNow, strat.ExitMinutesBeforeClose) {
-			triggerSource = "auto_time"
-		}
+	if triggerSource == "" {
+		triggerSource = evaluateTimeExitTrigger(strat, tg.Expiration, effectiveNow)
 	}
 	if triggerSource == "" {
 		return res, true, nil

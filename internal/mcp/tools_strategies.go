@@ -53,8 +53,8 @@ type createStrategyInput struct {
 	ExitEnabled           bool     `json:"exit_enabled,omitempty" jsonschema:"Enable automated exit rules (take profit / stop loss / exit DTE / exit time)"`
 	TakeProfitPct         float64  `json:"take_profit_pct,omitempty" jsonschema:"Take profit threshold as decimal of entry credit (e.g. 0.50 = close at 50% max profit)"`
 	StopLossPct           float64  `json:"stop_loss_pct,omitempty" jsonschema:"Stop loss threshold as decimal multiple of entry credit (e.g. 2.0 = stop out at 200% of credit loss)"`
-	ExitDTE                int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables)"`
-	ExitMinutesBeforeClose int      `json:"exit_minutes_before_close,omitempty" jsonschema:"Force close N minutes before NYSE session close (e.g. 15 -> 15:45 ET regular, 12:45 ET early close; 0 disables)"`
+	ExitDTE                int      `json:"exit_dte,omitempty" jsonschema:"Force close when remaining DTE <= this value (0 disables; when combined with exit_minutes_before_close, closes N minutes before NYSE close on the exit_dte day)"`
+	ExitMinutesBeforeClose int      `json:"exit_minutes_before_close,omitempty" jsonschema:"Force close N minutes before NYSE session close on expiration day (dte=0), or on the exit_dte day when exit_dte > 0 (e.g. 15 -> 15:45 ET regular, 12:45 ET early close; 0 disables)"`
 	ExitOrderType          string   `json:"exit_order_type,omitempty" jsonschema:"Exit order type: limit or market"`
 	ORBFilter             string   `json:"orb_filter,omitempty" jsonschema:"Opening Range Breakout filter: none, breakout_up, breakout_down, or inside_range"`
 	ORBWindowMin          int      `json:"orb_window_min,omitempty" jsonschema:"ORB window in minutes (default 15)"`

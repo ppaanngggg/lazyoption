@@ -421,3 +421,103 @@ func TestComputeTradeGroupCloseCost_ZeroBidWingConsistency(t *testing.T) {
 		t.Fatalf("CSP close cost = (mid=%.4f, nat=%.4f), want (0.0100, 0.0200)", closeMid2, closeNat2)
 	}
 }
+
+func TestEvaluateTimeExitTrigger_Matrix(t *testing.T) {
+	loc := nyLocation()
+
+	cases := []struct {
+		name       string
+		exitDTE    int
+		exitMin    int
+		expiration string
+		now        time.Time
+		want       string
+	}{
+		{
+			name:       "ExitMinOnly_MultiDTE_DoesNotCloseBeforeExpiryDay",
+			exitDTE:    0,
+			exitMin:    15,
+			expiration: "2026-05-08",
+			now:        time.Date(2026, 5, 1, 15, 50, 0, 0, loc), // DTE=7, 15:50 ET
+			want:       "",
+		},
+		{
+			name:       "ExitMinOnly_ExpiryDay_BeforeCutoff",
+			exitDTE:    0,
+			exitMin:    15,
+			expiration: "2026-05-01",
+			now:        time.Date(2026, 5, 1, 15, 44, 0, 0, loc), // DTE=0, 15:44 ET
+			want:       "",
+		},
+		{
+			name:       "ExitMinOnly_ExpiryDay_AtCutoff",
+			exitDTE:    0,
+			exitMin:    15,
+			expiration: "2026-05-01",
+			now:        time.Date(2026, 5, 1, 15, 45, 0, 0, loc), // DTE=0, 15:45 ET
+			want:       "auto_time",
+		},
+		{
+			name:       "ExitMinOnly_EarlyCloseDay_BlackFriday",
+			exitDTE:    0,
+			exitMin:    15,
+			expiration: "2025-11-28",
+			now:        time.Date(2025, 11, 28, 12, 45, 0, 0, loc), // DTE=0, 12:45 ET (13:00 close)
+			want:       "auto_time",
+		},
+		{
+			name:       "ExitDTEOnly_ClosesImmediatelyAtOpen",
+			exitDTE:    7,
+			exitMin:    0,
+			expiration: "2026-05-08",
+			now:        time.Date(2026, 5, 1, 9, 35, 0, 0, loc), // DTE=7, 09:35 ET
+			want:       "auto_dte",
+		},
+		{
+			name:       "BothSet_OnExitDTEDay_WaitsUntilBeforeClose",
+			exitDTE:    7,
+			exitMin:    15,
+			expiration: "2026-05-08",
+			now:        time.Date(2026, 5, 1, 15, 0, 0, 0, loc), // DTE=7, 15:00 ET
+			want:       "",
+		},
+		{
+			name:       "BothSet_OnExitDTEDay_TriggersAtCutoff",
+			exitDTE:    7,
+			exitMin:    15,
+			expiration: "2026-05-08",
+			now:        time.Date(2026, 5, 1, 15, 45, 0, 0, loc), // DTE=7, 15:45 ET
+			want:       "auto_time",
+		},
+		{
+			name:       "BothSet_PastExitDTE_FallbackImmediate",
+			exitDTE:    7,
+			exitMin:    15,
+			expiration: "2026-05-08",
+			now:        time.Date(2026, 5, 2, 10, 0, 0, 0, loc), // DTE=6 < 7
+			want:       "auto_dte",
+		},
+		{
+			name:       "BothDisabled_HoldToExpiration",
+			exitDTE:    0,
+			exitMin:    0,
+			expiration: "2026-05-01",
+			now:        time.Date(2026, 5, 1, 15, 59, 0, 0, loc),
+			want:       "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			strat := &store.StrategyRecord{
+				ExitEnabled:            true,
+				ExitDTE:                tc.exitDTE,
+				ExitMinutesBeforeClose: tc.exitMin,
+			}
+			got := evaluateTimeExitTrigger(strat, tc.expiration, tc.now)
+			if got != tc.want {
+				t.Fatalf("evaluateTimeExitTrigger() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

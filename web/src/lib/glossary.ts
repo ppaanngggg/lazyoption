@@ -198,12 +198,12 @@ export const GLOSSARY = {
   exit_dte: {
     title: 'Close at DTE (≤)',
     description:
-      'Forces the position closed once remaining days to expiration drops to or below this threshold (0 disables).',
+      'Forces the position closed once remaining days to expiration drops to or below this threshold (0 disables). When combined with Close Before Market Close, waits until N minutes before NYSE close on the exit DTE day.',
   },
   exit_minutes_before_close: {
     title: 'Close Before Market Close',
     description:
-      'Forces open positions closed N minutes before NYSE session close (16:00 ET regular / 13:00 ET early close) to avoid pin risk and assignment.',
+      'Forces open positions closed N minutes before NYSE session close (16:00 ET regular / 13:00 ET early close) on expiration day (DTE 0), or on the Close at DTE day when Close at DTE > 0.',
   },
   exit_order_type: {
     title: 'Exit Order Type',
