@@ -202,6 +202,9 @@ func passLegLiquidity(c broker.OptionContract, liq LegLiquidity, side string, pr
 	if c.Ask <= 0 && c.Bid <= 0 {
 		return false
 	}
+	if side == "sell" && c.Bid <= 0 {
+		return false
+	}
 	if liq.MinVolume > 0 && c.Volume < liq.MinVolume {
 		return false
 	}
@@ -234,6 +237,9 @@ func legPriceForSide(c broker.OptionContract, side string, pricing PricingMode) 
 	}
 	if c.Bid > 0 && c.Ask > 0 {
 		return (c.Bid + c.Ask) / 2.0
+	}
+	if side == "sell" {
+		return c.Bid
 	}
 	if c.Ask > 0 {
 		return c.Ask / 2.0

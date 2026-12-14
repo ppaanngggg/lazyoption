@@ -174,6 +174,10 @@ func ComputeContractGreeksWithTime(c broker.OptionContract, spot, tYears, r floa
 	var marketPrice float64
 	if c.Bid > 0 && c.Ask > 0 {
 		marketPrice = 0.5 * (c.Bid + c.Ask)
+	} else if c.Bid == 0 && c.Ask > 0 {
+		// Live zero-bid quote: use 0.5*Ask rather than falling back to stale Last,
+		// which could fabricate a phantom delta on a worthless $0.00/$0.02 option.
+		marketPrice = 0.5 * c.Ask
 	} else if c.Last > 0 {
 		marketPrice = c.Last
 	}

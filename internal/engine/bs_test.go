@@ -623,3 +623,32 @@ func TestEvaluateStrategy_FailedIVSolverRejectedWhenMinDeltaZero(t *testing.T) {
 		t.Fatalf("expected overwrite=true to clear stale Greeks on IV failure, got %+v", enriched[0].Greeks)
 	}
 }
+
+func TestZeroBidSellRejected_BuyAllowed_AndNoStaleLastDelta(t *testing.T) {
+	// 1. passLegLiquidity + legPriceForSide: zero-bid SELL must be rejected under PricingMid,
+	// while zero-bid BUY (e.g. bid=0, ask=0.01 protective wing) must be allowed.
+	zeroBidContract := broker.OptionContract{
+		Symbol: "SPY_500P", OptionType: "put", Strike: 500, Bid: 0.0, Ask: 0.02, Last: 0.85, Volume: 100,
+	}
+	if passLegLiquidity(zeroBidContract, LegLiquidity{}, "sell", PricingMid) {
+		t.Fatal("zero-bid SELL leg passed passLegLiquidity under PricingMid; must be rejected")
+	}
+	if px := legPriceForSide(zeroBidContract, "sell", PricingMid); px != 0 {
+		t.Fatalf("zero-bid SELL legPriceForSide(PricingMid)=%.4f, want 0", px)
+	}
+	if !passLegLiquidity(zeroBidContract, LegLiquidity{}, "buy", PricingMid) {
+		t.Fatal("zero-bid BUY protective wing (bid=0, ask=0.02) was rejected; must be allowed")
+	}
+	if px := legPriceForSide(zeroBidContract, "buy", PricingMid); math.Abs(px-0.01) > 1e-9 {
+		t.Fatalf("zero-bid BUY legPriceForSide(PricingMid)=%.4f, want 0.01", px)
+	}
+
+	// 2. ComputeContractGreeksWithTime: when Bid==0 && Ask>0, must NOT fall back to stale Last=0.85
+	// which would fabricate a phantom ~0.20+ delta on a worthless $0.00/$0.02 option.
+	spot := 510.0
+	tYears := 3.0 / (365.0 * 24.0) // 3 hours to expiry
+	g := ComputeContractGreeksWithTime(zeroBidContract, spot, tYears, DefaultRiskFreeRate)
+	if math.Abs(g.Greeks.Delta) > 0.05 {
+		t.Fatalf("zero-bid $0.00/$0.02 option with stale Last=0.85 got phantom delta=%.4f (want <= 0.05)", g.Greeks.Delta)
+	}
+}
