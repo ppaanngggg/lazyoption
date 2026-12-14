@@ -11,11 +11,20 @@ import (
 	"lazyoption/internal/broker/sim"
 )
 
+// DefaultOptionQuoteTTL is the maximum age of a cached option quote snapshot in ReplayProvider.
+// Quotes older than this duration relative to clock.Now() are evicted so stale quotes are not used.
+const DefaultOptionQuoteTTL = 2 * time.Minute
+
+type cachedOptionQuote struct {
+	contract broker.OptionContract
+	tsNs     int64
+}
+
 type expirationCursor struct {
 	quotes []OptionQuote
 	cursor int
 	lastNs int64
-	latest map[string]broker.OptionContract
+	latest map[string]cachedOptionQuote
 	cached []broker.OptionContract
 	dirty  bool
 }
@@ -23,8 +32,9 @@ type expirationCursor struct {
 // ReplayProvider serves point-in-time historical market data from any CacheStore using a virtual Clock.
 // It implements broker.MarketDataProvider, broker.IntradayBarProvider, and replay.MarketDataSource.
 type ReplayProvider struct {
-	cache CacheStore
-	clock *sim.Clock
+	cache    CacheStore
+	clock    *sim.Clock
+	quoteTTL time.Duration
 
 	loadedDate        string
 	underlyingBars    map[string][]UnderlyingBar
@@ -48,12 +58,18 @@ func NewReplayProvider(cache CacheStore, clock *sim.Clock) *ReplayProvider {
 	return &ReplayProvider{
 		cache:             cache,
 		clock:             clock,
+		quoteTTL:          DefaultOptionQuoteTTL,
 		underlyingBars:    make(map[string][]UnderlyingBar),
 		loadedUnderlying:  make(map[string]bool),
 		expirationsBySym:  make(map[string][]string),
 		optionQuotesByExp: make(map[string]map[string]*expirationCursor),
 		lastSpot:          make(map[string]float64),
 	}
+}
+
+// SetOptionQuoteTTL overrides the maximum age of cached option quotes (<= 0 disables eviction).
+func (p *ReplayProvider) SetOptionQuoteTTL(ttl time.Duration) {
+	p.quoteTTL = ttl
 }
 
 // Name returns the underlying cache store identifier.
@@ -121,7 +137,7 @@ func (p *ReplayProvider) loadExpirationCursor(sym, dateStr, exp string) (*expira
 	cur := &expirationCursor{
 		quotes: rows,
 		lastNs: -1,
-		latest: make(map[string]broker.OptionContract),
+		latest: make(map[string]cachedOptionQuote),
 		dirty:  true,
 	}
 	if p.optionQuotesByExp[sym] == nil {
@@ -319,18 +335,30 @@ func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*ex
 		if q.Expiration != expiration {
 			continue
 		}
-		cur.latest[q.RawSymbol] = broker.OptionContract{
-			Symbol:         q.RawSymbol,
-			Underlying:     sym,
-			OptionType:     q.OptionType,
-			Strike:         q.Strike,
-			ExpirationDate: expiration,
-			Bid:            q.Bid,
-			Ask:            q.Ask,
-			Last:           q.Last,
-			Volume:         q.Volume,
+		cur.latest[q.RawSymbol] = cachedOptionQuote{
+			contract: broker.OptionContract{
+				Symbol:         q.RawSymbol,
+				Underlying:     sym,
+				OptionType:     q.OptionType,
+				Strike:         q.Strike,
+				ExpirationDate: expiration,
+				Bid:            q.Bid,
+				Ask:            q.Ask,
+				Last:           q.Last,
+				Volume:         q.Volume,
+			},
+			tsNs: q.TsNs,
 		}
 		cur.dirty = true
+	}
+	if p.quoteTTL > 0 && len(cur.latest) > 0 && nowNs != cur.lastNs {
+		cutoffNs := nowNs - p.quoteTTL.Nanoseconds()
+		for k, entry := range cur.latest {
+			if entry.tsNs < cutoffNs {
+				delete(cur.latest, k)
+				cur.dirty = true
+			}
+		}
 	}
 	cur.lastNs = nowNs
 	return cur, nil
@@ -352,8 +380,8 @@ func (p *ReplayProvider) GetOptionContracts(_ context.Context, symbol, expiratio
 		if sym == "" {
 			continue
 		}
-		if c, ok := cur.latest[sym]; ok {
-			out = append(out, c)
+		if entry, ok := cur.latest[sym]; ok {
+			out = append(out, entry.contract)
 		}
 	}
 	return out, nil
@@ -372,8 +400,8 @@ func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration st
 			cur.cached = nil
 		} else {
 			snap := make([]broker.OptionContract, 0, len(cur.latest))
-			for _, c := range cur.latest {
-				snap = append(snap, c)
+			for _, entry := range cur.latest {
+				snap = append(snap, entry.contract)
 			}
 			sort.Slice(snap, func(i, j int) bool {
 				if snap[i].OptionType != snap[j].OptionType {

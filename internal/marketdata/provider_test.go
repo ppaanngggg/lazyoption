@@ -223,3 +223,64 @@ func TestReplayProvider_GetOptionContracts_FastLookup(t *testing.T) {
 		t.Fatalf("GetOptionChain t1001: len=%d err=%v", len(chain), err)
 	}
 }
+
+func TestReplayProvider_OptionQuoteTTL(t *testing.T) {
+	loc := NYLocation()
+	dateStr := "2026-05-01"
+	t1000 := time.Date(2026, 5, 1, 10, 0, 0, 0, loc)
+	t1002 := time.Date(2026, 5, 1, 10, 2, 0, 0, loc)
+	t1003 := time.Date(2026, 5, 1, 10, 3, 0, 0, loc)
+	t1005 := time.Date(2026, 5, 1, 10, 5, 0, 0, loc)
+
+	stalePut := "SPY   260501P00490000"
+	freshPut := "SPY   260501P00500000"
+
+	cache := &memCacheStore{
+		quotes: map[string][]OptionQuote{
+			"SPY|" + dateStr + "|" + dateStr: {
+				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: stalePut, OptionType: "put", Strike: 490, Bid: 0.20, Ask: 0.25},
+				{Underlying: "SPY", Expiration: dateStr, TsNs: t1000.UnixNano(), RawSymbol: freshPut, OptionType: "put", Strike: 500, Bid: 1.00, Ask: 1.10},
+				{Underlying: "SPY", Expiration: dateStr, TsNs: t1002.UnixNano(), RawSymbol: freshPut, OptionType: "put", Strike: 500, Bid: 1.05, Ask: 1.15},
+				{Underlying: "SPY", Expiration: dateStr, TsNs: t1005.UnixNano(), RawSymbol: stalePut, OptionType: "put", Strike: 490, Bid: 0.05, Ask: 0.08},
+			},
+		},
+	}
+
+	ctx := context.Background()
+	clock := sim.NewClock(t1002)
+	prov := NewReplayProvider(cache, clock)
+
+	// At 10:02 (exact 2m boundary), 10:00 quote is still within DefaultOptionQuoteTTL (2m).
+	chain, err := prov.GetOptionChain(ctx, "SPY", dateStr)
+	if err != nil || len(chain) != 2 {
+		t.Fatalf("at 10:02 expected 2 contracts, got len=%d err=%v", len(chain), err)
+	}
+
+	// At 10:03 (age 3m > 2m), stalePut is evicted while freshPut (age 1m) remains.
+	clock.Set(t1003)
+	chain, err = prov.GetOptionChain(ctx, "SPY", dateStr)
+	if err != nil || len(chain) != 1 || chain[0].Symbol != freshPut {
+		t.Fatalf("at 10:03 expected only freshPut, got %+v err=%v", chain, err)
+	}
+	direct, err := prov.GetOptionContracts(ctx, "SPY", dateStr, []string{stalePut, freshPut})
+	if err != nil || len(direct) != 1 || direct[0].Symbol != freshPut {
+		t.Fatalf("at 10:03 GetOptionContracts expected only freshPut, got %+v err=%v", direct, err)
+	}
+
+	// At 10:05, stalePut receives a fresh quote (0.05/0.08) and reappears; freshPut (last seen 10:02, age 3m) is now evicted.
+	clock.Set(t1005)
+	chain, err = prov.GetOptionChain(ctx, "SPY", dateStr)
+	if err != nil || len(chain) != 1 || chain[0].Symbol != stalePut || chain[0].Bid != 0.05 {
+		t.Fatalf("at 10:05 expected refreshed stalePut only, got %+v err=%v", chain, err)
+	}
+
+	// Disabling TTL (<= 0) keeps older quotes when clock resets.
+	prov.SetOptionQuoteTTL(0)
+	clock.Set(t1000)
+	_, _ = prov.GetOptionChain(ctx, "SPY", dateStr)
+	clock.Set(t1003)
+	chain, err = prov.GetOptionChain(ctx, "SPY", dateStr)
+	if err != nil || len(chain) != 2 {
+		t.Fatalf("with TTL=0 expected 2 contracts at 10:03, got len=%d err=%v", len(chain), err)
+	}
+}
