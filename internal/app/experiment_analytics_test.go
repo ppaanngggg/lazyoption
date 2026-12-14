@@ -663,3 +663,107 @@ func TestExperimentTimeline_DebitTradePLPct(t *testing.T) {
 		t.Fatalf("debit TradeGroup PLPct = %.4f, want 0.5000", gotPLPct)
 	}
 }
+
+func TestAssessAssignmentRisk_DebitVerticalBetweenStrikesNotFullITM(t *testing.T) {
+	// Bull Call Spread (debit): long 500C, short 505C. Spot settles at 502 (between strikes: long ITM, short OTM).
+	// Must NOT be misclassified as full_itm!
+	bullCall := store.TradeGroupRecord{
+		Status: "expired",
+		Legs: []store.SignalLegRecord{
+			{Action: "buy", OptionType: "call", Strike: 500},
+			{Action: "sell", OptionType: "call", Strike: 505},
+		},
+	}
+	gotCall := assessAssignmentRisk(bullCall, nil, []store.LedgerEventRecord{
+		{EventType: "spread_settle", UnderlyingPrice: 502.0},
+	})
+	if gotCall != nil && gotCall.Level == "full_itm" {
+		t.Fatalf("bull_call_spread between strikes (spot=502, long=500, short=505) misclassified as full_itm: %+v", gotCall)
+	}
+
+	// Bear Put Spread (debit): long 505P, short 500P. Spot settles at 502 (between strikes: long ITM, short OTM).
+	bearPut := store.TradeGroupRecord{
+		Status: "expired",
+		Legs: []store.SignalLegRecord{
+			{Action: "buy", OptionType: "put", Strike: 505},
+			{Action: "sell", OptionType: "put", Strike: 500},
+		},
+	}
+	gotPut := assessAssignmentRisk(bearPut, nil, []store.LedgerEventRecord{
+		{EventType: "spread_settle", UnderlyingPrice: 502.0},
+	})
+	if gotPut != nil && gotPut.Level == "full_itm" {
+		t.Fatalf("bear_put_spread between strikes (spot=502, long=505, short=500) misclassified as full_itm: %+v", gotPut)
+	}
+}
+
+func TestGetExperimentTimeline_CrossStrategySpreadSettlePreservesPinRisk(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	exp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name: "Cross-Strategy Settlement Pin Risk", FromDate: "2026-05-04", ToDate: "2026-05-04",
+		Status: "completed", InitialCash: 100000, FinalEquity: 99800,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tOpen := time.Date(2026, 5, 4, 14, 0, 0, 0, time.UTC)
+	tClose := time.Date(2026, 5, 4, 20, 0, 0, 0, time.UTC)
+	closedTS := tClose.Format(time.RFC3339)
+	sq := st.(*store.SQLiteStore)
+	scoped := sq.ForExperiment(exp.ID, func() time.Time { return tOpen }, nil)
+
+	// Strategy A holds 500P/490P ($10 wide); Strategy B holds 498P/495P ($3 wide).
+	// sim/broker.go pairs globally by descending strike -> emits cross-paired spread_settle:
+	// "SPY260504P00500000 / SPY260504P00495000" and "SPY260504P00498000 / SPY260504P00490000" at spot 497.0.
+	stratA := int64(-1)
+	_, err = scoped.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:   &stratA,
+		StrategyName: "Strat A 10-wide",
+		Symbol:       "SPY",
+		Structure:    "bull_put_spread",
+		Expiration:   "2026-05-04",
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY260504P00500000", Quantity: 1},
+			{Action: "buy", OptionType: "put", Strike: 490, ContractSymbol: "SPY260504P00490000", Quantity: 1},
+		},
+		OpenQuantity: 1, RemainingQuantity: 0, EntryCredit: 1.00, RealizedPL: -200.0,
+		Status: "expired", CloseReason: "expired", OpenedAt: tOpen.Format(time.RFC3339), ClosedAt: &closedTS,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveExperimentLedger(exp.ID, []store.LedgerEventRecord{
+		{
+			Timestamp:       closedTS,
+			EventType:       "spread_settle",
+			Symbol:          "SPY",
+			ContractSymbol:  "SPY260504P00500000 / SPY260504P00495000",
+			UnderlyingPrice: 497.0,
+			Quantity:        1,
+		},
+		{
+			Timestamp:       closedTS,
+			EventType:       "spread_settle",
+			Symbol:          "SPY",
+			ContractSymbol:  "SPY260504P00498000 / SPY260504P00490000",
+			UnderlyingPrice: 497.0,
+			Quantity:        1,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tl, err := svc.GetExperimentTimeline(exp.ID, ExperimentTimelineQuery{})
+	if err != nil {
+		t.Fatalf("GetExperimentTimeline: %v", err)
+	}
+	if len(tl.Items) != 1 || len(tl.Items[0].TradeGroups) != 1 {
+		t.Fatalf("expected 1 trade group, got %+v", tl.Items)
+	}
+	ar := tl.Items[0].TradeGroups[0].AssignmentRisk
+	if ar == nil || ar.Level != "pin_risk" || math.Abs(ar.SettlementSpot-497.0) > 1e-6 {
+		t.Fatalf("cross-strategy spread_settle dropped Pin Risk: got %+v, want pin_risk @ spot 497.0", ar)
+	}
+}

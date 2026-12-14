@@ -222,6 +222,15 @@ func assessAssignmentRisk(
 	entryOrder *store.TradeOrderRecord,
 	ledgerEvents []store.LedgerEventRecord,
 ) *AssignmentRiskInfo {
+	return assessAssignmentRiskWithSpot(tg, entryOrder, ledgerEvents, 0)
+}
+
+func assessAssignmentRiskWithSpot(
+	tg store.TradeGroupRecord,
+	entryOrder *store.TradeOrderRecord,
+	ledgerEvents []store.LedgerEventRecord,
+	fallbackSpot float64,
+) *AssignmentRiskInfo {
 	status := strings.ToLower(strings.TrimSpace(tg.Status))
 	if status != "expired" && status != "assigned" {
 		return nil
@@ -232,7 +241,7 @@ func assessAssignmentRisk(
 	for _, ev := range ledgerEvents {
 		et := strings.ToLower(strings.TrimSpace(ev.EventType))
 		switch et {
-		case "spread_settle", "expire_otm", "assign_put", "assign_call":
+		case "spread_settle", "expire_otm", "expire_long", "assign_put", "assign_call":
 			if spot == 0 && ev.UnderlyingPrice > 0 {
 				spot = ev.UnderlyingPrice
 			}
@@ -242,6 +251,9 @@ func assessAssignmentRisk(
 				assignedCall = true
 			}
 		}
+	}
+	if spot == 0 && fallbackSpot > 0 {
+		spot = fallbackSpot
 	}
 
 	legs := tg.Legs
@@ -359,7 +371,7 @@ func assessAssignmentRisk(
 	}
 
 	// 2. Full ITM: both short and long legs ITM (auto-offsetting exercise/assignment).
-	if hasShortPut && hasLongPut && spot < longPut {
+	if hasShortPut && hasLongPut && spot < shortPut && spot < longPut {
 		dist := math.Round((shortPut-spot)*100) / 100
 		return &AssignmentRiskInfo{
 			Level:           "full_itm",
@@ -369,7 +381,7 @@ func assessAssignmentRisk(
 			Summary:         fmt.Sprintf("Full ITM: spot $%.2f breached both short $%.0fP and long $%.0fP (offsetting exercise/assignment)", spot, shortPut, longPut),
 		}
 	}
-	if hasShortCall && hasLongCall && spot > longCall {
+	if hasShortCall && hasLongCall && spot > shortCall && spot > longCall {
 		dist := math.Round((spot-shortCall)*100) / 100
 		return &AssignmentRiskInfo{
 			Level:           "full_itm",
@@ -765,6 +777,21 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	exitStatsMap := make(map[string]*ExperimentExitStat)
 	monthlyStatsMap := make(map[string]*ExperimentMonthlyStat)
 	loc := nyLocation()
+	settlementSpotBySymDate := make(map[string]float64)
+	for _, pe := range parsedLedger {
+		if pe.ev.UnderlyingPrice <= 0 || pe.ev.Symbol == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(pe.ev.EventType)) {
+		case "spread_settle", "expire_otm", "expire_long", "assign_put", "assign_call":
+			if !pe.ts.IsZero() {
+				key := strings.ToUpper(strings.TrimSpace(pe.ev.Symbol)) + "|" + pe.ts.In(loc).Format("2006-01-02")
+				if settlementSpotBySymDate[key] == 0 {
+					settlementSpotBySymDate[key] = pe.ev.UnderlyingPrice
+				}
+			}
+		}
+	}
 
 	for _, tg := range groups {
 		item := ExperimentTradeItem{
@@ -825,13 +852,11 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			}
 			sort.Ints(candidateIndices)
 		}
+		var fallbackSettleSpot float64
 		for _, idx := range candidateIndices {
 			pe := parsedLedger[idx]
 			ev := pe.ev
 			if ev.Symbol != "" && !strings.EqualFold(ev.Symbol, tg.Symbol) {
-				continue
-			}
-			if !ledgerContractMatchesLegs(ev.ContractSymbol, legSyms) {
 				continue
 			}
 			if hasOpen && pe.ts.Before(openT.Add(-time.Minute)) {
@@ -840,7 +865,19 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			if hasClose && pe.ts.After(closeT.Add(time.Minute)) {
 				continue
 			}
+			if fallbackSettleSpot == 0 && ev.UnderlyingPrice > 0 {
+				switch strings.ToLower(strings.TrimSpace(ev.EventType)) {
+				case "spread_settle", "expire_otm", "expire_long", "assign_put", "assign_call":
+					fallbackSettleSpot = ev.UnderlyingPrice
+				}
+			}
+			if !ledgerContractMatchesLegs(ev.ContractSymbol, legSyms) {
+				continue
+			}
 			item.LedgerEvents = append(item.LedgerEvents, ev)
+		}
+		if fallbackSettleSpot == 0 && tg.Expiration != "" && tg.Symbol != "" {
+			fallbackSettleSpot = settlementSpotBySymDate[strings.ToUpper(strings.TrimSpace(tg.Symbol))+"|"+strings.TrimSpace(tg.Expiration)]
 		}
 
 		denom := math.Abs(tg.EntryCredit) * float64(tg.OpenQuantity) * 100.0
@@ -848,7 +885,7 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			item.PLPct = tg.RealizedPL / denom
 		}
 
-		item.AssignmentRisk = assessAssignmentRisk(tg, item.EntryOrder, item.LedgerEvents)
+		item.AssignmentRisk = assessAssignmentRiskWithSpot(tg, item.EntryOrder, item.LedgerEvents, fallbackSettleSpot)
 		if item.AssignmentRisk != nil {
 			switch item.AssignmentRisk.Level {
 			case "pin_risk", "assigned":

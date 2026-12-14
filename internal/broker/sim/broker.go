@@ -394,7 +394,7 @@ func (b *Broker) RecordEquityPoint(ctx context.Context, t time.Time) EquityPoint
 		TotalCash:    bal.TotalCash,
 		OptionBP:     bal.OptionBP,
 		UnrealizedPL: bal.UnrealizedPL,
-		RealizedPL:   b.realizedPL,
+		RealizedPL:   roundSimMoney(b.realizedPL),
 	}
 	b.equityCurve = append(b.equityCurve, pt)
 	return pt
@@ -453,7 +453,7 @@ func (b *Broker) Summary(ctx context.Context) Summary {
 	s := Summary{
 		InitialEquity:    b.initialEquity,
 		FinalEquity:      bal.TotalEquity,
-		RealizedPL:       b.realizedPL,
+		RealizedPL:       roundSimMoney(b.realizedPL),
 		UnrealizedPL:     bal.UnrealizedPL,
 		TotalCommissions: b.totalCommissions,
 		OrdersPlaced:     len(b.orders),
@@ -880,8 +880,8 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 
 			shBasisSlice := sh.costBasis * (float64(paired) / float64(-sh.quantity))
 			lgBasisSlice := lg.costBasis * (float64(paired) / float64(lg.quantity))
-			plDelta := netCash - (shBasisSlice + lgBasisSlice)
-			b.realizedPL += plDelta
+			plDelta := roundSimMoney(netCash - (shBasisSlice + lgBasisSlice))
+			b.realizedPL = roundSimMoney(b.realizedPL + plDelta)
 			b.ledger = append(b.ledger, LedgerEvent{
 				Timestamp:       t,
 				EventType:       "spread_settle",
@@ -963,8 +963,8 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 					proceeds := sh.strike * shares
 					b.cash += proceeds
 					eqBasisSlice := eq.costBasis * (shares / eq.quantity)
-					plDelta := (proceeds - basisSlice) - eqBasisSlice
-					b.realizedPL += plDelta
+					plDelta := roundSimMoney((proceeds - basisSlice) - eqBasisSlice)
+					b.realizedPL = roundSimMoney(b.realizedPL + plDelta)
 					eq.quantity -= shares
 					eq.costBasis -= eqBasisSlice
 					if math.Abs(eq.quantity) < 1e-9 {
@@ -988,8 +988,8 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 					intr := optionIntrinsic("call", sh.strike, spot)
 					cashOut := intr * 100.0 * float64(rem)
 					b.cash -= cashOut
-					plDelta := (-cashOut) - basisSlice
-					b.realizedPL += plDelta
+					plDelta := roundSimMoney((-cashOut) - basisSlice)
+					b.realizedPL = roundSimMoney(b.realizedPL + plDelta)
 					b.assignments++
 					b.recordSettlementLocked(sh.symbol, spot, true, t)
 					b.ledger = append(b.ledger, LedgerEvent{
@@ -1007,8 +1007,8 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 				}
 			} else {
 				// Expired worthless OTM -> keep full credit as realized P&L.
-				plDelta := -basisSlice
-				b.realizedPL += plDelta
+				plDelta := roundSimMoney(-basisSlice)
+				b.realizedPL = roundSimMoney(b.realizedPL + plDelta)
 				b.recordSettlementLocked(sh.symbol, spot, false, t)
 				b.ledger = append(b.ledger, LedgerEvent{
 					Timestamp:       t,
@@ -1035,8 +1035,8 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 			intr := optionIntrinsic(k.optionType, lg.strike, spot)
 			cashIn := intr * 100.0 * float64(rem)
 			b.cash += cashIn
-			plDelta := cashIn - basisSlice
-			b.realizedPL += plDelta
+			plDelta := roundSimMoney(cashIn - basisSlice)
+			b.realizedPL = roundSimMoney(b.realizedPL + plDelta)
 			b.expirations++
 			b.recordSettlementLocked(lg.symbol, spot, false, t)
 			b.ledger = append(b.ledger, LedgerEvent{
@@ -1232,7 +1232,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		grossCash := execCredit * 100.0 * float64(orderQty)
 		b.cash += grossCash - commission
 		b.totalCommissions += commission
-		b.realizedPL -= commission
+		b.realizedPL = roundSimMoney(b.realizedPL - commission)
 
 		// Allocate position cost basis across legs proportionally while preserving each leg's
 		// economic sign (sell legs <= 0, buy legs >= 0) so sum(costBasis) == -grossCash.
@@ -1283,7 +1283,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			ContractSymbol:  contractDesc,
 			Quantity:        float64(orderQty),
 			CashDelta:       grossCash - commission,
-			RealizedPLDelta: closedPL - commission,
+			RealizedPLDelta: roundSimMoney(closedPL - commission),
 			CashAfter:       b.cash,
 			Note:            fmt.Sprintf("Order %s filled @ $%.2f (comm $%.2f)", o.record.ID, o.record.AvgFillPrice, commission),
 		})
@@ -1662,4 +1662,12 @@ func nyLocation() *time.Location {
 		return time.FixedZone("EST", -5*3600)
 	}
 	return loc
+}
+
+func roundSimMoney(v float64) float64 {
+	r := math.Round(v*1e6) / 1e6
+	if r == 0 {
+		return 0
+	}
+	return r
 }
