@@ -66,13 +66,14 @@ type DeploymentFilter struct {
 
 // ScanRunRecord represents a single scan execution batch.
 type ScanRunRecord struct {
-	ID          int64   `json:"id"`
-	TriggerType string  `json:"trigger_type"`
-	StrategyID  *int64  `json:"strategy_id"`
-	Mode        string  `json:"mode"`
-	Status      string  `json:"status"`
-	SignalCount int     `json:"signal_count"`
-	OrderCount  int     `json:"order_count"`
+	ID              int64   `json:"id"`
+	TriggerType     string  `json:"trigger_type"`
+	StrategyID      *int64  `json:"strategy_id"`
+	StrategyName    string  `json:"strategy_name,omitempty"`
+	Mode            string  `json:"mode"`
+	Status          string  `json:"status"`
+	SignalCount     int     `json:"signal_count"`
+	OrderCount      int     `json:"order_count"`
 	ErrorMsg        string  `json:"error_msg"`
 	DiagnosticsJSON string  `json:"diagnostics_json,omitempty"`
 	StartedAt       string  `json:"started_at"`
@@ -104,6 +105,7 @@ type SignalRecord struct {
 	ID              int64             `json:"id"`
 	RunID           int64             `json:"run_id"`
 	StrategyID      *int64            `json:"strategy_id"`
+	StrategyName    string            `json:"strategy_name,omitempty"`
 	Symbol          string            `json:"symbol"`
 	ContractSymbol  string            `json:"contract_symbol"`
 	UnderlyingPrice float64           `json:"underlying_price"`
@@ -132,6 +134,7 @@ type SignalRecord struct {
 // SignalFilter filters persisted signals when querying.
 type SignalFilter struct {
 	RunID          *int64
+	DeploymentID   *int64
 	StrategyID     *int64
 	Structure      string
 	Symbol         string

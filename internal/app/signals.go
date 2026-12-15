@@ -42,6 +42,7 @@ type SignalPayoff struct {
 // ListSignalsInput filters persisted signals.
 type ListSignalsInput struct {
 	RunID          *int64
+	DeploymentID   *int64
 	StrategyID     *int64
 	AllRuns        bool
 	Structure      string
@@ -190,6 +191,16 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 		return store.ScanRunRecord{}, err
 	}
 
+	// Record delivery of this scan run to every enabled deployment (both signal_only and auto)
+	// so each deployment permanently tracks all signals it received even if strategies are later unlinked/deleted.
+	depIDs := make([]int64, 0, len(deployments))
+	for _, dep := range deployments {
+		depIDs = append(depIDs, dep.ID)
+	}
+	if err := s.store.RecordDeploymentScanRuns(outcome.Run.ID, strat.Name, depIDs); err != nil {
+		return store.ScanRunRecord{}, fmt.Errorf("record deployment scan runs: %w", err)
+	}
+
 	// Fan out execution ONLY to enabled "auto" deployments.
 	totalOrders := 0
 	var execWarnings []string
@@ -294,9 +305,23 @@ func (s *Service) ListScanRuns(limit int) ([]store.ScanRunRecord, error) {
 	return s.store.ListScanRuns(limit)
 }
 
+// ListScanRunsForDeployment returns the most recent scan runs delivered to a specific deployment.
+func (s *Service) ListScanRunsForDeployment(deploymentID int64, limit int) ([]store.ScanRunRecord, error) {
+	if deploymentID <= 0 {
+		return nil, invalidInput("invalid deployment_id")
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	return s.store.ListScanRunsForDeployment(deploymentID, limit)
+}
+
 // ListSignals returns signals for a specific scan run, across all runs (when AllRuns is true),
 // or for the latest completed run when RunID is nil and AllRuns is false.
 func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
+	if input.DeploymentID != nil && *input.DeploymentID <= 0 {
+		return SignalsResult{}, invalidInput("invalid deployment_id")
+	}
 	if input.StrategyID != nil && *input.StrategyID <= 0 {
 		return SignalsResult{}, invalidInput("invalid strategy_id")
 	}
@@ -332,6 +357,24 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 		} else if limit > 500 {
 			limit = 500
 		}
+	case input.DeploymentID != nil:
+		depRuns, rErr := s.store.ListScanRunsForDeployment(*input.DeploymentID, 1)
+		if rErr != nil {
+			return SignalsResult{}, rErr
+		}
+		if len(depRuns) == 0 {
+			return SignalsResult{
+				Run:     nil,
+				Signals: []store.SignalRecord{},
+			}, nil
+		}
+		latest := depRuns[0]
+		run = &latest
+		id := latest.ID
+		runID = &id
+		if input.Limit > 0 {
+			limit = min(input.Limit, 500)
+		}
 	default:
 		run, err = s.store.GetLatestCompletedScanRun()
 		if err != nil {
@@ -356,6 +399,7 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 	}
 	sigFilter := store.SignalFilter{
 		RunID:          runID,
+		DeploymentID:   input.DeploymentID,
 		StrategyID:     input.StrategyID,
 		Structure:      strings.TrimSpace(input.Structure),
 		Symbol:         strings.TrimSpace(input.Symbol),

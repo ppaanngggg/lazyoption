@@ -163,6 +163,15 @@ CREATE TABLE IF NOT EXISTS deployment_strategies (
 
 CREATE INDEX IF NOT EXISTS idx_deployment_strategies_strategy ON deployment_strategies(strategy_id);
 
+CREATE TABLE IF NOT EXISTS deployment_scan_runs (
+	deployment_id INTEGER NOT NULL,
+	run_id INTEGER NOT NULL,
+	strategy_name TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (deployment_id, run_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployment_scan_runs_run ON deployment_scan_runs(run_id);
+
 CREATE TABLE IF NOT EXISTS scan_runs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	experiment_id INTEGER,
@@ -937,6 +946,9 @@ func (s *SQLiteStore) DeleteDeployment(id int64) error {
 	if _, err := tx.Exec(`DELETE FROM deployment_strategies WHERE deployment_id = ?`, id); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM deployment_scan_runs WHERE deployment_id = ?`, id); err != nil {
+		return err
+	}
 	res, err := tx.Exec(`DELETE FROM strategy_deployments WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -1251,8 +1263,9 @@ func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	return *updated, nil
 }
 
-// DeleteStrategy deletes a strategy, removes its links from deployment_strategies,
-// and cascade-deletes any deployments that no longer have any attached strategies.
+// DeleteStrategy deletes a strategy, unlinks it from deployment_strategies, and
+// auto-pauses any deployments that no longer have any attached strategies (preserving
+// the deployment and its historical execution/signal records).
 func (s *SQLiteStore) DeleteStrategy(id int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1263,7 +1276,13 @@ func (s *SQLiteStore) DeleteStrategy(id int64) error {
 	if _, err := tx.Exec(`DELETE FROM deployment_strategies WHERE strategy_id = ?`, id); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM strategy_deployments WHERE NOT EXISTS (SELECT 1 FROM deployment_strategies ds WHERE ds.deployment_id = strategy_deployments.id)`); err != nil {
+	if _, err := tx.Exec(
+		`UPDATE strategy_deployments
+		 SET enabled = 0, updated_at = ?
+		 WHERE enabled = 1
+		   AND NOT EXISTS (SELECT 1 FROM deployment_strategies ds WHERE ds.deployment_id = strategy_deployments.id)`,
+		s.nowUTC(),
+	); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM strategies WHERE id = ?`, id); err != nil {
@@ -1274,7 +1293,7 @@ func (s *SQLiteStore) DeleteStrategy(id int64) error {
 
 // --- ScanRuns CRUD ---
 
-const scanRunSelectCols = `id, trigger_type, strategy_id, mode, status, signal_count, order_count, error_msg, diagnostics_json, started_at, finished_at`
+const scanRunSelectCols = `sr.id, sr.trigger_type, sr.strategy_id, COALESCE(st.name, ''), sr.mode, sr.status, sr.signal_count, sr.order_count, sr.error_msg, sr.diagnostics_json, sr.started_at, sr.finished_at`
 
 func scanScanRun(sc rowScanner) (ScanRunRecord, error) {
 	var (
@@ -1283,7 +1302,7 @@ func scanScanRun(sc rowScanner) (ScanRunRecord, error) {
 		finishedAt sql.NullString
 	)
 	err := sc.Scan(
-		&sr.ID, &sr.TriggerType, &strategyID, &sr.Mode, &sr.Status,
+		&sr.ID, &sr.TriggerType, &strategyID, &sr.StrategyName, &sr.Mode, &sr.Status,
 		&sr.SignalCount, &sr.OrderCount, &sr.ErrorMsg, &sr.DiagnosticsJSON, &sr.StartedAt, &finishedAt,
 	)
 	if err != nil {
@@ -1351,9 +1370,82 @@ func (s *SQLiteStore) ListScanRuns(limit int) ([]ScanRunRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	whereExp, expArgs := s.expWhere("experiment_id")
+	whereExp, expArgs := s.expWhere("sr.experiment_id")
 	args := append(expArgs, limit)
-	rows, err := s.db.Query(`SELECT `+scanRunSelectCols+` FROM scan_runs WHERE `+whereExp+` ORDER BY id DESC LIMIT ?`, args...)
+	rows, err := s.db.Query(
+		`SELECT `+scanRunSelectCols+`
+		 FROM scan_runs sr
+		 LEFT JOIN strategies st ON st.id = sr.strategy_id
+		 WHERE `+whereExp+`
+		 ORDER BY sr.id DESC LIMIT ?`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []ScanRunRecord{}
+	for rows.Next() {
+		sr, err := scanScanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sr)
+	}
+	return out, rows.Err()
+}
+
+// RecordDeploymentScanRuns records that the given scan run was delivered to each deploymentID.
+func (s *SQLiteStore) RecordDeploymentScanRuns(runID int64, strategyName string, deploymentIDs []int64) error {
+	if runID <= 0 || len(deploymentIDs) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO deployment_scan_runs (deployment_id, run_id, strategy_name) VALUES (?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	name := strings.TrimSpace(strategyName)
+	seen := make(map[int64]bool, len(deploymentIDs))
+	for _, depID := range deploymentIDs {
+		if depID <= 0 || seen[depID] {
+			continue
+		}
+		seen[depID] = true
+		if _, err := stmt.Exec(depID, runID, name); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListScanRunsForDeployment returns recent scan runs delivered to a specific deployment, newest first.
+func (s *SQLiteStore) ListScanRunsForDeployment(deploymentID int64, limit int) ([]ScanRunRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	whereExp, expArgs := s.expWhere("sr.experiment_id")
+	args := make([]any, 0, len(expArgs)+2)
+	args = append(args, deploymentID)
+	args = append(args, expArgs...)
+	args = append(args, limit)
+	rows, err := s.db.Query(
+		`SELECT sr.id, sr.trigger_type, sr.strategy_id, COALESCE(NULLIF(dsr.strategy_name, ''), st.name, ''), sr.mode, sr.status, sr.signal_count, sr.order_count, sr.error_msg, sr.diagnostics_json, sr.started_at, sr.finished_at
+		 FROM scan_runs sr
+		 INNER JOIN deployment_scan_runs dsr ON dsr.run_id = sr.id
+		 LEFT JOIN strategies st ON st.id = sr.strategy_id
+		 WHERE dsr.deployment_id = ? AND `+whereExp+`
+		 ORDER BY sr.id DESC LIMIT ?`,
+		args...,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1372,8 +1464,15 @@ func (s *SQLiteStore) ListScanRuns(limit int) ([]ScanRunRecord, error) {
 
 // GetLatestCompletedScanRun returns the newest scan run with status = 'completed', or nil if none exists.
 func (s *SQLiteStore) GetLatestCompletedScanRun() (*ScanRunRecord, error) {
-	whereExp, expArgs := s.expWhere("experiment_id")
-	row := s.db.QueryRow(`SELECT `+scanRunSelectCols+` FROM scan_runs WHERE `+whereExp+` AND status = 'completed' ORDER BY id DESC LIMIT 1`, expArgs...)
+	whereExp, expArgs := s.expWhere("sr.experiment_id")
+	row := s.db.QueryRow(
+		`SELECT `+scanRunSelectCols+`
+		 FROM scan_runs sr
+		 LEFT JOIN strategies st ON st.id = sr.strategy_id
+		 WHERE `+whereExp+` AND sr.status = 'completed'
+		 ORDER BY sr.id DESC LIMIT 1`,
+		expArgs...,
+	)
 	sr, err := scanScanRun(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1386,7 +1485,13 @@ func (s *SQLiteStore) GetLatestCompletedScanRun() (*ScanRunRecord, error) {
 
 // GetScanRun returns a scan run by ID, or nil if not found.
 func (s *SQLiteStore) GetScanRun(id int64) (*ScanRunRecord, error) {
-	row := s.db.QueryRow(`SELECT `+scanRunSelectCols+` FROM scan_runs WHERE id = ?`, id)
+	row := s.db.QueryRow(
+		`SELECT `+scanRunSelectCols+`
+		 FROM scan_runs sr
+		 LEFT JOIN strategies st ON st.id = sr.strategy_id
+		 WHERE sr.id = ?`,
+		id,
+	)
 	sr, err := scanScanRun(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1495,10 +1600,10 @@ func (s *SQLiteStore) SaveScanSignals(runID int64, signals []SignalRecord) error
 	return tx.Commit()
 }
 
-const signalSelectCols = `id, strategy_id, run_id, symbol, contract_symbol, underlying_price, structure,
-	strike, expiration, dte, delta, premium, annual_return, pop,
-	net_credit, max_profit, max_loss, collateral, breakevens_json, legs_json,
-	net_delta, net_theta, sufficient_bp, pricing_mode, cost_basis, created_at`
+const signalSelectColsBase = `s.id, s.strategy_id, s.run_id, s.symbol, s.contract_symbol, s.underlying_price, s.structure,
+	s.strike, s.expiration, s.dte, s.delta, s.premium, s.annual_return, s.pop,
+	s.net_credit, s.max_profit, s.max_loss, s.collateral, s.breakevens_json, s.legs_json,
+	s.net_delta, s.net_theta, s.sufficient_bp, s.pricing_mode, s.cost_basis, s.created_at`
 
 func scanSignal(sc rowScanner) (SignalRecord, error) {
 	var (
@@ -1514,6 +1619,7 @@ func scanSignal(sc rowScanner) (SignalRecord, error) {
 		&sig.Strike, &sig.Expiration, &sig.DTE, &sig.Delta, &sig.Premium, &sig.AnnualReturn, &sig.POP,
 		&sig.NetCredit, &sig.MaxProfit, &sig.MaxLoss, &sig.Collateral, &beJSON, &legsJSON,
 		&sig.NetDelta, &sig.NetTheta, &sufficientBP, &sig.PricingMode, &sig.CostBasis, &sig.CreatedAt,
+		&sig.StrategyName,
 	)
 	if err != nil {
 		return SignalRecord{}, err
@@ -1548,36 +1654,42 @@ func scanSignal(sc rowScanner) (SignalRecord, error) {
 	return sig, nil
 }
 
-func (s *SQLiteStore) buildSignalWhere(f SignalFilter) ([]string, []any) {
-	whereExp, expArgs := s.expWhere("experiment_id")
+func (s *SQLiteStore) buildSignalWhere(f SignalFilter) (string, []string, []any) {
+	whereExp, expArgs := s.expWhere("s.experiment_id")
+	fromSQL := `signals s`
 	clauses := []string{whereExp}
 	args := append([]any{}, expArgs...)
+	if f.DeploymentID != nil {
+		fromSQL += ` INNER JOIN deployment_scan_runs dsr ON dsr.run_id = s.run_id`
+		clauses = append(clauses, "dsr.deployment_id = ?")
+		args = append(args, *f.DeploymentID)
+	}
 	if f.RunID != nil {
-		clauses = append(clauses, "run_id = ?")
+		clauses = append(clauses, "s.run_id = ?")
 		args = append(args, *f.RunID)
 	}
 	if f.StrategyID != nil {
-		clauses = append(clauses, "strategy_id = ?")
+		clauses = append(clauses, "s.strategy_id = ?")
 		args = append(args, *f.StrategyID)
 	}
 	if st := strings.TrimSpace(f.Structure); st != "" && !strings.EqualFold(st, "all") {
-		clauses = append(clauses, "structure = ?")
+		clauses = append(clauses, "s.structure = ?")
 		args = append(args, st)
 	}
 	if sym := strings.ToUpper(strings.TrimSpace(f.Symbol)); sym != "" {
-		clauses = append(clauses, "UPPER(symbol) = ?")
+		clauses = append(clauses, "UPPER(s.symbol) = ?")
 		args = append(args, sym)
 	}
 	if f.OnlyAffordable {
-		clauses = append(clauses, "sufficient_bp = 1")
+		clauses = append(clauses, "s.sufficient_bp = 1")
 	}
-	return clauses, args
+	return fromSQL, clauses, args
 }
 
 // CountSignals returns the total number of signals matching the filter.
 func (s *SQLiteStore) CountSignals(f SignalFilter) (int, error) {
-	clauses, args := s.buildSignalWhere(f)
-	query := `SELECT COUNT(*) FROM signals`
+	fromSQL, clauses, args := s.buildSignalWhere(f)
+	query := `SELECT COUNT(*) FROM ` + fromSQL
 	if len(clauses) > 0 {
 		query += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
@@ -1591,9 +1703,13 @@ func (s *SQLiteStore) CountSignals(f SignalFilter) (int, error) {
 // ListSignals queries signals matching the filter, preserving persisted strategy rank order
 // unless SortBy/SortDir is explicitly specified.
 func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
-	clauses, args := s.buildSignalWhere(f)
+	fromSQL, clauses, args := s.buildSignalWhere(f)
 
-	query := `SELECT ` + signalSelectCols + ` FROM signals`
+	stratNameExpr := `COALESCE(st.name, '')`
+	if f.DeploymentID != nil {
+		stratNameExpr = `COALESCE(NULLIF(dsr.strategy_name, ''), st.name, '')`
+	}
+	query := `SELECT ` + signalSelectColsBase + `, ` + stratNameExpr + ` FROM ` + fromSQL + ` LEFT JOIN strategies st ON st.id = s.strategy_id`
 	if len(clauses) > 0 {
 		query += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
@@ -1605,18 +1721,18 @@ func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 	}
 	switch sortBy {
 	case "annual_return":
-		query += ` ORDER BY annual_return ` + dirSQL + `, id ` + dirSQL
+		query += ` ORDER BY s.annual_return ` + dirSQL + `, s.id ` + dirSQL
 	case "net_credit":
-		query += ` ORDER BY net_credit ` + dirSQL + `, id ` + dirSQL
+		query += ` ORDER BY s.net_credit ` + dirSQL + `, s.id ` + dirSQL
 	case "time":
-		query += ` ORDER BY id ` + dirSQL
+		query += ` ORDER BY s.id ` + dirSQL
 	default:
 		if sortDir == "asc" || sortDir == "desc" {
-			query += ` ORDER BY id ` + dirSQL
+			query += ` ORDER BY s.id ` + dirSQL
 		} else if f.RunID != nil {
-			query += ` ORDER BY id ASC`
+			query += ` ORDER BY s.id ASC`
 		} else {
-			query += ` ORDER BY run_id DESC, id ASC`
+			query += ` ORDER BY s.run_id DESC, s.id ASC`
 		}
 	}
 	if f.Limit > 0 {
@@ -1647,7 +1763,13 @@ func (s *SQLiteStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 
 // GetSignalByID returns a single signal by ID, or nil if not found.
 func (s *SQLiteStore) GetSignalByID(id int64) (*SignalRecord, error) {
-	row := s.db.QueryRow(`SELECT `+signalSelectCols+` FROM signals WHERE id = ?`, id)
+	row := s.db.QueryRow(
+		`SELECT `+signalSelectColsBase+`, COALESCE(st.name, '')
+		 FROM signals s
+		 LEFT JOIN strategies st ON st.id = s.strategy_id
+		 WHERE s.id = ?`,
+		id,
+	)
 	sig, err := scanSignal(row)
 	if err == sql.ErrNoRows {
 		return nil, nil

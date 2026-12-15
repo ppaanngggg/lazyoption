@@ -9,7 +9,34 @@ import (
 )
 
 func (s *Server) handleListScanRuns(w http.ResponseWriter, r *http.Request) {
-	runs, err := s.svc.ListScanRuns(30)
+	q := r.URL.Query()
+	limit := 30
+	if limitParam := strings.TrimSpace(q.Get("limit")); limitParam != "" {
+		parsed, err := strconv.Atoi(limitParam)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid limit")
+			return
+		}
+		if parsed > 100 {
+			parsed = 100
+		}
+		limit = parsed
+	}
+	if depParam := strings.TrimSpace(q.Get("deployment_id")); depParam != "" {
+		depID, err := strconv.ParseInt(depParam, 10, 64)
+		if err != nil || depID <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid deployment_id")
+			return
+		}
+		runs, err := s.svc.ListScanRunsForDeployment(depID, limit)
+		if err != nil {
+			writeAppError(w, err, "failed to list scan runs")
+			return
+		}
+		writeJSON(w, http.StatusOK, runs)
+		return
+	}
+	runs, err := s.svc.ListScanRuns(limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list scan runs")
 		return
@@ -22,10 +49,11 @@ func (s *Server) handleListSignals(w http.ResponseWriter, r *http.Request) {
 	runIDParam := strings.TrimSpace(q.Get("run_id"))
 
 	var (
-		runID      *int64
-		strategyID *int64
-		allRuns    bool
-		limit      int
+		runID        *int64
+		deploymentID *int64
+		strategyID   *int64
+		allRuns      bool
+		limit        int
 	)
 	if strings.EqualFold(runIDParam, "all") {
 		allRuns = true
@@ -36,6 +64,15 @@ func (s *Server) handleListSignals(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		runID = &parsed
+	}
+
+	if depParam := strings.TrimSpace(q.Get("deployment_id")); depParam != "" {
+		parsed, err := strconv.ParseInt(depParam, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid deployment_id")
+			return
+		}
+		deploymentID = &parsed
 	}
 
 	if stratParam := strings.TrimSpace(q.Get("strategy_id")); stratParam != "" {
@@ -58,6 +95,7 @@ func (s *Server) handleListSignals(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.svc.ListSignals(app.ListSignalsInput{
 		RunID:          runID,
+		DeploymentID:   deploymentID,
 		StrategyID:     strategyID,
 		AllRuns:        allRuns,
 		Structure:      strings.TrimSpace(q.Get("structure")),

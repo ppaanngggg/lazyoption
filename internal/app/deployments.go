@@ -236,6 +236,9 @@ func (s *Service) UpdateDeployment(id int64, in UpdateDeploymentInput) (store.De
 	if in.Enabled != nil {
 		next.Enabled = *in.Enabled
 	}
+	if next.Enabled && len(next.StrategyIDs) == 0 {
+		return store.DeploymentRecord{}, invalidInput("cannot enable a deployment with no strategies; attach at least one strategy first")
+	}
 	if in.Mode != nil {
 		mode := strings.ToLower(strings.TrimSpace(*in.Mode))
 		if mode != store.DeploymentModeSignalOnly && mode != store.DeploymentModeAuto {

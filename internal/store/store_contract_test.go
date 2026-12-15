@@ -180,7 +180,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		}
 
 		// Multi-strategy deployment: deleting one strategy keeps the deployment with remaining strategy;
-		// deleting the last strategy cascade-deletes the now-empty deployment.
+		// deleting the last strategy preserves the deployment as auto-paused with empty strategies
+		// and preserves historical scan runs / signals delivered to it.
 		sigDep2, err := st.CreateDeployment(DeploymentRecord{
 			Name:        "Pair Signal",
 			StrategyIDs: []int64{strat.ID, strat2.ID},
@@ -190,18 +191,60 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil {
 			t.Fatalf("CreateDeployment(sigDep2): %v", err)
 		}
+		runDelivered, err := st.CreateScanRun("scheduled", &strat.ID, "signal_only")
+		if err != nil {
+			t.Fatalf("CreateScanRun: %v", err)
+		}
+		if err := st.SaveScanSignals(runDelivered.ID, []SignalRecord{
+			{
+				RunID:          runDelivered.ID,
+				StrategyID:     &strat.ID,
+				Symbol:         "SPY",
+				ContractSymbol: "SPY260619P00450000",
+				Structure:      "csp",
+				Strike:         450,
+				Expiration:     "2026-06-19",
+				DTE:            14,
+				Delta:          -0.25,
+				Premium:        2.5,
+				NetCredit:      2.5,
+				AnnualReturn:   0.25,
+				SufficientBP:   true,
+			},
+		}); err != nil {
+			t.Fatalf("SaveScanSignals: %v", err)
+		}
+		if err := st.FinishScanRun(runDelivered.ID, "completed", 1, 0, ""); err != nil {
+			t.Fatalf("FinishScanRun: %v", err)
+		}
+		if err := st.RecordDeploymentScanRuns(runDelivered.ID, strat.Name, []int64{sigDep2.ID}); err != nil {
+			t.Fatalf("RecordDeploymentScanRuns: %v", err)
+		}
 		if err := st.DeleteStrategy(strat.ID); err != nil {
 			t.Fatalf("DeleteStrategy(strat): %v", err)
 		}
 		gotHalf, err := st.GetDeployment(sigDep2.ID)
-		if err != nil || gotHalf == nil || len(gotHalf.StrategyIDs) != 1 || gotHalf.StrategyIDs[0] != strat2.ID {
-			t.Fatalf("expected sigDep2 to retain strat2 after deleting strat, got (%+v, %v)", gotHalf, err)
+		if err != nil || gotHalf == nil || len(gotHalf.StrategyIDs) != 1 || gotHalf.StrategyIDs[0] != strat2.ID || !gotHalf.Enabled {
+			t.Fatalf("expected sigDep2 to retain strat2 and stay enabled after deleting strat, got (%+v, %v)", gotHalf, err)
 		}
 		if err := st.DeleteStrategy(strat2.ID); err != nil {
 			t.Fatalf("DeleteStrategy(strat2): %v", err)
 		}
-		if got, err := st.GetDeployment(sigDep2.ID); err != nil || got != nil {
-			t.Fatalf("expected sigDep2 cascade-deleted when last strategy removed, got (%+v, %v)", got, err)
+		gotEmpty, err := st.GetDeployment(sigDep2.ID)
+		if err != nil || gotEmpty == nil || len(gotEmpty.StrategyIDs) != 0 || gotEmpty.Enabled {
+			t.Fatalf("expected sigDep2 preserved & auto-paused when last strategy removed, got (%+v, %v)", gotEmpty, err)
+		}
+		depRuns, err := st.ListScanRunsForDeployment(sigDep2.ID, 10)
+		if err != nil || len(depRuns) != 1 || depRuns[0].ID != runDelivered.ID || depRuns[0].StrategyName != strat.Name {
+			t.Fatalf("ListScanRunsForDeployment after strategy delete = (%+v, %v), want 1 run with StrategyName=%q", depRuns, err, strat.Name)
+		}
+		depSigs, err := st.ListSignals(SignalFilter{DeploymentID: &sigDep2.ID})
+		if err != nil || len(depSigs) != 1 || depSigs[0].StrategyName != strat.Name {
+			t.Fatalf("ListSignals(DeploymentID) after strategy delete = (%+v, %v), want 1 signal with StrategyName=%q", depSigs, err, strat.Name)
+		}
+		depSigCount, err := st.CountSignals(SignalFilter{DeploymentID: &sigDep2.ID})
+		if err != nil || depSigCount != 1 {
+			t.Fatalf("CountSignals(DeploymentID) = (%d, %v), want 1", depSigCount, err)
 		}
 	})
 

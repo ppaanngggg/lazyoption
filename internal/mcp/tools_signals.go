@@ -10,7 +10,8 @@ import (
 )
 
 type listScanRunsInput struct {
-	Limit int `json:"limit,omitempty" jsonschema:"Maximum number of recent scan runs to return (default 30, max 100)"`
+	DeploymentID *int64 `json:"deployment_id,omitempty" jsonschema:"Optional deployment ID to return only scan runs delivered to that deployment (preserved even if strategies are later unlinked or deleted)"`
+	Limit        int    `json:"limit,omitempty" jsonschema:"Maximum number of recent scan runs to return (default 30, max 100)"`
 }
 
 type listScanRunsOutput struct {
@@ -20,6 +21,7 @@ type listScanRunsOutput struct {
 
 type listSignalsInput struct {
 	RunID          *int64 `json:"run_id,omitempty" jsonschema:"Scan run ID; omit to use the latest completed scan run (ignored when all_runs is true)"`
+	DeploymentID   *int64 `json:"deployment_id,omitempty" jsonschema:"Filter by deployment ID to return only signals delivered to that deployment (preserved even if strategies are later unlinked or deleted)"`
 	StrategyID     *int64 `json:"strategy_id,omitempty" jsonschema:"Filter by strategy ID"`
 	AllRuns        bool   `json:"all_runs,omitempty" jsonschema:"When true, return recent signals across all scan runs (newest runs first) instead of a single run"`
 	Structure      string `json:"structure,omitempty" jsonschema:"Filter by structure: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
@@ -45,7 +47,7 @@ type signalIDInput struct {
 func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "scan_run_list",
-		Description: "List recent option scan runs and their status, signal counts, and order counts.",
+		Description: "List recent option scan runs and their status, signal counts, and order counts. Pass deployment_id to list only runs delivered to a specific deployment.",
 		Annotations: readOnlyAnn("List Scan Runs", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listScanRunsInput) (*mcp.CallToolResult, listScanRunsOutput, error) {
 		limit := in.Limit
@@ -54,9 +56,17 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 		} else if limit > 100 {
 			limit = 100
 		}
-		runs, err := svc.ListScanRuns(limit)
+		var (
+			runs []store.ScanRunRecord
+			err  error
+		)
+		if in.DeploymentID != nil {
+			runs, err = svc.ListScanRunsForDeployment(*in.DeploymentID, limit)
+		} else {
+			runs, err = svc.ListScanRuns(limit)
+		}
 		if err != nil {
-			return nil, listScanRunsOutput{}, err
+			return nil, listScanRunsOutput{}, wrapToolError("scan_run_list", err)
 		}
 		if runs == nil {
 			runs = []store.ScanRunRecord{}
@@ -66,7 +76,7 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "signal_list",
-		Description: "List option trade signals from a scan run (defaults to the latest completed run, or across all runs when all_runs=true), with optional strategy_id/structure/symbol filters and pagination. Prices on signals are per-share USD; collateral/max_profit/max_loss are total USD per contract.",
+		Description: "List option trade signals from a scan run (defaults to the latest completed run, or across all runs when all_runs=true), with optional deployment_id/strategy_id/structure/symbol filters and pagination. Prices on signals are per-share USD; collateral/max_profit/max_loss are total USD per contract.",
 		InputSchema: schemaWithEnums[listSignalsInput](map[string][]any{
 			"structure": {"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"},
 		}),
@@ -84,6 +94,7 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 		res, err := svc.ListSignals(app.ListSignalsInput{
 			RunID:          in.RunID,
+			DeploymentID:   in.DeploymentID,
 			StrategyID:     in.StrategyID,
 			AllRuns:        in.AllRuns,
 			Structure:      in.Structure,

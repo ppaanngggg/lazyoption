@@ -103,8 +103,10 @@ type Store interface {
 	UpdateStrategy(r StrategyRecord) (StrategyRecord, error)
 	DeleteStrategy(id int64) error
 
-	// Scan runs (listing)
+	// Scan runs (listing & deployment delivery tracking)
 	ListScanRuns(limit int) ([]ScanRunRecord, error)
+	ListScanRunsForDeployment(deploymentID int64, limit int) ([]ScanRunRecord, error)
+	RecordDeploymentScanRuns(runID int64, strategyName string, deploymentIDs []int64) error
 	GetLatestCompletedScanRun() (*ScanRunRecord, error)
 
 	// Signals (counts)

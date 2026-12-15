@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -198,7 +199,7 @@ func TestDeployments_CascadeDeleteAndEvents(t *testing.T) {
 		}
 	}
 
-	// Deleting the strategy cascade-deletes its deployments.
+	// Deleting the strategy unlinks it and auto-pauses the now-empty deployment instead of deleting it.
 	if err := svc.DeleteStrategy(strat.ID); err != nil {
 		t.Fatalf("DeleteStrategy: %v", err)
 	}
@@ -206,8 +207,100 @@ func TestDeployments_CascadeDeleteAndEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListDeployments: %v", err)
 	}
-	if len(deps) != 0 {
-		t.Fatalf("expected 0 deployments after DeleteStrategy, got %+v", deps)
+	if len(deps) != 1 || deps[0].ID != dep.ID || len(deps[0].StrategyIDs) != 0 || deps[0].Enabled {
+		t.Fatalf("expected 1 auto-paused empty deployment after DeleteStrategy, got %+v", deps)
+	}
+	// Re-enabling an empty deployment must be rejected until a strategy is attached.
+	enableTrue := true
+	if _, err := svc.UpdateDeployment(dep.ID, app.UpdateDeploymentInput{Enabled: &enableTrue}); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when enabling empty deployment, got %v", err)
+	}
+}
+
+func TestDeployments_SignalDeliverySurvivesStrategyDeleteAndIsolatesHistory(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+	ctx := context.Background()
+
+	fb := newFakeBroker("sig-history")
+	svc.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return fb, "sandbox", nil
+	})
+
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "Sig Paper", Provider: "alpaca", Env: "sandbox", AccountID: "ACC-SIG", Token: "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	if _, err := svc.UpdateSettings(settings.UpdateInput{MarketDataAccountID: &acc.ID}); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+
+	strat, err := svc.CreateStrategy(validCSPStrategy("History CSP", nil))
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	depA, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		Name:        "Dep A Signal",
+		StrategyIDs: []int64{strat.ID},
+		Mode:        store.DeploymentModeSignalOnly,
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(depA): %v", err)
+	}
+
+	// Run #1: only depA exists & is enabled.
+	run1, err := svc.RunScheduledStrategyForTest(ctx, strat.ID)
+	if err != nil {
+		t.Fatalf("RunScheduledStrategyForTest(run1): %v", err)
+	}
+
+	// Create depB AFTER run #1.
+	depB, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		Name:            "Dep B Auto",
+		StrategyIDs:     []int64{strat.ID},
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &acc.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(depB): %v", err)
+	}
+
+	// Run #2: both depA and depB receive signals.
+	run2, err := svc.RunScheduledStrategyForTest(ctx, strat.ID)
+	if err != nil {
+		t.Fatalf("RunScheduledStrategyForTest(run2): %v", err)
+	}
+
+	// Delete the strategy: both deployments survive (auto-paused) and keep their exact delivered signals.
+	if err := svc.DeleteStrategy(strat.ID); err != nil {
+		t.Fatalf("DeleteStrategy: %v", err)
+	}
+
+	runsA, err := svc.ListScanRunsForDeployment(depA.ID, 20)
+	if err != nil || len(runsA) != 2 || runsA[0].ID != run2.ID || runsA[1].ID != run1.ID {
+		t.Fatalf("ListScanRunsForDeployment(depA) = (%+v, %v), want [run2, run1]", runsA, err)
+	}
+	runsB, err := svc.ListScanRunsForDeployment(depB.ID, 20)
+	if err != nil || len(runsB) != 1 || runsB[0].ID != run2.ID {
+		t.Fatalf("ListScanRunsForDeployment(depB) = (%+v, %v), want [run2] only", runsB, err)
+	}
+
+	sigsA, err := svc.ListSignals(app.ListSignalsInput{DeploymentID: &depA.ID, AllRuns: true})
+	wantA := run1.SignalCount + run2.SignalCount
+	if err != nil || sigsA.Total != wantA || len(sigsA.Signals) != wantA || sigsA.Signals[0].StrategyName != "History CSP" {
+		t.Fatalf("ListSignals(depA) = (%+v, %v), want %d signals with preserved strategy_name", sigsA, err, wantA)
+	}
+	sigsB, err := svc.ListSignals(app.ListSignalsInput{DeploymentID: &depB.ID, AllRuns: true})
+	if err != nil || sigsB.Total != run2.SignalCount || len(sigsB.Signals) != run2.SignalCount {
+		t.Fatalf("ListSignals(depB) = (%+v, %v), want %d signals from run2 only", sigsB, err, run2.SignalCount)
+	}
+	for _, sig := range sigsB.Signals {
+		if sig.RunID != run2.ID || sig.StrategyName != "History CSP" {
+			t.Fatalf("unexpected signal in depB: %+v", sig)
+		}
 	}
 }
 
