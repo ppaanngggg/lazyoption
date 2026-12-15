@@ -97,7 +97,18 @@ func mustPreset(t *testing.T, id string, symbols ...string) engine.StrategySpec 
 }
 
 func TestStrategiesCRUD(t *testing.T) {
-	srv, _ := setupTestServer(t)
+	srv, st := setupTestServer(t)
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "CRUD Sandbox",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK-CRUD",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
 	h := srv.Handler()
 
 	// Strategy presets endpoint
@@ -133,10 +144,11 @@ func TestStrategiesCRUD(t *testing.T) {
 	spec.MaxOpenPositions = 3
 
 	createPayload := map[string]any{
-		"name":         "AAPL CSP",
-		"enabled":      true,
-		"auto_execute": true,
-		"spec":         spec,
+		"name":              "AAPL CSP",
+		"broker_account_id": acc.ID,
+		"enabled":           true,
+		"auto_execute":      true,
+		"spec":              spec,
 	}
 	rec = doJSON(t, h, http.MethodPost, "/api/strategies", createPayload)
 	if rec.Code != http.StatusCreated {
@@ -332,7 +344,18 @@ func TestUnconfiguredBroker(t *testing.T) {
 }
 
 func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
-	srv, _ := setupTestServer(t)
+	srv, st := setupTestServer(t)
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Scan Sandbox",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK-SCAN",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
 		return &stubBroker{exp: exp}, "sandbox", nil
@@ -352,11 +375,11 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 	ccSpec.Symbols = []string{}
 
 	strategiesToCreate := []map[string]any{
-		{"name": "Demo CSP", "enabled": true, "spec": mkSpec("csp", "AAPL")},
-		{"name": "Demo CC Auto", "enabled": true, "auto_cc_positions": true, "spec": ccSpec},
-		{"name": "Demo Bull Put", "enabled": true, "spec": mkSpec("bull_put_spread", "NVDA")},
-		{"name": "Demo Bear Call", "enabled": true, "spec": mkSpec("bear_call_spread", "SPY")},
-		{"name": "Demo Iron Condor", "enabled": true, "spec": mkSpec("iron_condor", "TSLA")},
+		{"name": "Demo CSP", "broker_account_id": acc.ID, "enabled": true, "spec": mkSpec("csp", "AAPL")},
+		{"name": "Demo CC Auto", "broker_account_id": acc.ID, "enabled": true, "auto_cc_positions": true, "spec": ccSpec},
+		{"name": "Demo Bull Put", "broker_account_id": acc.ID, "enabled": true, "spec": mkSpec("bull_put_spread", "NVDA")},
+		{"name": "Demo Bear Call", "broker_account_id": acc.ID, "enabled": true, "spec": mkSpec("bear_call_spread", "SPY")},
+		{"name": "Demo Iron Condor", "broker_account_id": acc.ID, "enabled": true, "spec": mkSpec("iron_condor", "TSLA")},
 	}
 
 	for _, r := range strategiesToCreate {
@@ -574,7 +597,18 @@ func TestRiskFreeRateSettingsAndTreasurySync(t *testing.T) {
 }
 
 func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
-	srv, _ := setupTestServer(t)
+	srv, st := setupTestServer(t)
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Sandbox Auto",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK-AUTO",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	sb := &stubBroker{exp: exp}
 	mode := "sandbox"
@@ -595,10 +629,11 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 	specA.MaxOpenPositions = 2
 
 	stratA := map[string]any{
-		"name":         "Auto Bull Put",
-		"enabled":      true,
-		"auto_execute": true,
-		"spec":         specA,
+		"name":              "Auto Bull Put",
+		"broker_account_id": acc.ID,
+		"enabled":           true,
+		"auto_execute":      true,
+		"spec":              specA,
 	}
 	rec := doJSON(t, h, http.MethodPost, "/api/strategies", stratA)
 	if rec.Code != http.StatusCreated {
@@ -612,10 +647,11 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 	specB.Entry.PricingMode = engine.PricingMid
 
 	stratB := map[string]any{
-		"name":         "Manual CSP",
-		"enabled":      true,
-		"auto_execute": false,
-		"spec":         specB,
+		"name":              "Manual CSP",
+		"broker_account_id": acc.ID,
+		"enabled":           true,
+		"auto_execute":      false,
+		"spec":              specB,
 	}
 	rec = doJSON(t, h, http.MethodPost, "/api/strategies", stratB)
 	if rec.Code != http.StatusCreated {
@@ -770,7 +806,18 @@ func (t *tradingOnlyStub) ModifyOrder(ctx context.Context, accountID string, ord
 }
 
 func TestSplitMarketDataAndTradingBroker(t *testing.T) {
-	srv, _ := setupTestServer(t)
+	srv, st := setupTestServer(t)
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Split Sandbox",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK-SPLIT",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	backing := &stubBroker{exp: exp}
 
@@ -790,10 +837,11 @@ func TestSplitMarketDataAndTradingBroker(t *testing.T) {
 	splitSpec.MaxOpenPositions = 1
 
 	rec := doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
-		"name":         "Split Provider CSP",
-		"enabled":      true,
-		"auto_execute": true,
-		"spec":         splitSpec,
+		"name":              "Split Provider CSP",
+		"broker_account_id": acc.ID,
+		"enabled":           true,
+		"auto_execute":      true,
+		"spec":              splitSpec,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create strategy status=%d body=%s", rec.Code, rec.Body.String())

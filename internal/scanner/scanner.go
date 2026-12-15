@@ -152,33 +152,40 @@ func (sc *Scanner) SetTreasuryBaseURL(url string) {
 }
 
 func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccountID *int64) (*store.BrokerAccountRecord, broker.Credentials, error) {
-	var (
-		acc *store.BrokerAccountRecord
-		err error
-	)
-	if brokerAccountID != nil {
-		acc, err = st.GetBrokerAccount(*brokerAccountID)
-		if err != nil {
-			return nil, broker.Credentials{}, fmt.Errorf("get broker account %d: %w", *brokerAccountID, err)
-		}
-		if acc == nil {
-			return nil, broker.Credentials{}, fmt.Errorf("broker account %d: %w", *brokerAccountID, store.ErrNotFound)
-		}
-	} else {
-		acc, err = st.GetDefaultBrokerAccount()
-		if err != nil {
-			return nil, broker.Credentials{}, fmt.Errorf("get default broker account: %w", err)
-		}
+	if brokerAccountID == nil {
+		return nil, broker.Credentials{}, nil
 	}
-	if acc != nil {
-		return acc, broker.Credentials{
-			Provider:  acc.Provider,
-			Env:       acc.Env,
-			AccountID: acc.AccountID,
-			Token:     acc.Token,
-		}, nil
+	acc, err := st.GetBrokerAccount(*brokerAccountID)
+	if err != nil {
+		return nil, broker.Credentials{}, fmt.Errorf("get broker account %d: %w", *brokerAccountID, err)
 	}
-	return nil, broker.Credentials{}, nil
+	if acc == nil {
+		return nil, broker.Credentials{}, fmt.Errorf("broker account %d: %w", *brokerAccountID, store.ErrNotFound)
+	}
+	return acc, broker.Credentials{
+		Provider:  acc.Provider,
+		Env:       acc.Env,
+		AccountID: acc.AccountID,
+		Token:     acc.Token,
+	}, nil
+}
+
+// resolveMarketDataCredentials returns read-only market data credentials for signal-only
+// strategies (which have no explicit execution account). It NEVER authorizes trading.
+func resolveMarketDataCredentials(st store.Store) (broker.Credentials, error) {
+	acc, err := st.GetDefaultBrokerAccount()
+	if err != nil {
+		return broker.Credentials{}, fmt.Errorf("get default broker account for market data: %w", err)
+	}
+	if acc == nil {
+		return broker.Credentials{}, nil
+	}
+	return broker.Credentials{
+		Provider:  acc.Provider,
+		Env:       acc.Env,
+		AccountID: acc.AccountID,
+		Token:     acc.Token,
+	}, nil
 }
 
 // Scan executes option screening for a single strategy (when strategyID != nil) or all enabled strategies.
@@ -225,7 +232,26 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		mdClient broker.MarketDataProvider
 	}
 
+	isReplay := triggerType == "replay"
+
 	resolveGroup := func(brokerAccountID *int64) (int64, *resolvedGroup, error) {
+		if !isReplay && brokerAccountID == nil {
+			mdCreds, err := resolveMarketDataCredentials(sc.store)
+			if err != nil {
+				return 0, nil, err
+			}
+			mdClient, err := mdFactory(mdCreds)
+			if err != nil {
+				return 0, nil, err
+			}
+			return 0, &resolvedGroup{
+				ctx: AccountContext{
+					Mode: "signal_only",
+				},
+				mdClient: mdClient,
+			}, nil
+		}
+
 		acc, creds, err := resolveAccountCredentials(sc.store, cfg, brokerAccountID)
 		if err != nil {
 			return 0, nil, err
@@ -290,16 +316,13 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		firstGroup = grp
 	} else {
 		for _, strat := range strategies {
-			acc, _, err := resolveAccountCredentials(sc.store, cfg, strat.BrokerAccountID)
-			if err != nil {
-				return nil, err
-			}
 			var key int64
-			if acc != nil {
-				key = acc.ID
+			if strat.BrokerAccountID != nil {
+				key = *strat.BrokerAccountID
 			}
 			grp, ok := groupsByKey[key]
 			if !ok {
+				var err error
 				_, grp, err = resolveGroup(strat.BrokerAccountID)
 				if err != nil {
 					return nil, err

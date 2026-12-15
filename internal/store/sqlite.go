@@ -641,7 +641,7 @@ func (s *SQLiteStore) DeleteBrokerAccount(id int64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(`UPDATE strategies SET broker_account_id = NULL WHERE broker_account_id = ?`, id); err != nil {
+	if _, err := tx.Exec(`UPDATE strategies SET broker_account_id = NULL, spec_json = json_set(spec_json, '$.auto_execute', json('false')) WHERE broker_account_id = ?`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM broker_accounts WHERE id = ?`, id); err != nil {

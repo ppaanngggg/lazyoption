@@ -265,6 +265,7 @@ func writeAppError(w http.ResponseWriter, err error, notFoundMsg string) {
 		errors.Is(err, executor.ErrNoLegs),
 		errors.Is(err, executor.ErrSandboxOnly),
 		errors.Is(err, executor.ErrNoBrokerOrderID),
+		errors.Is(err, executor.ErrNoBrokerAccount),
 		errors.Is(err, executor.ErrInvalidTradeGroupOp):
 		writeError(w, http.StatusBadRequest, cleanErrMsg(err))
 	case errors.Is(err, app.ErrUpstream),

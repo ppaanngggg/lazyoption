@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/executor"
 )
 
 const serverInstructions = `LazyOption is an options scanning, Alpaca sandbox/live trading, trade-group reconciliation, and Databento historical replay server.
@@ -115,6 +116,8 @@ func wrapToolError(toolName string, err error) error {
 		default:
 			hint = "check the tool input schema for required fields, allowed enum values, and unit conventions"
 		}
+	case errors.Is(err, executor.ErrNoBrokerAccount):
+		hint = "assign an explicit broker_account_id to the strategy via strategy_update (call broker_account_list first) before executing"
 	case errors.Is(err, app.ErrUpstream):
 		hint = "check system_health, settings_get, or broker_account_list to verify broker/Databento credentials and connectivity"
 	}

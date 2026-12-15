@@ -26,6 +26,8 @@ var (
 	ErrNoLegs = errors.New("signal has no option legs")
 	// ErrNoBrokerOrderID is returned when attempting to cancel an order without a broker order ID.
 	ErrNoBrokerOrderID = errors.New("order has no broker order id")
+	// ErrNoBrokerAccount is returned when order execution is attempted without an explicitly assigned broker account.
+	ErrNoBrokerAccount = errors.New("no broker account assigned to strategy; assign a broker account before executing")
 	// ErrBrokerRejected is returned when the brokerage rejects or fails an order request.
 	ErrBrokerRejected = errors.New("broker rejected request")
 )
@@ -241,33 +243,22 @@ func selectMarketData(creds broker.Credentials) (broker.MarketDataProvider, erro
 }
 
 func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccountID *int64) (*store.BrokerAccountRecord, broker.Credentials, error) {
-	var (
-		acc *store.BrokerAccountRecord
-		err error
-	)
-	if brokerAccountID != nil {
-		acc, err = st.GetBrokerAccount(*brokerAccountID)
-		if err != nil {
-			return nil, broker.Credentials{}, fmt.Errorf("get broker account %d: %w", *brokerAccountID, err)
-		}
-		if acc == nil {
-			return nil, broker.Credentials{}, fmt.Errorf("broker account %d: %w", *brokerAccountID, store.ErrNotFound)
-		}
-	} else {
-		acc, err = st.GetDefaultBrokerAccount()
-		if err != nil {
-			return nil, broker.Credentials{}, fmt.Errorf("get default broker account: %w", err)
-		}
+	if brokerAccountID == nil {
+		return nil, broker.Credentials{}, nil
 	}
-	if acc != nil {
-		return acc, broker.Credentials{
-			Provider:  acc.Provider,
-			Env:       acc.Env,
-			AccountID: acc.AccountID,
-			Token:     acc.Token,
-		}, nil
+	acc, err := st.GetBrokerAccount(*brokerAccountID)
+	if err != nil {
+		return nil, broker.Credentials{}, fmt.Errorf("get broker account %d: %w", *brokerAccountID, err)
 	}
-	return nil, broker.Credentials{}, nil
+	if acc == nil {
+		return nil, broker.Credentials{}, fmt.Errorf("broker account %d: %w", *brokerAccountID, store.ErrNotFound)
+	}
+	return acc, broker.Credentials{
+		Provider:  acc.Provider,
+		Env:       acc.Env,
+		AccountID: acc.AccountID,
+		Token:     acc.Token,
+	}, nil
 }
 
 // ExecuteAuto evaluates auto-execute strategies for a completed scan run and places orders on Sandbox.
@@ -395,6 +386,10 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 
 	for _, strat := range in.Strategies {
 		if !strat.Enabled || !strat.AutoExecute {
+			continue
+		}
+		if in.Mode != "replay" && strat.BrokerAccountID == nil {
+			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): skipped auto-execution (no broker_account_id assigned; signal-only)", strat.ID, strat.Name))
 			continue
 		}
 
@@ -665,6 +660,10 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 				targetBrokerAccountID = strat.BrokerAccountID
 			}
 		}
+	}
+
+	if targetBrokerAccountID == nil {
+		return store.TradeOrderRecord{}, ErrNoBrokerAccount
 	}
 
 	cfg := e.settings.Get()

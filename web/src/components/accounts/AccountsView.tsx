@@ -313,9 +313,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   const accountOverviewRows = useMemo(() => {
     const allOrders = allOrdersForOverviewQuery.data ?? []
     return accounts.map((acc) => {
-      const boundStrategies = perfList.filter(
-        (p) => p.broker_account_id === acc.id || (p.broker_account_id === null && acc.is_default),
-      )
+      const boundStrategies = perfList.filter((p) => p.broker_account_id === acc.id)
       const autoCount = boundStrategies.filter((p) => p.auto_execute).length
       const accOrders = allOrders.filter((o) => o.broker_account_id === acc.id)
 
@@ -352,11 +350,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   // Strategies effective for the selected single account.
   const accountStrategies = useMemo(() => {
     if (!selectedAccount) return []
-    return perfList.filter(
-      (p) =>
-        p.broker_account_id === selectedAccount.id ||
-        (p.broker_account_id === null && selectedAccount.is_default),
-    )
+    return perfList.filter((p) => p.broker_account_id === selectedAccount.id)
   }, [perfList, selectedAccount])
 
   const handleSelectAccountTab = (id: number) => {
@@ -1207,11 +1201,6 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                             >
                               <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink)">
                                 <span>{p.strategy_name}</span>
-                                {p.broker_account_id === null && (
-                                  <span className="ml-1.5 text-xs font-normal text-(--e-muted)">
-                                    (Default)
-                                  </span>
-                                )}
                               </td>
                               <td className="px-3 py-2.5 text-(--e-secondary)">
                                 {meta ? meta.shortLabel : p.structure}

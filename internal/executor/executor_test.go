@@ -49,11 +49,24 @@ func TestExecuteAuto_MaxPositionsPerSymbolAndRankOrder(t *testing.T) {
 		t.Fatalf("new settings manager: %v", err)
 	}
 
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Test Sandbox",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "VA-TEST",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "Multi-Symbol CSP",
-		Structure:   "csp",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "Multi-Symbol CSP",
+		BrokerAccountID: &acc.ID,
+		Structure:       "csp",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY", "QQQ"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -150,14 +163,33 @@ func setupExecutorTestEnv(t *testing.T) (store.Store, *Executor, *stubTradingBro
 	return st, exec, stub
 }
 
+func mustCreateSandboxAccount(t *testing.T, st store.Store) *int64 {
+	t.Helper()
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Test Sandbox",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "VA-TEST",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	id := acc.ID
+	return &id
+}
+
 func TestExecuteAuto_SameDirectionSharedLegAllowed(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
+	accID := mustCreateSandboxAccount(t, st)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "Bull Put Spread",
-		Structure:   "bull_put_spread",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "Bull Put Spread",
+		BrokerAccountID: accID,
+		Structure:       "bull_put_spread",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -209,12 +241,14 @@ func TestExecuteAuto_SameDirectionSharedLegAllowed(t *testing.T) {
 
 func TestExecuteAuto_OppositeDirectionBlockedAndZeroQtyIgnored(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
+	accID := mustCreateSandboxAccount(t, st)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "Bull Put Spread",
-		Structure:   "bull_put_spread",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "Bull Put Spread",
+		BrokerAccountID: accID,
+		Structure:       "bull_put_spread",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -279,12 +313,14 @@ func TestExecuteAuto_OppositeDirectionBlockedAndZeroQtyIgnored(t *testing.T) {
 
 func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
+	accID := mustCreateSandboxAccount(t, st)
 
 	stratA, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "CSP Strategy A",
-		Structure:   "csp",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "CSP Strategy A",
+		BrokerAccountID: accID,
+		Structure:       "csp",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -296,10 +332,11 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 		t.Fatalf("CreateStrategy A: %v", err)
 	}
 	stratB, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "CSP Strategy B",
-		Structure:   "csp",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "CSP Strategy B",
+		BrokerAccountID: accID,
+		Structure:       "csp",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -374,12 +411,14 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 
 func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
+	accID := mustCreateSandboxAccount(t, st)
 
 	stratA, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "Short Put",
-		Structure:   "csp",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "Short Put",
+		BrokerAccountID: accID,
+		Structure:       "csp",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -391,10 +430,11 @@ func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 		t.Fatalf("CreateStrategy A: %v", err)
 	}
 	stratB, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "Bull Put Spread",
-		Structure:   "bull_put_spread",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "Bull Put Spread",
+		BrokerAccountID: accID,
+		Structure:       "bull_put_spread",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -479,12 +519,14 @@ func TestBuildOrderRequest_ConsistentHalfCentRounding(t *testing.T) {
 
 func TestExecuteAuto_MaxPositionsPerSymbol_AllowsReEntryAfterIntradayClose(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
+	accID := mustCreateSandboxAccount(t, st)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "SPY 0DTE Re-entry",
-		Structure:   "csp",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "SPY 0DTE Re-entry",
+		BrokerAccountID: accID,
+		Structure:       "csp",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -564,12 +606,14 @@ func TestExecuteAuto_MaxPositionsPerSymbol_AllowsReEntryAfterIntradayClose(t *te
 
 func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
 	st, exec, stub := setupExecutorTestEnv(t)
+	accID := mustCreateSandboxAccount(t, st)
 
 	stratA, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "RiskPct BPS A",
-		Structure:   "bull_put_spread",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "RiskPct BPS A",
+		BrokerAccountID: accID,
+		Structure:       "bull_put_spread",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "risk_pct", RiskPct: 0.02, MinQty: 1, MaxQty: 10},
@@ -581,10 +625,11 @@ func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
 		t.Fatalf("CreateStrategy A: %v", err)
 	}
 	stratB, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "RiskPct BCS B",
-		Structure:   "bear_call_spread",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:            "RiskPct BCS B",
+		BrokerAccountID: accID,
+		Structure:       "bear_call_spread",
+		Enabled:         true,
+		AutoExecute:     true,
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},

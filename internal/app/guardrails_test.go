@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"lazyoption/internal/app"
@@ -94,6 +95,92 @@ func TestGuardrails_UnconfiguredBrokerScanGraceful(t *testing.T) {
 	}
 	if h := svc.Health(); h.BrokerConfigured {
 		t.Fatalf("expected BrokerConfigured=false, got %+v", h)
+	}
+}
+
+func TestGuardrails_ExplicitBrokerAccountRequiredForExecution(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+	ctx := context.Background()
+
+	fb := newFakeBroker("default-sandbox")
+	svc.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return fb, "sandbox", nil
+	})
+
+	// 1. Configure a default broker account.
+	defAcc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name:      "Default Paper",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK-DEFAULT",
+		Token:     "tok",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	// 2. Creating a strategy with auto_execute=true and no broker_account_id must be rejected.
+	badStrat := validCSPStrategy("Unbound Auto CSP", nil)
+	badStrat.AutoExecute = true
+	if _, err := svc.CreateStrategy(badStrat); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("CreateStrategy(auto_execute without broker_account_id) err=%v, want ErrInvalidInput", err)
+	}
+
+	// 3. Creating a signal-only strategy (broker_account_id=nil, auto_execute=false) succeeds.
+	sigOnly := validCSPStrategy("Signal Only CSP", nil)
+	sigOnly.AutoExecute = false
+	sigOnlyRec, err := svc.CreateStrategy(sigOnly)
+	if err != nil {
+		t.Fatalf("CreateStrategy(signal-only): %v", err)
+	}
+
+	// 4. Patching auto_execute=true without assigning a broker account must fail.
+	trueVal := true
+	if _, err := svc.PatchStrategy(sigOnlyRec.ID, app.StrategyPatch{AutoExecute: &trueVal}); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("PatchStrategy(auto_execute=true without account) err=%v, want ErrInvalidInput", err)
+	}
+
+	// 5. Scanning the signal-only strategy emits signals (mode=signal_only) and places ZERO orders.
+	run, err := svc.RunScan(ctx, &sigOnlyRec.ID)
+	if err != nil {
+		t.Fatalf("RunScan(signal-only): %v", err)
+	}
+	if run.Mode != "signal_only" || run.SignalCount == 0 || run.OrderCount != 0 {
+		t.Fatalf("unexpected signal-only scan run: %+v", run)
+	}
+	_, orderCalls := fb.counts()
+	if orderCalls != 0 {
+		t.Fatalf("expected 0 broker orders for signal-only strategy, got %d", orderCalls)
+	}
+
+	// 6. Manual ExecuteSignal on a signal from an unassigned strategy must fail with ErrNoBrokerAccount
+	// and never fall back to the default account.
+	sigs, err := svc.ListSignals(app.ListSignalsInput{RunID: &run.ID})
+	if err != nil || len(sigs.Signals) == 0 {
+		t.Fatalf("ListSignals: got %+v err=%v", sigs, err)
+	}
+	if _, err := svc.ExecuteSignal(ctx, sigs.Signals[0].ID, executor.ExecuteOptions{Quantity: 1}); !errors.Is(err, executor.ErrNoBrokerAccount) {
+		t.Fatalf("ExecuteSignal(unassigned strategy) err=%v, want ErrNoBrokerAccount", err)
+	}
+
+	// 7. Deleting a broker account unbinds strategies AND disables auto_execute.
+	bound := validCSPStrategy("Bound Auto CSP", &defAcc.ID)
+	bound.AutoExecute = true
+	boundRec, err := svc.CreateStrategy(bound)
+	if err != nil {
+		t.Fatalf("CreateStrategy(bound): %v", err)
+	}
+	if err := svc.DeleteBrokerAccount(defAcc.ID); err != nil {
+		t.Fatalf("DeleteBrokerAccount: %v", err)
+	}
+	afterDel, err := svc.GetStrategy(boundRec.ID)
+	if err != nil {
+		t.Fatalf("GetStrategy after account delete: %v", err)
+	}
+	if afterDel.BrokerAccountID != nil || afterDel.AutoExecute {
+		t.Fatalf("expected BrokerAccountID=nil and AutoExecute=false after account delete, got %+v", afterDel)
 	}
 }
 

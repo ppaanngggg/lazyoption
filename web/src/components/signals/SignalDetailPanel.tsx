@@ -16,6 +16,7 @@ import {
 
 interface SignalDetailPanelProps {
   signal: Signal
+  hasExecutionAccount?: boolean
   executionLink?: SignalExecutionLink
   onCloseGroup?: (group: TradeGroup) => void
   onMarkGroup?: (group: TradeGroup) => void
@@ -26,6 +27,7 @@ interface SignalDetailPanelProps {
 
 export function SignalDetailPanel({
   signal,
+  hasExecutionAccount = true,
   executionLink,
   onCloseGroup,
   onMarkGroup,
@@ -206,9 +208,13 @@ export function SignalDetailPanel({
               setExecNotice(null)
               executeMutation.mutate()
             }}
-            disabled={executeMutation.isPending}
+            disabled={executeMutation.isPending || !hasExecutionAccount}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
-            title="Submit 1x limit order to broker"
+            title={
+              hasExecutionAccount
+                ? 'Submit 1x limit order to broker'
+                : 'Assign a Broker Account to this strategy before executing'
+            }
           >
             {executeMutation.isPending ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

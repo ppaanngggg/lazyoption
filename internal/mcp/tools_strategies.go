@@ -31,9 +31,9 @@ type strategyIDInput struct {
 
 type createStrategyInput struct {
 	Name            string              `json:"name" jsonschema:"Strategy display name"`
-	BrokerAccountID *int64              `json:"broker_account_id,omitempty" jsonschema:"Optional broker account ID (defaults to default broker account)"`
+	BrokerAccountID *int64              `json:"broker_account_id,omitempty" jsonschema:"Optional broker account ID to bind this strategy to (call broker_account_list for IDs). Omit for signal-only scanning; required when auto_execute is true or before executing signals."`
 	Enabled         bool                `json:"enabled,omitempty" jsonschema:"Whether strategy is enabled for scheduled and all-strategy scans"`
-	AutoExecute     bool                `json:"auto_execute,omitempty" jsonschema:"WARNING: if true, scan_run and scheduled scans will automatically submit orders (sandbox-only by default)"`
+	AutoExecute     bool                `json:"auto_execute,omitempty" jsonschema:"WARNING: if true, scan_run and scheduled scans will automatically submit orders (sandbox-only by default). Requires an explicit broker_account_id."`
 	AutoCCPositions bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
 	Spec            engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions). Call strategy_presets for ready-to-use templates."`
 }

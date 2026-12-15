@@ -488,10 +488,16 @@ export function StrategyDrawer({
                     <select
                       value={brokerAccountId}
                       disabled={readOnly}
-                      onChange={(e) => setBrokerAccountId(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value
+                        setBrokerAccountId(next)
+                        if (next === '') {
+                          setAutoExecute(false)
+                        }
+                      }}
                       className={INPUT_CLASS}
                     >
-                      <option value="">Default Account</option>
+                      <option value="">None (Signal Only)</option>
                       {accounts.map((acc) => (
                         <option key={acc.id} value={String(acc.id)}>
                           {acc.name} ({acc.env})
@@ -513,11 +519,22 @@ export function StrategyDrawer({
                   />
                   Enabled
                 </label>
-                <label className="inline-flex items-center gap-2 text-(--e-ink) cursor-pointer">
+                <label
+                  className={`inline-flex items-center gap-2 ${
+                    !isBacktest && brokerAccountId === ''
+                      ? 'text-(--e-muted) cursor-not-allowed'
+                      : 'text-(--e-ink) cursor-pointer'
+                  }`}
+                  title={
+                    !isBacktest && brokerAccountId === ''
+                      ? 'Assign a Broker Account above to enable Auto Execute'
+                      : undefined
+                  }
+                >
                   <input
                     type="checkbox"
                     checked={autoExecute}
-                    disabled={readOnly}
+                    disabled={readOnly || (!isBacktest && brokerAccountId === '')}
                     onChange={(e) => setAutoExecute(e.target.checked)}
                     className="accent-(--e-ink)"
                   />

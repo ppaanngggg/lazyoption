@@ -266,7 +266,17 @@ func TestIsolation_ExperimentDoesNotPolluteLiveData(t *testing.T) {
 	svc := env.svc
 	seedMarketLake(t, env.dataDir)
 
-	strat := validCSPStrategy("Replay CSP", nil)
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name:      "Replay Isolated Account",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK-ISO",
+		Token:     "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	strat := validCSPStrategy("Replay CSP", &acc.ID)
 	strat.AutoExecute = true
 	strat.Spec.Entry.OrderType = "market"
 	stratRec, err := svc.CreateStrategy(strat)

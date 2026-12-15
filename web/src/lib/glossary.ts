@@ -211,7 +211,7 @@ export const GLOSSARY = {
   auto_execute: {
     title: 'Auto Execute',
     description:
-      'When enabled, qualifying top signals automatically submit orders (restricted to paper/sandbox or replay by default).',
+      'When enabled, qualifying top signals automatically submit orders to the explicitly assigned Broker Account (restricted to paper/sandbox or replay by default). Strategies without an assigned Broker Account are signal-only.',
   },
   order_quantity: {
     title: 'Order Quantity',

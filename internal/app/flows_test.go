@@ -333,7 +333,17 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 	}
 
 	// 3. Create a disabled strategy and run an experiment explicitly selecting it via StrategyIDs.
-	strat := validCSPStrategy("Disabled CSP For Replay", nil)
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name:      "Replay Test Account",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK-REPLAY",
+		Token:     "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	strat := validCSPStrategy("Disabled CSP For Replay", &acc.ID)
 	strat.Enabled = false
 	strat.AutoExecute = true
 	strat.Spec.Entry.OrderType = "market"

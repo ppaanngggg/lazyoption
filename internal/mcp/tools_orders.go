@@ -108,7 +108,7 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "signal_execute",
-		Description: "Submit a REAL broker opening order for a persisted trade signal (supports both sandbox and production Alpaca accounts). Always inspect signal_payoff and broker_account_portfolio first, and obtain explicit user confirmation before calling.",
+		Description: "Submit a REAL broker opening order for a persisted trade signal (supports both sandbox and production Alpaca accounts). The signal's strategy must have an explicit broker_account_id assigned (signal-only strategies cannot execute). Always inspect signal_payoff and broker_account_portfolio first, and obtain explicit user confirmation before calling.",
 		InputSchema: schemaWithEnums[executeSignalInput](map[string][]any{
 			"order_type": {"limit", "market"},
 			"duration":   {"day", "gtc"},

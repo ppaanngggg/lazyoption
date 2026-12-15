@@ -411,7 +411,7 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	}
 
 	for i, st := range req.StrategiesSnapshot {
-		if msg := validateStrategyInputs(st); msg != "" {
+		if msg := validateStrategySpecInputs(st); msg != "" {
 			return ExperimentDetail{}, invalidInput(fmt.Sprintf("strategies_snapshot[%d]: %s", i, msg))
 		}
 		st = store.NormalizeStrategyRecord(st)

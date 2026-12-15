@@ -12,19 +12,29 @@ import (
 type StrategyPatch struct {
 	Name               *string              `json:"name,omitempty" jsonschema:"Strategy display name"`
 	BrokerAccountID    *int64               `json:"broker_account_id,omitempty" jsonschema:"Broker account ID to bind this strategy to (call broker_account_list for IDs)"`
-	ClearBrokerAccount bool                 `json:"clear_broker_account,omitempty" jsonschema:"Set true to unbind broker_account_id and fall back to the default broker account"`
+	ClearBrokerAccount bool                 `json:"clear_broker_account,omitempty" jsonschema:"Set true to unbind broker_account_id (strategy becomes signal-only; auto_execute must be false)"`
 	Enabled            *bool                `json:"enabled,omitempty" jsonschema:"Whether strategy is enabled for scheduled and all-strategy scans"`
 	AutoExecute        *bool                `json:"auto_execute,omitempty" jsonschema:"WARNING: if true, scan_run and scheduled scans will automatically submit orders (sandbox-only by default)"`
 	AutoCCPositions    *bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
 	Spec               *engine.StrategySpec `json:"spec,omitempty" jsonschema:"Full StrategySpec replacing the existing spec"`
 }
 
-func validateStrategyInputs(body store.StrategyRecord) string {
+func validateStrategySpecInputs(body store.StrategyRecord) string {
 	if strings.TrimSpace(body.Name) == "" {
 		return "strategy name is required"
 	}
 	if err := engine.ValidateSpec(body.Spec); err != nil {
 		return err.Error()
+	}
+	return ""
+}
+
+func validateStrategyInputs(body store.StrategyRecord) string {
+	if msg := validateStrategySpecInputs(body); msg != "" {
+		return msg
+	}
+	if body.AutoExecute && body.BrokerAccountID == nil {
+		return "auto_execute requires an explicit broker_account_id; assign a broker account or disable auto_execute"
 	}
 	return ""
 }

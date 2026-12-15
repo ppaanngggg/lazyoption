@@ -196,11 +196,8 @@ export function StrategyDetailView() {
 
   const accounts = accountsQuery.data ?? []
   const boundAccount = useMemo(() => {
-    if (!strategy) return null
-    if (strategy.broker_account_id != null) {
-      return accounts.find((a) => a.id === strategy.broker_account_id) ?? null
-    }
-    return accounts.find((a) => a.is_default) ?? accounts[0] ?? null
+    if (!strategy || strategy.broker_account_id == null) return null
+    return accounts.find((a) => a.id === strategy.broker_account_id) ?? null
   }, [accounts, strategy])
 
   const perf = useMemo(
@@ -548,16 +545,16 @@ export function StrategyDetailView() {
           <span className="text-(--e-muted)">·</span>
           <span>
             Account:{' '}
-            <Link
-              to={boundAccount ? `/accounts/${boundAccount.id}` : '/accounts'}
-              className="text-(--e-ink) hover:underline"
-            >
-              {strategy.broker_account_id != null
-                ? (boundAccount?.name ?? `Account #${strategy.broker_account_id}`)
-                : boundAccount
-                  ? `Default (${boundAccount.name})`
-                  : 'Default'}
-            </Link>
+            {strategy.broker_account_id != null ? (
+              <Link
+                to={`/accounts/${strategy.broker_account_id}`}
+                className="text-(--e-ink) hover:underline"
+              >
+                {boundAccount?.name ?? `Account #${strategy.broker_account_id}`}
+              </Link>
+            ) : (
+              <span className="text-(--e-muted)">Signal Only (No Account)</span>
+            )}
           </span>
           <span className="text-(--e-muted)">·</span>
           <span className="font-mono-num text-(--e-muted)">
@@ -1007,6 +1004,7 @@ export function StrategyDetailView() {
               <div className="xl:col-span-5 border-t xl:border-t-0 xl:border-l border-(--e-hairline) min-w-0">
                 <SignalDetailPanel
                   signal={selectedSignal}
+                  hasExecutionAccount={strategy.broker_account_id != null}
                   executionLink={signalExecMap.get(selectedSignal.id)}
                   onCloseGroup={(tg) => {
                     closeGroupMutation.reset()
