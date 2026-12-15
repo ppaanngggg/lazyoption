@@ -1,13 +1,32 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Experiment } from './api'
 import { queryKeys } from './queryKeys'
+
+export interface ExperimentProgressPayload {
+  completed_days: number
+  total_days: number
+  current_date?: string
+  progress_pct: number
+}
 
 export interface RealtimeEvent {
   topic: string
   action: string
   resource_id?: number
   summary?: string
+  data?: unknown
   timestamp: string
+}
+
+function isExperimentProgressPayload(v: unknown): v is ExperimentProgressPayload {
+  if (!v || typeof v !== 'object') return false
+  const rec = v as Record<string, unknown>
+  return (
+    typeof rec.progress_pct === 'number' &&
+    typeof rec.completed_days === 'number' &&
+    typeof rec.total_days === 'number'
+  )
 }
 
 const TOAST_TTL_MS = 4000
@@ -117,13 +136,61 @@ export function useRealtimeSync() {
           queryClient.invalidateQueries({ queryKey: queryKeys.health })
           break
         case 'experiments':
-          queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
-          queryClient.invalidateQueries({ queryKey: ['experiment'] })
-          if (evt.action !== 'progress') {
-            queryClient.invalidateQueries({ queryKey: ['experiment-orders'] })
-            queryClient.invalidateQueries({ queryKey: ['experiment-signals'] })
-            queryClient.invalidateQueries({ queryKey: ['experiment-ledger'] })
-            queryClient.invalidateQueries({ queryKey: ['experiment-timeline'] })
+          if (
+            evt.action === 'progress' &&
+            typeof evt.resource_id === 'number' &&
+            evt.resource_id > 0 &&
+            isExperimentProgressPayload(evt.data)
+          ) {
+            const expId = evt.resource_id
+            const progress = evt.data
+            let missingFromList = false
+            queryClient.setQueryData<Experiment[]>(queryKeys.experiments, (prev) => {
+              if (!prev) return prev
+              let found = false
+              let changed = false
+              const next = prev.map((exp) => {
+                if (exp.id !== expId) return exp
+                found = true
+                if (exp.status !== 'running' && exp.status !== 'queued') return exp
+                changed = true
+                return {
+                  ...exp,
+                  status: 'running' as const,
+                  progress_pct: progress.progress_pct,
+                  completed_days: progress.completed_days,
+                  total_days: progress.total_days,
+                  current_date: progress.current_date ?? exp.current_date,
+                }
+              })
+              if (!found) {
+                missingFromList = true
+              }
+              return changed ? next : prev
+            })
+            queryClient.setQueryData<Experiment>(queryKeys.experiment(expId), (prev) => {
+              if (!prev || (prev.status !== 'running' && prev.status !== 'queued')) return prev
+              return {
+                ...prev,
+                status: 'running' as const,
+                progress_pct: progress.progress_pct,
+                completed_days: progress.completed_days,
+                total_days: progress.total_days,
+                current_date: progress.current_date ?? prev.current_date,
+              }
+            })
+            if (missingFromList) {
+              queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+            }
+          } else {
+            queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+            queryClient.invalidateQueries({ queryKey: ['experiment'] })
+            if (evt.action !== 'progress') {
+              queryClient.invalidateQueries({ queryKey: ['experiment-orders'] })
+              queryClient.invalidateQueries({ queryKey: ['experiment-signals'] })
+              queryClient.invalidateQueries({ queryKey: ['experiment-ledger'] })
+              queryClient.invalidateQueries({ queryKey: ['experiment-timeline'] })
+            }
           }
           break
         case 'market_data':

@@ -147,6 +147,10 @@ func (s *Service) CloseEvents() {
 }
 
 func (s *Service) publish(topic, action string, resourceID int64, summary string) {
+	s.publishData(topic, action, resourceID, summary, nil)
+}
+
+func (s *Service) publishData(topic, action string, resourceID int64, summary string, data any) {
 	if s.events == nil {
 		return
 	}
@@ -155,6 +159,7 @@ func (s *Service) publish(topic, action string, resourceID int64, summary string
 		Action:     action,
 		ResourceID: resourceID,
 		Summary:    summary,
+		Data:       data,
 	})
 }
 

@@ -1,10 +1,13 @@
 package app
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"lazyoption/internal/engine"
+	"lazyoption/internal/replay"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -118,5 +121,59 @@ func TestService_StrategyMutationsPublishEvents(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected strategies deleted event")
+	}
+}
+
+func TestEventBus_ProgressEventCarriesDataPayload(t *testing.T) {
+	bus := NewEventBus()
+	ch, unsub := bus.Subscribe(4)
+	defer unsub()
+
+	prog := replay.Progress{
+		CompletedDays: 120,
+		TotalDays:     479,
+		CurrentDate:   "2025-06-25",
+		ProgressPct:   25.05,
+	}
+	bus.Publish(Event{
+		Topic:      TopicExperiments,
+		Action:     "progress",
+		ResourceID: 42,
+		Data:       prog,
+	})
+	bus.Publish(Event{
+		Topic:      TopicExperiments,
+		Action:     "completed",
+		ResourceID: 42,
+	})
+
+	evt := <-ch
+	raw, err := json.Marshal(evt)
+	if err != nil {
+		t.Fatalf("json.Marshal progress event: %v", err)
+	}
+	var decoded struct {
+		Topic      string          `json:"topic"`
+		Action     string          `json:"action"`
+		ResourceID int64           `json:"resource_id"`
+		Data       replay.Progress `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal progress event: %v", err)
+	}
+	if decoded.Topic != TopicExperiments || decoded.Action != "progress" || decoded.ResourceID != 42 {
+		t.Fatalf("unexpected header: %+v", decoded)
+	}
+	if decoded.Data != prog {
+		t.Fatalf("data = %+v, want %+v", decoded.Data, prog)
+	}
+
+	evt2 := <-ch
+	raw2, err := json.Marshal(evt2)
+	if err != nil {
+		t.Fatalf("json.Marshal completed event: %v", err)
+	}
+	if strings.Contains(string(raw2), `"data"`) {
+		t.Fatalf("expected nil Data to be omitted from JSON, got %s", string(raw2))
 	}
 }

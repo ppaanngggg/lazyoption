@@ -24,6 +24,7 @@ type Event struct {
 	Action     string `json:"action"`
 	ResourceID int64  `json:"resource_id,omitempty"`
 	Summary    string `json:"summary,omitempty"`
+	Data       any    `json:"data,omitempty"`
 	Timestamp  string `json:"timestamp"`
 }
 

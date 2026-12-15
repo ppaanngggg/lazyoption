@@ -630,6 +630,7 @@ func (s *Service) executeExperimentAsync(
 	defer s.clearExperimentProgress(rec.ID)
 
 	var lastProgressPublish time.Time
+	var publishedFinalProgress bool
 	provider := marketdata.NewReplayProvider(cache, clock)
 	runner := replay.New(memStore, clock, provider, replay.Config{
 		From:                  fromDate,
@@ -642,9 +643,16 @@ func (s *Service) executeExperimentAsync(
 		OnProgress: func(p replay.Progress) {
 			s.setExperimentProgress(rec.ID, p)
 			nowWall := time.Now()
-			if lastProgressPublish.IsZero() || p.CompletedDays >= p.TotalDays || nowWall.Sub(lastProgressPublish) >= 500*time.Millisecond {
+			isFinal := p.TotalDays > 0 && p.CompletedDays >= p.TotalDays
+			if isFinal && publishedFinalProgress {
+				return
+			}
+			if lastProgressPublish.IsZero() || isFinal || nowWall.Sub(lastProgressPublish) >= 500*time.Millisecond {
 				lastProgressPublish = nowWall
-				s.publish(TopicExperiments, "progress", rec.ID, "")
+				if isFinal {
+					publishedFinalProgress = true
+				}
+				s.publishData(TopicExperiments, "progress", rec.ID, "", p)
 			}
 		},
 	})
