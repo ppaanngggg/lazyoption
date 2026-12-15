@@ -770,7 +770,7 @@ func TestGetExperimentTimeline_CrossStrategySpreadSettlePreservesPinRisk(t *test
 
 func TestComputeEquityRiskMetrics(t *testing.T) {
 	// Empty curve with zero drawdown -> all zero, no NaN/Inf.
-	empty := computeEquityRiskMetrics(nil, 100000, 0, 0, 0.045)
+	empty := computeEquityRiskMetrics(nil, 100000, 0, 0)
 	if empty != (equityRiskMetrics{}) {
 		t.Fatalf("empty metrics = %+v, want zero", empty)
 	}
@@ -788,7 +788,7 @@ func TestComputeEquityRiskMetrics(t *testing.T) {
 		{Timestamp: "2026-01-07T20:00:00Z", TotalEquity: 100200},
 		{Timestamp: "2026-01-08T20:00:00Z", TotalEquity: 102000},
 	}
-	m := computeEquityRiskMetrics(pts, 100000, 12.0, 1.5, 0.0)
+	m := computeEquityRiskMetrics(pts, 100000, 12.0, 1.5)
 	if m.calmarRatio != 8.0 {
 		t.Fatalf("calmarRatio = %.2f, want 8.00", m.calmarRatio)
 	}
@@ -819,12 +819,30 @@ func TestComputeEquityRiskMetrics(t *testing.T) {
 		eq += delta
 		pts25[i] = store.EquityPointRecord{Timestamp: time.Date(2026, 2, 1+i, 20, 0, 0, 0, time.UTC).Format(time.RFC3339), TotalEquity: eq}
 	}
-	m25 := computeEquityRiskMetrics(pts25, 100000, 10.0, 0.5, 0.045)
+	m25 := computeEquityRiskMetrics(pts25, 100000, 10.0, 0.5)
 	if m25.worstDayPL != -500.0 {
 		t.Fatalf("m25 worstDayPL = %.2f, want -500.00", m25.worstDayPL)
 	}
 	if m25.cvar95 != -400.0 {
 		t.Fatalf("m25 cvar95 = %.2f, want -400.00", m25.cvar95)
+	}
+	if m25.sharpeRatio <= 0 || m25.sortinoRatio <= 0 {
+		t.Fatalf("expected positive rf=0 Sharpe/Sortino on profitable path, got %.2f / %.2f", m25.sharpeRatio, m25.sortinoRatio)
+	}
+
+	// Scale invariance across initial_cash (rf = 0): same daily USD P&L on $100k vs $1,000k cash
+	// must produce consistent positive Sharpe & Sortino (not dragged negative by idle-cash rf deduction).
+	pts1M := make([]store.EquityPointRecord, len(pts25))
+	for i, pt := range pts25 {
+		pts1M[i] = store.EquityPointRecord{
+			Timestamp:   pt.Timestamp,
+			TotalEquity: 1000000.0 + (pt.TotalEquity - 100000.0),
+		}
+	}
+	m1M := computeEquityRiskMetrics(pts1M, 1000000, 1.0, 0.05)
+	if math.Abs(m1M.sharpeRatio-m25.sharpeRatio) > 0.10 || math.Abs(m1M.sortinoRatio-m25.sortinoRatio) > 0.10 {
+		t.Fatalf("expected scale-invariant rf=0 Sharpe/Sortino across initial_cash: $100k=(%.2f, %.2f) vs $1M=(%.2f, %.2f)",
+			m25.sharpeRatio, m25.sortinoRatio, m1M.sharpeRatio, m1M.sortinoRatio)
 	}
 }
 

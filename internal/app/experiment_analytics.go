@@ -995,7 +995,6 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		rec.InitialEquity,
 		rec.AnnualizedReturnPct,
 		rec.MaxDrawdownPct,
-		rec.RiskFreeRate,
 	)
 
 	summary := ExperimentTradeSummary{
@@ -1692,7 +1691,6 @@ func computeEquityRiskMetrics(
 	initialEquity float64,
 	annualizedReturnPct float64,
 	maxDrawdownPct float64,
-	riskFreeRate float64,
 ) equityRiskMetrics {
 	var out equityRiskMetrics
 	if maxDrawdownPct > 1e-9 {
@@ -1720,36 +1718,36 @@ func computeEquityRiskMetrics(
 		}
 	}
 
-	// Daily simple returns and daily USD P&L.
+	// Daily simple returns (rf = 0, standard for unfunded/margin option overlay backtests
+	// where idle cash earns 0% in simulation) and daily USD P&L.
 	startIdx := 0
 	prevEq := initialEquity
 	if prevEq <= 0 {
 		prevEq = points[0].TotalEquity
 		startIdx = 1
 	}
-	rfDaily := riskFreeRate / 252.0
-	excessReturns := make([]float64, 0, len(points))
+	dailyReturns := make([]float64, 0, len(points))
 	dailyPLs := make([]float64, 0, len(points))
 	for i := startIdx; i < len(points); i++ {
 		eq := points[i].TotalEquity
 		if prevEq > 1e-9 {
 			dPL := eq - prevEq
 			dailyPLs = append(dailyPLs, dPL)
-			excessReturns = append(excessReturns, (dPL/prevEq)-rfDaily)
+			dailyReturns = append(dailyReturns, dPL/prevEq)
 		}
 		prevEq = eq
 	}
 
-	if n := len(excessReturns); n >= 2 {
+	if n := len(dailyReturns); n >= 2 {
 		sum := 0.0
-		for _, x := range excessReturns {
+		for _, x := range dailyReturns {
 			sum += x
 		}
 		mean := sum / float64(n)
 
 		varSq := 0.0
 		downsideSq := 0.0
-		for _, x := range excessReturns {
+		for _, x := range dailyReturns {
 			diff := x - mean
 			varSq += diff * diff
 			if x < 0 {

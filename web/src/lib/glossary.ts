@@ -53,7 +53,7 @@ export const GLOSSARY = {
   sharpe_sortino: {
     title: 'Sharpe & Sortino Ratio',
     description:
-      'Annualized risk-adjusted return from daily equity returns in excess of the risk-free rate. Sharpe penalizes all volatility; Sortino penalizes only downside volatility.',
+      'Annualized risk-adjusted return from daily equity returns (rf = 0, standard for zero-interest margin/overlay backtests). Sharpe penalizes all volatility; Sortino penalizes only downside volatility.',
   },
   calmar_ratio: {
     title: 'Calmar Ratio',

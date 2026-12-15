@@ -131,9 +131,8 @@ func (s *Service) CompareExperiments(in CompareExperimentsInput) (ExperimentComp
 	}
 	loaded := make([]loadedExp, 0, n)
 	unionDatesSet := make(map[string]struct{})
-	weightedRFR := 0.0
 
-	for i, id := range in.IDs {
+	for _, id := range in.IDs {
 		rec, err := s.store.GetExperiment(id)
 		if err != nil {
 			return ExperimentComparison{}, err
@@ -154,7 +153,6 @@ func (s *Service) CompareExperiments(in CompareExperimentsInput) (ExperimentComp
 				unionDatesSet[d] = struct{}{}
 			}
 		}
-		weightedRFR += weights[i] * rec.RiskFreeRate
 		loaded = append(loaded, loadedExp{
 			rec:      *rec,
 			points:   pts,
@@ -183,7 +181,6 @@ func (s *Service) CompareExperiments(in CompareExperimentsInput) (ExperimentComp
 			le.rec.InitialEquity,
 			le.rec.AnnualizedReturnPct,
 			le.rec.MaxDrawdownPct,
-			le.rec.RiskFreeRate,
 		)
 		labels[i] = fmt.Sprintf("#%d %s", le.rec.ID, le.rec.Name)
 		items[i] = ExperimentCompareItem{
@@ -298,7 +295,6 @@ func (s *Service) CompareExperiments(in CompareExperimentsInput) (ExperimentComp
 		capital,
 		blendedAnnRetPct,
 		blendedMaxDD,
-		weightedRFR,
 	)
 
 	blended := BlendedPortfolioSummary{
