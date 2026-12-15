@@ -37,6 +37,50 @@ function formatAxisET(iso: string, multiDay: boolean): string {
   return multiDay ? etDateTimeFmt.format(d) : etTimeFmt.format(d)
 }
 
+function niceStep(rawStep: number): number {
+  if (!Number.isFinite(rawStep) || rawStep <= 0) return 1
+  const exp = Math.floor(Math.log10(rawStep))
+  const base = 10 ** exp
+  const frac = rawStep / base
+  if (frac <= 1) return 1 * base
+  if (frac <= 2) return 2 * base
+  if (frac <= 2.5) return 2.5 * base
+  if (frac <= 5) return 5 * base
+  return 10 * base
+}
+
+function computeSpotAxisBounds(values: number[]): {
+  min: number
+  max: number
+  interval: number
+  decimals: number
+} | null {
+  const finite = values.filter((v) => Number.isFinite(v))
+  if (finite.length === 0) return null
+
+  const rawMin = Math.min(...finite)
+  const rawMax = Math.max(...finite)
+  const span = rawMax - rawMin
+  const pad =
+    span === 0
+      ? Math.max(Math.abs(rawMax) * 0.002, 0.5)
+      : Math.max(span * 0.14, Math.abs(rawMax) * 0.0005, 0.05)
+
+  const paddedMin = rawMin - pad
+  const paddedMax = rawMax + pad
+  const interval = niceStep((paddedMax - paddedMin) / 4)
+  const min = Number((Math.floor(paddedMin / interval) * interval).toFixed(6))
+  const max = Number((Math.ceil(paddedMax / interval) * interval).toFixed(6))
+  const decimals =
+    interval >= 1 && Number.isInteger(interval)
+      ? 0
+      : Number.isInteger(Number((interval * 10).toFixed(4)))
+        ? 1
+        : 2
+
+  return { min, max, interval, decimals }
+}
+
 export function PositionLifecycleChart({
   experimentId,
   tradeGroupId,
@@ -109,7 +153,17 @@ export function PositionLifecycleChart({
       })
     }
 
-    const spotMarkLines = (track.short_strikes ?? []).map((k) => ({
+    const shortStrikes = Array.from(
+      new Set((track.short_strikes ?? []).filter((k) => Number.isFinite(k))),
+    ).sort((a, b) => a - b)
+
+    const spotBounds = computeSpotAxisBounds([
+      ...spotSeries,
+      ...shortStrikes,
+      ...(track.entry_spot > 0 ? [track.entry_spot] : []),
+    ])
+
+    const spotMarkLines = shortStrikes.map((k) => ({
       yAxis: k,
       lineStyle: { color: palette.caution, type: 'dashed' as const, width: 1 },
       label: {
@@ -124,10 +178,10 @@ export function PositionLifecycleChart({
     return {
       backgroundColor: 'transparent',
       animationDuration: 240,
-      grid: { left: 64, right: 68, top: 28, bottom: 28 },
+      grid: { left: 64, right: 64, top: 36, bottom: 28 },
       legend: {
         top: 0,
-        right: 68,
+        left: 'center',
         textStyle: { color: palette.secondary, fontSize: 12 },
         itemWidth: 14,
         itemHeight: 8,
@@ -186,11 +240,14 @@ export function PositionLifecycleChart({
           name: track.symbol,
           nameTextStyle: { color: palette.muted, fontSize: 12 },
           scale: true,
+          min: spotBounds?.min,
+          max: spotBounds?.max,
+          interval: spotBounds?.interval,
           splitNumber: 4,
           axisLabel: {
             color: palette.muted,
             fontSize: 12,
-            formatter: (v: number) => `$${v.toFixed(1)}`,
+            formatter: (v: number) => `$${v.toFixed(spotBounds?.decimals ?? 1)}`,
           },
           splitLine: { show: false },
         },
@@ -214,6 +271,7 @@ export function PositionLifecycleChart({
           showSymbol: pts.length <= 20,
           symbolSize: 4,
           lineStyle: { width: 2 },
+          itemStyle: { color: palette.profit },
           areaStyle: { opacity: 0.08 },
           markLine: {
             silent: true,
