@@ -62,17 +62,17 @@ func registerResources(s *mcp.Server, svc *app.Service) {
 	})
 
 	s.AddResource(&mcp.Resource{
-		URI:         "lazyoption://deployments",
-		Name:        "deployments",
-		Title:       "Strategy Deployments",
-		Description: "All configured strategy deployments (signal_only and auto-execution account bindings).",
+		URI:         "lazyoption://account-strategies",
+		Name:        "account_strategies",
+		Title:       "Account Strategy Bindings",
+		Description: "All configured account-strategy bindings (signal_only and auto-execution per broker account).",
 		MIMEType:    "application/json",
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		deps, err := svc.ListDeployments(store.DeploymentFilter{})
+		items, err := svc.ListAccountStrategies(store.AccountStrategyFilter{})
 		if err != nil {
 			return nil, err
 		}
-		return jsonResource(req.Params.URI, deps)
+		return jsonResource(req.Params.URI, items)
 	})
 
 	s.AddResource(&mcp.Resource{

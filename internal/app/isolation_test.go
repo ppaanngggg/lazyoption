@@ -92,12 +92,10 @@ func TestIsolation_SplitMarketDataAndTradingBroker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
-	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyIDs:     []int64{stratRec.ID},
-		Mode:            store.DeploymentModeAuto,
-		BrokerAccountID: &acc.ID,
+	if _, err := svc.UpsertAccountStrategy(acc.ID, stratRec.ID, app.UpsertAccountStrategyInput{
+		Mode: store.AccountStrategyModeAuto,
 	}); err != nil {
-		t.Fatalf("CreateDeployment: %v", err)
+		t.Fatalf("UpsertAccountStrategy: %v", err)
 	}
 
 	run, err := svc.RunScheduledStrategyForTest(ctx, stratRec.ID)
@@ -190,12 +188,10 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateStrategy s1: %v", err)
 	}
-	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyIDs:     []int64{s1Rec.ID},
-		Mode:            store.DeploymentModeAuto,
-		BrokerAccountID: &acc1.ID,
+	if _, err := svc.UpsertAccountStrategy(acc1.ID, s1Rec.ID, app.UpsertAccountStrategyInput{
+		Mode: store.AccountStrategyModeAuto,
 	}); err != nil {
-		t.Fatalf("CreateDeployment s1: %v", err)
+		t.Fatalf("UpsertAccountStrategy s1: %v", err)
 	}
 
 	s2 := validCSPStrategy("Acc2 AAPL CSP", nil)
@@ -204,12 +200,10 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateStrategy s2: %v", err)
 	}
-	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyIDs:     []int64{s2Rec.ID},
-		Mode:            store.DeploymentModeAuto,
-		BrokerAccountID: &acc2.ID,
+	if _, err := svc.UpsertAccountStrategy(acc2.ID, s2Rec.ID, app.UpsertAccountStrategyInput{
+		Mode: store.AccountStrategyModeAuto,
 	}); err != nil {
-		t.Fatalf("CreateDeployment s2: %v", err)
+		t.Fatalf("UpsertAccountStrategy s2: %v", err)
 	}
 
 	run1, err := svc.RunScheduledStrategyForTest(ctx, s1Rec.ID)

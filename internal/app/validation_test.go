@@ -194,9 +194,6 @@ func TestValidation_SignalsOrdersTradeGroups(t *testing.T) {
 	if _, err := svc.ListOrders(store.TradeOrderFilter{BrokerAccountID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListOrders(broker_account_id=0) err=%v, want ErrInvalidInput", err)
 	}
-	if _, err := svc.ListOrders(store.TradeOrderFilter{DeploymentID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
-		t.Fatalf("ListOrders(deployment_id=0) err=%v, want ErrInvalidInput", err)
-	}
 	if _, err := svc.ListOrders(store.TradeOrderFilter{StrategyID: int64Ptr(-2)}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListOrders(strategy_id=-2) err=%v, want ErrInvalidInput", err)
 	}
@@ -210,9 +207,6 @@ func TestValidation_SignalsOrdersTradeGroups(t *testing.T) {
 	// Trade groups
 	if _, err := svc.ListTradeGroups(store.TradeGroupFilter{BrokerAccountID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListTradeGroups(broker_account_id=0) err=%v, want ErrInvalidInput", err)
-	}
-	if _, err := svc.ListTradeGroups(store.TradeGroupFilter{DeploymentID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
-		t.Fatalf("ListTradeGroups(deployment_id=0) err=%v, want ErrInvalidInput", err)
 	}
 	if _, err := svc.ListTradeGroups(store.TradeGroupFilter{StrategyID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListTradeGroups(strategy_id=0) err=%v, want ErrInvalidInput", err)

@@ -190,7 +190,7 @@ func (sc *Scanner) SetTreasuryBaseURL(url string) {
 
 // ScanStrategy evaluates a single strategy once using explicit market-data credentials,
 // persists one ScanRun and one set of SignalRecords, and returns the outcome for downstream
-// fan-out to enabled auto deployments.
+// fan-out to enabled auto account strategies.
 func (sc *Scanner) ScanStrategy(
 	ctx context.Context,
 	triggerType string,

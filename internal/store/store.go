@@ -14,7 +14,7 @@ const (
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("record not found")
 
-// ErrConflict is returned when a unique constraint is violated (e.g. duplicate deployment).
+// ErrConflict is returned when a unique constraint is violated.
 var ErrConflict = errors.New("record already exists")
 
 // ExperimentRunData holds all artifacts produced by an in-memory replay run
@@ -56,13 +56,11 @@ type ExecutionStore interface {
 	UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error
 	UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error
 	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)
-	CountActiveOrdersForDeployment(deploymentID int64, today string) (int, error)
-	CountActiveOrdersForDeploymentStrategy(deploymentID, strategyID int64, today string) (int, error)
+	CountActiveOrdersForAccountStrategy(brokerAccountID, strategyID int64, today string) (int, error)
 	CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error)
 	CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error)
-	CountOpeningOrdersForDeploymentBetween(deploymentID int64, startUTC, endUTC string) (int, error)
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
-	HasActiveOrderForDeploymentContracts(deploymentID int64, contractKey string, today string) (bool, error)
+	HasActiveOrderForAccountContracts(brokerAccountID int64, contractKey string, today string) (bool, error)
 	GetStrategyPerformance() ([]StrategyPerformance, error)
 
 	// Trade groups (virtual sub-ledger)
@@ -91,22 +89,21 @@ type Store interface {
 	UpdateBrokerAccount(a BrokerAccountRecord) (BrokerAccountRecord, error)
 	DeleteBrokerAccount(id int64) error
 
-	// Deployments (strategy runtime bindings: signal_only or account-bound auto)
-	ListDeployments(f DeploymentFilter) ([]DeploymentRecord, error)
-	GetDeployment(id int64) (*DeploymentRecord, error)
-	CreateDeployment(d DeploymentRecord) (DeploymentRecord, error)
-	UpdateDeployment(d DeploymentRecord) (DeploymentRecord, error)
-	DeleteDeployment(id int64) error
+	// Account <-> Strategy bindings (signal_only or auto per account)
+	ListAccountStrategies(f AccountStrategyFilter) ([]AccountStrategyRecord, error)
+	GetAccountStrategy(brokerAccountID, strategyID int64) (*AccountStrategyRecord, error)
+	UpsertAccountStrategy(r AccountStrategyRecord) (AccountStrategyRecord, error)
+	DeleteAccountStrategy(brokerAccountID, strategyID int64) error
 
 	// Strategies (mutations)
 	CreateStrategy(r StrategyRecord) (StrategyRecord, error)
 	UpdateStrategy(r StrategyRecord) (StrategyRecord, error)
 	DeleteStrategy(id int64) error
 
-	// Scan runs (listing & deployment delivery tracking)
+	// Scan runs (listing & account delivery tracking)
 	ListScanRuns(limit int) ([]ScanRunRecord, error)
-	ListScanRunsForDeployment(deploymentID int64, limit int) ([]ScanRunRecord, error)
-	RecordDeploymentScanRuns(runID int64, strategyName string, deploymentIDs []int64) error
+	ListScanRunsForAccount(brokerAccountID int64, limit int) ([]ScanRunRecord, error)
+	RecordAccountScanRuns(runID int64, strategyName string, brokerAccountIDs []int64) error
 	GetLatestCompletedScanRun() (*ScanRunRecord, error)
 
 	// Signals (counts)

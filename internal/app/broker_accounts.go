@@ -175,7 +175,7 @@ func (s *Service) PatchBrokerAccount(id int64, patch BrokerAccountPatch) (store.
 	return s.UpdateBrokerAccount(id, input)
 }
 
-// DeleteBrokerAccount removes a broker account by ID, cascade-deletes bound deployments, and clears market_data_account_id if matched.
+// DeleteBrokerAccount removes a broker account by ID, cleans up its account-strategy bindings, and clears market_data_account_id if matched.
 func (s *Service) DeleteBrokerAccount(id int64) error {
 	if id <= 0 {
 		return invalidInput("invalid broker account id")
@@ -185,7 +185,7 @@ func (s *Service) DeleteBrokerAccount(id int64) error {
 	}
 	s.settings.ClearMarketDataAccountIfMatches(id)
 	s.ReconcileRuntime()
-	s.publish(TopicDeployments, "deleted", id, fmt.Sprintf("Cascade-deleted deployments for broker account #%d", id))
+	s.publish(TopicAccountStrategies, "deleted", id, fmt.Sprintf("Cleaned up strategy bindings for broker account #%d", id))
 	s.publish(TopicSettings, "updated", id, "Cleared market data account if matched")
 	s.publish(TopicBrokerAccounts, "deleted", id, fmt.Sprintf("Deleted broker account #%d", id))
 	return nil

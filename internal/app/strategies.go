@@ -102,7 +102,7 @@ func (s *Service) PatchStrategy(id int64, patch StrategyPatch) (store.StrategyRe
 	return s.UpdateStrategy(id, existing)
 }
 
-// DeleteStrategy removes a strategy by ID, unlinks it from deployments, and auto-pauses empty deployments.
+// DeleteStrategy removes a strategy by ID and unlinks it from account_strategies while preserving history.
 func (s *Service) DeleteStrategy(id int64) error {
 	if id <= 0 {
 		return invalidInput("invalid strategy id")
@@ -112,7 +112,7 @@ func (s *Service) DeleteStrategy(id int64) error {
 	}
 	s.ReconcileRuntime()
 	s.publish(TopicStrategies, "deleted", id, fmt.Sprintf("Deleted strategy #%d", id))
-	s.publish(TopicDeployments, "updated", id, fmt.Sprintf("Unlinked deleted strategy #%d from deployments", id))
+	s.publish(TopicAccountStrategies, "updated", id, fmt.Sprintf("Unlinked deleted strategy #%d from accounts", id))
 	return nil
 }
 

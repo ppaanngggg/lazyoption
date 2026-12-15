@@ -72,20 +72,16 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 		t.Fatalf("CreateStrategy(bps): %v", err)
 	}
 
-	// 1. Deploy BPS as signal_only and CSP as auto, then run scheduled ticks.
-	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyIDs: []int64{bpsStrat.ID},
-		Mode:        store.DeploymentModeSignalOnly,
+	// 1. Bind BPS as signal_only and CSP as auto on acc, then run scheduled ticks.
+	if _, err := svc.UpsertAccountStrategy(acc.ID, bpsStrat.ID, app.UpsertAccountStrategyInput{
+		Mode: store.AccountStrategyModeSignalOnly,
 	}); err != nil {
-		t.Fatalf("CreateDeployment(bps signal_only): %v", err)
+		t.Fatalf("UpsertAccountStrategy(bps signal_only): %v", err)
 	}
-	cspDep, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyIDs:     []int64{cspStrat.ID},
-		Mode:            store.DeploymentModeAuto,
-		BrokerAccountID: &acc.ID,
-	})
-	if err != nil {
-		t.Fatalf("CreateDeployment(csp auto): %v", err)
+	if _, err := svc.UpsertAccountStrategy(acc.ID, cspStrat.ID, app.UpsertAccountStrategyInput{
+		Mode: store.AccountStrategyModeAuto,
+	}); err != nil {
+		t.Fatalf("UpsertAccountStrategy(csp auto): %v", err)
 	}
 
 	bpsRun, err := svc.RunScheduledStrategyForTest(ctx, bpsStrat.ID)
@@ -151,10 +147,10 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 		t.Fatalf("GetSignalPayoff(bps): got %+v err=%v", bpsPayoff, err)
 	}
 
-	// 3. Verify open CSP order is stamped with cspDep.ID.
+	// 3. Verify open CSP order is stamped with acc.ID.
 	openOrders, err := svc.ListOrders(store.TradeOrderFilter{
-		DeploymentID: &cspDep.ID,
-		Status:       "open",
+		BrokerAccountID: &acc.ID,
+		Status:          "open",
 	})
 	if err != nil || len(openOrders) != 1 {
 		t.Fatalf("expected 1 open CSP order, got %+v err=%v", openOrders, err)
@@ -321,7 +317,7 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 		t.Fatalf("unexpected seeded market lake stats: %+v", st1)
 	}
 
-	// 3. Create a static strategy (no deployments needed) and run an experiment explicitly selecting it via StrategyIDs.
+	// 3. Create a static strategy (no account bindings needed) and run an experiment explicitly selecting it via StrategyIDs.
 	strat := validCSPStrategy("Static CSP For Replay", nil)
 	strat.Spec.Entry.OrderType = "market"
 	stratRec, err := svc.CreateStrategy(strat)

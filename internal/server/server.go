@@ -71,6 +71,10 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Get("/broker-accounts/{id}/equity-snapshots", s.handleListBrokerAccountEquitySnapshots)
 		r.Get("/broker-accounts/{id}/reconciliation", s.handleReconcileBrokerAccount)
 		r.Post("/broker-accounts/{id}/trade-groups/claim", s.handleClaimBrokerPosition)
+		r.Get("/broker-accounts/{id}/strategies", s.handleListBrokerAccountStrategies)
+		r.Put("/broker-accounts/{id}/strategies/{strategyId}", s.handleUpsertAccountStrategy)
+		r.Delete("/broker-accounts/{id}/strategies/{strategyId}", s.handleDeleteAccountStrategy)
+		r.Get("/account-strategies", s.handleListAccountStrategies)
 
 		r.Get("/trade-groups", s.handleListTradeGroups)
 		r.Post("/trade-groups/{id}/close", s.handleCloseTradeGroup)
@@ -83,11 +87,6 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Put("/strategies/{id}", s.handleUpdateStrategy)
 		r.Delete("/strategies/{id}", s.handleDeleteStrategy)
 		r.Get("/strategies/performance", s.handleStrategyPerformance)
-
-		r.Get("/deployments", s.handleListDeployments)
-		r.Post("/deployments", s.handleCreateDeployment)
-		r.Put("/deployments/{id}", s.handleUpdateDeployment)
-		r.Delete("/deployments/{id}", s.handleDeleteDeployment)
 
 		r.Get("/scans/runs", s.handleListScanRuns)
 
@@ -269,7 +268,6 @@ func writeAppError(w http.ResponseWriter, err error, notFoundMsg string) {
 		errors.Is(err, settings.ErrInvalidInput),
 		errors.Is(err, broker.ErrNotConfigured),
 		errors.Is(err, executor.ErrNoLegs),
-		errors.Is(err, executor.ErrSandboxOnly),
 		errors.Is(err, executor.ErrNoBrokerOrderID),
 		errors.Is(err, executor.ErrNoBrokerAccount),
 		errors.Is(err, executor.ErrInvalidTradeGroupOp):

@@ -12,7 +12,6 @@ import (
 type listOrdersInput struct {
 	BrokerAccountID *int64 `json:"broker_account_id,omitempty" jsonschema:"Filter by broker account ID"`
 	StrategyID      *int64 `json:"strategy_id,omitempty" jsonschema:"Filter by strategy ID"`
-	DeploymentID    *int64 `json:"deployment_id,omitempty" jsonschema:"Filter by deployment ID"`
 	Status          string `json:"status,omitempty" jsonschema:"Filter by order status (e.g. open, filled, canceled, rejected)"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"Maximum orders to return (default 50, max 200)"`
 	Offset          int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
@@ -56,7 +55,6 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 		orders, total, err := svc.ListOrdersPage(store.TradeOrderFilter{
 			BrokerAccountID: in.BrokerAccountID,
 			StrategyID:      in.StrategyID,
-			DeploymentID:    in.DeploymentID,
 			Status:          in.Status,
 			Limit:           limit,
 			Offset:          offset,

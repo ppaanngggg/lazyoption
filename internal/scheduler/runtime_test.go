@@ -88,6 +88,15 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 	}
 	defer st.Close()
 
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:     "Sandbox",
+		Provider: "alpaca",
+		Env:      "sandbox",
+	})
+	if err != nil {
+		t.Fatalf("create broker account: %v", err)
+	}
+
 	// Create 1 interval strategy (with exit rules) and 1 manual strategy.
 	sInterval, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "Interval CSP",
@@ -101,14 +110,14 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create interval strategy: %v", err)
 	}
-	depInterval, err := st.CreateDeployment(store.DeploymentRecord{
-		Name:        "Interval Signal",
-		StrategyIDs: []int64{sInterval.ID},
-		Mode:        store.DeploymentModeSignalOnly,
-		Enabled:     true,
+	bindInterval, err := st.UpsertAccountStrategy(store.AccountStrategyRecord{
+		BrokerAccountID: acc.ID,
+		StrategyID:      sInterval.ID,
+		Mode:            store.AccountStrategyModeSignalOnly,
+		Enabled:         true,
 	})
 	if err != nil {
-		t.Fatalf("create interval deployment: %v", err)
+		t.Fatalf("bind interval strategy: %v", err)
 	}
 	sManual, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "Manual CC",
@@ -121,13 +130,13 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create manual strategy: %v", err)
 	}
-	if _, err := st.CreateDeployment(store.DeploymentRecord{
-		Name:        "Manual Signal",
-		StrategyIDs: []int64{sManual.ID},
-		Mode:        store.DeploymentModeSignalOnly,
-		Enabled:     true,
+	if _, err := st.UpsertAccountStrategy(store.AccountStrategyRecord{
+		BrokerAccountID: acc.ID,
+		StrategyID:      sManual.ID,
+		Mode:            store.AccountStrategyModeSignalOnly,
+		Enabled:         true,
 	}); err != nil {
-		t.Fatalf("create manual deployment: %v", err)
+		t.Fatalf("bind manual strategy: %v", err)
 	}
 
 	// Create an open TradeGroup tied to the exit-enabled strategy.
@@ -188,10 +197,10 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 		return posWorkers == 0
 	}, "expected closed position worker to self-terminate")
 
-	// Disabling the deployment should stop its worker on Reconcile().
-	depInterval.Enabled = false
-	if _, err := st.UpdateDeployment(depInterval); err != nil {
-		t.Fatalf("disable deployment: %v", err)
+	// Disabling the account-strategy binding should stop its worker on Reconcile().
+	bindInterval.Enabled = false
+	if _, err := st.UpsertAccountStrategy(bindInterval); err != nil {
+		t.Fatalf("disable account strategy: %v", err)
 	}
 	rt.Reconcile()
 	if stratWorkers, _ := rt.Stats(); stratWorkers != 0 {
@@ -227,7 +236,7 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create empty fixed strategy: %v", err)
 	}
-	_, _ = st.CreateDeployment(store.DeploymentRecord{Name: "Empty Fixed", StrategyIDs: []int64{sEmpty.ID}, Mode: store.DeploymentModeSignalOnly, Enabled: true})
+	_, _ = st.UpsertAccountStrategy(store.AccountStrategyRecord{BrokerAccountID: acc.ID, StrategyID: sEmpty.ID, Mode: store.AccountStrategyModeSignalOnly, Enabled: true})
 
 	sFixed, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "Fixed 10:00",
@@ -240,14 +249,13 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create fixed strategy: %v", err)
 	}
-	if _, err := st.CreateDeployment(store.DeploymentRecord{
-		Name:            "Fixed 10:00",
-		StrategyIDs:     []int64{sFixed.ID},
-		Mode:            store.DeploymentModeAuto,
-		BrokerAccountID: &acc.ID,
+	if _, err := st.UpsertAccountStrategy(store.AccountStrategyRecord{
+		BrokerAccountID: acc.ID,
+		StrategyID:      sFixed.ID,
+		Mode:            store.AccountStrategyModeAuto,
 		Enabled:         true,
 	}); err != nil {
-		t.Fatalf("create fixed deployment: %v", err)
+		t.Fatalf("bind fixed strategy: %v", err)
 	}
 
 	loc := NYLocation()
@@ -322,14 +330,13 @@ func TestRuntimeIntervalGatingAndClockAdvance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
 	}
-	if _, err := st.CreateDeployment(store.DeploymentRecord{
-		Name:            "Default Interval",
-		StrategyIDs:     []int64{strat.ID},
-		Mode:            store.DeploymentModeAuto,
-		BrokerAccountID: &acc.ID,
+	if _, err := st.UpsertAccountStrategy(store.AccountStrategyRecord{
+		BrokerAccountID: acc.ID,
+		StrategyID:      strat.ID,
+		Mode:            store.AccountStrategyModeAuto,
 		Enabled:         true,
 	}); err != nil {
-		t.Fatalf("create deployment: %v", err)
+		t.Fatalf("bind strategy: %v", err)
 	}
 
 	loc := NYLocation()
@@ -412,14 +419,13 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create exit-time strategy: %v", err)
 	}
-	if _, err := st.CreateDeployment(store.DeploymentRecord{
-		Name:            "0DTE ExitTime",
-		StrategyIDs:     []int64{stratExitTime.ID},
-		Mode:            store.DeploymentModeAuto,
-		BrokerAccountID: &acc.ID,
+	if _, err := st.UpsertAccountStrategy(store.AccountStrategyRecord{
+		BrokerAccountID: acc.ID,
+		StrategyID:      stratExitTime.ID,
+		Mode:            store.AccountStrategyModeAuto,
 		Enabled:         true,
 	}); err != nil {
-		t.Fatalf("create exit-time deployment: %v", err)
+		t.Fatalf("bind exit-time strategy: %v", err)
 	}
 
 	// 1) TradeGroup without StrategyID -> skipped.

@@ -94,22 +94,22 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 		t.Fatalf("expected 201 for valid strategy, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Creating a deployment with invalid broker_account_id returns 400.
-	badDep := `{"strategy_ids":[1],"mode":"auto","broker_account_id":9999}`
-	req = httptest.NewRequest(http.MethodPost, "/api/deployments", bytes.NewBufferString(badDep))
+	// Binding a strategy to an invalid broker account returns 400.
+	badBind := `{"mode":"auto"}`
+	req = httptest.NewRequest(http.MethodPut, "/api/broker-accounts/9999/strategies/1", bytes.NewBufferString(badBind))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid broker_account_id in deployment, got %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for invalid broker_account_id in account strategy binding, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Creating a valid auto deployment returns 201.
-	goodDep := `{"strategy_ids":[1],"mode":"auto","broker_account_id":1}`
-	req = httptest.NewRequest(http.MethodPost, "/api/deployments", bytes.NewBufferString(goodDep))
+	// Binding a strategy to a valid broker account returns 200.
+	goodBind := `{"mode":"auto"}`
+	req = httptest.NewRequest(http.MethodPut, "/api/broker-accounts/1/strategies/1", bytes.NewBufferString(goodBind))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for valid deployment, got %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid account strategy binding, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Saving market_data_account_id and Databento API Key in settings succeeds.

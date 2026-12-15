@@ -14,13 +14,12 @@ import (
 )
 
 const serverInstructions = `LazyOption is an options scanning, Alpaca sandbox/live trading, trade-group reconciliation, and Databento historical replay server.
-All IV and Greeks are computed locally via Black-Scholes. Both sandbox (paper) and production (live) Alpaca accounts support order execution — always verify broker_account_portfolio env before enabling auto deployments or closing positions.
+All IV and Greeks are computed locally via Black-Scholes. Both sandbox (paper) and production (live) Alpaca accounts support order execution — always verify broker_account_portfolio env before enabling auto account-strategy bindings or closing positions.
 
 DOMAIN MODEL & TOOL BOUNDARIES:
-- Core flow: Strategy (pure static rule definition) -> Deployment (1..N Strategies + bundle risk_policy + signal_only | auto -> BrokerAccount) -> scheduled ScanRun -> Signal -> Order -> TradeGroup.
-- Multi-strategy Experiments can be promoted directly via experiment_deploy (auto-saving any backtest-only snapshot strategies and inheriting the Experiment's risk_policy).
-- One Strategy can appear in multiple Deployments simultaneously; each scheduled tick scans market data ONCE and fans out execution only to enabled auto deployments.
-- signal_only deployments require settings.market_data_account_id (configured via settings_update) when no auto deployment is active on the same strategy.
+- Core flow: Strategy (pure static rule definition) -> Account <-> Strategy binding (account_strategy_upsert: signal_only | auto on BrokerAccount) -> scheduled ScanRun -> Signal -> Order -> TradeGroup.
+- Multi-strategy Experiments can be promoted directly onto a BrokerAccount via experiment_deploy (auto-saving any backtest-only snapshot strategies and optionally applying the Experiment's risk_policy to the account).
+- One Strategy can be bound to multiple BrokerAccounts simultaneously; each scheduled tick scans market data ONCE, records delivery in account_scan_runs for all enabled accounts, and fans out execution only to enabled auto accounts.
 - trade_group_close submits a REAL closing order at the broker.
 - trade_group_mark updates local bookkeeping ONLY (no broker order is sent).
 - trade_group_delete permanently removes the local record (no broker order is sent).
@@ -35,7 +34,7 @@ UNITS & CONVENTIONS (CRITICAL — DO NOT CONFUSE PER-SHARE VS PER-CONTRACT):
 - performance[].estimated_roc is static entry credit_collected / collateral_deployed, NOT realized return (use realized_pl / total_return_pct / trade_summary for actual performance).
 
 RECOMMENDED WORKFLOW & SAFETY DISCIPLINE:
-1. Before calling deployment_create or deployment_update with mode="auto": inspect broker_account_portfolio (verify env=sandbox vs production and available option buying power) and strategy_list. Present exact strategy, target account, environment, and risk limits, and wait for explicit user confirmation.
+1. Before calling account_strategy_upsert or experiment_deploy with mode="auto": inspect broker_account_portfolio (verify env=sandbox vs production and available option buying power) and strategy_list. Present exact strategy, target account, environment, and account risk limits, and wait for explicit user confirmation.
 2. Before calling trade_group_close or order_cancel: call order_sync and broker_account_reconcile first to verify live broker state, then confirm exact parameters with the user.
 3. Prefer limit orders over market orders unless the user explicitly asks for a market order.`
 
@@ -90,8 +89,8 @@ func wrapToolError(toolName string, err error) error {
 			hint = "call broker_account_list to inspect valid broker account IDs"
 		case strings.HasPrefix(toolName, "strategy_"):
 			hint = "call strategy_list to inspect valid strategy IDs"
-		case strings.HasPrefix(toolName, "deployment_"):
-			hint = "call deployment_list to inspect valid deployment IDs"
+		case strings.HasPrefix(toolName, "account_strategy_"):
+			hint = "call account_strategy_list, broker_account_list, and strategy_list to inspect valid IDs"
 		case strings.HasPrefix(toolName, "signal_"):
 			hint = "call signal_list or scan_run_list to inspect valid signal IDs"
 		case strings.HasPrefix(toolName, "order_"):
@@ -104,7 +103,7 @@ func wrapToolError(toolName string, err error) error {
 			hint = "verify the referenced ID exists before retrying"
 		}
 	case errors.Is(err, app.ErrConflict):
-		hint = "call deployment_list to inspect existing deployments for this strategy/account"
+		hint = "call account_strategy_list to inspect existing strategy bindings for this account"
 	case errors.Is(err, app.ErrInvalidInput):
 		switch toolName {
 		case "trade_group_close":
@@ -115,17 +114,17 @@ func wrapToolError(toolName string, err error) error {
 			hint = "check structure (csp|cc|bull_put_spread|bear_call_spread|iron_condor), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
 		case "strategy_create", "strategy_update":
 			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
-		case "deployment_create", "deployment_update":
-			hint = "check strategy_ids (non-empty list from strategy_list), mode (signal_only|auto), risk_policy (>=0), and broker_account_id (required for auto, must be omitted for signal_only)"
+		case "account_strategy_upsert":
+			hint = "check broker_account_id (from broker_account_list), strategy_id (from strategy_list), and mode (signal_only|auto)"
 		case "experiment_deploy":
-			hint = "check experiment_id (from experiment_list), mode (signal_only|auto), and broker_account_id (required for auto, must be omitted for signal_only)"
+			hint = "check experiment_id (from experiment_list), broker_account_id (required; from broker_account_list), mode (signal_only|auto), and optional apply_risk_policy"
 		case "experiment_create":
 			hint = "check from_date/to_date (YYYY-MM-DD) and strategy_ids (from strategy_list)"
 		default:
 			hint = "check the tool input schema for required fields, allowed enum values, and unit conventions"
 		}
 	case errors.Is(err, executor.ErrNoBrokerAccount):
-		hint = "bind a broker_account_id via deployment_create with mode=auto (call broker_account_list first)"
+		hint = "bind a strategy to a broker account via account_strategy_upsert with mode=auto (call broker_account_list first)"
 	case errors.Is(err, app.ErrUpstream):
 		hint = "check system_health, settings_get, or broker_account_list to verify broker/Databento credentials and connectivity"
 	}
@@ -176,7 +175,7 @@ func NewServer(svc *app.Service, opts Options) *mcp.Server {
 	registerBrokerAccountTools(s, svc, opts)
 	registerTradeGroupTools(s, svc, opts)
 	registerStrategyTools(s, svc, opts)
-	registerDeploymentTools(s, svc, opts)
+	registerAccountStrategyTools(s, svc, opts)
 	registerSignalTools(s, svc, opts)
 	registerOrderTools(s, svc, opts)
 	registerMarketDataTools(s, svc, opts)

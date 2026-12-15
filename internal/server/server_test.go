@@ -533,7 +533,7 @@ func TestRiskFreeRateSettingsAndTreasurySync(t *testing.T) {
 	}
 }
 
-func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
+func TestAccountStrategiesCRUDAndOrderFiltering(t *testing.T) {
 	srv, st := setupTestServer(t)
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
 		Name:      "Sandbox Auto",
@@ -544,6 +544,16 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	acc2, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Sandbox Signal",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PK-SIG",
+		Token:     "tok-2",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount acc2: %v", err)
 	}
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	sb := &stubBroker{
@@ -567,57 +577,59 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 
-	// 1. Create signal_only & auto deployments via REST.
-	rec := doJSON(t, h, http.MethodPost, "/api/deployments", map[string]any{
-		"strategy_ids": []int64{strat.ID},
-		"mode":         "signal_only",
-	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/deployments (signal_only) status=%d body=%s", rec.Code, rec.Body.String())
+	// 1. Bind strategy to acc2 as signal_only (default) and acc as auto via REST.
+	rec := doJSON(t, h, http.MethodPut, fmt.Sprintf("/api/broker-accounts/%d/strategies/%d", acc2.ID, strat.ID), map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/broker-accounts/%d/strategies/%d status=%d body=%s", acc2.ID, strat.ID, rec.Code, rec.Body.String())
 	}
-	var depSig store.DeploymentRecord
-	_ = json.Unmarshal(rec.Body.Bytes(), &depSig)
+	var bindSig store.AccountStrategyRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &bindSig)
+	if bindSig.Mode != store.AccountStrategyModeSignalOnly || !bindSig.Enabled {
+		t.Fatalf("unexpected signal_only binding: %+v", bindSig)
+	}
 
-	rec = doJSON(t, h, http.MethodPost, "/api/deployments", map[string]any{
-		"strategy_ids":      []int64{strat.ID},
-		"mode":              "auto",
-		"broker_account_id": acc.ID,
-		"risk_policy":       map[string]any{"max_open_positions": 2, "max_trades_per_day": 1},
+	rec = doJSON(t, h, http.MethodPut, fmt.Sprintf("/api/broker-accounts/%d/strategies/%d", acc.ID, strat.ID), map[string]any{
+		"mode": "auto",
 	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/deployments (auto) status=%d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/broker-accounts/%d/strategies/%d (auto) status=%d body=%s", acc.ID, strat.ID, rec.Code, rec.Body.String())
 	}
-	var depAuto store.DeploymentRecord
-	_ = json.Unmarshal(rec.Body.Bytes(), &depAuto)
-	if depAuto.ID == 0 || !depAuto.Enabled || depAuto.Name != strat.Name || len(depAuto.Strategies) != 1 || depAuto.BrokerAccountName != acc.Name || depAuto.RiskPolicy.MaxTradesPerDay != 1 {
-		t.Fatalf("unexpected created deployment: %+v", depAuto)
+	var bindAuto store.AccountStrategyRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &bindAuto)
+	if bindAuto.BrokerAccountID != acc.ID || bindAuto.StrategyID != strat.ID || !bindAuto.Enabled || bindAuto.BrokerAccountName != acc.Name || bindAuto.StrategyName != strat.Name {
+		t.Fatalf("unexpected auto binding: %+v", bindAuto)
 	}
 
 	// 2. List with filters.
-	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/deployments?strategy_id=%d&mode=auto&enabled=true", strat.ID), nil)
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/account-strategies?strategy_id=%d&mode=auto&enabled=true", strat.ID), nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/deployments status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/account-strategies status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var deps []store.DeploymentRecord
-	_ = json.Unmarshal(rec.Body.Bytes(), &deps)
-	if len(deps) != 1 || deps[0].ID != depAuto.ID {
-		t.Fatalf("expected 1 filtered auto deployment, got %+v", deps)
+	var binds []store.AccountStrategyRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &binds)
+	if len(binds) != 1 || binds[0].BrokerAccountID != acc.ID {
+		t.Fatalf("expected 1 filtered auto binding, got %+v", binds)
 	}
 
-	// 3. Update (pause) deployment.
-	rec = doJSON(t, h, http.MethodPut, fmt.Sprintf("/api/deployments/%d", depAuto.ID), map[string]any{"enabled": false})
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/broker-accounts/%d/strategies", acc.ID), nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT /api/deployments/%d status=%d body=%s", depAuto.ID, rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/broker-accounts/%d/strategies status=%d body=%s", acc.ID, rec.Code, rec.Body.String())
 	}
-	var updated store.DeploymentRecord
+
+	// 3. Update (pause) binding.
+	rec = doJSON(t, h, http.MethodPut, fmt.Sprintf("/api/broker-accounts/%d/strategies/%d", acc.ID, strat.ID), map[string]any{"enabled": false})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/broker-accounts/%d/strategies/%d pause status=%d body=%s", acc.ID, strat.ID, rec.Code, rec.Body.String())
+	}
+	var updated store.AccountStrategyRecord
 	_ = json.Unmarshal(rec.Body.Bytes(), &updated)
-	if updated.Enabled {
-		t.Fatalf("expected deployment paused, got %+v", updated)
+	if updated.Enabled || updated.Mode != store.AccountStrategyModeAuto {
+		t.Fatalf("expected binding paused with mode preserved, got %+v", updated)
 	}
 
-	// 4. Seed orders stamped with deployment_id and verify GET /api/orders?deployment_id=...
+	// 4. Seed orders stamped with broker_account_id and verify GET /api/orders?broker_account_id=...
 	ord1, err := st.CreateTradeOrder(store.TradeOrderRecord{
-		StrategyID: &strat.ID, StrategyName: strat.Name, DeploymentID: &depAuto.ID,
+		StrategyID: &strat.ID, StrategyName: strat.Name,
 		BrokerAccountID: &acc.ID, BrokerAccountName: acc.Name, BrokerOrderID: "ORD-1",
 		Mode: "sandbox", Symbol: "NVDA", Structure: "bull_put_spread", Expiration: exp,
 		Quantity: 1, LimitPrice: 1.50, Status: "open", OrderIntent: "open", TriggerSource: "auto",
@@ -627,7 +639,7 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 	}
 	ord2, err := st.CreateTradeOrder(store.TradeOrderRecord{
 		StrategyID: &strat.ID, StrategyName: strat.Name,
-		BrokerAccountID: &acc.ID, BrokerAccountName: acc.Name, BrokerOrderID: "ORD-2",
+		BrokerAccountID: &acc2.ID, BrokerAccountName: acc2.Name, BrokerOrderID: "ORD-2",
 		Mode: "sandbox", Symbol: "NVDA", Structure: "bull_put_spread", Expiration: exp,
 		Quantity: 1, LimitPrice: 1.50, Status: "open", OrderIntent: "open", TriggerSource: "auto",
 	})
@@ -635,14 +647,14 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 		t.Fatalf("CreateTradeOrder 2: %v", err)
 	}
 
-	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/orders?deployment_id=%d", depAuto.ID), nil)
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/orders?broker_account_id=%d", acc.ID), nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/orders?deployment_id status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/orders?broker_account_id status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var filteredOrders []store.TradeOrderRecord
 	_ = json.Unmarshal(rec.Body.Bytes(), &filteredOrders)
 	if len(filteredOrders) != 1 || filteredOrders[0].ID != ord1.ID {
-		t.Fatalf("expected only ord1 for deployment_id=%d, got %+v", depAuto.ID, filteredOrders)
+		t.Fatalf("expected only ord1 for broker_account_id=%d, got %+v", acc.ID, filteredOrders)
 	}
 
 	// Sync orders -> ord1 becomes filled; cancel ord2.
@@ -655,10 +667,10 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 		t.Fatalf("POST /api/orders/%d/cancel status=%d body=%s", ord2.ID, rec.Code, rec.Body.String())
 	}
 
-	// Delete signal_only deployment.
-	rec = doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/deployments/%d", depSig.ID), nil)
+	// Detach signal_only binding.
+	rec = doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/broker-accounts/%d/strategies/%d", acc2.ID, strat.ID), nil)
 	if rec.Code != http.StatusNoContent {
-		t.Fatalf("DELETE /api/deployments/%d status=%d body=%s", depSig.ID, rec.Code, rec.Body.String())
+		t.Fatalf("DELETE /api/broker-accounts/%d/strategies/%d status=%d body=%s", acc2.ID, strat.ID, rec.Code, rec.Body.String())
 	}
 
 	// One-click deploy from Experiment via POST /api/experiments/{id}/deploy.
@@ -681,13 +693,14 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/experiments/%d/deploy", expRec.ID), map[string]any{
 		"mode":              "auto",
 		"broker_account_id": acc.ID,
+		"apply_risk_policy": true,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/experiments/%d/deploy status=%d body=%s", expRec.ID, rec.Code, rec.Body.String())
 	}
 	var deployRes app.DeployExperimentResult
 	_ = json.Unmarshal(rec.Body.Bytes(), &deployRes)
-	if len(deployRes.Deployment.StrategyIDs) != 2 || len(deployRes.CreatedStrategies) != 1 || len(deployRes.ReusedStrategyIDs) != 1 {
+	if len(deployRes.AccountStrategies) != 2 || len(deployRes.CreatedStrategies) != 1 || len(deployRes.ReusedStrategyIDs) != 1 || !deployRes.RiskPolicyApplied {
 		t.Fatalf("unexpected deploy experiment result: %+v", deployRes)
 	}
 }

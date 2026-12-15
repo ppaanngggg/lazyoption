@@ -41,23 +41,24 @@ type SignalPayoff struct {
 
 // ListSignalsInput filters persisted signals.
 type ListSignalsInput struct {
-	RunID          *int64
-	DeploymentID   *int64
-	StrategyID     *int64
-	AllRuns        bool
-	Structure      string
-	Symbol         string
-	OnlyAffordable bool
-	Limit          int
-	Offset         int
+	RunID           *int64
+	BrokerAccountID *int64
+	StrategyID      *int64
+	AllRuns         bool
+	Structure       string
+	Symbol          string
+	OnlyAffordable  bool
+	Limit           int
+	Offset          int
 }
 
 // runScheduledStrategy executes one scheduled tick for strategyID:
-// 1. Loads all enabled Deployments for strategyID (exits early if none).
-// 2. Resolves ONE market-data credential (explicit settings.MarketDataAccountID, or first auto deployment's account).
-// 3. Fetches live balances/positions for each enabled "auto" deployment account (recording daily equity snapshots).
+// 1. Loads all enabled account_strategies bindings for strategyID (exits early if none).
+// 2. Resolves ONE market-data credential (explicit settings.MarketDataAccountID, or first enabled account).
+// 3. Fetches live balances/positions for each enabled "auto" account (recording daily equity snapshots).
 // 4. Scans market data ONCE and persists 1 ScanRun + 1 set of SignalRecords.
-// 5. Fans out execution ONLY to enabled "auto" deployments, each isolated by deployment_id & broker_account_id.
+// 5. Records delivery via RecordAccountScanRuns for ALL enabled accounts (signal_only + auto).
+// 6. Fans out execution ONLY to enabled "auto" accounts, each isolated by broker_account_id.
 func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (store.ScanRunRecord, error) {
 	strat, err := s.store.GetStrategy(strategyID)
 	if err != nil {
@@ -68,26 +69,26 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 	}
 
 	enabledTrue := true
-	deployments, err := s.store.ListDeployments(store.DeploymentFilter{
+	bindings, err := s.store.ListAccountStrategies(store.AccountStrategyFilter{
 		StrategyID: &strategyID,
 		Enabled:    &enabledTrue,
 	})
 	if err != nil {
-		return store.ScanRunRecord{}, fmt.Errorf("list enabled deployments for strategy %d: %w", strategyID, err)
+		return store.ScanRunRecord{}, fmt.Errorf("list enabled account strategies for strategy %d: %w", strategyID, err)
 	}
-	if len(deployments) == 0 {
+	if len(bindings) == 0 {
 		return store.ScanRunRecord{}, nil
 	}
 
-	var autoDeployments []store.DeploymentRecord
-	for _, dep := range deployments {
-		if strings.EqualFold(dep.Mode, store.DeploymentModeAuto) && dep.BrokerAccountID != nil {
-			autoDeployments = append(autoDeployments, dep)
+	var autoBindings []store.AccountStrategyRecord
+	for _, b := range bindings {
+		if strings.EqualFold(b.Mode, store.AccountStrategyModeAuto) {
+			autoBindings = append(autoBindings, b)
 		}
 	}
 
 	// Resolve ONE market-data credential: prefer explicit settings.MarketDataAccountID;
-	// fallback to first auto deployment's account when auto deployments exist.
+	// fallback to first auto binding's account, or first enabled binding's account.
 	var mdAccount *store.BrokerAccountRecord
 	cfg := s.settings.Get()
 	if cfg.MarketDataAccountID != nil {
@@ -97,15 +98,22 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 		}
 		mdAccount = acc
 	}
-	if mdAccount == nil && len(autoDeployments) > 0 {
-		acc, aErr := s.store.GetBrokerAccount(*autoDeployments[0].BrokerAccountID)
+	if mdAccount == nil && len(autoBindings) > 0 {
+		acc, aErr := s.store.GetBrokerAccount(autoBindings[0].BrokerAccountID)
 		if aErr != nil {
-			return store.ScanRunRecord{}, fmt.Errorf("get auto deployment account %d: %w", *autoDeployments[0].BrokerAccountID, aErr)
+			return store.ScanRunRecord{}, fmt.Errorf("get auto account %d: %w", autoBindings[0].BrokerAccountID, aErr)
+		}
+		mdAccount = acc
+	}
+	if mdAccount == nil && len(bindings) > 0 {
+		acc, aErr := s.store.GetBrokerAccount(bindings[0].BrokerAccountID)
+		if aErr != nil {
+			return store.ScanRunRecord{}, fmt.Errorf("get account %d: %w", bindings[0].BrokerAccountID, aErr)
 		}
 		mdAccount = acc
 	}
 	if mdAccount == nil {
-		return store.ScanRunRecord{}, fmt.Errorf("strategy %d (%s): no market data source account configured for signal_only deployment; set market_data_account_id in Settings", strat.ID, strat.Name)
+		return store.ScanRunRecord{}, fmt.Errorf("strategy %d (%s): no market data source account configured; set market_data_account_id in Settings", strat.ID, strat.Name)
 	}
 
 	mdCreds := broker.Credentials{
@@ -115,7 +123,7 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 		Token:     mdAccount.Token,
 	}
 
-	// Pre-fetch balances & positions for each unique auto deployment account (once per account).
+	// Pre-fetch balances & positions for each unique auto account (once per account).
 	type autoAccountState struct {
 		acc      store.BrokerAccountRecord
 		creds    broker.Credentials
@@ -126,14 +134,14 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 		hasBP    bool
 		err      error
 	}
-	accountStates := make(map[int64]*autoAccountState, len(autoDeployments))
+	accountStates := make(map[int64]*autoAccountState, len(autoBindings))
 	var unionPositions []broker.Position
 	var firstOptionBP float64
 	var firstHasBP bool
 	runMode := "signal_only"
 
-	for _, dep := range autoDeployments {
-		accID := *dep.BrokerAccountID
+	for _, b := range autoBindings {
+		accID := b.BrokerAccountID
 		if _, seen := accountStates[accID]; seen {
 			continue
 		}
@@ -191,33 +199,31 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 		return store.ScanRunRecord{}, err
 	}
 
-	// Record delivery of this scan run to every enabled deployment (both signal_only and auto)
-	// so each deployment permanently tracks all signals it received even if strategies are later unlinked/deleted.
-	depIDs := make([]int64, 0, len(deployments))
-	for _, dep := range deployments {
-		depIDs = append(depIDs, dep.ID)
+	// Record delivery of this scan run to every enabled account (both signal_only and auto)
+	// so each account permanently tracks all signals it received even if strategies are later unlinked/deleted.
+	accountIDs := make([]int64, 0, len(bindings))
+	for _, b := range bindings {
+		accountIDs = append(accountIDs, b.BrokerAccountID)
 	}
-	if err := s.store.RecordDeploymentScanRuns(outcome.Run.ID, strat.Name, depIDs); err != nil {
-		return store.ScanRunRecord{}, fmt.Errorf("record deployment scan runs: %w", err)
+	if err := s.store.RecordAccountScanRuns(outcome.Run.ID, strat.Name, accountIDs); err != nil {
+		return store.ScanRunRecord{}, fmt.Errorf("record account scan runs: %w", err)
 	}
 
-	// Fan out execution ONLY to enabled "auto" deployments.
+	// Fan out execution ONLY to enabled "auto" accounts.
 	totalOrders := 0
 	var execWarnings []string
-	for _, dep := range autoDeployments {
-		accID := *dep.BrokerAccountID
+	for _, b := range autoBindings {
+		accID := b.BrokerAccountID
 		st := accountStates[accID]
 		if st == nil || st.err != nil {
 			if st != nil && st.err != nil {
-				execWarnings = append(execWarnings, fmt.Sprintf("deployment #%d (account %d): %v", dep.ID, accID, st.err))
+				execWarnings = append(execWarnings, fmt.Sprintf("account %d: %v", accID, st.err))
 			}
 			continue
 		}
-		depID := dep.ID
 		accIDCopy := accID
 		placed, warns := s.executor.ExecuteAuto(ctx, executor.AutoExecuteInput{
 			RunID:           outcome.Run.ID,
-			DeploymentID:    &depID,
 			BrokerAccountID: &accIDCopy,
 			Mode:            st.mode,
 			AccountID:       st.creds.AccountID,
@@ -226,7 +232,6 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 			OptionBP:        st.optionBP,
 			HasAccountBP:    st.hasBP,
 			AccountEquity:   st.bal.TotalEquity,
-			DeploymentRisk:  dep.RiskPolicy,
 			PortfolioRisk:   st.acc.RiskPolicy,
 			StrategyAccounts: map[int64]executor.AccountContext{
 				strat.ID: {
@@ -291,7 +296,7 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 	s.publish(TopicSignals, "scan_completed", finalRun.ID, fmt.Sprintf("Scan completed (%d signals)", finalRun.SignalCount))
 	if totalOrders > 0 {
 		s.publish(TopicOrders, "created", finalRun.ID, fmt.Sprintf("Placed %d auto-executed order(s)", totalOrders))
-		s.publish(TopicTradeGroups, "updated", finalRun.ID, "Updated trade groups from deployment execution")
+		s.publish(TopicTradeGroups, "updated", finalRun.ID, "Updated trade groups from auto execution")
 	}
 
 	return finalRun, nil
@@ -305,22 +310,22 @@ func (s *Service) ListScanRuns(limit int) ([]store.ScanRunRecord, error) {
 	return s.store.ListScanRuns(limit)
 }
 
-// ListScanRunsForDeployment returns the most recent scan runs delivered to a specific deployment.
-func (s *Service) ListScanRunsForDeployment(deploymentID int64, limit int) ([]store.ScanRunRecord, error) {
-	if deploymentID <= 0 {
-		return nil, invalidInput("invalid deployment_id")
+// ListScanRunsForAccount returns the most recent scan runs delivered to a specific broker account.
+func (s *Service) ListScanRunsForAccount(brokerAccountID int64, limit int) ([]store.ScanRunRecord, error) {
+	if brokerAccountID <= 0 {
+		return nil, invalidInput("invalid broker_account_id")
 	}
 	if limit <= 0 {
 		limit = 30
 	}
-	return s.store.ListScanRunsForDeployment(deploymentID, limit)
+	return s.store.ListScanRunsForAccount(brokerAccountID, limit)
 }
 
 // ListSignals returns signals for a specific scan run, across all runs (when AllRuns is true),
 // or for the latest completed run when RunID is nil and AllRuns is false.
 func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
-	if input.DeploymentID != nil && *input.DeploymentID <= 0 {
-		return SignalsResult{}, invalidInput("invalid deployment_id")
+	if input.BrokerAccountID != nil && *input.BrokerAccountID <= 0 {
+		return SignalsResult{}, invalidInput("invalid broker_account_id")
 	}
 	if input.StrategyID != nil && *input.StrategyID <= 0 {
 		return SignalsResult{}, invalidInput("invalid strategy_id")
@@ -357,18 +362,18 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 		} else if limit > 500 {
 			limit = 500
 		}
-	case input.DeploymentID != nil:
-		depRuns, rErr := s.store.ListScanRunsForDeployment(*input.DeploymentID, 1)
+	case input.BrokerAccountID != nil:
+		accRuns, rErr := s.store.ListScanRunsForAccount(*input.BrokerAccountID, 1)
 		if rErr != nil {
 			return SignalsResult{}, rErr
 		}
-		if len(depRuns) == 0 {
+		if len(accRuns) == 0 {
 			return SignalsResult{
 				Run:     nil,
 				Signals: []store.SignalRecord{},
 			}, nil
 		}
-		latest := depRuns[0]
+		latest := accRuns[0]
 		run = &latest
 		id := latest.ID
 		runID = &id
@@ -398,14 +403,14 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 		offset = 0
 	}
 	sigFilter := store.SignalFilter{
-		RunID:          runID,
-		DeploymentID:   input.DeploymentID,
-		StrategyID:     input.StrategyID,
-		Structure:      strings.TrimSpace(input.Structure),
-		Symbol:         strings.TrimSpace(input.Symbol),
-		OnlyAffordable: input.OnlyAffordable,
-		Limit:          limit,
-		Offset:         offset,
+		RunID:           runID,
+		BrokerAccountID: input.BrokerAccountID,
+		StrategyID:      input.StrategyID,
+		Structure:       strings.TrimSpace(input.Structure),
+		Symbol:          strings.TrimSpace(input.Symbol),
+		OnlyAffordable:  input.OnlyAffordable,
+		Limit:           limit,
+		Offset:          offset,
 	}
 	total, err := s.store.CountSignals(sigFilter)
 	if err != nil {

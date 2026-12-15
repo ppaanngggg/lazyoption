@@ -20,8 +20,6 @@ import (
 )
 
 var (
-	// ErrSandboxOnly is returned when order execution is attempted outside sandbox/paper mode.
-	ErrSandboxOnly = errors.New("order execution is only allowed in sandbox/paper mode")
 	// ErrNoLegs is returned when a signal has no option legs to trade.
 	ErrNoLegs = errors.New("signal has no option legs")
 	// ErrNoBrokerOrderID is returned when attempting to cancel an order without a broker order ID.
@@ -44,10 +42,9 @@ type AccountContext struct {
 	HasAccountBP      bool
 }
 
-// AutoExecuteInput holds the scan outcome context needed to auto-execute enabled deployments (live) or strategies (replay).
+// AutoExecuteInput holds the scan outcome context needed to auto-execute enabled account strategies (live) or strategies (replay).
 type AutoExecuteInput struct {
 	RunID            int64
-	DeploymentID     *int64
 	BrokerAccountID  *int64
 	Mode             string
 	AccountID        string
@@ -56,7 +53,6 @@ type AutoExecuteInput struct {
 	OptionBP         float64
 	HasAccountBP     bool
 	AccountEquity    float64
-	DeploymentRisk   engine.PortfolioRiskSpec
 	PortfolioRisk    engine.PortfolioRiskSpec
 	StrategyAccounts map[int64]AccountContext
 }
@@ -224,10 +220,6 @@ func (e *Executor) now() time.Time {
 	return time.Now()
 }
 
-func isSimulatedMode(mode string) bool {
-	return mode == "sandbox" || mode == "replay"
-}
-
 var clientTagSeq atomic.Uint64
 
 func nextClientTag(now time.Time) string {
@@ -324,7 +316,7 @@ func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccoun
 }
 
 // ExecuteAuto evaluates strategies for a completed scan run and places orders via the configured broker.
-// In live mode, callers invoke ExecuteAuto per enabled "auto" deployment (passing DeploymentID + StrategyAccounts);
+// In live mode, callers invoke ExecuteAuto per enabled "auto" account-strategy binding (passing BrokerAccountID + StrategyAccounts);
 // in replay mode, all strategies in Strategies execute against the isolated sim.Broker.
 func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, []string) {
 	if len(in.Strategies) == 0 {
@@ -459,12 +451,12 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				return
 			}
 
-			// 1) Single-strategy max_open_positions check (scoped to deployment+strategy in live, strategy in replay).
+			// 1) Single-strategy max_open_positions check (scoped to account+strategy in live, strategy in replay).
 			if strat.Spec.MaxOpenPositions > 0 {
 				var activeCount int
 				var err error
-				if in.DeploymentID != nil {
-					activeCount, err = e.store.CountActiveOrdersForDeploymentStrategy(*in.DeploymentID, strat.ID, today)
+				if rt.acct.BrokerAccountID != nil {
+					activeCount, err = e.store.CountActiveOrdersForAccountStrategy(*rt.acct.BrokerAccountID, strat.ID, today)
 				} else {
 					activeCount, err = e.store.CountActiveOrdersForStrategy(strat.ID, today)
 				}
@@ -477,35 +469,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				}
 			}
 
-			// 2) Deployment-level bundle risk policy (across all strategies inside this Deployment).
-			if in.DeploymentID != nil {
-				if in.DeploymentRisk.MaxOpenPositions > 0 {
-					depActive, err := e.store.CountActiveOrdersForDeployment(*in.DeploymentID, today)
-					if err != nil {
-						warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count deployment active orders: %v", strat.ID, strat.Name, err))
-						return
-					}
-					if depActive >= in.DeploymentRisk.MaxOpenPositions {
-						return
-					}
-				}
-				if in.DeploymentRisk.MaxTradesPerDay > 0 {
-					loc := nyLocation()
-					etNow := e.now().In(loc)
-					dayStartUTC := time.Date(etNow.Year(), etNow.Month(), etNow.Day(), 0, 0, 0, 0, loc).UTC().Format("2006-01-02 15:04:05")
-					dayEndUTC := time.Date(etNow.Year(), etNow.Month(), etNow.Day()+1, 0, 0, 0, 0, loc).UTC().Format("2006-01-02 15:04:05")
-					depTodayTrades, err := e.store.CountOpeningOrdersForDeploymentBetween(*in.DeploymentID, dayStartUTC, dayEndUTC)
-					if err != nil {
-						warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count deployment daily trades: %v", strat.ID, strat.Name, err))
-						return
-					}
-					if depTodayTrades >= in.DeploymentRisk.MaxTradesPerDay {
-						return
-					}
-				}
-			}
-
-			// 3) Portfolio-level risk policy (BrokerAccount in live/paper, Experiment in replay).
+			// 2) Portfolio-level risk policy (BrokerAccount in live/paper, Experiment in replay).
 			riskPolicy := in.PortfolioRisk
 			if !e.isReplay && e.liveStore != nil && riskPolicy.MaxOpenPositions == 0 && riskPolicy.MaxTradesPerDay == 0 && targetAccID != nil {
 				if accRec, aErr := e.liveStore.GetBrokerAccount(*targetAccID); aErr == nil && accRec != nil {
@@ -542,8 +506,8 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				Status:     "open",
 				Limit:      500,
 			}
-			if in.DeploymentID != nil {
-				tgFilter.DeploymentID = in.DeploymentID
+			if rt.acct.BrokerAccountID != nil {
+				tgFilter.BrokerAccountID = rt.acct.BrokerAccountID
 			}
 			allGroups, tgErr := e.store.ListTradeGroups(tgFilter)
 			if tgErr != nil {
@@ -588,8 +552,8 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			sigKey := contractSignature(sig.Legs)
 			var dup bool
 			var err error
-			if in.DeploymentID != nil {
-				dup, err = e.store.HasActiveOrderForDeploymentContracts(*in.DeploymentID, sigKey, today)
+			if rt.acct.BrokerAccountID != nil {
+				dup, err = e.store.HasActiveOrderForAccountContracts(*rt.acct.BrokerAccountID, sigKey, today)
 			} else {
 				dup, err = e.store.HasActiveOrderForContracts(strat.ID, sigKey, today)
 			}
@@ -634,7 +598,6 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			stratID := strat.ID
 
 			orderRec := store.TradeOrderRecord{
-				DeploymentID:      in.DeploymentID,
 				StrategyID:        &stratID,
 				StrategyName:      strat.Name,
 				BrokerAccountID:   rt.acct.BrokerAccountID,

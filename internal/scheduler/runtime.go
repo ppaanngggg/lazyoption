@@ -168,19 +168,17 @@ func (r *Runtime) Reconcile() {
 	}
 
 	enabledTrue := true
-	deployments, err := r.cfg.Store.ListDeployments(store.DeploymentFilter{Enabled: &enabledTrue})
+	bindings, err := r.cfg.Store.ListAccountStrategies(store.AccountStrategyFilter{Enabled: &enabledTrue})
 	if err != nil {
-		log.Printf("runtime: list enabled deployments failed: %v", err)
+		log.Printf("runtime: list enabled account strategies failed: %v", err)
 		return
 	}
-	deployedStrategyIDs := make(map[int64]bool, len(deployments))
-	for _, dep := range deployments {
-		for _, sid := range dep.StrategyIDs {
-			deployedStrategyIDs[sid] = true
-		}
+	boundStrategyIDs := make(map[int64]bool, len(bindings))
+	for _, b := range bindings {
+		boundStrategyIDs[b.StrategyID] = true
 	}
 
-	r.reconcileStrategies(rootCtx, strategies, deployedStrategyIDs)
+	r.reconcileStrategies(rootCtx, strategies, boundStrategyIDs)
 	r.reconcileTradeGroups(rootCtx, stratByID)
 }
 

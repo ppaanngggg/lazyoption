@@ -51,7 +51,7 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_list",
-		Description: "List all configured static option strategy definitions. Use deployment_list to see which strategies are actively deployed to accounts.",
+		Description: "List all configured static option strategy definitions. Use account_strategy_list to see which strategies are bound to broker accounts.",
 		Annotations: readOnlyAnn("List Strategies", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, strategyListOutput, error) {
 		strategies, err := svc.ListStrategies()
@@ -85,7 +85,7 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_create",
-		Description: "Create a pure static option Strategy definition using declarative StrategySpec (legs with per-leg DTE, schedule, filters, constraints, sizing, entry, exits with explicit per-rule order_type). Creating a strategy does NOT start live scanning or trading — call deployment_create afterwards to deploy it, or pass its ID to experiment_create to backtest it.",
+		Description: "Create a pure static option Strategy definition using declarative StrategySpec (legs with per-leg DTE, schedule, filters, constraints, sizing, entry, exits with explicit per-rule order_type). Creating a strategy does NOT start live scanning or trading — call account_strategy_upsert afterwards to bind it to an account, or pass its ID to experiment_create to backtest it.",
 		Annotations: writeAnn("Create Strategy", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in createStrategyInput) (*mcp.CallToolResult, store.StrategyRecord, error) {
 		created, err := svc.CreateStrategy(store.StrategyRecord{
@@ -112,7 +112,7 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_delete",
-		Description: "Delete a strategy by ID (cascade-deletes all deployments for this strategy). Does not close existing open positions or trade groups.",
+		Description: "Delete a strategy by ID (unlinks it from account_strategies while preserving broker accounts, scan runs, signals, orders, and trade groups). Does not close existing open positions.",
 		Annotations: destructiveAnn("Delete Strategy", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in strategyIDInput) (*mcp.CallToolResult, statusOutput, error) {
 		if err := svc.DeleteStrategy(in.ID); err != nil {

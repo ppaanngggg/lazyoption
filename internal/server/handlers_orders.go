@@ -27,14 +27,6 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.StrategyID = &parsed
 	}
-	if rawDep := strings.TrimSpace(q.Get("deployment_id")); rawDep != "" {
-		parsed, err := strconv.ParseInt(rawDep, 10, 64)
-		if err != nil || parsed <= 0 {
-			writeError(w, http.StatusBadRequest, "invalid deployment_id")
-			return
-		}
-		filter.DeploymentID = &parsed
-	}
 	filter.Status = strings.TrimSpace(q.Get("status"))
 
 	orders, err := s.svc.ListOrders(filter)

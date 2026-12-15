@@ -95,8 +95,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		// Strategies (6)
 		"strategy_presets", "strategy_list", "strategy_create", "strategy_update",
 		"strategy_delete", "strategy_performance",
-		// Deployments (4)
-		"deployment_list", "deployment_create", "deployment_update", "deployment_delete",
+		// Account Strategies (3)
+		"account_strategy_list", "account_strategy_upsert", "account_strategy_delete",
 		// Scans & Signals (3)
 		"scan_run_list", "signal_list", "signal_payoff",
 		// Orders (3)
@@ -236,27 +236,29 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 		t.Fatalf("partial patch did not preserve existing strategy fields: %+v", patchedStrat)
 	}
 
-	// Deployment CRUD via MCP
-	dep := callToolJSON[store.DeploymentRecord](t, session, "deployment_create", map[string]any{
-		"name":              "AAPL CSP Bundle",
-		"strategy_ids":      []int64{strat.ID},
-		"mode":              "auto",
+	// Account Strategy CRUD via MCP
+	bind := callToolJSON[store.AccountStrategyRecord](t, session, "account_strategy_upsert", map[string]any{
 		"broker_account_id": acc.ID,
-		"risk_policy":       map[string]any{"max_open_positions": 2, "max_trades_per_day": 1},
+		"strategy_id":       strat.ID,
+		"mode":              "auto",
 	})
-	if dep.ID <= 0 || !dep.Enabled || dep.Mode != "auto" || dep.BrokerAccountID == nil || *dep.BrokerAccountID != acc.ID || len(dep.StrategyIDs) != 1 || dep.RiskPolicy.MaxTradesPerDay != 1 {
-		t.Fatalf("unexpected created deployment: %+v", dep)
+	if bind.BrokerAccountID != acc.ID || bind.StrategyID != strat.ID || !bind.Enabled || bind.Mode != "auto" {
+		t.Fatalf("unexpected upserted account strategy: %+v", bind)
 	}
-	pausedDep := callToolJSON[store.DeploymentRecord](t, session, "deployment_update", map[string]any{
-		"id":      dep.ID,
-		"enabled": false,
+	pausedBind := callToolJSON[store.AccountStrategyRecord](t, session, "account_strategy_upsert", map[string]any{
+		"broker_account_id": acc.ID,
+		"strategy_id":       strat.ID,
+		"enabled":           false,
 	})
-	if pausedDep.Enabled {
-		t.Fatalf("expected paused deployment, got %+v", pausedDep)
+	if pausedBind.Enabled || pausedBind.Mode != "auto" {
+		t.Fatalf("expected paused account strategy preserving mode, got %+v", pausedBind)
 	}
-	delDep := callToolJSON[map[string]any](t, session, "deployment_delete", map[string]any{"id": dep.ID})
-	if delDep["status"] != "deleted" || delDep["resource"] != "deployment" {
-		t.Fatalf("unexpected deployment_delete output: %+v", delDep)
+	delBind := callToolJSON[map[string]any](t, session, "account_strategy_delete", map[string]any{
+		"broker_account_id": acc.ID,
+		"strategy_id":       strat.ID,
+	})
+	if delBind["status"] != "deleted" {
+		t.Fatalf("unexpected account_strategy_delete output: %+v", delBind)
 	}
 
 	// Delete strategy and broker account
@@ -280,7 +282,7 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 	if initRes == nil {
 		t.Fatalf("expected non-nil InitializeResult")
 	}
-	for _, want := range []string{"per-share USD", "trade_group_close", "trade_group_mark", "deployment_create"} {
+	for _, want := range []string{"per-share USD", "trade_group_close", "trade_group_mark", "account_strategy_upsert"} {
 		if !strings.Contains(initRes.Instructions, want) {
 			t.Errorf("server instructions missing %q", want)
 		}
@@ -335,10 +337,10 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 		t.Errorf("strategy_update.spec is missing")
 	}
 
-	// Verify deployment_create constrains mode enum strictly
-	depCreateProps := getProps("deployment_create")
-	if _, ok := depCreateProps["mode"]["enum"]; !ok {
-		t.Errorf("deployment_create.mode is missing enum constraint")
+	// Verify account_strategy_upsert constrains mode enum strictly
+	bindUpsertProps := getProps("account_strategy_upsert")
+	if _, ok := bindUpsertProps["mode"]["enum"]; !ok {
+		t.Errorf("account_strategy_upsert.mode is missing enum constraint")
 	}
 
 	// Verify trade_group_close clarifies per-share USD unit and constrains order_type enum

@@ -54,7 +54,7 @@ func TestBrokerAccountsCRUDAndCascadeDeletes(t *testing.T) {
 		t.Fatalf("expected token preserved and name updated, got %+v", updated1)
 	}
 
-	// Create pure strategy + auto deployment on acc2 + set market_data_account_id = acc2.
+	// Create pure strategy + auto account_strategy on acc2 + set market_data_account_id = acc2.
 	strat, err := st.CreateStrategy(StrategyRecord{
 		Name:      "Test CSP",
 		Structure: "csp",
@@ -63,26 +63,24 @@ func TestBrokerAccountsCRUDAndCascadeDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
-	dep, err := st.CreateDeployment(DeploymentRecord{
-		Name:            "Test CSP Auto",
-		StrategyIDs:     []int64{strat.ID},
-		Mode:            DeploymentModeAuto,
-		BrokerAccountID: &acc2.ID,
+	if _, err := st.UpsertAccountStrategy(AccountStrategyRecord{
+		BrokerAccountID: acc2.ID,
+		StrategyID:      strat.ID,
+		Mode:            AccountStrategyModeAuto,
 		Enabled:         true,
-	})
-	if err != nil {
-		t.Fatalf("CreateDeployment: %v", err)
+	}); err != nil {
+		t.Fatalf("UpsertAccountStrategy: %v", err)
 	}
 	if err := st.SetSetting(KeyMarketDataAccountID, "2"); err != nil {
 		t.Fatalf("SetSetting: %v", err)
 	}
 
-	// Delete acc2 -> cascade-deletes deployment and clears market_data_account_id, strategy remains intact.
+	// Delete acc2 -> cleans up account_strategies and clears market_data_account_id, strategy remains intact.
 	if err := st.DeleteBrokerAccount(acc2.ID); err != nil {
 		t.Fatalf("DeleteBrokerAccount: %v", err)
 	}
-	if gotDep, err := st.GetDeployment(dep.ID); err != nil || gotDep != nil {
-		t.Fatalf("expected deployment cascade-deleted, got %+v err=%v", gotDep, err)
+	if gotBind, err := st.GetAccountStrategy(acc2.ID, strat.ID); err != nil || gotBind != nil {
+		t.Fatalf("expected account_strategy deleted, got %+v err=%v", gotBind, err)
 	}
 	if mdVal, err := st.GetSetting(KeyMarketDataAccountID); err != nil || mdVal != "" {
 		t.Fatalf("expected market_data_account_id cleared after account delete, got %q err=%v", mdVal, err)

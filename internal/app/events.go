@@ -7,9 +7,9 @@ import (
 
 // Domain event topics published whenever application state mutates.
 const (
-	TopicStrategies     = "strategies"
-	TopicDeployments    = "deployments"
-	TopicSignals        = "signals"
+	TopicStrategies        = "strategies"
+	TopicAccountStrategies = "account_strategies"
+	TopicSignals           = "signals"
 	TopicOrders         = "orders"
 	TopicTradeGroups    = "trade_groups"
 	TopicBrokerAccounts = "broker_accounts"

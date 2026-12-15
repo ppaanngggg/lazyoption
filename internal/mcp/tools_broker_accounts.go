@@ -69,7 +69,7 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_portfolio",
-		Description: "Fetch live account balances (equity, cash, option buying power), environment (sandbox vs production), and current broker positions for a broker account. Always call before creating or enabling an auto deployment to verify buying power and environment.",
+		Description: "Fetch live account balances (equity, cash, option buying power), environment (sandbox vs production), and current broker positions for a broker account. Always call before enabling an auto account-strategy binding to verify buying power and environment.",
 		Annotations: readOnlyAnn("Get Broker Portfolio", true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, executor.AccountPortfolio, error) {
 		portfolio, err := svc.GetBrokerAccountPortfolio(ctx, in.ID)
@@ -146,7 +146,7 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_delete",
-		Description: "Delete a broker account profile by ID (cascade-deletes any deployments bound to this account and clears settings.market_data_account_id if matched). Does not close or affect positions at the broker.",
+		Description: "Delete a broker account profile by ID (cleans up its account_strategies and account_scan_runs and clears settings.market_data_account_id if matched). Does not close or affect positions at the broker.",
 		Annotations: destructiveAnn("Delete Broker Account", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, statusOutput, error) {
 		if err := svc.DeleteBrokerAccount(in.ID); err != nil {
