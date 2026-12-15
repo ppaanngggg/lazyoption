@@ -66,25 +66,39 @@ type ExecuteOptions struct {
 	BrokerAccountID *int64
 }
 
+// ReplayEnv injects deterministic, self-contained dependencies for offline backtest execution
+// with zero access to live broker_accounts or live settings.Manager.
+type ReplayEnv struct {
+	Clock                 func() time.Time
+	RiskFreeRate          float64
+	CommissionPerContract float64
+	MarketData            broker.MarketDataProvider
+	TradingBroker         broker.TradingBroker
+}
+
 // Executor handles order construction, risk guardrails, auto-execution, and broker order synchronization.
 type Executor struct {
-	store             store.Store
-	settings          *settings.Manager
-	tradingFactory    broker.TradingBrokerFactory
-	marketDataFactory broker.MarketDataFactory
+	store                 store.ExecutionStore
+	liveStore             store.Store       // nil in replay mode
+	settings              *settings.Manager // nil in replay mode
+	isReplay              bool
+	replayRate            float64
+	tradingFactory        broker.TradingBrokerFactory
+	marketDataFactory     broker.MarketDataFactory
 	marketHoursOnly       bool
 	commissionPerContract float64
 	nowFunc               func() time.Time
-	acctLocksMu       sync.Mutex
-	acctLocks         map[int64]*sync.Mutex
-	peakProfitMu      sync.Mutex
-	peakProfit        map[int64]float64
+	acctLocksMu           sync.Mutex
+	acctLocks             map[int64]*sync.Mutex
+	peakProfitMu          sync.Mutex
+	peakProfit            map[int64]float64
 }
 
-// New constructs an Executor backed by the given store and settings manager.
+// New constructs an Executor backed by the given live store and settings manager.
 func New(st store.Store, cfg *settings.Manager) *Executor {
 	return &Executor{
 		store:             st,
+		liveStore:         st,
 		settings:          cfg,
 		tradingFactory:    selectTradingBroker,
 		marketDataFactory: selectMarketData,
@@ -93,6 +107,55 @@ func New(st store.Store, cfg *settings.Manager) *Executor {
 		acctLocks:         make(map[int64]*sync.Mutex),
 		peakProfit:        make(map[int64]float64),
 	}
+}
+
+// NewReplay constructs a self-contained Executor for offline backtest replay with zero live DB or settings access.
+func NewReplay(st store.ExecutionStore, env ReplayEnv) *Executor {
+	clock := env.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+	rate := env.RiskFreeRate
+	if rate <= 0 {
+		rate = engine.DefaultRiskFreeRate
+	}
+	return &Executor{
+		store:                 st,
+		isReplay:              true,
+		replayRate:            rate,
+		marketHoursOnly:       false,
+		commissionPerContract: env.CommissionPerContract,
+		nowFunc:               clock,
+		tradingFactory: func(broker.Credentials) (broker.TradingBroker, string, error) {
+			return env.TradingBroker, "replay", nil
+		},
+		marketDataFactory: func(broker.Credentials) (broker.MarketDataProvider, error) {
+			return env.MarketData, nil
+		},
+		acctLocks:  make(map[int64]*sync.Mutex),
+		peakProfit: make(map[int64]float64),
+	}
+}
+
+func (e *Executor) riskFreeRate() float64 {
+	if e.isReplay || e.settings == nil {
+		if e.replayRate > 0 {
+			return e.replayRate
+		}
+		return engine.DefaultRiskFreeRate
+	}
+	return e.settings.Get().RiskFreeRateManual
+}
+
+func (e *Executor) resolveAccount(brokerAccountID *int64) (*store.BrokerAccountRecord, broker.Credentials, error) {
+	if e.isReplay || e.liveStore == nil {
+		return nil, broker.Credentials{}, nil
+	}
+	var cfg settings.Config
+	if e.settings != nil {
+		cfg = e.settings.Get()
+	}
+	return resolveAccountCredentials(e.liveStore, cfg, brokerAccountID)
 }
 
 func (e *Executor) lockAccount(brokerAccountID *int64) func() {
@@ -287,7 +350,6 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 		signalsByStrategy[*sig.StrategyID] = append(signalsByStrategy[*sig.StrategyID], sig)
 	}
 
-	cfg := e.settings.Get()
 	today := e.now().In(nyLocation()).Format("2006-01-02")
 	totalPlaced := 0
 	var warnings []string
@@ -305,7 +367,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 		var key int64
 		acct, hasCtx := in.StrategyAccounts[strat.ID]
 		if !hasCtx {
-			acc, creds, err := resolveAccountCredentials(e.store, cfg, strat.BrokerAccountID)
+			acc, creds, err := e.resolveAccount(strat.BrokerAccountID)
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): resolve account: %v", strat.ID, strat.Name, err))
 				return nil, false
@@ -388,7 +450,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 		if !strat.Enabled || !strat.AutoExecute {
 			continue
 		}
-		if in.Mode != "replay" && strat.BrokerAccountID == nil {
+		if !e.isReplay && strat.BrokerAccountID == nil {
 			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): skipped auto-execution (no broker_account_id assigned; signal-only)", strat.ID, strat.Name))
 			continue
 		}
@@ -416,8 +478,8 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 
 			// Portfolio-level risk policy (BrokerAccount in live/paper, Experiment in replay).
 			riskPolicy := in.PortfolioRisk
-			if riskPolicy.MaxOpenPositions == 0 && riskPolicy.MaxTradesPerDay == 0 && strat.BrokerAccountID != nil {
-				if accRec, aErr := e.store.GetBrokerAccount(*strat.BrokerAccountID); aErr == nil && accRec != nil {
+			if !e.isReplay && e.liveStore != nil && riskPolicy.MaxOpenPositions == 0 && riskPolicy.MaxTradesPerDay == 0 && strat.BrokerAccountID != nil {
+				if accRec, aErr := e.liveStore.GetBrokerAccount(*strat.BrokerAccountID); aErr == nil && accRec != nil {
 					riskPolicy = accRec.RiskPolicy
 				}
 			}
@@ -666,8 +728,7 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 		return store.TradeOrderRecord{}, ErrNoBrokerAccount
 	}
 
-	cfg := e.settings.Get()
-	acc, creds, err := resolveAccountCredentials(e.store, cfg, targetBrokerAccountID)
+	acc, creds, err := e.resolveAccount(targetBrokerAccountID)
 	if err != nil {
 		return store.TradeOrderRecord{}, err
 	}
@@ -749,9 +810,13 @@ func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts Execu
 
 // SyncOrders fetches latest order statuses from the trading broker, updates local records, and returns all orders.
 func (e *Executor) SyncOrders(ctx context.Context) ([]store.TradeOrderRecord, error) {
-	accounts, err := e.store.ListBrokerAccounts()
-	if err != nil {
-		return nil, err
+	var accounts []store.BrokerAccountRecord
+	if !e.isReplay && e.liveStore != nil {
+		var err error
+		accounts, err = e.liveStore.ListBrokerAccounts()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if len(accounts) == 0 {
@@ -813,7 +878,10 @@ type AccountPortfolio struct {
 
 // GetAccountPortfolio fetches live balances and positions for a single broker account.
 func (e *Executor) GetAccountPortfolio(ctx context.Context, brokerAccountID int64) (AccountPortfolio, error) {
-	acc, err := e.store.GetBrokerAccount(brokerAccountID)
+	if e.liveStore == nil {
+		return AccountPortfolio{}, store.ErrNotFound
+	}
+	acc, err := e.liveStore.GetBrokerAccount(brokerAccountID)
 	if err != nil {
 		return AccountPortfolio{}, err
 	}
@@ -861,7 +929,10 @@ func (e *Executor) SyncAccountOrders(ctx context.Context, brokerAccountID int64)
 	unlock := e.lockAccount(&brokerAccountID)
 	defer unlock()
 
-	acc, err := e.store.GetBrokerAccount(brokerAccountID)
+	if e.liveStore == nil {
+		return nil, store.ErrNotFound
+	}
+	acc, err := e.liveStore.GetBrokerAccount(brokerAccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -910,7 +981,7 @@ func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.Trade
 		return nil, store.ErrNotFound
 	}
 
-	acc, creds, err := resolveAccountCredentials(e.store, e.settings.Get(), ord.BrokerAccountID)
+	acc, creds, err := e.resolveAccount(ord.BrokerAccountID)
 	if err != nil {
 		return nil, err
 	}

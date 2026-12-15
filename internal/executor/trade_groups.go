@@ -134,7 +134,7 @@ func optionIntrinsicPrice(optionType string, strike, spot float64) float64 {
 // at expiration/assignment by a simulated broker (no broker order is created for expiry).
 func reconcileExpiredTradeGroups(
 	ctx context.Context,
-	st store.Store,
+	st store.ExecutionStore,
 	client broker.TradingBroker,
 	accountID string,
 	brokerAccountID *int64,
@@ -321,11 +321,11 @@ func roundMoney(v float64) float64 {
 
 // syncTradeGroupOnFill creates an open TradeGroup on opening fill (or partial fill settled on cancel/expire)
 // or reduces RemainingQuantity on closing fill.
-func syncTradeGroupOnFill(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS string, commissionPerContract float64) error {
+func syncTradeGroupOnFill(st store.ExecutionStore, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS string, commissionPerContract float64) error {
 	return syncTradeGroupOnFillSigned(st, lo, prevStatus, newStatus, filledQty, avgFill, nil, nowTS, commissionPerContract)
 }
 
-func syncTradeGroupOnFillSigned(st store.Store, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, netFillCredit *float64, nowTS string, commissionPerContract float64) error {
+func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, netFillCredit *float64, nowTS string, commissionPerContract float64) error {
 	isFilled := strings.EqualFold(newStatus, "filled")
 	isTerminalWithPartial := (strings.EqualFold(newStatus, "canceled") || strings.EqualFold(newStatus, "expired")) && filledQty > 0
 	if !isFilled && !isTerminalWithPartial {
@@ -519,7 +519,7 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 		return store.TradeOrderRecord{}, fmt.Errorf("%w: close quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, qty, tg.RemainingQuantity)
 	}
 
-	acc, creds, err := resolveAccountCredentials(e.store, e.settings.Get(), tg.BrokerAccountID)
+	acc, creds, err := e.resolveAccount(tg.BrokerAccountID)
 	if err != nil {
 		return store.TradeOrderRecord{}, err
 	}
@@ -740,7 +740,10 @@ func (e *Executor) MarkTradeGroup(tradeGroupID int64, input MarkTradeGroupInput)
 
 // ClaimBrokerPosition creates an open local TradeGroup from an unattributed broker position.
 func (e *Executor) ClaimBrokerPosition(brokerAccountID int64, input ClaimPositionInput) (store.TradeGroupRecord, error) {
-	acc, err := e.store.GetBrokerAccount(brokerAccountID)
+	if e.liveStore == nil {
+		return store.TradeGroupRecord{}, store.ErrNotFound
+	}
+	acc, err := e.liveStore.GetBrokerAccount(brokerAccountID)
 	if err != nil {
 		return store.TradeGroupRecord{}, err
 	}

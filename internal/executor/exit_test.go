@@ -903,3 +903,73 @@ func TestSuperviseTradeGroup_UrgentExitSupersedesRestingLimitClose(t *testing.T)
 		t.Fatalf("step 4 (no dup SL): res=%+v keep=%v err=%v, want ExitsTriggered=0 keep=true", res3, keep3, err)
 	}
 }
+
+func TestNewReplay_ExecutesAndSupervisesWithoutLiveStoreOrSettings(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 5, 1, 13, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	putSym := "SPY   260501P00500000"
+
+	mock := newSupervisorMockBroker(false)
+	mock.quotes["SPY"] = 498.0
+	mock.chains["SPY|2026-05-01"] = []broker.OptionContract{
+		{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-01", Bid: 2.50, Ask: 2.60},
+	}
+
+	stratID := int64(-1)
+	rs := store.NewReplayStore([]store.StrategyRecord{
+		{
+			ID:          stratID,
+			Name:        "Replay Delta Exit",
+			Structure:   "csp",
+			Enabled:     true,
+			AutoExecute: true,
+			Spec: engine.StrategySpec{
+				Symbols: []string{"SPY"},
+				Exits: []engine.ExitRuleSpec{
+					{Name: "DeltaCap", Trigger: engine.ExitTrigger{Type: "short_delta_gte", Value: 0.50}, OrderType: "market"},
+				},
+			},
+		},
+	}, func() time.Time { return now })
+
+	if _, err := rs.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &stratID,
+		StrategyName:      "Replay Delta Exit",
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-01",
+		Legs:              []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, Expiration: "2026-05-01", ContractSymbol: putSym, Quantity: 1}},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       1.00,
+		Collateral:        50000,
+		Status:            "open",
+		Source:            "order",
+	}); err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	exec := NewReplay(rs, ReplayEnv{
+		Clock:                 func() time.Time { return now },
+		RiskFreeRate:          0.045,
+		CommissionPerContract: 0.65,
+		MarketData:            mock,
+		TradingBroker:         mock,
+	})
+	if exec.liveStore != nil || exec.settings != nil || !exec.isReplay {
+		t.Fatalf("NewReplay must have nil liveStore/settings and isReplay=true")
+	}
+
+	// SuperviseExitRules exercises e.riskFreeRate() + e.resolveAccount() without settings or liveStore.
+	res, err := exec.SuperviseExitRules(ctx)
+	if err != nil {
+		t.Fatalf("SuperviseExitRules: %v", err)
+	}
+	if res.ExitsTriggered != 1 {
+		t.Fatalf("NewReplay SuperviseExitRules: ExitsTriggered=%d, want 1", res.ExitsTriggered)
+	}
+	// SyncOrders works with nil liveStore.
+	if orders, err := exec.SyncOrders(ctx); err != nil || len(orders) != 1 {
+		t.Fatalf("NewReplay SyncOrders = (%d, %v), want 1 order", len(orders), err)
+	}
+}

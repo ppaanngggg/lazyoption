@@ -68,10 +68,22 @@ type ScanOutcome struct {
 	Diagnostics      ScanDiagnostics
 }
 
+// ReplayEnv injects deterministic, self-contained dependencies for offline backtest scanning
+// with zero access to live broker_accounts, live settings.Manager, or Treasury HTTP fetches.
+type ReplayEnv struct {
+	Clock         func() time.Time
+	RiskFreeRate  float64
+	MarketData    broker.MarketDataProvider
+	TradingBroker broker.TradingBroker
+}
+
 // Scanner orchestrates option-chain fetching, strategy evaluation, and signal persistence.
 type Scanner struct {
-	store             store.Store
-	settings          *settings.Manager
+	store             store.ExecutionStore
+	liveStore         store.Store       // nil in replay mode
+	settings          *settings.Manager // nil in replay mode
+	isReplay          bool
+	replayRate        float64
 	marketDataFactory broker.MarketDataFactory
 	tradingFactory    broker.TradingBrokerFactory
 	treasuryBaseURL   string
@@ -80,15 +92,40 @@ type Scanner struct {
 	priorCloseCache   map[string]float64
 }
 
-// New constructs a Scanner backed by the given store and settings manager.
+// New constructs a Scanner backed by the given live store and settings manager.
 func New(st store.Store, cfg *settings.Manager) *Scanner {
 	return &Scanner{
 		store:             st,
+		liveStore:         st,
 		settings:          cfg,
 		marketDataFactory: selectMarketData,
 		tradingFactory:    selectTradingBroker,
 		treasuryBaseURL:   rates.DefaultTreasuryXMLURL,
 		nowFunc:           time.Now,
+	}
+}
+
+// NewReplay constructs a self-contained Scanner for offline backtest replay with zero live DB or settings access.
+func NewReplay(st store.ExecutionStore, env ReplayEnv) *Scanner {
+	clock := env.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+	rate := env.RiskFreeRate
+	if rate <= 0 {
+		rate = engine.DefaultRiskFreeRate
+	}
+	return &Scanner{
+		store:      st,
+		isReplay:   true,
+		replayRate: rate,
+		nowFunc:    clock,
+		marketDataFactory: func(broker.Credentials) (broker.MarketDataProvider, error) {
+			return env.MarketData, nil
+		},
+		tradingFactory: func(broker.Credentials) (broker.TradingBroker, string, error) {
+			return env.TradingBroker, "replay", nil
+		},
 	}
 }
 
@@ -194,7 +231,10 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		triggerType = "manual"
 	}
 
-	cfg := sc.settings.Get()
+	var cfg settings.Config
+	if sc.settings != nil {
+		cfg = sc.settings.Get()
+	}
 
 	mdFactory := sc.marketDataFactory
 	if mdFactory == nil {
@@ -232,11 +272,39 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		mdClient broker.MarketDataProvider
 	}
 
-	isReplay := triggerType == "replay"
-
 	resolveGroup := func(brokerAccountID *int64) (int64, *resolvedGroup, error) {
-		if !isReplay && brokerAccountID == nil {
-			mdCreds, err := resolveMarketDataCredentials(sc.store)
+		if sc.isReplay {
+			tradingClient, mode, err := trFactory(broker.Credentials{})
+			if err != nil {
+				return 0, nil, err
+			}
+			mdClient, err := mdFactory(broker.Credentials{})
+			if err != nil {
+				return 0, nil, err
+			}
+			bal, bErr := tradingClient.GetBalances(ctx, "")
+			pos, pErr := tradingClient.GetPositions(ctx, "")
+			if bErr != nil || pErr != nil {
+				return 0, nil, fmt.Errorf("fetch replay broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
+			}
+			optionBP := bal.OptionBP
+			if optionBP == 0 {
+				optionBP = bal.TotalCash
+			}
+			return 0, &resolvedGroup{
+				ctx: AccountContext{
+					Mode:         mode,
+					Positions:    pos,
+					Balance:      bal,
+					OptionBP:     optionBP,
+					HasAccountBP: optionBP > 0,
+				},
+				mdClient: mdClient,
+			}, nil
+		}
+
+		if brokerAccountID == nil {
+			mdCreds, err := resolveMarketDataCredentials(sc.liveStore)
 			if err != nil {
 				return 0, nil, err
 			}
@@ -252,7 +320,7 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 			}, nil
 		}
 
-		acc, creds, err := resolveAccountCredentials(sc.store, cfg, brokerAccountID)
+		acc, creds, err := resolveAccountCredentials(sc.liveStore, cfg, brokerAccountID)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -729,6 +797,10 @@ func scannerNYLocation() *time.Location {
 }
 
 func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Config, now time.Time) func(dte int) float64 {
+	if sc.isReplay {
+		rate := sc.replayRate
+		return func(int) float64 { return rate }
+	}
 	manualRate := cfg.RiskFreeRateManual
 	if manualRate <= 0 && cfg.RiskFreeRateMode == "manual" {
 		manualRate = 0

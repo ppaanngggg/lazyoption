@@ -49,7 +49,6 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 		grouped[key] = append(grouped[key], ord)
 	}
 
-	cfg := e.settings.Get()
 	now := e.now()
 	nowTS := now.UTC().Format(time.RFC3339)
 
@@ -68,7 +67,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 			unlock := e.lockAccount(accIDPtr)
 			defer unlock()
 
-			_, creds, err := resolveAccountCredentials(e.store, cfg, accIDPtr)
+			_, creds, err := e.resolveAccount(accIDPtr)
 			if err != nil {
 				res.Errors++
 				log.Printf("supervisor: resolve account credentials failed: %v", err)
@@ -368,7 +367,7 @@ func (e *Executor) evaluateTradeGroupExit(
 	var maxShortAbsDelta float64
 	if needsDelta && spot > 0 && len(matchedChain) > 0 && tg.Expiration != "" {
 		if tYears, err := engine.TimeToExpirationYears(tg.Expiration, now); err == nil && tYears > 0 {
-			enriched := engine.EnrichChainGreeksWithTime(matchedChain, spot, tYears, e.settings.Get().RiskFreeRateManual, true)
+			enriched := engine.EnrichChainGreeksWithTime(matchedChain, spot, tYears, e.riskFreeRate(), true)
 			bySym := make(map[string]broker.OptionContract, len(enriched))
 			for _, c := range enriched {
 				bySym[normalizeOCCContract(c.Symbol)] = c
@@ -485,7 +484,6 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 		grouped[key] = append(grouped[key], tg)
 	}
 
-	cfg := e.settings.Get()
 	nowTS := now.UTC().Format(time.RFC3339)
 
 	for _, groups := range grouped {
@@ -503,7 +501,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 			unlock := e.lockAccount(accIDPtr)
 			defer unlock()
 
-			acc, creds, err := resolveAccountCredentials(e.store, cfg, accIDPtr)
+			acc, creds, err := e.resolveAccount(accIDPtr)
 			if err != nil {
 				res.Errors++
 				log.Printf("supervisor: exit rules resolve account credentials failed: %v", err)
@@ -780,11 +778,10 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	unlock := e.lockAccount(accIDPtr)
 	defer unlock()
 
-	cfg := e.settings.Get()
 	now := e.now()
 	nowTS := now.UTC().Format(time.RFC3339)
 
-	acc, creds, err := resolveAccountCredentials(e.store, cfg, accIDPtr)
+	acc, creds, err := e.resolveAccount(accIDPtr)
 	if err != nil {
 		res.Errors++
 		return res, true, err

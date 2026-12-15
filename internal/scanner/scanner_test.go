@@ -367,3 +367,81 @@ func TestCandidateToSignalRecord_PreservesQtyRatioAndWeightsGreeks(t *testing.T)
 		t.Fatalf("expected weighted netTheta=0.40, got %.6f", sig.NetTheta)
 	}
 }
+
+type fakeReplayBroker struct {
+	quotes map[string]float64
+	chains map[string][]broker.OptionContract
+}
+
+func (f *fakeReplayBroker) Name() string { return "fake-replay" }
+func (f *fakeReplayBroker) GetBalances(context.Context, string) (broker.Balance, error) {
+	return broker.Balance{TotalEquity: 100000, TotalCash: 100000, OptionBP: 100000}, nil
+}
+func (f *fakeReplayBroker) GetPositions(context.Context, string) ([]broker.Position, error) {
+	return nil, nil
+}
+func (f *fakeReplayBroker) PlaceOrder(context.Context, string, broker.OrderRequest) (broker.OrderResponse, error) {
+	return broker.OrderResponse{ID: "sim-1", Status: "open"}, nil
+}
+func (f *fakeReplayBroker) ModifyOrder(context.Context, string, string, broker.ModifyOrderRequest) (broker.OrderResponse, error) {
+	return broker.OrderResponse{}, nil
+}
+func (f *fakeReplayBroker) CancelOrder(context.Context, string, string) error { return nil }
+func (f *fakeReplayBroker) GetOrders(context.Context, string) ([]broker.BrokerOrder, error) {
+	return nil, nil
+}
+func (f *fakeReplayBroker) GetQuotes(context.Context, []string) (map[string]float64, error) {
+	return f.quotes, nil
+}
+func (f *fakeReplayBroker) GetExpirations(context.Context, string) ([]string, error) {
+	return []string{"2026-05-04"}, nil
+}
+func (f *fakeReplayBroker) GetOptionChain(_ context.Context, sym, exp string) ([]broker.OptionContract, error) {
+	return f.chains[sym+"|"+exp], nil
+}
+
+func TestNewReplay_RunsWithoutLiveStoreOrSettings(t *testing.T) {
+	now := time.Date(2026, 5, 4, 14, 0, 0, 0, time.UTC)
+	spec, err := engine.BuildPreset("csp", engine.PresetOptions{
+		Symbols:  []string{"SPY"},
+		MinDTE:   0,
+		MaxDTE:   0,
+		MinDelta: 0.05,
+		MaxDelta: 0.50,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	rs := store.NewReplayStore([]store.StrategyRecord{
+		{ID: -1, Name: "Replay CSP", Structure: "csp", Enabled: true, AutoExecute: true, Spec: spec},
+	}, func() time.Time { return now })
+
+	tYears, _ := engine.TimeToExpirationYears("2026-05-04", now)
+	mid := engine.BSPrice("put", 500.0, 498.0, tYears, 0.045, 0.25)
+	fb := &fakeReplayBroker{
+		quotes: map[string]float64{"SPY": 500.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-04": {
+				{Symbol: "SPY   260504P00498000", Underlying: "SPY", OptionType: "put", Strike: 498, ExpirationDate: "2026-05-04", Bid: mid - 0.02, Ask: mid + 0.02, Volume: 500},
+			},
+		},
+	}
+
+	sc := NewReplay(rs, ReplayEnv{
+		Clock:         func() time.Time { return now },
+		RiskFreeRate:  0.045,
+		MarketData:    fb,
+		TradingBroker: fb,
+	})
+	if sc.liveStore != nil || sc.settings != nil || !sc.isReplay {
+		t.Fatalf("NewReplay must have nil liveStore/settings and isReplay=true")
+	}
+
+	out, err := sc.Scan(context.Background(), "scheduled", nil) // non-"replay" triggerType still works because sc.isReplay is explicit!
+	if err != nil {
+		t.Fatalf("NewReplay.Run: %v", err)
+	}
+	if out.Mode != "replay" || out.Run.SignalCount != 1 {
+		t.Fatalf("unexpected outcome: mode=%q signals=%d errs=%v", out.Mode, out.Run.SignalCount, out.ScanErrors)
+	}
+}
