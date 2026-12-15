@@ -298,6 +298,11 @@ export const GLOSSARY = {
     description:
       'Enables automatic closing orders when take profit, stop loss, DTE, or pre-close time rules are triggered.',
   },
+  only_within_min_of_close: {
+    title: 'Only Within Last N Minutes',
+    description:
+      'Optional time gate restricting this exit rule to the final N minutes before market close (e.g. 10 = active only from 15:50 ET onward, or 12:50 ET on early-close days). Ideal for conditional EOD Pin-Risk guards that close endangered positions while letting safely OTM winners expire worthless.',
+  },
   take_profit: {
     title: 'Take Profit (TP)',
     description:

@@ -238,6 +238,7 @@ export interface ExitTrigger {
   value: number
   arm_at?: number
   buffer?: number
+  only_within_min_of_close?: number
 }
 
 export interface ExitRuleSpec {

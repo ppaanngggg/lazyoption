@@ -126,25 +126,29 @@ export function formatFilterChip(f: FilterSpec): string {
 export function formatExitChip(rule: ExitRuleSpec): string {
   const t = rule.trigger
   const ord = rule.order_type === 'market' ? 'MKT' : 'LMT'
+  const gate =
+    t.only_within_min_of_close && t.only_within_min_of_close > 0
+      ? ` last ${t.only_within_min_of_close}m`
+      : ''
   switch (t.type) {
     case 'profit_pct':
-      return `TP ${Math.round(t.value * 100)}% (${ord})`
+      return `TP ${Math.round(t.value * 100)}% (${ord}${gate})`
     case 'loss_pct':
-      return `SL ${Math.round(t.value * 100)}% (${ord})`
+      return `SL ${Math.round(t.value * 100)}% (${ord}${gate})`
     case 'trailing_stop':
-      return `Trail ${Math.round(t.value * 100)}%${t.arm_at ? ` @${Math.round(t.arm_at * 100)}%` : ''} (${ord})`
+      return `Trail ${Math.round(t.value * 100)}%${t.arm_at ? ` @${Math.round(t.arm_at * 100)}%` : ''} (${ord}${gate})`
     case 'breakeven':
-      return `BE @${Math.round((t.arm_at || t.value) * 100)}% (${ord})`
+      return `BE @${Math.round((t.arm_at || t.value) * 100)}% (${ord}${gate})`
     case 'underlying_breach':
-      return `Breach${t.buffer ? ` ±$${t.buffer}` : ''} (${ord})`
+      return `Breach${t.buffer ? ` ±$${t.buffer}` : ''} (${ord}${gate})`
     case 'short_delta_gte':
-      return `Δ≥${t.value.toFixed(2)} (${ord})`
+      return `Δ≥${t.value.toFixed(2)} (${ord}${gate})`
     case 'dte_lte':
-      return `DTE≤${t.value} (${ord})`
+      return `DTE≤${t.value} (${ord}${gate})`
     case 'time_before_close':
       return `EOD -${t.value}m (${ord})`
     default:
-      return `${t.type} (${ord})`
+      return `${t.type} (${ord}${gate})`
   }
 }
 

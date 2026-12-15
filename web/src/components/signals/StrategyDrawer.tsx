@@ -1666,6 +1666,10 @@ export function StrategyDrawer({
                                           ? 0.3
                                           : undefined,
                                       buffer: t === 'underlying_breach' ? 0 : undefined,
+                                      only_within_min_of_close:
+                                        t === 'time_before_close'
+                                          ? undefined
+                                          : rule.trigger.only_within_min_of_close,
                                     },
                                   })
                                 }}
@@ -1775,6 +1779,37 @@ export function StrategyDrawer({
                                       },
                                     })
                                   }
+                                  className={`${INPUT_CLASS} font-mono-num`}
+                                />
+                              </div>
+                            )}
+                            {rule.trigger.type !== 'time_before_close' && (
+                              <div>
+                                <span className="inline-flex items-center gap-1 text-xs text-(--e-muted) mb-1">
+                                  Only within last (min) <InfoTip term="only_within_min_of_close" />
+                                </span>
+                                <input
+                                  type="number"
+                                  step="1"
+                                  min={0}
+                                  max={389}
+                                  placeholder="Anytime"
+                                  value={rule.trigger.only_within_min_of_close ?? ''}
+                                  disabled={readOnly}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.trim()
+                                    const parsed = raw === '' ? undefined : Number(raw)
+                                    updateExitRule(idx, {
+                                      ...rule,
+                                      trigger: {
+                                        ...rule.trigger,
+                                        only_within_min_of_close:
+                                          parsed != null && Number.isFinite(parsed) && parsed > 0
+                                            ? parsed
+                                            : undefined,
+                                      },
+                                    })
+                                  }}
                                   className={`${INPUT_CLASS} font-mono-num`}
                                 />
                               </div>
