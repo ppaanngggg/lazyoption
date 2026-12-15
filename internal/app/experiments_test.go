@@ -649,3 +649,104 @@ func TestService_ExperimentProgressHydration(t *testing.T) {
 		t.Fatalf("expected cleared progress to be zeroed, got %+v", cleared)
 	}
 }
+
+func TestCreateExperiment_ZeroSQLiteWritesDuringRunAndIsolatedFromLiveAccounts(t *testing.T) {
+	svc, st, dir := setupTestAppService(t)
+	seedMinimalLake(t, dir)
+
+	// Seed a live broker account + live settings while replays run concurrently.
+	liveAcc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name:      "Live Alpaca Paper",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "PA-LIVE",
+		Token:     "secret",
+		IsDefault: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	if err := st.SetSetting(store.KeyRiskFreeRateMode, "auto"); err != nil {
+		t.Fatalf("SetSetting: %v", err)
+	}
+
+	realCache, err := svc.openCacheStore()
+	if err != nil {
+		t.Fatalf("openCacheStore: %v", err)
+	}
+	gate := &blockingCacheStore{
+		CacheStore: realCache,
+		entered:    make(chan struct{}, 8),
+		release:    make(chan struct{}),
+	}
+	svc.cacheStore = gate
+
+	spec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.1, MaxDelta: 0.4})
+	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
+	spec.Entry.OrderType = "market"
+
+	// Strategy snapshot has BrokerAccountID=nil and AutoExecute=true (live guardrail would reject,
+	// replay must accept and run purely in-memory without touching live broker_accounts).
+	created, err := svc.CreateExperiment(CreateExperimentInput{
+		Name:     "Pure In-Memory Replay",
+		FromDate: "2026-05-04",
+		ToDate:   "2026-05-04",
+		StrategiesSnapshot: []store.StrategyRecord{
+			{
+				Name:            "Replay CSP",
+				Structure:       "csp",
+				BrokerAccountID: &liveAcc.ID, // even if set on snapshot, ReplayStore clears it
+				AutoExecute:     true,
+				Spec:            spec,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+
+	// Wait until experiment is actively inside the simulation loop.
+	select {
+	case <-gate.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for experiment to enter simulation")
+	}
+
+	// Mid-run: ZERO rows should have been written to SQLite for this experiment yet!
+	sq := st.(*store.SQLiteStore)
+	view := sq.ForExperiment(created.ID, nil, created.StrategiesSnapshot)
+	if orders, err := view.ListTradeOrders(store.TradeOrderFilter{Limit: 10}); err != nil || len(orders) != 0 {
+		t.Fatalf("expected 0 SQLite orders mid-run, got %d (err=%v)", len(orders), err)
+	}
+	if groups, err := view.ListTradeGroups(store.TradeGroupFilter{Limit: 10}); err != nil || len(groups) != 0 {
+		t.Fatalf("expected 0 SQLite trade_groups mid-run, got %d (err=%v)", len(groups), err)
+	}
+
+	// Release and wait for completion -> atomic PersistExperimentRun writes all artifacts at once.
+	close(gate.release)
+	deadline := time.Now().Add(5 * time.Second)
+	var detail ExperimentDetail
+	for time.Now().Before(deadline) {
+		detail, err = svc.GetExperiment(created.ID)
+		if err != nil {
+			t.Fatalf("GetExperiment: %v", err)
+		}
+		if detail.Status == "completed" || detail.Status == "failed" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if detail.Status != "completed" {
+		t.Fatalf("expected completed experiment, got status=%q err=%q", detail.Status, detail.ErrorMsg)
+	}
+	// Persisted orders must have broker_account_id == nil (never bound to liveAcc.ID).
+	postOrders, err := view.ListTradeOrders(store.TradeOrderFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListTradeOrders post-run: %v", err)
+	}
+	for _, o := range postOrders {
+		if o.BrokerAccountID != nil {
+			t.Fatalf("replay order leaked live broker_account_id=%d", *o.BrokerAccountID)
+		}
+	}
+}

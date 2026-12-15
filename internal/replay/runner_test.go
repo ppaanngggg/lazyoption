@@ -9,7 +9,6 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/sim"
 	"lazyoption/internal/engine"
-	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
@@ -169,10 +168,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	loc := nyLocation()
 	// Day 1 (May 4, 2026): SPY=510, 500P expiring 2026-05-15 (11 DTE), ~25-30 delta.
@@ -237,7 +232,7 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		},
 	}
 
-	runner := New(st, cfgMgr, clock, md, Config{
+	runner := New(st, clock, md, Config{
 		From:                  time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:                    time.Date(2026, 5, 29, 23, 59, 59, 0, loc),
 		InitialCash:           100000,
@@ -310,10 +305,6 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	loc := nyLocation()
 	t0935 := time.Date(2026, 5, 4, 9, 35, 0, 0, loc)
@@ -350,7 +341,7 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 		},
 	}
 
-	runner := New(st, cfgMgr, clock, md, Config{
+	runner := New(st, clock, md, Config{
 		From:                  time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:                    time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
 		InitialCash:           100000,
@@ -444,10 +435,6 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	loc := nyLocation()
 	t1 := time.Date(2026, 5, 4, 0, 0, 0, 0, loc)
@@ -455,15 +442,15 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 	md := &fakeMarketSource{clock: sim.NewClock(t1)}
 
 	// nil market data source
-	if _, err := New(st, cfgMgr, nil, nil, Config{From: t1, To: t2}).Run(context.Background()); err == nil {
+	if _, err := New(st, nil, nil, Config{From: t1, To: t2}).Run(context.Background()); err == nil {
 		t.Fatalf("expected error for nil market data source")
 	}
 	// To < From
-	if _, err := New(st, cfgMgr, nil, md, Config{From: t2, To: t1}).Run(context.Background()); err == nil {
+	if _, err := New(st, nil, md, Config{From: t2, To: t1}).Run(context.Background()); err == nil {
 		t.Fatalf("expected error when To < From")
 	}
 	// Empty trading dates -> succeeds with 0 scans
-	res, err := New(st, cfgMgr, nil, md, Config{From: t1, To: t2, InitialCash: 50000}).Run(context.Background())
+	res, err := New(st, nil, md, Config{From: t1, To: t2, InitialCash: 50000}).Run(context.Background())
 	if err != nil || res.ScanRuns != 0 || math.Abs(res.FinalEquity-50000) > 0.01 {
 		t.Fatalf("expected empty run with 50000 equity, got res=%+v err=%v", res, err)
 	}
@@ -474,7 +461,7 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := New(st, cfgMgr, mdWithBar.clock, mdWithBar, Config{From: t1, To: t2}).Run(ctx); err == nil {
+	if _, err := New(st, mdWithBar.clock, mdWithBar, Config{From: t1, To: t2}).Run(ctx); err == nil {
 		t.Fatalf("expected context cancellation error")
 	}
 
@@ -538,10 +525,6 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 		t.Fatal(err)
 	}
 
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	loc := nyLocation()
 	t1000 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
@@ -580,7 +563,7 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	}
 
 	stratID := s1.ID
-	runner := New(st, cfgMgr, clock, md, Config{
+	runner := New(st, clock, md, Config{
 		From:             time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:               time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
 		InitialCash:      100000,
@@ -614,10 +597,6 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 	}
 	defer st.Close()
 
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatalf("init settings: %v", err)
-	}
 
 	// 1. Fixed-times strategy: triggers at 09:45 and 14:30 ET (2 scans; offsets ignored in replay).
 	fixedSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
@@ -663,7 +642,7 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 		},
 	}
 
-	runner := New(st, cfgMgr, clock, md, Config{
+	runner := New(st, clock, md, Config{
 		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:           time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
 		InitialCash:  100000,
@@ -682,33 +661,26 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 }
 
 func TestRunnerCancelAfterMin(t *testing.T) {
-	st, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// Strategy places a limit order at mid (~2.00) with CancelAfterMin=10.
 	// Market quotes drop right after the scan so the limit order stays unfilled until TTL cancels it at 10:10.
 	ttlSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.05, MaxDelta: 0.50})
 	ttlSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
 	ttlSpec.Entry.CancelAfterMin = 10
 	ttlSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
-	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "TTL Cancel CSP",
-		Enabled:     true,
-		AutoExecute: true,
-		Spec:        ttlSpec,
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	loc := nyLocation()
+	clock := sim.NewClock(time.Date(2026, 5, 4, 10, 0, 0, 0, loc))
+	st := store.NewReplayStore([]store.StrategyRecord{
+		{
+			ID:          1,
+			Name:        "TTL Cancel CSP",
+			Structure:   "csp",
+			Enabled:     true,
+			AutoExecute: true,
+			Spec:        ttlSpec,
+		},
+	}, clock.Now)
+
 	scanChain := map[string][]broker.OptionContract{
 		"2026-05-04": {
 			{
@@ -740,7 +712,6 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 		},
 	}
 
-	clock := sim.NewClock(time.Date(2026, 5, 4, 10, 0, 0, 0, loc))
 	baseMD := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -752,7 +723,7 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 	}
 	md := &dropAfterFirstChainSource{fakeMarketSource: baseMD, dropChain: lowerChain}
 
-	runner := New(st, cfgMgr, clock, md, Config{
+	runner := New(st, clock, md, Config{
 		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:           time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
 		InitialCash:  100000,
@@ -809,10 +780,6 @@ func TestRunner_0DTE_HoldToExpiration_ClosesTradeGroupsAndReusesSlots(t *testing
 		t.Fatal(err)
 	}
 
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	loc := nyLocation()
 	// Day 1 (2026-05-04): 0DTE 495P sells @ $1.00, expires OTM at 16:00 ET (spot 502).
@@ -865,7 +832,7 @@ func TestRunner_0DTE_HoldToExpiration_ClosesTradeGroupsAndReusesSlots(t *testing
 		},
 	}
 
-	runner := New(st, cfgMgr, clock, md, Config{
+	runner := New(st, clock, md, Config{
 		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
 		To:           time.Date(2026, 5, 5, 23, 59, 59, 0, loc),
 		InitialCash:  100000,
@@ -930,10 +897,6 @@ func TestRunner_IntervalSchedule_NoScanAtOrAfterExitMinutesBeforeClose(t *testin
 		t.Fatal(err)
 	}
 
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	loc := nyLocation()
 	// Restrict replay window to 15:30..16:00 ET on 2026-05-04.
@@ -952,7 +915,7 @@ func TestRunner_IntervalSchedule_NoScanAtOrAfterExitMinutesBeforeClose(t *testin
 		},
 	}
 
-	runner := New(st, cfgMgr, clock, md, Config{
+	runner := New(st, clock, md, Config{
 		From:         t1530,
 		To:           t1600,
 		InitialCash:  100000,
@@ -974,10 +937,6 @@ func TestRunner_OnProgress_ReportsStartAndCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
 	loc := nyLocation()
 
 	spec, err := engine.BuildPreset("csp", engine.PresetOptions{
@@ -1017,7 +976,7 @@ func TestRunner_OnProgress_ReportsStartAndCompletion(t *testing.T) {
 	}
 
 	var updates []Progress
-	runner := New(st, cfgMgr, clock, md, Config{
+	runner := New(st, clock, md, Config{
 		From:         d1Open,
 		To:           d2Close,
 		InitialCash:  100000,
@@ -1066,10 +1025,6 @@ func TestRunner_EarlyCloseSkipsExactCloseTrigger(t *testing.T) {
 	openT := time.Date(2025, 7, 3, 9, 30, 0, 0, loc)
 	closeT := time.Date(2025, 7, 3, 13, 0, 0, 0, loc)
 	clock := sim.NewClock(openT)
-	cfgMgr, err := settings.NewManager(st)
-	if err != nil {
-		t.Fatal(err)
-	}
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -1077,7 +1032,7 @@ func TestRunner_EarlyCloseSkipsExactCloseTrigger(t *testing.T) {
 			{ts: closeT, spot: 600.0, chains: map[string][]broker.OptionContract{}},
 		},
 	}
-	res, err := New(st, cfgMgr, clock, md, Config{
+	res, err := New(st, clock, md, Config{
 		From:         openT,
 		To:           closeT,
 		InitialCash:  100000,

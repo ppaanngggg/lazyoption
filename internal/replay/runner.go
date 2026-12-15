@@ -14,7 +14,6 @@ import (
 	"lazyoption/internal/executor"
 	"lazyoption/internal/scanner"
 	"lazyoption/internal/scheduler"
-	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
@@ -74,24 +73,22 @@ type Result struct {
 
 // Runner drives Scanner and Executor over historical market data using a virtual Clock.
 type Runner struct {
-	store  store.Store
-	cfgMgr *settings.Manager
-	clock  *sim.Clock
-	md     MarketDataSource
-	cfg    Config
+	store store.ExecutionStore
+	clock *sim.Clock
+	md    MarketDataSource
+	cfg   Config
 }
 
-// New constructs a replay Runner.
-func New(st store.Store, cfgMgr *settings.Manager, clock *sim.Clock, md MarketDataSource, cfg Config) *Runner {
+// New constructs a replay Runner backed by an isolated ExecutionStore (typically *store.ReplayStore).
+func New(st store.ExecutionStore, clock *sim.Clock, md MarketDataSource, cfg Config) *Runner {
 	if clock == nil {
 		clock = sim.NewClock(cfg.From)
 	}
 	return &Runner{
-		store:  st,
-		cfgMgr: cfgMgr,
-		clock:  clock,
-		md:     md,
-		cfg:    cfg,
+		store: st,
+		clock: clock,
+		md:    md,
+		cfg:   cfg,
 	}
 }
 
@@ -107,16 +104,9 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	wallStart := time.Now()
 	loc := nyLocation()
 
-	// Force offline manual risk-free rate so Scanner never calls Treasury XML over HTTP.
 	rate := r.cfg.RiskFreeRate
 	if rate <= 0 {
-		rate = settings.DefaultRiskFreeRate
-	}
-	if _, err := r.cfgMgr.Update(settings.UpdateInput{
-		RiskFreeRateMode:   "manual",
-		RiskFreeRateManual: &rate,
-	}); err != nil {
-		return nil, fmt.Errorf("configure offline risk-free rate: %w", err)
+		rate = engine.DefaultRiskFreeRate
 	}
 
 	simBroker := sim.New(r.clock, r.md, sim.Config{
@@ -126,23 +116,19 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		Slippage:              r.cfg.Slippage,
 	})
 
-	sc := scanner.New(r.store, r.cfgMgr)
-	ex := executor.New(r.store, r.cfgMgr)
-
-	sc.SetClock(r.clock.Now)
-	ex.SetClock(r.clock.Now)
-	ex.SetMarketHoursOnly(false)
-	ex.SetCommissionPerContract(r.cfg.CommissionPerContract)
-	mdFactory := func(broker.Credentials) (broker.MarketDataProvider, error) {
-		return r.md, nil
-	}
-	sc.SetMarketDataFactory(mdFactory)
-	ex.SetMarketDataFactory(mdFactory)
-	tradingFactory := func(broker.Credentials) (broker.TradingBroker, string, error) {
-		return simBroker, "replay", nil
-	}
-	sc.SetTradingBrokerFactory(tradingFactory)
-	ex.SetTradingBrokerFactory(tradingFactory)
+	sc := scanner.NewReplay(r.store, scanner.ReplayEnv{
+		Clock:         r.clock.Now,
+		RiskFreeRate:  rate,
+		MarketData:    r.md,
+		TradingBroker: simBroker,
+	})
+	ex := executor.NewReplay(r.store, executor.ReplayEnv{
+		Clock:                 r.clock.Now,
+		RiskFreeRate:          rate,
+		CommissionPerContract: r.cfg.CommissionPerContract,
+		MarketData:            r.md,
+		TradingBroker:         simBroker,
+	})
 
 	exitOffsets := make(map[int]bool)
 	hasExitStrategies := false
@@ -181,10 +167,6 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		for i := range strats {
 			registerStrategy(&strats[i])
 		}
-	}
-
-	if sq, ok := r.store.(*store.SQLiteStore); ok {
-		sq.SetClock(r.clock.Now)
 	}
 
 	marketTS, err := r.md.Timestamps(r.cfg.From, r.cfg.To)

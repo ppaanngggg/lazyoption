@@ -602,12 +602,6 @@ func (s *Service) executeExperimentAsync(
 		s.publish(TopicExperiments, "failed", rec.ID, fmt.Sprintf("Experiment failed: %s", rec.Name))
 	}
 
-	sq, err := s.sqliteStore()
-	if err != nil {
-		fail(err)
-		return
-	}
-
 	cache, err := s.openCacheStore()
 	if err != nil {
 		fail(err)
@@ -634,18 +628,13 @@ func (s *Service) executeExperimentAsync(
 	}
 
 	clock := sim.NewClock(fromDate)
-	scopedStore := sq.ForExperiment(rec.ID, clock.Now, rec.StrategiesSnapshot)
-	expCfgMgr, err := settings.NewManager(scopedStore)
-	if err != nil {
-		fail(fmt.Errorf("init experiment settings: %w", err))
-		return
-	}
+	memStore := store.NewReplayStore(rec.StrategiesSnapshot, clock.Now)
 
 	defer s.clearExperimentProgress(rec.ID)
 
 	var lastProgressPublish time.Time
 	provider := marketdata.NewReplayProvider(cache, clock)
-	runner := replay.New(scopedStore, expCfgMgr, clock, provider, replay.Config{
+	runner := replay.New(memStore, clock, provider, replay.Config{
 		From:                  fromDate,
 		To:                    toEnd,
 		InitialCash:           rec.InitialCash,
@@ -668,6 +657,9 @@ func (s *Service) executeExperimentAsync(
 		fail(err)
 		return
 	}
+	if ctx.Err() != nil {
+		return
+	}
 
 	ledgerRows := make([]store.LedgerEventRecord, 0, len(res.Ledger))
 	for _, ev := range res.Ledger {
@@ -685,10 +677,6 @@ func (s *Service) executeExperimentAsync(
 			Note:            ev.Note,
 		})
 	}
-	if err := s.store.SaveExperimentLedger(rec.ID, ledgerRows); err != nil {
-		fail(fmt.Errorf("save experiment ledger: %w", err))
-		return
-	}
 
 	eqRows := make([]store.EquityPointRecord, 0, len(res.EquityCurve))
 	for _, pt := range res.EquityCurve {
@@ -702,12 +690,8 @@ func (s *Service) executeExperimentAsync(
 			RealizedPL:   pt.RealizedPL,
 		})
 	}
-	if err := s.store.SaveExperimentEquityPoints(rec.ID, eqRows); err != nil {
-		fail(fmt.Errorf("save experiment equity points: %w", err))
-		return
-	}
 
-	perf, err := scopedStore.GetStrategyPerformance()
+	perf, err := memStore.GetStrategyPerformance()
 	if err != nil || perf == nil {
 		perf = []store.StrategyPerformance{}
 	}
@@ -735,10 +719,18 @@ func (s *Service) executeExperimentAsync(
 	rec.FinalPositionsJSON = string(posBytes)
 	rec.PerformanceJSON = string(perfBytes)
 
+	runData := memStore.Snapshot()
+	runData.Experiment = rec
+	runData.Ledger = ledgerRows
+	runData.EquityPoints = eqRows
+
 	if ctx.Err() != nil {
 		return
 	}
-	_ = s.store.UpdateExperiment(rec)
+	if err := s.store.PersistExperimentRun(rec.ID, runData); err != nil {
+		fail(fmt.Errorf("persist experiment run: %w", err))
+		return
+	}
 	s.publish(TopicExperiments, "completed", rec.ID, fmt.Sprintf("Experiment completed: %s", rec.Name))
 }
 
