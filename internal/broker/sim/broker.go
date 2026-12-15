@@ -1102,12 +1102,6 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		totalContracts := 0
 		allFound := true
 
-		type legResolved struct {
-			leg        broker.OrderLeg
-			occ        OCCContract
-			unitLegQty int
-			fillPrice  float64
-		}
 		resolved := make([]legResolved, 0, len(o.req.Legs))
 
 		isMarket := strings.EqualFold(o.req.OrderType, "market")
@@ -1192,6 +1186,13 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 
 		if !allFound {
 			continue
+		}
+
+		// Arbitrage-free spread-width cap for single-expiration vertical spreads and Iron Condors:
+		// raw individual leg quotes (especially wide ITM 15:50 ET quotes) can otherwise sum to a
+		// debit exceeding the spread's theoretical maximum width (e.g. $6.27 on a $5-wide IC).
+		if isMultiLeg {
+			unitCredit = clampVerticalSpreadCredit(resolved, unitCredit)
 		}
 
 		execCredit := unitCredit
@@ -1670,4 +1671,113 @@ func roundSimMoney(v float64) float64 {
 		return 0
 	}
 	return r
+}
+
+type legResolved struct {
+	leg        broker.OrderLeg
+	occ        OCCContract
+	unitLegQty int
+	fillPrice  float64
+}
+
+// clampVerticalSpreadCredit enforces no-arbitrage bounds on single-expiration vertical
+// spreads and Iron Condors/Butterflies so wide individual leg quotes cannot produce fills
+// worse than the theoretical maximum spread width.
+func clampVerticalSpreadCredit(resolved []legResolved, rawCredit float64) float64 {
+	if len(resolved) != 2 && len(resolved) != 4 {
+		return rawCredit
+	}
+	baseUnd := resolved[0].occ.Underlying
+	baseExp := resolved[0].occ.Expiration
+	type vertPair struct {
+		optType    string
+		lowStrike  float64
+		highStrike float64
+		highIsBuy  bool
+		width      float64
+		credit     float64
+	}
+	byType := map[string][]legResolved{}
+	for _, r := range resolved {
+		if r.occ.Underlying != baseUnd || r.occ.Expiration != baseExp {
+			return rawCredit
+		}
+		byType[r.occ.OptionType] = append(byType[r.occ.OptionType], r)
+	}
+
+	var pairs []vertPair
+	for optType, group := range byType {
+		if len(group) != 2 {
+			return rawCredit
+		}
+		var buyLeg, sellLeg legResolved
+		var hasBuy, hasSell bool
+		for _, r := range group {
+			if isBuyAction(r.leg.Action) {
+				buyLeg = r
+				hasBuy = true
+			} else if isSellAction(r.leg.Action) {
+				sellLeg = r
+				hasSell = true
+			}
+		}
+		if !hasBuy || !hasSell || buyLeg.unitLegQty != sellLeg.unitLegQty {
+			return rawCredit
+		}
+		q := float64(buyLeg.unitLegQty)
+		width := math.Abs(buyLeg.occ.Strike-sellLeg.occ.Strike) * q
+		if width <= 0 {
+			return rawCredit
+		}
+		pairCredit := (sellLeg.fillPrice - buyLeg.fillPrice) * q
+		if pairCredit > width {
+			pairCredit = width
+		} else if pairCredit < -width {
+			pairCredit = -width
+		}
+		lowK, highK := buyLeg.occ.Strike, sellLeg.occ.Strike
+		highIsBuy := false
+		if buyLeg.occ.Strike > sellLeg.occ.Strike {
+			lowK, highK = sellLeg.occ.Strike, buyLeg.occ.Strike
+			highIsBuy = true
+		}
+		pairs = append(pairs, vertPair{
+			optType:    optType,
+			lowStrike:  lowK,
+			highStrike: highK,
+			highIsBuy:  highIsBuy,
+			width:      width,
+			credit:     pairCredit,
+		})
+	}
+
+	total := 0.0
+	for _, p := range pairs {
+		total += p.credit
+	}
+
+	// Non-overlapping Iron Condor / Iron Butterfly (1 put vertical + 1 call vertical,
+	// putHighStrike <= callLowStrike, both verticals sharing the same open/close orientation):
+	// at most one wing can ever finish ITM, so no-arbitrage bounds total credit/debit to max(putWidth, callWidth).
+	if len(pairs) == 2 {
+		var putP, callP vertPair
+		var hasPut, hasCall bool
+		for _, p := range pairs {
+			if p.optType == "put" {
+				putP, hasPut = p, true
+			} else if p.optType == "call" {
+				callP, hasCall = p, true
+			}
+		}
+		if hasPut && hasCall && putP.highStrike <= callP.lowStrike && putP.highIsBuy == !callP.highIsBuy {
+			maxW := math.Max(putP.width, callP.width)
+			if total > maxW {
+				total = maxW
+			} else if total < -maxW {
+				total = -maxW
+			}
+		}
+	}
+
+	return roundSimMoney(total)
 }

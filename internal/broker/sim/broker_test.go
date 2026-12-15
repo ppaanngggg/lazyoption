@@ -1572,3 +1572,81 @@ func TestMarketOrder_SignedNetFillCredit_NegativeAndZero(t *testing.T) {
 		t.Fatalf("zero market order: got status=%q avg=%.4f net=%v, want 0.00", zeroOrd.Status, zeroOrd.AvgFillPrice, zeroOrd.NetFillCredit)
 	}
 }
+
+func TestMultiLegFill_ArbitrageFreeSpreadWidthCap(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 3, 9, 15, 50, 0, 0, time.UTC)
+	clock := NewClock(t0)
+
+	shortCall := "SPY   260309C00671000"
+	longCall := "SPY   260309C00676000"
+	shortPut := "SPY   260309P00660000"
+	longPut := "SPY   260309P00655000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 678.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-03-09": {
+				// Deep-ITM $5 call spread with wide 15:50 quotes: raw close debit = 8.26 - 2.00 + 0.01 - 0.00 = $6.27 (> $5 width!).
+				{Symbol: shortCall, Underlying: "SPY", OptionType: "call", Strike: 671, ExpirationDate: "2026-03-09", Bid: 6.69, Ask: 8.26},
+				{Symbol: longCall, Underlying: "SPY", OptionType: "call", Strike: 676, ExpirationDate: "2026-03-09", Bid: 2.00, Ask: 2.20},
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 660, ExpirationDate: "2026-03-09", Bid: 0.00, Ask: 0.01},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 655, ExpirationDate: "2026-03-09", Bid: 0.00, Ask: 0.01},
+			},
+		},
+	}
+	b := New(clock, md, Config{InitialCash: 100000})
+
+	// 1. 4-leg $5-wide Iron Condor market close must cap debit at $5.00 (NetFillCredit == -5.00).
+	icResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortCall, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longCall, Quantity: 1},
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder(IC close): %v", err)
+	}
+
+	// 2. 2-leg $5-wide vertical call spread market close must also cap debit at $5.00.
+	vertResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortCall, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longCall, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder(vertical close): %v", err)
+	}
+
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+
+	orders, err := b.GetOrders(ctx, "sim")
+	if err != nil {
+		t.Fatalf("GetOrders: %v", err)
+	}
+	byID := make(map[string]broker.BrokerOrder, len(orders))
+	for _, o := range orders {
+		byID[o.ID] = o
+	}
+
+	icOrd := byID[icResp.ID]
+	if icOrd.Status != "filled" || icOrd.NetFillCredit == nil || math.Abs(*icOrd.NetFillCredit-(-5.00)) > 1e-6 {
+		t.Fatalf("IC close order: got status=%q avg=%.4f net=%v, want -5.00 (capped at $5 width)", icOrd.Status, icOrd.AvgFillPrice, icOrd.NetFillCredit)
+	}
+	vertOrd := byID[vertResp.ID]
+	if vertOrd.Status != "filled" || vertOrd.NetFillCredit == nil || math.Abs(*vertOrd.NetFillCredit-(-5.00)) > 1e-6 {
+		t.Fatalf("vertical close order: got status=%q avg=%.4f net=%v, want -5.00 (capped at $5 width)", vertOrd.Status, vertOrd.AvgFillPrice, vertOrd.NetFillCredit)
+	}
+}
