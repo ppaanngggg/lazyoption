@@ -13,8 +13,62 @@ const (
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("record not found")
 
+// ExperimentRunData holds all artifacts produced by an in-memory replay run
+// so they can be persisted to SQLite in a single atomic transaction on completion.
+type ExperimentRunData struct {
+	Experiment   ExperimentRecord
+	ScanRuns     []ScanRunRecord
+	Signals      []SignalRecord
+	TradeOrders  []TradeOrderRecord
+	TradeGroups  []TradeGroupRecord
+	Ledger       []LedgerEventRecord
+	EquityPoints []EquityPointRecord
+}
+
+// ExecutionStore defines the narrow runtime subset of Store needed by Scanner,
+// Executor, and replay.Runner. Implementations include *SQLiteStore (live) and
+// *ReplayStore (pure in-memory backtesting with zero live DB access).
+type ExecutionStore interface {
+	// Strategies (read-only)
+	ListStrategies() ([]StrategyRecord, error)
+	GetStrategy(id int64) (*StrategyRecord, error)
+
+	// Scan runs
+	CreateScanRun(triggerType string, strategyID *int64, mode string) (ScanRunRecord, error)
+	FinishScanRun(id int64, status string, signalCount int, orderCount int, errMsg string) error
+	SaveScanRunDiagnostics(id int64, diagnosticsJSON string) error
+	GetScanRun(id int64) (*ScanRunRecord, error)
+
+	// Signals
+	SaveScanSignals(runID int64, signals []SignalRecord) error
+	ListSignals(f SignalFilter) ([]SignalRecord, error)
+	GetSignalByID(id int64) (*SignalRecord, error)
+
+	// Trade orders & performance
+	CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error)
+	GetTradeOrder(id int64) (*TradeOrderRecord, error)
+	ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error)
+	UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error
+	UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error
+	UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error
+	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)
+	CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error)
+	CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error)
+	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
+	GetStrategyPerformance() ([]StrategyPerformance, error)
+
+	// Trade groups (virtual sub-ledger)
+	CreateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
+	GetTradeGroup(id int64) (*TradeGroupRecord, error)
+	GetTradeGroupByOpenOrderID(openOrderID int64) (*TradeGroupRecord, error)
+	ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, error)
+	UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
+	UpdateTradeGroupPeakProfit(id int64, peakProfitFrac float64) error
+}
+
 // Store defines the persistence interface for LazyOption (SQLite, PostgreSQL, etc.).
 type Store interface {
+	ExecutionStore
 	Close() error
 
 	// Settings
@@ -31,49 +85,23 @@ type Store interface {
 	DeleteBrokerAccount(id int64) error
 	SetDefaultBrokerAccount(id int64) error
 
-	// Strategies
-	ListStrategies() ([]StrategyRecord, error)
-	GetStrategy(id int64) (*StrategyRecord, error)
+	// Strategies (mutations)
 	CreateStrategy(r StrategyRecord) (StrategyRecord, error)
 	UpdateStrategy(r StrategyRecord) (StrategyRecord, error)
 	DeleteStrategy(id int64) error
 
-	// Scan runs
-	CreateScanRun(triggerType string, strategyID *int64, mode string) (ScanRunRecord, error)
-	FinishScanRun(id int64, status string, signalCount int, orderCount int, errMsg string) error
-	SaveScanRunDiagnostics(id int64, diagnosticsJSON string) error
+	// Scan runs (listing)
 	ListScanRuns(limit int) ([]ScanRunRecord, error)
 	GetLatestCompletedScanRun() (*ScanRunRecord, error)
-	GetScanRun(id int64) (*ScanRunRecord, error)
 
-	// Signals
-	SaveScanSignals(runID int64, signals []SignalRecord) error
-	ListSignals(f SignalFilter) ([]SignalRecord, error)
+	// Signals (counts)
 	CountSignals(f SignalFilter) (int, error)
-	GetSignalByID(id int64) (*SignalRecord, error)
 
-	// Trade orders & performance
-	CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error)
-	GetTradeOrder(id int64) (*TradeOrderRecord, error)
-	ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error)
+	// Trade orders (counts)
 	CountTradeOrders(f TradeOrderFilter) (int, error)
-	UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error
-	UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error
-	UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error
-	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)
-	CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error)
-	CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error)
-	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
-	GetStrategyPerformance() ([]StrategyPerformance, error)
 
-	// Trade groups (virtual sub-ledger)
-	CreateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
-	GetTradeGroup(id int64) (*TradeGroupRecord, error)
-	GetTradeGroupByOpenOrderID(openOrderID int64) (*TradeGroupRecord, error)
-	ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, error)
+	// Trade groups (counts & delete)
 	CountTradeGroups(f TradeGroupFilter) (int, error)
-	UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
-	UpdateTradeGroupPeakProfit(id int64, peakProfitFrac float64) error
 	DeleteTradeGroup(id int64) error
 
 	// Account equity snapshots (live/sandbox daily equity history)
@@ -89,6 +117,7 @@ type Store interface {
 	CountExperiments() (int, error)
 	DeleteExperiment(id int64) error
 	FailInterruptedExperiments() (int64, error)
+	PersistExperimentRun(experimentID int64, data ExperimentRunData) error
 
 	// Experiment Ledger & Equity Curve
 	SaveExperimentLedger(experimentID int64, events []LedgerEventRecord) error

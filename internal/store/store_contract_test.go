@@ -814,6 +814,68 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if gotD, err := st.GetExperiment(expDone.ID); err != nil || gotD == nil || gotD.Status != "completed" {
 			t.Fatalf("expected expDone untouched as completed, got %+v (err=%v)", gotD, err)
 		}
+
+		// PersistExperimentRun atomically persists in-memory replay artifacts with FK ID remapping.
+		expBatch, err := st.CreateExperiment(ExperimentRecord{
+			Name:     "Atomic Persist",
+			Status:   "running",
+			FromDate: "2026-11-01",
+			ToDate:   "2026-11-02",
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment expBatch: %v", err)
+		}
+		stratID := int64(-1)
+		memRunID := int64(10)
+		memSigID := int64(20)
+		memOpenOrdID := int64(30)
+		memGroupID := int64(40)
+		finTS := "2026-11-01T14:35:00Z"
+		closedTS := "2026-11-01T19:00:00Z"
+		if err := st.PersistExperimentRun(expBatch.ID, ExperimentRunData{
+			Experiment: ExperimentRecord{
+				ID:             expBatch.ID,
+				Status:         "completed",
+				ScanRuns:       1,
+				TotalSignals:   1,
+				OrdersPlaced:   2,
+				OrdersFilled:   2,
+				InitialEquity:  100000,
+				FinalEquity:    100050,
+				RealizedPL:     50,
+			},
+			ScanRuns: []ScanRunRecord{
+				{ID: memRunID, TriggerType: "replay", StrategyID: &stratID, Mode: "replay", Status: "completed", SignalCount: 1, OrderCount: 1, DiagnosticsJSON: `{"ok":true}`, StartedAt: "2026-11-01 14:30:00", FinishedAt: &finTS},
+			},
+			Signals: []SignalRecord{
+				{ID: memSigID, StrategyID: &stratID, RunID: memRunID, Symbol: "SPY", Structure: "csp", Expiration: "2026-11-01", Strike: 500, NetCredit: 1.0, SufficientBP: true},
+			},
+			TradeOrders: []TradeOrderRecord{
+				{ID: memOpenOrdID, StrategyID: &stratID, SignalID: &memSigID, RunID: &memRunID, Symbol: "SPY", Structure: "csp", Expiration: "2026-11-01", Quantity: 1, FilledQuantity: 1, OrderType: "market", AvgFillPrice: 1.0, Status: "filled", OrderIntent: "open", FilledAt: &finTS},
+				{ID: 31, StrategyID: &stratID, TradeGroupID: &memGroupID, Symbol: "SPY", Structure: "csp", Expiration: "2026-11-01", Quantity: 1, FilledQuantity: 1, OrderType: "market", AvgFillPrice: 0.5, Status: "filled", OrderIntent: "close", TriggerSource: "auto_tp", FilledAt: &closedTS},
+			},
+			TradeGroups: []TradeGroupRecord{
+				{ID: memGroupID, StrategyID: &stratID, OpenOrderID: &memOpenOrdID, Symbol: "SPY", Structure: "csp", Expiration: "2026-11-01", OpenQuantity: 1, RemainingQuantity: 0, EntryCredit: 1.0, RealizedPL: 50, PeakProfitFrac: 0.5, Status: "closed", CloseReason: "take_profit", OpenedAt: "2026-11-01 14:30:00", ClosedAt: &closedTS},
+			},
+			Ledger: []LedgerEventRecord{
+				{Timestamp: "2026-11-01T14:30:00Z", EventType: "fill", Symbol: "SPY", Quantity: 1, CashDelta: 100, CashAfter: 100100},
+			},
+			EquityPoints: []EquityPointRecord{
+				{Timestamp: "2026-11-01T20:00:00Z", TotalEquity: 100050, TotalCash: 100050, RealizedPL: 50},
+			},
+		}); err != nil {
+			t.Fatalf("PersistExperimentRun: %v", err)
+		}
+		gotBatch, err := st.GetExperiment(expBatch.ID)
+		if err != nil || gotBatch == nil || gotBatch.Status != "completed" || gotBatch.FinalEquity != 100050 {
+			t.Fatalf("GetExperiment after PersistExperimentRun = %+v (err=%v)", gotBatch, err)
+		}
+		if ledger, err := st.ListExperimentLedger(expBatch.ID); err != nil || len(ledger) != 1 {
+			t.Fatalf("ListExperimentLedger = (%d, %v), want 1", len(ledger), err)
+		}
+		if pts, err := st.ListExperimentEquityPoints(expBatch.ID); err != nil || len(pts) != 1 {
+			t.Fatalf("ListExperimentEquityPoints = (%d, %v), want 1", len(pts), err)
+		}
 	})
 
 	t.Run("TreasuryYieldCurves", func(t *testing.T) {

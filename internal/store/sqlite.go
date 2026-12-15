@@ -2513,6 +2513,7 @@ func (s *SQLiteStore) DeleteExperiment(id int64) error {
 	defer func() { _ = tx.Rollback() }()
 
 	for _, stmt := range []string{
+		`DELETE FROM trade_groups WHERE experiment_id = ?`,
 		`DELETE FROM signals WHERE experiment_id = ?`,
 		`DELETE FROM scan_runs WHERE experiment_id = ?`,
 		`DELETE FROM trade_orders WHERE experiment_id = ?`,
@@ -2524,6 +2525,362 @@ func (s *SQLiteStore) DeleteExperiment(id int64) error {
 			return err
 		}
 	}
+	return tx.Commit()
+}
+
+// PersistExperimentRun atomically persists all artifacts produced by an in-memory replay run
+// (scan runs, signals, trade orders, trade groups, ledger events, equity points, and final
+// experiment summary) in a single SQLite transaction with full foreign-key ID remapping.
+func (s *SQLiteStore) PersistExperimentRun(experimentID int64, data ExperimentRunData) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// Idempotently clear any prior artifacts for this experiment_id.
+	for _, stmt := range []string{
+		`DELETE FROM trade_groups WHERE experiment_id = ?`,
+		`DELETE FROM trade_orders WHERE experiment_id = ?`,
+		`DELETE FROM signals WHERE experiment_id = ?`,
+		`DELETE FROM scan_runs WHERE experiment_id = ?`,
+		`DELETE FROM experiment_ledger WHERE experiment_id = ?`,
+		`DELETE FROM experiment_equity_points WHERE experiment_id = ?`,
+	} {
+		if _, err := tx.Exec(stmt, experimentID); err != nil {
+			return fmt.Errorf("clear experiment %d artifacts: %w", experimentID, err)
+		}
+	}
+
+	nowTS := s.nowUTC()
+
+	// 1. Insert scan_runs -> runIDMap
+	runIDMap := make(map[int64]int64, len(data.ScanRuns))
+	if len(data.ScanRuns) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO scan_runs (
+			experiment_id, trigger_type, strategy_id, mode, status,
+			signal_count, order_count, error_msg, diagnostics_json, started_at, finished_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare scan_runs insert: %w", err)
+		}
+		defer stmt.Close()
+		for _, sr := range data.ScanRuns {
+			var stratArg, finArg any
+			if sr.StrategyID != nil {
+				stratArg = *sr.StrategyID
+			}
+			if sr.FinishedAt != nil {
+				finArg = *sr.FinishedAt
+			}
+			diag := sr.DiagnosticsJSON
+			if strings.TrimSpace(diag) == "" {
+				diag = "{}"
+			}
+			started := sr.StartedAt
+			if started == "" {
+				started = nowTS
+			}
+			res, err := stmt.Exec(
+				experimentID, sr.TriggerType, stratArg, sr.Mode, sr.Status,
+				sr.SignalCount, sr.OrderCount, sr.ErrorMsg, diag, started, finArg,
+			)
+			if err != nil {
+				return fmt.Errorf("insert scan_run: %w", err)
+			}
+			sqlID, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			if sr.ID > 0 {
+				runIDMap[sr.ID] = sqlID
+			}
+		}
+	}
+
+	// 2. Insert signals (remapping run_id) -> sigIDMap
+	sigIDMap := make(map[int64]int64, len(data.Signals))
+	if len(data.Signals) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO signals (
+			experiment_id, strategy_id, run_id, symbol, contract_symbol, underlying_price, structure,
+			strike, expiration, dte, delta, premium, annual_return, pop,
+			net_credit, max_profit, max_loss, collateral, breakevens_json, legs_json,
+			net_delta, net_theta, sufficient_bp, pricing_mode, cost_basis, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare signals insert: %w", err)
+		}
+		defer stmt.Close()
+		for _, sig := range data.Signals {
+			beBytes, err := json.Marshal(sig.Breakevens)
+			if err != nil || len(sig.Breakevens) == 0 {
+				beBytes = []byte("[]")
+			}
+			legsBytes, err := json.Marshal(sig.Legs)
+			if err != nil || len(sig.Legs) == 0 {
+				legsBytes = []byte("[]")
+			}
+			var stratArg, runArg any
+			if sig.StrategyID != nil {
+				stratArg = *sig.StrategyID
+			}
+			if sig.RunID > 0 {
+				if mapped, ok := runIDMap[sig.RunID]; ok {
+					runArg = mapped
+				} else {
+					runArg = sig.RunID
+				}
+			}
+			pricingMode := sig.PricingMode
+			if pricingMode == "" {
+				pricingMode = "mid"
+			}
+			created := sig.CreatedAt
+			if created == "" {
+				created = nowTS
+			}
+			res, err := stmt.Exec(
+				experimentID, stratArg, runArg, strings.ToUpper(strings.TrimSpace(sig.Symbol)),
+				sig.ContractSymbol, sig.UnderlyingPrice, sig.Structure,
+				sig.Strike, sig.Expiration, sig.DTE, sig.Delta, sig.Premium, sig.AnnualReturn, sig.POP,
+				sig.NetCredit, sig.MaxProfit, sig.MaxLoss, sig.Collateral, string(beBytes), string(legsBytes),
+				sig.NetDelta, sig.NetTheta, boolToInt(sig.SufficientBP), pricingMode, sig.CostBasis, created,
+			)
+			if err != nil {
+				return fmt.Errorf("insert signal: %w", err)
+			}
+			sqlID, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			if sig.ID > 0 {
+				sigIDMap[sig.ID] = sqlID
+			}
+		}
+	}
+
+	// 3. Insert trade_orders (remapping run_id & signal_id; trade_group_id backfilled in step 5) -> ordIDMap
+	ordIDMap := make(map[int64]int64, len(data.TradeOrders))
+	type orderGroupLink struct {
+		sqlOrderID   int64
+		memGroupID   int64
+	}
+	var closeLinks []orderGroupLink
+	if len(data.TradeOrders) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO trade_orders (
+			experiment_id, strategy_id, strategy_name, broker_account_id, broker_account_name,
+			signal_id, run_id, broker_order_id, client_tag, mode,
+			symbol, structure, expiration, legs_json, contract_key, quantity, filled_quantity,
+			order_type, duration, limit_price, initial_limit_price, avg_fill_price,
+			collateral, max_profit, max_loss, status, trigger_source,
+			order_intent, trade_group_id, error_msg, chase_count, filled_at, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare trade_orders insert: %w", err)
+		}
+		defer stmt.Close()
+		for _, o := range data.TradeOrders {
+			legsBytes, err := json.Marshal(o.Legs)
+			if err != nil || len(o.Legs) == 0 {
+				legsBytes = []byte("[]")
+			}
+			var stratArg, accArg, sigArg, runArg, filledArg any
+			if o.StrategyID != nil {
+				stratArg = *o.StrategyID
+			}
+			if o.BrokerAccountID != nil {
+				accArg = *o.BrokerAccountID
+			}
+			if o.SignalID != nil {
+				if mapped, ok := sigIDMap[*o.SignalID]; ok {
+					sigArg = mapped
+				} else {
+					sigArg = *o.SignalID
+				}
+			}
+			if o.RunID != nil {
+				if mapped, ok := runIDMap[*o.RunID]; ok {
+					runArg = mapped
+				} else {
+					runArg = *o.RunID
+				}
+			}
+			if o.FilledAt != nil {
+				filledArg = *o.FilledAt
+			}
+			created := o.CreatedAt
+			if created == "" {
+				created = nowTS
+			}
+			updated := o.UpdatedAt
+			if updated == "" {
+				updated = created
+			}
+			res, err := stmt.Exec(
+				experimentID, stratArg, o.StrategyName, accArg, o.BrokerAccountName,
+				sigArg, runArg, o.BrokerOrderID, o.ClientTag, o.Mode,
+				strings.ToUpper(strings.TrimSpace(o.Symbol)), o.Structure, o.Expiration,
+				string(legsBytes), o.ContractKey, o.Quantity, o.FilledQuantity,
+				o.OrderType, o.Duration, o.LimitPrice, o.InitialLimitPrice, o.AvgFillPrice,
+				o.Collateral, o.MaxProfit, o.MaxLoss, o.Status, o.TriggerSource,
+				o.OrderIntent, o.ErrorMsg, o.ChaseCount, filledArg, created, updated,
+			)
+			if err != nil {
+				return fmt.Errorf("insert trade_order: %w", err)
+			}
+			sqlID, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			if o.ID > 0 {
+				ordIDMap[o.ID] = sqlID
+			}
+			if o.TradeGroupID != nil {
+				closeLinks = append(closeLinks, orderGroupLink{sqlOrderID: sqlID, memGroupID: *o.TradeGroupID})
+			}
+		}
+	}
+
+	// 4. Insert trade_groups (remapping open_order_id) -> grpIDMap
+	grpIDMap := make(map[int64]int64, len(data.TradeGroups))
+	if len(data.TradeGroups) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO trade_groups (
+			experiment_id, broker_account_id, broker_account_name, strategy_id, strategy_name, open_order_id,
+			symbol, structure, expiration, legs_json, contract_key, open_quantity, remaining_quantity,
+			entry_credit, collateral, realized_pl, peak_profit_frac, status, source, close_reason, notes,
+			strategy_spec_json, exit_snapshot_json, opened_at, closed_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare trade_groups insert: %w", err)
+		}
+		defer stmt.Close()
+		for _, g := range data.TradeGroups {
+			legsBytes, err := json.Marshal(g.Legs)
+			if err != nil || len(g.Legs) == 0 {
+				legsBytes = []byte("[]")
+			}
+			var accArg, stratArg, openOrdArg, closedArg any
+			if g.BrokerAccountID != nil {
+				accArg = *g.BrokerAccountID
+			}
+			if g.StrategyID != nil {
+				stratArg = *g.StrategyID
+			}
+			if g.OpenOrderID != nil {
+				if mapped, ok := ordIDMap[*g.OpenOrderID]; ok {
+					openOrdArg = mapped
+				} else {
+					openOrdArg = *g.OpenOrderID
+				}
+			}
+			if g.ClosedAt != nil {
+				closedArg = *g.ClosedAt
+			}
+			opened := g.OpenedAt
+			if opened == "" {
+				opened = nowTS
+			}
+			updated := g.UpdatedAt
+			if updated == "" {
+				updated = opened
+			}
+			res, err := stmt.Exec(
+				experimentID, accArg, g.BrokerAccountName, stratArg, g.StrategyName, openOrdArg,
+				strings.ToUpper(strings.TrimSpace(g.Symbol)), g.Structure, g.Expiration,
+				string(legsBytes), g.ContractKey, g.OpenQuantity, g.RemainingQuantity,
+				g.EntryCredit, g.Collateral, g.RealizedPL, g.PeakProfitFrac,
+				g.Status, g.Source, g.CloseReason, g.Notes,
+				g.StrategySpecJSON, g.ExitSnapshotJSON, opened, closedArg, updated,
+			)
+			if err != nil {
+				return fmt.Errorf("insert trade_group: %w", err)
+			}
+			sqlID, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			if g.ID > 0 {
+				grpIDMap[g.ID] = sqlID
+			}
+		}
+	}
+
+	// 5. Backfill trade_orders.trade_group_id for closing orders
+	if len(closeLinks) > 0 {
+		stmt, err := tx.Prepare(`UPDATE trade_orders SET trade_group_id = ? WHERE id = ?`)
+		if err != nil {
+			return fmt.Errorf("prepare trade_orders group backfill: %w", err)
+		}
+		defer stmt.Close()
+		for _, link := range closeLinks {
+			targetGroupID := link.memGroupID
+			if mapped, ok := grpIDMap[link.memGroupID]; ok {
+				targetGroupID = mapped
+			}
+			if _, err := stmt.Exec(targetGroupID, link.sqlOrderID); err != nil {
+				return fmt.Errorf("backfill trade_group_id on order %d: %w", link.sqlOrderID, err)
+			}
+		}
+	}
+
+	// 6. Insert experiment_ledger
+	if len(data.Ledger) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO experiment_ledger (
+			experiment_id, ts, event_type, symbol, contract_symbol,
+			underlying_price, quantity, cash_delta, realized_pl_delta, cash_after, note
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare experiment_ledger insert: %w", err)
+		}
+		defer stmt.Close()
+		for _, ev := range data.Ledger {
+			if _, err := stmt.Exec(
+				experimentID, ev.Timestamp, ev.EventType, ev.Symbol, ev.ContractSymbol,
+				ev.UnderlyingPrice, ev.Quantity, ev.CashDelta, ev.RealizedPLDelta, ev.CashAfter, ev.Note,
+			); err != nil {
+				return fmt.Errorf("insert ledger event: %w", err)
+			}
+		}
+	}
+
+	// 7. Insert experiment_equity_points
+	if len(data.EquityPoints) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO experiment_equity_points (
+			experiment_id, ts, total_equity, total_cash, option_bp, unrealized_pl, realized_pl
+		) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare experiment_equity_points insert: %w", err)
+		}
+		defer stmt.Close()
+		for _, pt := range data.EquityPoints {
+			if _, err := stmt.Exec(
+				experimentID, pt.Timestamp, pt.TotalEquity, pt.TotalCash, pt.OptionBP, pt.UnrealizedPL, pt.RealizedPL,
+			); err != nil {
+				return fmt.Errorf("insert equity point: %w", err)
+			}
+		}
+	}
+
+	// 8. Update experiments summary row
+	exp := data.Experiment
+	exp.ID = experimentID
+	var finishedArg any
+	if exp.FinishedAt != nil {
+		finishedArg = *exp.FinishedAt
+	} else if exp.Status == "completed" || exp.Status == "failed" {
+		finishedArg = nowTS
+	}
+	sumJSON, err := marshalExperimentSummary(exp)
+	if err != nil {
+		return fmt.Errorf("marshal experiment summary: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE experiments SET status = ?, error_msg = ?, summary_json = ?, finished_at = ? WHERE id = ?`,
+		exp.Status, exp.ErrorMsg, sumJSON, finishedArg, experimentID,
+	); err != nil {
+		return fmt.Errorf("update experiment %d: %w", experimentID, err)
+	}
+
 	return tx.Commit()
 }
 
