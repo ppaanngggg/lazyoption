@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lazyoption/internal/broker"
@@ -37,7 +38,9 @@ type Client struct {
 	httpClient     *http.Client
 	nowFunc        func() time.Time
 	cache          *marketDataCache
-	limiter        *tokenBucket
+	tradingLimiter *tokenBucket
+	dataLimiter    *tokenBucket
+	useIEXFallback atomic.Bool
 	maxRetries     int
 	retryBaseDelay time.Duration
 }
@@ -82,7 +85,8 @@ func NewClient(env, apiKey, apiSecret string) *Client {
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
 		nowFunc:        time.Now,
 		cache:          newMarketDataCache(),
-		limiter:        newTokenBucket(defaultRatePerSec, defaultRateBurst),
+		tradingLimiter: newTokenBucket(defaultRatePerSec, defaultRateBurst),
+		dataLimiter:    newTokenBucket(defaultRatePerSec, defaultRateBurst),
 		maxRetries:     2,
 		retryBaseDelay: 250 * time.Millisecond,
 	}
@@ -101,7 +105,8 @@ func NewClientWithBaseURLs(tradingURL, dataURL, apiKey, apiSecret string, hc *ht
 		httpClient:     hc,
 		nowFunc:        time.Now,
 		cache:          newMarketDataCache(),
-		limiter:        nil,
+		tradingLimiter: nil,
+		dataLimiter:    nil,
 		maxRetries:     2,
 		retryBaseDelay: 5 * time.Millisecond,
 	}
@@ -121,7 +126,15 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("alpaca error (%d): %s", e.Status, e.Body)
 }
 
-func (c *Client) doRequest(ctx context.Context, method, fullURL string, body io.Reader) ([]byte, error) {
+func (c *Client) doTradingRequest(ctx context.Context, method, fullURL string, body io.Reader) ([]byte, error) {
+	return c.doRequestWithLimiter(ctx, c.tradingLimiter, method, fullURL, body)
+}
+
+func (c *Client) doDataRequest(ctx context.Context, method, fullURL string, body io.Reader) ([]byte, error) {
+	return c.doRequestWithLimiter(ctx, c.dataLimiter, method, fullURL, body)
+}
+
+func (c *Client) doRequestWithLimiter(ctx context.Context, limiter *tokenBucket, method, fullURL string, body io.Reader) ([]byte, error) {
 	// Only retry idempotent GET requests on 429 / 5xx; never blindly retry POST/PATCH/DELETE.
 	attempts := 1
 	if method == http.MethodGet && c.maxRetries > 0 {
@@ -130,7 +143,7 @@ func (c *Client) doRequest(ctx context.Context, method, fullURL string, body io.
 
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
-		if err := c.limiter.Wait(ctx); err != nil {
+		if err := limiter.Wait(ctx); err != nil {
 			return nil, err
 		}
 
@@ -233,9 +246,10 @@ type alpacaAccount struct {
 	ShortMarketValue   string `json:"short_market_value"`
 }
 
-// GetBalances fetches equity, cash, and options buying power via GET /v2/account.
+// GetBalances fetches equity, cash, and options buying power via GET /v2/account,
+// and computes open-position unrealized P&L by summing unrealized_pl from GET /v2/positions.
 func (c *Client) GetBalances(ctx context.Context, _ string) (broker.Balance, error) {
-	raw, err := c.doRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/account", nil)
+	raw, err := c.doTradingRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/account", nil)
 	if err != nil {
 		return broker.Balance{}, err
 	}
@@ -245,16 +259,20 @@ func (c *Client) GetBalances(ctx context.Context, _ string) (broker.Balance, err
 	}
 
 	equity := parseFloat(acct.Equity)
-	lastEquity := parseFloat(acct.LastEquity)
 	cash := parseFloat(acct.Cash)
-	optionBP := parseFloat(acct.OptionsBuyingPower)
-	if optionBP <= 0 {
+	var optionBP float64
+	if strings.TrimSpace(acct.OptionsBuyingPower) != "" {
+		optionBP = parseFloat(acct.OptionsBuyingPower)
+	} else {
 		optionBP = parseFloat(acct.BuyingPower)
 	}
 	marketValue := parseFloat(acct.LongMarketValue) + parseFloat(acct.ShortMarketValue)
+
 	var unrealizedPL float64
-	if lastEquity > 0 {
-		unrealizedPL = equity - lastEquity
+	if positions, pErr := c.GetPositions(ctx, ""); pErr == nil {
+		for _, p := range positions {
+			unrealizedPL += p.UnrealizedPL
+		}
 	}
 
 	return broker.Balance{
@@ -267,14 +285,20 @@ func (c *Client) GetBalances(ctx context.Context, _ string) (broker.Balance, err
 }
 
 type alpacaPosition struct {
-	Symbol    string `json:"symbol"`
-	Qty       string `json:"qty"`
-	CostBasis string `json:"cost_basis"`
+	Symbol         string `json:"symbol"`
+	Side           string `json:"side"`
+	Qty            string `json:"qty"`
+	CostBasis      string `json:"cost_basis"`
+	AvgEntryPrice  string `json:"avg_entry_price"`
+	CurrentPrice   string `json:"current_price"`
+	MarketValue    string `json:"market_value"`
+	UnrealizedPL   string `json:"unrealized_pl"`
+	UnrealizedPLPC string `json:"unrealized_plpc"`
 }
 
 // GetPositions fetches open equity and option positions via GET /v2/positions.
 func (c *Client) GetPositions(ctx context.Context, _ string) ([]broker.Position, error) {
-	raw, err := c.doRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/positions", nil)
+	raw, err := c.doTradingRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/positions", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -284,10 +308,27 @@ func (c *Client) GetPositions(ctx context.Context, _ string) ([]broker.Position,
 	}
 	out := make([]broker.Position, 0, len(items))
 	for _, it := range items {
+		side := strings.ToLower(strings.TrimSpace(it.Side))
+		qty := parseFloat(it.Qty)
+		if side == "short" && qty > 0 {
+			qty = -qty
+		} else if side == "" {
+			if qty < 0 {
+				side = "short"
+			} else if qty > 0 {
+				side = "long"
+			}
+		}
 		out = append(out, broker.Position{
-			Symbol:    strings.TrimSpace(it.Symbol),
-			Quantity:  parseFloat(it.Qty),
-			CostBasis: parseFloat(it.CostBasis),
+			Symbol:          strings.TrimSpace(it.Symbol),
+			Side:            side,
+			Quantity:        qty,
+			CostBasis:       parseFloat(it.CostBasis),
+			AvgEntryPrice:   parseFloat(it.AvgEntryPrice),
+			CurrentPrice:    parseFloat(it.CurrentPrice),
+			MarketValue:     parseFloat(it.MarketValue),
+			UnrealizedPL:    parseFloat(it.UnrealizedPL),
+			UnrealizedPLPct: parseFloat(it.UnrealizedPLPC),
 		})
 	}
 	return out, nil
@@ -358,14 +399,23 @@ func (c *Client) GetUnderlyingSnapshots(ctx context.Context, symbols []string) (
 	sort.Strings(missing)
 	flightKey := "snap:" + strings.Join(missing, ",")
 	fetchFn := func() (any, error) {
-		raw, err := c.fetchStockSnapshots(ctx, missing, "")
-		if err != nil {
-			if aErr, ok := err.(*apiError); ok && aErr.Status == http.StatusForbidden {
-				raw, err = c.fetchStockSnapshots(ctx, missing, "iex")
-			}
+		var (
+			raw []byte
+			err error
+		)
+		if c.useIEXFallback.Load() {
+			raw, err = c.fetchStockSnapshots(ctx, missing, "iex")
+		} else {
+			raw, err = c.fetchStockSnapshots(ctx, missing, "")
 			if err != nil {
-				return nil, err
+				if aErr, ok := err.(*apiError); ok && aErr.Status == http.StatusForbidden {
+					c.useIEXFallback.Store(true)
+					raw, err = c.fetchStockSnapshots(ctx, missing, "iex")
+				}
 			}
+		}
+		if err != nil {
+			return nil, err
 		}
 
 		var snapshots map[string]stockSnapshot
@@ -445,7 +495,7 @@ func (c *Client) fetchStockSnapshots(ctx context.Context, symbols []string, feed
 	if feed != "" {
 		q.Set("feed", feed)
 	}
-	return c.doRequest(ctx, http.MethodGet, c.dataBaseURL+"/v2/stocks/snapshots?"+q.Encode(), nil)
+	return c.doDataRequest(ctx, http.MethodGet, c.dataBaseURL+"/v2/stocks/snapshots?"+q.Encode(), nil)
 }
 
 func extractStockPrice(snap stockSnapshot) float64 {
@@ -532,7 +582,7 @@ func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, e
 		}
 		sort.Strings(out)
 
-		if c.cache != nil && c.cache.expirationsTTL > 0 {
+		if len(out) > 0 && c.cache != nil && c.cache.expirationsTTL > 0 {
 			c.cache.mu.Lock()
 			c.cache.expirations[sym] = cachedExpirations{
 				dates:     slices.Clone(out),
@@ -559,6 +609,14 @@ func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, e
 }
 
 type optionSnapshot struct {
+	DailyBar *struct {
+		O  float64 `json:"o"`
+		H  float64 `json:"h"`
+		L  float64 `json:"l"`
+		C  float64 `json:"c"`
+		V  int64   `json:"v"`
+		VW float64 `json:"vw"`
+	} `json:"dailyBar"`
 	LatestQuote *struct {
 		BP float64 `json:"bp"`
 		AP float64 `json:"ap"`
@@ -569,6 +627,16 @@ type optionSnapshot struct {
 		P float64 `json:"p"`
 		S int64   `json:"s"`
 	} `json:"latestTrade"`
+}
+
+func extractOptionSnapshotVolume(snap optionSnapshot) int64 {
+	if snap.DailyBar != nil {
+		return snap.DailyBar.V
+	}
+	if snap.LatestTrade != nil {
+		return snap.LatestTrade.S
+	}
+	return 0
 }
 
 type optionSnapshotsResponse struct {
@@ -639,8 +707,8 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 				}
 				if snap.LatestTrade != nil {
 					last = snap.LatestTrade.P
-					vol = snap.LatestTrade.S
 				}
+				vol = extractOptionSnapshotVolume(snap)
 			}
 			if last <= 0 {
 				last = parseFloat(ct.ClosePrice)
@@ -663,11 +731,25 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 			})
 		}
 
-		if c.cache != nil && c.cache.chainTTL > 0 {
+		if c.cache != nil {
+			nowAt := c.nowFunc()
 			c.cache.mu.Lock()
-			c.cache.chains[cacheKey] = cachedChain{
-				contracts: slices.Clone(out),
-				expiresAt: c.nowFunc().Add(c.cache.chainTTL),
+			if c.cache.chainTTL > 0 {
+				c.cache.chains[cacheKey] = cachedChain{
+					contracts: slices.Clone(out),
+					expiresAt: nowAt.Add(c.cache.chainTTL),
+				}
+			}
+			// Also warm the shorter-TTL per-contract cache so immediate GetOptionContracts lookups
+			// reuse fresh quotes without ever reading 20s-stale full-chain entries.
+			if c.cache.contractsTTL > 0 {
+				contractExp := nowAt.Add(c.cache.contractsTTL)
+				for _, ct := range out {
+					c.cache.optionContracts[ct.Symbol] = cachedOptionQuote{
+						contract:  ct,
+						expiresAt: contractExp,
+					}
+				}
 			}
 			c.cache.mu.Unlock()
 		}
@@ -713,34 +795,13 @@ func (c *Client) GetOptionContracts(ctx context.Context, symbol, expiration stri
 	found := make(map[string]broker.OptionContract, len(cleaned))
 	var missing []string
 
-	if c.cache != nil {
-		sym := strings.ToUpper(strings.TrimSpace(symbol))
-		exp := strings.TrimSpace(expiration)
+	if c.cache != nil && c.cache.contractsTTL > 0 {
 		c.cache.mu.RLock()
-		// 1. Prefer an unexpired full-chain cache entry if available.
-		if sym != "" && exp != "" {
-			if chainEntry, ok := c.cache.chains[sym+"|"+exp]; ok && now.Before(chainEntry.expiresAt) {
-				bySym := make(map[string]broker.OptionContract, len(chainEntry.contracts))
-				for _, ct := range chainEntry.contracts {
-					bySym[ct.Symbol] = ct
-				}
-				for _, occ := range cleaned {
-					if ct, ok := bySym[occ]; ok {
-						found[occ] = ct
-					}
-				}
-			}
-		}
-		// 2. Check per-contract short-TTL cache for any remaining symbols.
+		// Only check the short-TTL (5s) per-contract cache; never return 20s-stale full-chain entries.
 		for _, occ := range cleaned {
-			if _, ok := found[occ]; ok {
+			if entry, ok := c.cache.optionContracts[occ]; ok && now.Before(entry.expiresAt) {
+				found[occ] = entry.contract
 				continue
-			}
-			if c.cache.contractsTTL > 0 {
-				if entry, ok := c.cache.optionContracts[occ]; ok && now.Before(entry.expiresAt) {
-					found[occ] = entry.contract
-					continue
-				}
 			}
 			missing = append(missing, occ)
 		}
@@ -760,55 +821,65 @@ func (c *Client) GetOptionContracts(ctx context.Context, symbol, expiration stri
 				if end > len(missing) {
 					end = len(missing)
 				}
-				q := url.Values{}
-				q.Set("symbols", strings.Join(missing[start:end], ","))
-				endpoint := fmt.Sprintf("%s/v1beta1/options/snapshots?%s", c.dataBaseURL, q.Encode())
-				raw, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
-				if err != nil {
-					return nil, err
-				}
-				var resp optionSnapshotsResponse
-				if err := json.Unmarshal(raw, &resp); err != nil {
-					return nil, fmt.Errorf("decode alpaca option contract snapshots: %w", err)
-				}
-				for k, snap := range resp.Snapshots {
-					occ := normalizeOCCSymbol(k)
-					if occ == "" {
-						continue
+				pageToken := ""
+				for page := 0; page < maxOptionPages; page++ {
+					q := url.Values{}
+					q.Set("symbols", strings.Join(missing[start:end], ","))
+					q.Set("limit", "100")
+					if pageToken != "" {
+						q.Set("page_token", pageToken)
 					}
-					und, expDate, optType, strike, pErr := parseOCCSymbol(occ)
-					if pErr != nil {
-						und = strings.ToUpper(strings.TrimSpace(symbol))
-						expDate = strings.TrimSpace(expiration)
+					endpoint := fmt.Sprintf("%s/v1beta1/options/snapshots?%s", c.dataBaseURL, q.Encode())
+					raw, err := c.doDataRequest(ctx, http.MethodGet, endpoint, nil)
+					if err != nil {
+						return nil, err
 					}
-					var bid, ask, last float64
-					var bidSz, askSz uint32
-					var vol int64
-					if snap.LatestQuote != nil {
-						bid = snap.LatestQuote.BP
-						ask = snap.LatestQuote.AP
-						bidSz = snap.LatestQuote.BS
-						askSz = snap.LatestQuote.AS
+					var resp optionSnapshotsResponse
+					if err := json.Unmarshal(raw, &resp); err != nil {
+						return nil, fmt.Errorf("decode alpaca option contract snapshots: %w", err)
 					}
-					if snap.LatestTrade != nil {
-						last = snap.LatestTrade.P
-						vol = snap.LatestTrade.S
+					for k, snap := range resp.Snapshots {
+						occ := normalizeOCCSymbol(k)
+						if occ == "" {
+							continue
+						}
+						und, expDate, optType, strike, pErr := parseOCCSymbol(occ)
+						if pErr != nil {
+							und = strings.ToUpper(strings.TrimSpace(symbol))
+							expDate = strings.TrimSpace(expiration)
+						}
+						var bid, ask, last float64
+						var bidSz, askSz uint32
+						if snap.LatestQuote != nil {
+							bid = snap.LatestQuote.BP
+							ask = snap.LatestQuote.AP
+							bidSz = snap.LatestQuote.BS
+							askSz = snap.LatestQuote.AS
+						}
+						if snap.LatestTrade != nil {
+							last = snap.LatestTrade.P
+						}
+						vol := extractOptionSnapshotVolume(snap)
+						isPenny, _ := c.cache.getPenny(und)
+						fetched[occ] = broker.OptionContract{
+							Symbol:         occ,
+							Underlying:     und,
+							OptionType:     optType,
+							Strike:         strike,
+							ExpirationDate: expDate,
+							Bid:            bid,
+							Ask:            ask,
+							BidSize:        bidSz,
+							AskSize:        askSz,
+							Last:           last,
+							Volume:         vol,
+							PennyProgram:   isPenny,
+						}
 					}
-					isPenny, _ := c.cache.getPenny(und)
-					fetched[occ] = broker.OptionContract{
-						Symbol:         occ,
-						Underlying:     und,
-						OptionType:     optType,
-						Strike:         strike,
-						ExpirationDate: expDate,
-						Bid:            bid,
-						Ask:            ask,
-						BidSize:        bidSz,
-						AskSize:        askSz,
-						Last:           last,
-						Volume:         vol,
-						PennyProgram:   isPenny,
+					if resp.NextPageToken == nil || strings.TrimSpace(*resp.NextPageToken) == "" {
+						break
 					}
+					pageToken = strings.TrimSpace(*resp.NextPageToken)
 				}
 			}
 			if c.cache != nil && c.cache.contractsTTL > 0 {
@@ -887,14 +958,23 @@ func (c *Client) GetORBRange(ctx context.Context, symbol string, sessionOpen tim
 	}
 
 	fetchFn := func() (any, error) {
-		bars, err := c.fetchStockBars(ctx, sym, sessionOpen, end, "")
-		if err != nil {
-			if aErr, ok := err.(*apiError); ok && aErr.Status == http.StatusForbidden {
-				bars, err = c.fetchStockBars(ctx, sym, sessionOpen, end, "iex")
-			}
+		var (
+			bars []stockBarItem
+			err  error
+		)
+		if c.useIEXFallback.Load() {
+			bars, err = c.fetchStockBars(ctx, sym, sessionOpen, end, "iex")
+		} else {
+			bars, err = c.fetchStockBars(ctx, sym, sessionOpen, end, "")
 			if err != nil {
-				return nil, err
+				if aErr, ok := err.(*apiError); ok && aErr.Status == http.StatusForbidden {
+					c.useIEXFallback.Store(true)
+					bars, err = c.fetchStockBars(ctx, sym, sessionOpen, end, "iex")
+				}
 			}
+		}
+		if err != nil {
+			return nil, err
 		}
 
 		high := -math.MaxFloat64
@@ -919,7 +999,9 @@ func (c *Client) GetORBRange(ctx context.Context, symbol string, sessionOpen tim
 			return broker.ORBRange{Ready: false}, nil
 		}
 		rng := broker.ORBRange{High: high, Low: low, Ready: true}
-		if c.cache != nil {
+		// Only permanently cache ORB once at least 10 seconds have elapsed past `end`
+		// so Alpaca's final 1-minute bar has finalized.
+		if c.cache != nil && !c.nowFunc().Before(end.Add(10*time.Second)) {
 			c.cache.mu.Lock()
 			c.cache.orb[cacheKey] = rng
 			c.cache.mu.Unlock()
@@ -943,25 +1025,37 @@ func (c *Client) GetORBRange(ctx context.Context, symbol string, sessionOpen tim
 }
 
 func (c *Client) fetchStockBars(ctx context.Context, symbol string, start, end time.Time, feed string) ([]stockBarItem, error) {
-	q := url.Values{}
-	q.Set("timeframe", "1Min")
-	q.Set("start", start.UTC().Format(time.RFC3339))
-	// Alpaca bars `end` is inclusive on bar start timestamps; subtract 1s so [start, end) excludes the bar starting at `end`.
-	q.Set("end", end.Add(-time.Second).UTC().Format(time.RFC3339))
-	q.Set("limit", "1000")
-	if feed != "" {
-		q.Set("feed", feed)
+	var all []stockBarItem
+	pageToken := ""
+	for page := 0; page < maxOptionPages; page++ {
+		q := url.Values{}
+		q.Set("timeframe", "1Min")
+		q.Set("start", start.UTC().Format(time.RFC3339))
+		// Alpaca bars `end` is inclusive on bar start timestamps; subtract 1s so [start, end) excludes the bar starting at `end`.
+		q.Set("end", end.Add(-time.Second).UTC().Format(time.RFC3339))
+		q.Set("limit", "1000")
+		if feed != "" {
+			q.Set("feed", feed)
+		}
+		if pageToken != "" {
+			q.Set("page_token", pageToken)
+		}
+		endpoint := fmt.Sprintf("%s/v2/stocks/%s/bars?%s", c.dataBaseURL, url.PathEscape(symbol), q.Encode())
+		raw, err := c.doDataRequest(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, err
+		}
+		var resp stockBarsResponse
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, fmt.Errorf("decode alpaca stock bars: %w", err)
+		}
+		all = append(all, resp.Bars...)
+		if resp.NextPageToken == nil || strings.TrimSpace(*resp.NextPageToken) == "" {
+			break
+		}
+		pageToken = strings.TrimSpace(*resp.NextPageToken)
 	}
-	endpoint := fmt.Sprintf("%s/v2/stocks/%s/bars?%s", c.dataBaseURL, url.PathEscape(symbol), q.Encode())
-	raw, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	var resp stockBarsResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, fmt.Errorf("decode alpaca stock bars: %w", err)
-	}
-	return resp.Bars, nil
+	return all, nil
 }
 
 func (c *Client) fetchOptionContracts(ctx context.Context, symbol, exactExp, expGTE, expLTE string) ([]alpacaOptionContract, error) {
@@ -971,7 +1065,7 @@ func (c *Client) fetchOptionContracts(ctx context.Context, symbol, exactExp, exp
 		q := url.Values{}
 		q.Set("underlying_symbols", symbol)
 		q.Set("status", "active")
-		q.Set("limit", "1000")
+		q.Set("limit", "10000")
 		if exactExp != "" {
 			q.Set("expiration_date", exactExp)
 		} else {
@@ -986,7 +1080,7 @@ func (c *Client) fetchOptionContracts(ctx context.Context, symbol, exactExp, exp
 			q.Set("page_token", pageToken)
 		}
 
-		raw, err := c.doRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/options/contracts?"+q.Encode(), nil)
+		raw, err := c.doDataRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/options/contracts?"+q.Encode(), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1017,7 +1111,7 @@ func (c *Client) fetchOptionSnapshots(ctx context.Context, symbol, exactExp stri
 		}
 
 		endpoint := fmt.Sprintf("%s/v1beta1/options/snapshots/%s?%s", c.dataBaseURL, url.PathEscape(symbol), q.Encode())
-		raw, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+		raw, err := c.doDataRequest(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1072,10 +1166,34 @@ func (c *Client) PlaceOrder(ctx context.Context, _ string, req broker.OrderReque
 		return broker.OrderResponse{}, fmt.Errorf("alpaca PlaceOrder requires at least 1 leg")
 	}
 
-	orderType := "limit"
-	if strings.EqualFold(strings.TrimSpace(req.OrderType), "market") {
-		orderType = "market"
+	orderTypeRaw := strings.ToLower(strings.TrimSpace(req.OrderType))
+	var orderType string
+	if len(req.Legs) == 1 {
+		switch orderTypeRaw {
+		case "market":
+			orderType = "market"
+		case "limit", "credit", "debit":
+			orderType = "limit"
+		default:
+			return broker.OrderResponse{}, fmt.Errorf("alpaca PlaceOrder: unsupported order_type %q", req.OrderType)
+		}
+	} else {
+		switch orderTypeRaw {
+		case "market":
+			orderType = "market"
+		case "credit", "debit":
+			orderType = "limit"
+		default:
+			return broker.OrderResponse{}, fmt.Errorf("alpaca PlaceOrder: multi-leg order requires order_type 'credit', 'debit', or 'market', got %q", req.OrderType)
+		}
 	}
+
+	if orderType == "limit" {
+		if math.IsNaN(req.Price) || math.IsInf(req.Price, 0) || req.Price <= 0 {
+			return broker.OrderResponse{}, fmt.Errorf("alpaca PlaceOrder: limit price must be positive for %s order, got %v", req.OrderType, req.Price)
+		}
+	}
+
 	tif := "day"
 	if strings.EqualFold(strings.TrimSpace(req.Duration), "gtc") {
 		tif = "gtc"
@@ -1092,14 +1210,20 @@ func (c *Client) PlaceOrder(ctx context.Context, _ string, req broker.OrderReque
 	var payload alpacaOrderRequest
 	if len(req.Legs) == 1 {
 		leg := req.Legs[0]
-		qty := leg.Quantity
-		if qty < 1 {
-			qty = 1
+		if leg.Quantity <= 0 {
+			return broker.OrderResponse{}, fmt.Errorf("alpaca PlaceOrder: leg %q quantity must be positive, got %d", leg.OptionSymbol, leg.Quantity)
 		}
-		side, intent := mapLegSideAndIntent(leg.Action)
+		occ := normalizeOCCSymbol(leg.OptionSymbol)
+		if occ == "" {
+			return broker.OrderResponse{}, fmt.Errorf("alpaca PlaceOrder: leg option symbol is required")
+		}
+		side, intent, err := mapLegSideAndIntent(leg.Action)
+		if err != nil {
+			return broker.OrderResponse{}, err
+		}
 		payload = alpacaOrderRequest{
-			Symbol:         normalizeOCCSymbol(leg.OptionSymbol),
-			Qty:            strconv.Itoa(qty),
+			Symbol:         occ,
+			Qty:            strconv.Itoa(leg.Quantity),
 			Side:           side,
 			PositionIntent: intent,
 			Type:           orderType,
@@ -1110,16 +1234,18 @@ func (c *Client) PlaceOrder(ctx context.Context, _ string, req broker.OrderReque
 			payload.LimitPrice = fmt.Sprintf("%.2f", math.Abs(req.Price))
 		}
 	} else {
-		rootQty := req.Legs[0].Quantity
-		if rootQty < 1 {
-			rootQty = 1
-		}
-		for _, l := range req.Legs[1:] {
-			q := l.Quantity
-			if q < 1 {
-				q = 1
+		for i, l := range req.Legs {
+			if l.Quantity <= 0 {
+				return broker.OrderResponse{}, fmt.Errorf("alpaca PlaceOrder: leg %d (%q) quantity must be positive, got %d", i, l.OptionSymbol, l.Quantity)
 			}
-			rootQty = gcd(rootQty, q)
+			if normalizeOCCSymbol(l.OptionSymbol) == "" {
+				return broker.OrderResponse{}, fmt.Errorf("alpaca PlaceOrder: leg %d option symbol is required", i)
+			}
+		}
+
+		rootQty := req.Legs[0].Quantity
+		for _, l := range req.Legs[1:] {
+			rootQty = gcd(rootQty, l.Quantity)
 		}
 		if rootQty < 1 {
 			rootQty = 1
@@ -1127,15 +1253,14 @@ func (c *Client) PlaceOrder(ctx context.Context, _ string, req broker.OrderReque
 
 		legs := make([]alpacaMlegLeg, 0, len(req.Legs))
 		for _, l := range req.Legs {
-			q := l.Quantity
-			if q < 1 {
-				q = 1
+			side, intent, err := mapLegSideAndIntent(l.Action)
+			if err != nil {
+				return broker.OrderResponse{}, err
 			}
-			side, intent := mapLegSideAndIntent(l.Action)
 			legs = append(legs, alpacaMlegLeg{
 				Symbol:         normalizeOCCSymbol(l.OptionSymbol),
 				Side:           side,
-				RatioQty:       strconv.Itoa(q / rootQty),
+				RatioQty:       strconv.Itoa(l.Quantity / rootQty),
 				PositionIntent: intent,
 			})
 		}
@@ -1151,7 +1276,7 @@ func (c *Client) PlaceOrder(ctx context.Context, _ string, req broker.OrderReque
 		if orderType == "limit" {
 			// Alpaca mleg net limit_price: negative = net credit, positive = net debit.
 			price := math.Abs(req.Price)
-			if strings.EqualFold(strings.TrimSpace(req.OrderType), "credit") {
+			if orderTypeRaw == "credit" {
 				price = -price
 			}
 			payload.LimitPrice = fmt.Sprintf("%.2f", price)
@@ -1162,7 +1287,7 @@ func (c *Client) PlaceOrder(ctx context.Context, _ string, req broker.OrderReque
 	if err != nil {
 		return broker.OrderResponse{}, fmt.Errorf("marshal alpaca order: %w", err)
 	}
-	raw, err := c.doRequest(ctx, http.MethodPost, c.tradingBaseURL+"/v2/orders", bytes.NewReader(bodyBytes))
+	raw, err := c.doTradingRequest(ctx, http.MethodPost, c.tradingBaseURL+"/v2/orders", bytes.NewReader(bodyBytes))
 	if err != nil {
 		return broker.OrderResponse{}, err
 	}
@@ -1185,6 +1310,7 @@ type alpacaOrder struct {
 	OrderClass     string        `json:"order_class"`
 	Symbol         string        `json:"symbol"`
 	Side           string        `json:"side"`
+	PositionIntent string        `json:"position_intent"`
 	Qty            string        `json:"qty"`
 	FilledQty      string        `json:"filled_qty"`
 	Type           string        `json:"type"`
@@ -1195,12 +1321,115 @@ type alpacaOrder struct {
 	ReplacedBy     *string       `json:"replaced_by"`
 	CreatedAt      string        `json:"created_at"`
 	UpdatedAt      string        `json:"updated_at"`
+	FilledAt       *string       `json:"filled_at"`
 	Legs           []alpacaOrder `json:"legs"`
 }
 
-// GetOrders fetches recent orders via GET /v2/orders?status=all&limit=100&nested=true.
+func mapAlpacaOrder(it alpacaOrder) broker.BrokerOrder {
+	var limitPx, fillPx float64
+	if it.LimitPrice != nil {
+		limitPx = math.Abs(parseFloat(*it.LimitPrice))
+	}
+
+	var netFillCredit *float64
+	if it.FilledAvgPrice != nil && strings.TrimSpace(*it.FilledAvgPrice) != "" {
+		if rawFill, err := strconv.ParseFloat(strings.TrimSpace(*it.FilledAvgPrice), 64); err == nil {
+			fillPx = math.Abs(rawFill)
+			isMleg := strings.EqualFold(strings.TrimSpace(it.OrderClass), "mleg") || len(it.Legs) > 0
+			if isMleg {
+				// Alpaca mleg filled_avg_price: negative = net credit, positive = net debit.
+				nc := -rawFill
+				if nc == 0 {
+					nc = 0
+				}
+				netFillCredit = &nc
+			} else {
+				switch strings.ToLower(strings.TrimSpace(it.Side)) {
+				case "sell":
+					nc := fillPx
+					if nc == 0 {
+						nc = 0
+					}
+					netFillCredit = &nc
+				case "buy":
+					nc := -fillPx
+					if nc == 0 {
+						nc = 0
+					}
+					netFillCredit = &nc
+				}
+			}
+		}
+	}
+
+	var legs []broker.BrokerOrderLeg
+	if len(it.Legs) > 0 {
+		legs = make([]broker.BrokerOrderLeg, 0, len(it.Legs))
+		for _, l := range it.Legs {
+			var legFillPx float64
+			if l.FilledAvgPrice != nil {
+				legFillPx = math.Abs(parseFloat(*l.FilledAvgPrice))
+			}
+			legs = append(legs, broker.BrokerOrderLeg{
+				ID:             strings.TrimSpace(l.ID),
+				Symbol:         normalizeOCCSymbol(l.Symbol),
+				Side:           strings.ToLower(strings.TrimSpace(l.Side)),
+				PositionIntent: strings.ToLower(strings.TrimSpace(l.PositionIntent)),
+				Quantity:       parseFloat(l.Qty),
+				ExecQuantity:   parseFloat(l.FilledQty),
+				AvgFillPrice:   legFillPx,
+				Status:         normalizeAlpacaStatus(l.Status),
+			})
+		}
+	}
+
+	sym := strings.TrimSpace(it.Symbol)
+	if sym == "" && len(legs) > 0 {
+		if und, _, _, _, err := parseOCCSymbol(legs[0].Symbol); err == nil {
+			sym = und
+		}
+	}
+
+	optSym := ""
+	if len(it.Legs) == 0 && len(sym) > 6 {
+		optSym = sym
+	}
+
+	var replacedBy string
+	if it.ReplacedBy != nil {
+		replacedBy = strings.TrimSpace(*it.ReplacedBy)
+	}
+	var filledAt string
+	if it.FilledAt != nil {
+		filledAt = strings.TrimSpace(*it.FilledAt)
+	}
+
+	return broker.BrokerOrder{
+		ID:              it.ID,
+		Class:           it.OrderClass,
+		Symbol:          sym,
+		OptionSymbol:    optSym,
+		Side:            strings.ToLower(strings.TrimSpace(it.Side)),
+		Quantity:        parseFloat(it.Qty),
+		Type:            it.Type,
+		Duration:        it.TimeInForce,
+		Price:           limitPx,
+		AvgFillPrice:    fillPx,
+		NetFillCredit:   netFillCredit,
+		ExecQuantity:    parseFloat(it.FilledQty),
+		Status:          normalizeAlpacaStatus(it.Status),
+		Tag:             it.ClientOrderID,
+		ReplacedBy:      replacedBy,
+		CreateDate:      it.CreatedAt,
+		TransactionDate: it.UpdatedAt,
+		FilledAt:        filledAt,
+		Legs:            legs,
+	}
+}
+
+// GetOrders fetches recent orders via GET /v2/orders?status=all&limit=500&nested=true.
 func (c *Client) GetOrders(ctx context.Context, _ string) ([]broker.BrokerOrder, error) {
-	raw, err := c.doRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/orders?status=all&limit=100&nested=true", nil)
+	raw, err := c.doTradingRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/orders?status=all&limit=500&nested=true", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1211,46 +1440,32 @@ func (c *Client) GetOrders(ctx context.Context, _ string) ([]broker.BrokerOrder,
 
 	out := make([]broker.BrokerOrder, 0, len(items))
 	for _, it := range items {
-		var limitPx, fillPx float64
-		if it.LimitPrice != nil {
-			limitPx = math.Abs(parseFloat(*it.LimitPrice))
-		}
-		if it.FilledAvgPrice != nil {
-			fillPx = math.Abs(parseFloat(*it.FilledAvgPrice))
-		}
-		optSym := ""
-		if len(it.Legs) == 0 && len(it.Symbol) > 6 {
-			optSym = it.Symbol
-		}
-		var replacedBy string
-		if it.ReplacedBy != nil {
-			replacedBy = strings.TrimSpace(*it.ReplacedBy)
-		}
-		out = append(out, broker.BrokerOrder{
-			ID:              it.ID,
-			Class:           it.OrderClass,
-			Symbol:          it.Symbol,
-			OptionSymbol:    optSym,
-			Side:            it.Side,
-			Quantity:        parseFloat(it.Qty),
-			Type:            it.Type,
-			Duration:        it.TimeInForce,
-			Price:           limitPx,
-			AvgFillPrice:    fillPx,
-			ExecQuantity:    parseFloat(it.FilledQty),
-			Status:          normalizeAlpacaStatus(it.Status),
-			Tag:             it.ClientOrderID,
-			ReplacedBy:      replacedBy,
-			CreateDate:      it.CreatedAt,
-			TransactionDate: it.UpdatedAt,
-		})
+		out = append(out, mapAlpacaOrder(it))
 	}
 	return out, nil
 }
 
+// GetOrder fetches a single order by ID via GET /v2/orders/{orderID}?nested=true.
+func (c *Client) GetOrder(ctx context.Context, _ string, orderID string) (*broker.BrokerOrder, error) {
+	id := strings.TrimSpace(orderID)
+	if id == "" {
+		return nil, fmt.Errorf("alpaca GetOrder requires non-empty orderID")
+	}
+	raw, err := c.doTradingRequest(ctx, http.MethodGet, c.tradingBaseURL+"/v2/orders/"+url.PathEscape(id)+"?nested=true", nil)
+	if err != nil {
+		return nil, err
+	}
+	var it alpacaOrder
+	if err := json.Unmarshal(raw, &it); err != nil {
+		return nil, fmt.Errorf("decode alpaca order %s: %w", id, err)
+	}
+	bo := mapAlpacaOrder(it)
+	return &bo, nil
+}
+
 // CancelOrder cancels an open order via DELETE /v2/orders/{orderID}.
 func (c *Client) CancelOrder(ctx context.Context, _ string, orderID string) error {
-	_, err := c.doRequest(ctx, http.MethodDelete, c.tradingBaseURL+"/v2/orders/"+url.PathEscape(strings.TrimSpace(orderID)), nil)
+	_, err := c.doTradingRequest(ctx, http.MethodDelete, c.tradingBaseURL+"/v2/orders/"+url.PathEscape(strings.TrimSpace(orderID)), nil)
 	return err
 }
 
@@ -1272,6 +1487,9 @@ func (c *Client) ModifyOrder(ctx context.Context, _ string, orderID string, req 
 		payload.Qty = strconv.Itoa(req.Quantity)
 	}
 	if !strings.EqualFold(strings.TrimSpace(req.OrderType), "market") {
+		if math.IsNaN(req.Price) || math.IsInf(req.Price, 0) || req.Price <= 0 {
+			return broker.OrderResponse{}, fmt.Errorf("alpaca ModifyOrder: limit price must be positive, got %v", req.Price)
+		}
 		price := math.Abs(req.Price)
 		if req.MultiLeg && strings.EqualFold(strings.TrimSpace(req.OrderType), "credit") {
 			price = -price
@@ -1283,7 +1501,7 @@ func (c *Client) ModifyOrder(ctx context.Context, _ string, orderID string, req 
 	if err != nil {
 		return broker.OrderResponse{}, fmt.Errorf("marshal alpaca modify order: %w", err)
 	}
-	raw, err := c.doRequest(ctx, http.MethodPatch, c.tradingBaseURL+"/v2/orders/"+url.PathEscape(strings.TrimSpace(orderID)), bytes.NewReader(bodyBytes))
+	raw, err := c.doTradingRequest(ctx, http.MethodPatch, c.tradingBaseURL+"/v2/orders/"+url.PathEscape(strings.TrimSpace(orderID)), bytes.NewReader(bodyBytes))
 	if err != nil {
 		return broker.OrderResponse{}, err
 	}
@@ -1300,22 +1518,24 @@ func (c *Client) ModifyOrder(ctx context.Context, _ string, orderID string, req 
 	}, nil
 }
 
-func mapLegSideAndIntent(action string) (string, string) {
+func mapLegSideAndIntent(action string) (string, string, error) {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "buy", "buy_to_open":
-		return "buy", "buy_to_open"
+		return "buy", "buy_to_open", nil
 	case "buy_to_close":
-		return "buy", "buy_to_close"
+		return "buy", "buy_to_close", nil
+	case "sell", "sell_to_open":
+		return "sell", "sell_to_open", nil
 	case "sell_to_close":
-		return "sell", "sell_to_close"
+		return "sell", "sell_to_close", nil
 	default:
-		return "sell", "sell_to_open"
+		return "", "", fmt.Errorf("alpaca PlaceOrder: unsupported leg action %q", action)
 	}
 }
 
 func normalizeAlpacaStatus(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "new", "accepted", "pending_new", "accepted_for_bidding", "held":
+	case "new", "accepted", "pending_new", "accepted_for_bidding", "held", "pending_replace", "stopped", "calculated":
 		return "open"
 	case "partially_filled":
 		return "partially_filled"

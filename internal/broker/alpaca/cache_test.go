@@ -279,3 +279,305 @@ func TestAlpacaClient_GetExpirations_ETTimezoneAndCache(t *testing.T) {
 		t.Fatalf("cached GetExpirations: exps=%v hits=%d err=%v", exps2, hits.Load(), err)
 	}
 }
+
+func TestAlpacaClient_OptionSnapshotVolume_DailyBarPreferred(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/options/contracts":
+			_, _ = w.Write([]byte(`{
+				"option_contracts": [
+					{"symbol": "SPY260610P00595000", "underlying_symbol": "SPY", "type": "put", "strike_price": "595", "expiration_date": "2026-06-10", "open_interest": "5000"},
+					{"symbol": "SPY260610P00590000", "underlying_symbol": "SPY", "type": "put", "strike_price": "590", "expiration_date": "2026-06-10", "open_interest": "2000"}
+				]
+			}`))
+		case "/v1beta1/options/snapshots/SPY":
+			_, _ = w.Write([]byte(`{
+				"snapshots": {
+					"SPY260610P00595000": {
+						"dailyBar": {"o": 1.10, "h": 1.35, "l": 1.05, "c": 1.22, "v": 4250},
+						"latestQuote": {"bp": 1.20, "ap": 1.24},
+						"latestTrade": {"p": 1.22, "s": 10}
+					},
+					"SPY260610P00590000": {
+						"latestQuote": {"bp": 0.60, "ap": 0.64},
+						"latestTrade": {"p": 0.62, "s": 17}
+					}
+				}
+			}`))
+		case "/v1beta1/options/snapshots":
+			_, _ = w.Write([]byte(`{
+				"snapshots": {
+					"SPY260610C00605000": {
+						"dailyBar": {"v": 9100},
+						"latestQuote": {"bp": 0.90, "ap": 0.94},
+						"latestTrade": {"p": 0.92, "s": 5}
+					}
+				}
+			}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	ctx := context.Background()
+
+	chain, err := c.GetOptionChain(ctx, "SPY", "2026-06-10")
+	if err != nil || len(chain) != 2 {
+		t.Fatalf("GetOptionChain: chain=%+v err=%v", chain, err)
+	}
+	if chain[0].Volume != 4250 {
+		t.Fatalf("expected dailyBar.v=4250 for chain[0], got %d", chain[0].Volume)
+	}
+	if chain[1].Volume != 17 {
+		t.Fatalf("expected fallback latestTrade.s=17 when dailyBar nil, got %d", chain[1].Volume)
+	}
+
+	got, err := c.GetOptionContracts(ctx, "SPY", "2026-06-10", []string{"SPY260610C00605000"})
+	if err != nil || len(got) != 1 || got[0].Volume != 9100 {
+		t.Fatalf("GetOptionContracts dailyBar.v: got=%+v err=%v", got, err)
+	}
+}
+
+func TestAlpacaClient_GetOptionContracts_NoStaleChainCacheAndPagination(t *testing.T) {
+	var snapHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/options/contracts":
+			_, _ = w.Write([]byte(`{
+				"option_contracts": [
+					{"symbol": "SPY260610P00595000", "underlying_symbol": "SPY", "type": "put", "strike_price": "595", "expiration_date": "2026-06-10"}
+				]
+			}`))
+		case "/v1beta1/options/snapshots/SPY":
+			_, _ = w.Write([]byte(`{
+				"snapshots": {
+					"SPY260610P00595000": {"latestQuote": {"bp": 1.20, "ap": 1.24}}
+				}
+			}`))
+		case "/v1beta1/options/snapshots":
+			snapHits.Add(1)
+			if r.URL.Query().Get("limit") != "100" {
+				t.Fatalf("expected limit=100 on option contract snapshots, got %q", r.URL.Query().Get("limit"))
+			}
+			if r.URL.Query().Get("page_token") == "" {
+				_, _ = w.Write([]byte(`{
+					"snapshots": {
+						"SPY260610P00595000": {"latestQuote": {"bp": 1.80, "ap": 1.84}}
+					},
+					"next_page_token": "tok2"
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"snapshots": {
+					"SPY260610P00590000": {"latestQuote": {"bp": 0.95, "ap": 0.99}}
+				},
+				"next_page_token": null
+			}`))
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time { return now }
+	ctx := context.Background()
+
+	// Warm full chain cache at t=0 (chains TTL=20s, optionContracts TTL=5s).
+	if _, err := c.GetOptionChain(ctx, "SPY", "2026-06-10"); err != nil {
+		t.Fatalf("GetOptionChain: %v", err)
+	}
+
+	// At t=2s (< 5s): hits fresh optionContracts cache (0 extra HTTP calls).
+	now = now.Add(2 * time.Second)
+	got1, err := c.GetOptionContracts(ctx, "SPY", "2026-06-10", []string{"SPY260610P00595000"})
+	if err != nil || len(got1) != 1 || got1[0].Bid != 1.20 || snapHits.Load() != 0 {
+		t.Fatalf("t=2s cache hit failed: got=%+v hits=%d err=%v", got1, snapHits.Load(), err)
+	}
+
+	// At t=6s (> 5s contractsTTL, still < 20s chainTTL): MUST NOT return 20s-stale chain cache!
+	// Must fetch fresh quotes with limit=100 and paginate next_page_token.
+	now = now.Add(4 * time.Second)
+	got2, err := c.GetOptionContracts(ctx, "SPY", "2026-06-10", []string{"SPY260610P00595000", "SPY260610P00590000"})
+	if err != nil || len(got2) != 2 {
+		t.Fatalf("t=6s fresh fetch failed: got=%+v err=%v", got2, err)
+	}
+	if got2[0].Bid != 1.80 || got2[1].Bid != 0.95 {
+		t.Fatalf("expected fresh paginated quotes (1.80, 0.95), got %+v", got2)
+	}
+	if snapHits.Load() != 2 {
+		t.Fatalf("expected 2 paginated snapshot HTTP calls, got %d", snapHits.Load())
+	}
+}
+
+func TestAlpacaClient_SIP403_RememberedPerClient(t *testing.T) {
+	var sipCalls, iexCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		feed := r.URL.Query().Get("feed")
+		if feed == "" {
+			sipCalls.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"subscription does not permit SIP"}`))
+			return
+		}
+		iexCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v2/stocks/snapshots" {
+			_, _ = w.Write([]byte(`{"SPY":{"latestTrade":{"p":600.0}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"bars":[{"t":"2026-06-10T13:30:00Z","o":600,"h":601,"l":599,"c":600.5,"v":100}]}`))
+	}))
+	defer srv.Close()
+
+	loc := alpacaNYLocation()
+	now := time.Date(2026, 6, 10, 10, 0, 0, 0, loc)
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time { return now }
+	ctx := context.Background()
+
+	// First call: 1 SIP 403 + 1 IEX success.
+	if _, err := c.GetUnderlyingSnapshots(ctx, []string{"SPY"}); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	if sipCalls.Load() != 1 || iexCalls.Load() != 1 {
+		t.Fatalf("after first snapshot: sip=%d iex=%d, want 1, 1", sipCalls.Load(), iexCalls.Load())
+	}
+
+	// Advance past snapshotTTL (5s): second call must go directly to IEX (0 additional SIP calls).
+	now = now.Add(10 * time.Second)
+	if _, err := c.GetUnderlyingSnapshots(ctx, []string{"SPY"}); err != nil {
+		t.Fatalf("second snapshot: %v", err)
+	}
+	if sipCalls.Load() != 1 || iexCalls.Load() != 2 {
+		t.Fatalf("after second snapshot: sip=%d iex=%d, want 1, 2", sipCalls.Load(), iexCalls.Load())
+	}
+
+	// ORB bars on the same client must also go directly to IEX without retrying SIP.
+	openET := time.Date(2026, 6, 10, 9, 30, 0, 0, loc)
+	if _, err := c.GetORBRange(ctx, "SPY", openET, 15); err != nil {
+		t.Fatalf("GetORBRange: %v", err)
+	}
+	if sipCalls.Load() != 1 || iexCalls.Load() != 3 {
+		t.Fatalf("after ORB: sip=%d iex=%d, want 1, 3", sipCalls.Load(), iexCalls.Load())
+	}
+}
+
+func TestAlpacaClient_GetExpirations_Limit10000AndNoEmptyCache(t *testing.T) {
+	var hits atomic.Int32
+	var gotLimit string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		gotLimit = r.URL.Query().Get("limit")
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_, _ = w.Write([]byte(`{"option_contracts":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"option_contracts":[{"expiration_date":"2026-06-12"}]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	ctx := context.Background()
+
+	// First call returns empty -> must NOT be cached for 15 minutes.
+	exps1, err := c.GetExpirations(ctx, "SPY")
+	if err != nil || len(exps1) != 0 {
+		t.Fatalf("first GetExpirations: exps=%v err=%v", exps1, err)
+	}
+	if gotLimit != "10000" {
+		t.Fatalf("expected limit=10000, got %q", gotLimit)
+	}
+
+	// Second call must re-query and return the populated expiration.
+	exps2, err := c.GetExpirations(ctx, "SPY")
+	if err != nil || len(exps2) != 1 || exps2[0] != "2026-06-12" || hits.Load() != 2 {
+		t.Fatalf("second GetExpirations: exps=%v hits=%d err=%v", exps2, hits.Load(), err)
+	}
+}
+
+func TestAlpacaClient_GetORBRange_FinalizationDelayAndPagination(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			// Early call at 09:45:05 before final bar settles.
+			_, _ = w.Write([]byte(`{
+				"bars": [{"t":"2026-06-10T13:30:00Z","o":600,"h":601.0,"l":599.5,"c":600.5,"v":100}]
+			}`))
+			return
+		}
+		if r.URL.Query().Get("page_token") == "" {
+			_, _ = w.Write([]byte(`{
+				"bars": [{"t":"2026-06-10T13:30:00Z","o":600,"h":601.0,"l":599.5,"c":600.5,"v":100}],
+				"next_page_token": "bars-p2"
+			}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"bars": [{"t":"2026-06-10T13:44:00Z","o":601,"h":603.5,"l":598.8,"c":602.0,"v":200}],
+			"next_page_token": null
+		}`))
+	}))
+	defer srv.Close()
+
+	loc := alpacaNYLocation()
+	openET := time.Date(2026, 6, 10, 9, 30, 0, 0, loc)
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	ctx := context.Background()
+
+	// At 09:45:05 (within 10s of end=09:45:00): returns Ready=true, does NOT permanently cache.
+	c.nowFunc = func() time.Time { return time.Date(2026, 6, 10, 9, 45, 5, 0, loc) }
+	rng1, err := c.GetORBRange(ctx, "SPY", openET, 15)
+	if err != nil || !rng1.Ready || rng1.High != 601.0 || rng1.Low != 599.5 || hits.Load() != 1 {
+		t.Fatalf("early ORB: rng=%+v hits=%d err=%v", rng1, hits.Load(), err)
+	}
+
+	// At 09:45:15 (>= end+10s): re-fetches across 2 paginated pages and permanently caches.
+	c.nowFunc = func() time.Time { return time.Date(2026, 6, 10, 9, 45, 15, 0, loc) }
+	rng2, err := c.GetORBRange(ctx, "SPY", openET, 15)
+	if err != nil || !rng2.Ready || rng2.High != 603.5 || rng2.Low != 598.8 || hits.Load() != 3 {
+		t.Fatalf("finalized paginated ORB: rng=%+v hits=%d err=%v", rng2, hits.Load(), err)
+	}
+
+	// Subsequent call hits permanent daily cache (0 extra HTTP calls).
+	c.nowFunc = func() time.Time { return time.Date(2026, 6, 10, 14, 0, 0, 0, loc) }
+	rng3, err := c.GetORBRange(ctx, "SPY", openET, 15)
+	if err != nil || rng3 != rng2 || hits.Load() != 3 {
+		t.Fatalf("cached ORB: rng=%+v hits=%d err=%v", rng3, hits.Load(), err)
+	}
+}
+
+func TestAlpacaClient_SeparateTradingAndDataLimiters(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/orders":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			_, _ = w.Write([]byte(`{"SPY":{"latestTrade":{"p":600}}}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	// Exhaust dataLimiter completely with a very slow refill rate.
+	c.dataLimiter = &tokenBucket{
+		ratePerSec: 0.01,
+		burst:      1,
+		tokens:     0,
+		last:       time.Now(),
+	}
+	c.tradingLimiter = newTokenBucket(10, 10)
+
+	// Trading API call must NOT be blocked by the exhausted dataLimiter.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := c.GetOrders(ctx, ""); err != nil {
+		t.Fatalf("Trading API GetOrders was starved by dataLimiter: %v", err)
+	}
+}

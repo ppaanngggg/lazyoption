@@ -20,10 +20,16 @@ type Balance struct {
 
 // Position represents an open equity or option position.
 type Position struct {
-	Symbol       string  `json:"symbol"`
-	Quantity     float64 `json:"quantity"`
-	CostBasis    float64 `json:"cost_basis"`
-	DateAcquired string  `json:"date_acquired"`
+	Symbol          string  `json:"symbol"`
+	Side            string  `json:"side,omitempty"` // "long" or "short"
+	Quantity        float64 `json:"quantity"`
+	CostBasis       float64 `json:"cost_basis"`
+	AvgEntryPrice   float64 `json:"avg_entry_price,omitempty"`
+	CurrentPrice    float64 `json:"current_price,omitempty"`
+	MarketValue     float64 `json:"market_value,omitempty"`
+	UnrealizedPL    float64 `json:"unrealized_pl,omitempty"`
+	UnrealizedPLPct float64 `json:"unrealized_pl_pct,omitempty"`
+	DateAcquired    string  `json:"date_acquired"`
 }
 
 // Greeks holds option sensitivities.
@@ -87,26 +93,40 @@ type ModifyOrderRequest struct {
 	MultiLeg  bool    `json:"multi_leg"`  // true for multi-leg package orders
 }
 
+// BrokerOrderLeg represents an individual leg of a multi-leg broker order.
+type BrokerOrderLeg struct {
+	ID             string  `json:"id,omitempty"`
+	Symbol         string  `json:"symbol"`
+	Side           string  `json:"side"`
+	PositionIntent string  `json:"position_intent,omitempty"`
+	Quantity       float64 `json:"quantity"`
+	ExecQuantity   float64 `json:"exec_quantity"`
+	AvgFillPrice   float64 `json:"avg_fill_price,omitempty"`
+	Status         string  `json:"status,omitempty"`
+}
+
 // BrokerOrder represents an order retrieved from the brokerage.
 type BrokerOrder struct {
-	ID              string  `json:"id"`
-	Class           string  `json:"class"`
-	Symbol          string  `json:"symbol"`
-	OptionSymbol    string  `json:"option_symbol"`
-	Side            string  `json:"side"`
-	Quantity        float64 `json:"quantity"`
-	Type            string  `json:"type"`
-	Duration        string  `json:"duration"`
-	Price           float64  `json:"price"`
-	AvgFillPrice    float64  `json:"avg_fill_price"`
-	NetFillCredit   *float64 `json:"net_fill_credit,omitempty"` // optional signed per-share net credit (>0 credit, <0 debit, 0 exact zero fill)
-	ExecQuantity    float64  `json:"exec_quantity"`
-	Status          string  `json:"status"`
-	Tag             string  `json:"tag"`
-	ReplacedBy      string  `json:"replaced_by"`
-	Reason          string  `json:"reason"`
-	CreateDate      string  `json:"create_date"`
-	TransactionDate string  `json:"transaction_date"`
+	ID              string           `json:"id"`
+	Class           string           `json:"class"`
+	Symbol          string           `json:"symbol"`
+	OptionSymbol    string           `json:"option_symbol"`
+	Side            string           `json:"side"`
+	Quantity        float64          `json:"quantity"`
+	Type            string           `json:"type"`
+	Duration        string           `json:"duration"`
+	Price           float64          `json:"price"`
+	AvgFillPrice    float64          `json:"avg_fill_price"`
+	NetFillCredit   *float64         `json:"net_fill_credit,omitempty"` // optional signed per-share net credit (>0 credit, <0 debit, 0 exact zero fill)
+	ExecQuantity    float64          `json:"exec_quantity"`
+	Status          string           `json:"status"`
+	Tag             string           `json:"tag"`
+	ReplacedBy      string           `json:"replaced_by"`
+	Reason          string           `json:"reason"`
+	CreateDate      string           `json:"create_date"`
+	TransactionDate string           `json:"transaction_date"`
+	FilledAt        string           `json:"filled_at,omitempty"`
+	Legs            []BrokerOrderLeg `json:"legs,omitempty"`
 }
 
 // UnderlyingBar represents a 1-minute OHLCV bar for an underlying symbol.
@@ -183,6 +203,7 @@ type TradingBroker interface {
 	PlaceOrder(ctx context.Context, accountID string, req OrderRequest) (OrderResponse, error)
 	ModifyOrder(ctx context.Context, accountID string, orderID string, req ModifyOrderRequest) (OrderResponse, error)
 	GetOrders(ctx context.Context, accountID string) ([]BrokerOrder, error)
+	GetOrder(ctx context.Context, accountID, orderID string) (*BrokerOrder, error)
 	CancelOrder(ctx context.Context, accountID string, orderID string) error
 }
 

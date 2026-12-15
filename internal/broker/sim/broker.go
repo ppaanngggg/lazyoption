@@ -276,6 +276,24 @@ func (b *Broker) GetOrders(_ context.Context, _ string) ([]broker.BrokerOrder, e
 	return out, nil
 }
 
+// GetOrder returns a single simulated order by ID.
+func (b *Broker) GetOrder(_ context.Context, _ string, orderID string) (*broker.BrokerOrder, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	id := strings.TrimSpace(orderID)
+	for _, o := range b.orders {
+		if o.record.ID == id {
+			rec := o.record
+			if len(o.record.Legs) > 0 {
+				rec.Legs = append([]broker.BrokerOrderLeg(nil), o.record.Legs...)
+			}
+			return &rec, nil
+		}
+	}
+	return nil, fmt.Errorf("order %s not found", orderID)
+}
+
 // CancelOrder marks an open simulated order as canceled.
 func (b *Broker) CancelOrder(_ context.Context, _ string, orderID string) error {
 	b.mu.Lock()

@@ -1732,3 +1732,42 @@ func TestMarketCloseOrder_MissingDeadFarOTMWingQuoteStillFills(t *testing.T) {
 		t.Fatalf("IC market open with missing wing must remain open, got status=%q", openOrd.Status)
 	}
 }
+
+func TestSimBroker_GetOrder(t *testing.T) {
+	t0 := time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	clk := NewClock(t0)
+	b := New(clk, nil, Config{InitialCash: 50000})
+	ctx := context.Background()
+
+	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     2.50,
+		Tag:       "tag-1",
+		Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: "SPY260619P00580000", Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder: %v", err)
+	}
+
+	got, err := b.GetOrder(ctx, "sim", resp.ID)
+	if err != nil {
+		t.Fatalf("GetOrder: %v", err)
+	}
+	if got == nil || got.ID != resp.ID || got.Status != "open" || got.Price != 2.50 || got.Tag != "tag-1" {
+		t.Fatalf("unexpected GetOrder result: %+v", got)
+	}
+
+	// Mutating returned pointer must not affect internal broker state.
+	got.Status = "mutated"
+	got2, err := b.GetOrder(ctx, "sim", resp.ID)
+	if err != nil || got2.Status != "open" {
+		t.Fatalf("expected isolated copy from GetOrder, got=%+v err=%v", got2, err)
+	}
+
+	if _, err := b.GetOrder(ctx, "sim", "sim-nonexistent"); err == nil {
+		t.Fatal("expected error for unknown orderID")
+	}
+}
