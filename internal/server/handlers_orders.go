@@ -1,47 +1,12 @@
 package server
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
-	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
-
-func (s *Server) handleExecuteSignal(w http.ResponseWriter, r *http.Request) {
-	id, err := parseIDParam(r, "id")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid signal id")
-		return
-	}
-
-	var body struct {
-		Quantity  int    `json:"quantity"`
-		OrderType string `json:"order_type"`
-		Duration  string `json:"duration"`
-	}
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, "invalid JSON payload")
-			return
-		}
-	}
-
-	created, err := s.svc.ExecuteSignal(r.Context(), id, executor.ExecuteOptions{
-		Quantity:  body.Quantity,
-		OrderType: body.OrderType,
-		Duration:  body.Duration,
-	})
-	if err != nil {
-		writeAppError(w, err, "signal not found")
-		return
-	}
-	writeJSON(w, http.StatusCreated, created)
-}
 
 func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -61,6 +26,14 @@ func (s *Server) handleListOrders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		filter.StrategyID = &parsed
+	}
+	if rawDep := strings.TrimSpace(q.Get("deployment_id")); rawDep != "" {
+		parsed, err := strconv.ParseInt(rawDep, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid deployment_id")
+			return
+		}
+		filter.DeploymentID = &parsed
 	}
 	filter.Status = strings.TrimSpace(q.Get("status"))
 

@@ -17,7 +17,7 @@ func registerResources(s *mcp.Server, svc *app.Service) {
 		URI:         "lazyoption://health",
 		Name:        "health",
 		Title:       "System Health",
-		Description: "Current LazyOption health, version, active mode, and default broker account summary.",
+		Description: "Current LazyOption health, version, active mode, and broker account count.",
 		MIMEType:    "application/json",
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		return jsonResource(req.Params.URI, svc.Health())
@@ -51,7 +51,7 @@ func registerResources(s *mcp.Server, svc *app.Service) {
 		URI:         "lazyoption://strategies",
 		Name:        "strategies",
 		Title:       "Strategies",
-		Description: "All configured option scanning and auto-execution strategies.",
+		Description: "All configured static option strategy definitions.",
 		MIMEType:    "application/json",
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		strategies, err := svc.ListStrategies()
@@ -59,6 +59,20 @@ func registerResources(s *mcp.Server, svc *app.Service) {
 			return nil, err
 		}
 		return jsonResource(req.Params.URI, strategies)
+	})
+
+	s.AddResource(&mcp.Resource{
+		URI:         "lazyoption://deployments",
+		Name:        "deployments",
+		Title:       "Strategy Deployments",
+		Description: "All configured strategy deployments (signal_only and auto-execution account bindings).",
+		MIMEType:    "application/json",
+	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		deps, err := svc.ListDeployments(store.DeploymentFilter{})
+		if err != nil {
+			return nil, err
+		}
+		return jsonResource(req.Params.URI, deps)
 	})
 
 	s.AddResource(&mcp.Resource{

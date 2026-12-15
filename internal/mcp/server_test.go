@@ -85,9 +85,9 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	expectedAll := []string{
 		// System & Settings (4)
 		"system_health", "settings_get", "settings_update", "treasury_rates_sync",
-		// Broker Accounts (7)
+		// Broker Accounts (6)
 		"broker_account_list", "broker_account_create", "broker_account_update",
-		"broker_account_delete", "broker_account_set_default", "broker_account_portfolio",
+		"broker_account_delete", "broker_account_portfolio",
 		"broker_account_equity_snapshots",
 		// Trade Groups & Reconciliation (6)
 		"trade_group_list", "trade_group_close", "trade_group_mark",
@@ -95,10 +95,12 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		// Strategies (6)
 		"strategy_presets", "strategy_list", "strategy_create", "strategy_update",
 		"strategy_delete", "strategy_performance",
-		// Scans & Signals (4)
-		"scan_run", "scan_run_list", "signal_list", "signal_payoff",
-		// Orders & Signal Execution (4)
-		"signal_execute", "order_list", "order_sync", "order_cancel",
+		// Deployments (4)
+		"deployment_list", "deployment_create", "deployment_update", "deployment_delete",
+		// Scans & Signals (3)
+		"scan_run_list", "signal_list", "signal_payoff",
+		// Orders (3)
+		"order_list", "order_sync", "order_cancel",
 		// Market Data (8)
 		"market_data_status", "market_data_inventory", "market_data_job_list",
 		"market_data_job_create", "market_data_job_cancel", "market_data_delete",
@@ -111,7 +113,7 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 
 	svc := setupService(t)
 
-	// 1. Full mode: all 39 tools registered
+	// 1. Full mode: all expected tools registered
 	fullSession := connectInMemory(t, svc, mcpserver.Options{})
 	fullTools, err := fullSession.ListTools(context.Background(), nil)
 	if err != nil {
@@ -130,17 +132,17 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		}
 	}
 
-	// 2. DisableTrading mode: hides exactly the 3 broker trading tools
+	// 2. DisableTrading mode: hides exactly the 2 broker trading tools (trade_group_close, order_cancel)
 	noTradeSession := connectInMemory(t, svc, mcpserver.Options{DisableTrading: true})
 	noTradeTools, err := noTradeSession.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ListTools no-trade: %v", err)
 	}
-	if len(noTradeTools.Tools) != len(expectedAll)-3 {
-		t.Fatalf("expected %d tools with DisableTrading, got %d", len(expectedAll)-3, len(noTradeTools.Tools))
+	if len(noTradeTools.Tools) != len(expectedAll)-2 {
+		t.Fatalf("expected %d tools with DisableTrading, got %d", len(expectedAll)-2, len(noTradeTools.Tools))
 	}
 	for _, tool := range noTradeTools.Tools {
-		if tool.Name == "signal_execute" || tool.Name == "trade_group_close" || tool.Name == "order_cancel" {
+		if tool.Name == "trade_group_close" || tool.Name == "order_cancel" {
 			t.Errorf("trading tool %s should be hidden when DisableTrading=true", tool.Name)
 		}
 	}
@@ -151,8 +153,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools read-only: %v", err)
 	}
-	if len(roTools.Tools) != 24 {
-		t.Fatalf("expected 24 read-only tools, got %d", len(roTools.Tools))
+	if len(roTools.Tools) != 25 {
+		t.Fatalf("expected 25 read-only tools, got %d", len(roTools.Tools))
 	}
 	for _, tool := range roTools.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
@@ -186,14 +188,13 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 		t.Fatalf("unexpected settings after update: %+v", updatedSettings)
 	}
 
-	// Broker account create + partial patch + delete
+	// Broker account create + partial patch + settings market_data_account_id
 	acc := callToolJSON[store.BrokerAccountRecord](t, session, "broker_account_create", map[string]any{
 		"name":       "Sandbox Paper",
 		"provider":   "alpaca",
 		"env":        "sandbox",
 		"account_id": "PK12345",
 		"token":      "super-secret-token",
-		"is_default": true,
 	})
 	if acc.ID <= 0 || !acc.TokenSet || acc.Token != "" {
 		t.Fatalf("unexpected created broker account: %+v", acc)
@@ -207,27 +208,53 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 		t.Fatalf("unexpected patched broker account: %+v", patchedAcc)
 	}
 
-	// Strategy create + partial patch (preserving all other fields) + list + delete
+	mdSettings := callToolJSON[settings.PublicConfig](t, session, "settings_update", map[string]any{
+		"market_data_account_id": acc.ID,
+	})
+	if mdSettings.MarketDataAccountID == nil || *mdSettings.MarketDataAccountID != acc.ID {
+		t.Fatalf("expected market_data_account_id=%d, got %+v", acc.ID, mdSettings.MarketDataAccountID)
+	}
+
+	// Pure static Strategy create + partial patch (preserving all other fields)
 	cspSpec, err := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"AAPL", "MSFT"}, MinDTE: 14, MaxDTE: 45, MinDelta: 0.15, MaxDelta: 0.30})
 	if err != nil {
 		t.Fatalf("BuildPreset: %v", err)
 	}
 	strat := callToolJSON[store.StrategyRecord](t, session, "strategy_create", map[string]any{
-		"name":              "AAPL CSP",
-		"broker_account_id": acc.ID,
-		"enabled":           true,
-		"spec":              cspSpec,
+		"name": "AAPL CSP",
+		"spec": cspSpec,
 	})
-	if strat.ID <= 0 || strat.Name != "AAPL CSP" || !strat.Enabled {
+	if strat.ID <= 0 || strat.Name != "AAPL CSP" {
 		t.Fatalf("unexpected created strategy: %+v", strat)
 	}
 
 	patchedStrat := callToolJSON[store.StrategyRecord](t, session, "strategy_update", map[string]any{
-		"id":      strat.ID,
+		"id":   strat.ID,
+		"name": "AAPL CSP Updated",
+	})
+	if patchedStrat.Name != "AAPL CSP Updated" || patchedStrat.Spec.Legs[0].DTE.Min != 14 || len(patchedStrat.Spec.Symbols) != 2 {
+		t.Fatalf("partial patch did not preserve existing strategy fields: %+v", patchedStrat)
+	}
+
+	// Deployment CRUD via MCP
+	dep := callToolJSON[store.DeploymentRecord](t, session, "deployment_create", map[string]any{
+		"strategy_id":       strat.ID,
+		"mode":              "auto",
+		"broker_account_id": acc.ID,
+	})
+	if dep.ID <= 0 || !dep.Enabled || dep.Mode != "auto" || dep.BrokerAccountID == nil || *dep.BrokerAccountID != acc.ID {
+		t.Fatalf("unexpected created deployment: %+v", dep)
+	}
+	pausedDep := callToolJSON[store.DeploymentRecord](t, session, "deployment_update", map[string]any{
+		"id":      dep.ID,
 		"enabled": false,
 	})
-	if patchedStrat.Enabled || patchedStrat.Name != "AAPL CSP" || patchedStrat.Spec.Legs[0].DTE.Min != 14 || len(patchedStrat.Spec.Symbols) != 2 {
-		t.Fatalf("partial patch did not preserve existing strategy fields: %+v", patchedStrat)
+	if pausedDep.Enabled {
+		t.Fatalf("expected paused deployment, got %+v", pausedDep)
+	}
+	delDep := callToolJSON[map[string]any](t, session, "deployment_delete", map[string]any{"id": dep.ID})
+	if delDep["status"] != "deleted" || delDep["resource"] != "deployment" {
+		t.Fatalf("unexpected deployment_delete output: %+v", delDep)
 	}
 
 	// Delete strategy and broker account
@@ -251,7 +278,7 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 	if initRes == nil {
 		t.Fatalf("expected non-nil InitializeResult")
 	}
-	for _, want := range []string{"per-share USD", "trade_group_close", "trade_group_mark", "scan_run"} {
+	for _, want := range []string{"per-share USD", "trade_group_close", "trade_group_mark", "deployment_create"} {
 		if !strings.Contains(initRes.Instructions, want) {
 			t.Errorf("server instructions missing %q", want)
 		}
@@ -293,8 +320,8 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 
 	// Verify strategy_update has descriptions on all fields and exposes spec
 	stratUpdateProps := getProps("strategy_update")
-	if len(stratUpdateProps) < 7 {
-		t.Fatalf("expected 7+ fields in strategy_update schema, got %d", len(stratUpdateProps))
+	if len(stratUpdateProps) < 4 {
+		t.Fatalf("expected 4+ fields in strategy_update schema, got %d", len(stratUpdateProps))
 	}
 	for field, prop := range stratUpdateProps {
 		desc, _ := prop["description"].(string)
@@ -304,6 +331,12 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 	}
 	if _, ok := stratUpdateProps["spec"]; !ok {
 		t.Errorf("strategy_update.spec is missing")
+	}
+
+	// Verify deployment_create constrains mode enum strictly
+	depCreateProps := getProps("deployment_create")
+	if _, ok := depCreateProps["mode"]["enum"]; !ok {
+		t.Errorf("deployment_create.mode is missing enum constraint")
 	}
 
 	// Verify trade_group_close clarifies per-share USD unit and constrains order_type enum
@@ -341,8 +374,8 @@ func TestResources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListResources: %v", err)
 	}
-	if len(resList.Resources) != 8 {
-		t.Fatalf("expected 8 static resources, got %d", len(resList.Resources))
+	if len(resList.Resources) != 9 {
+		t.Fatalf("expected 9 static resources, got %d", len(resList.Resources))
 	}
 
 	healthRes, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: "lazyoption://health"})

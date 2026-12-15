@@ -67,20 +67,6 @@ func (s *Server) handleDeleteBrokerAccount(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) handleSetDefaultBrokerAccount(w http.ResponseWriter, r *http.Request) {
-	id, err := parseIDParam(r, "id")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid broker account id")
-		return
-	}
-	accounts, err := s.svc.SetDefaultBrokerAccount(id)
-	if err != nil {
-		writeAppError(w, err, "broker account not found")
-		return
-	}
-	writeJSON(w, http.StatusOK, accounts)
-}
-
 func (s *Server) handleGetBrokerAccountPortfolio(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {

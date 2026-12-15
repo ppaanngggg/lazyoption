@@ -11,9 +11,11 @@ import (
 )
 
 type updateSettingsInput struct {
-	RiskFreeRateMode   string                             `json:"risk_free_rate_mode,omitempty" jsonschema:"Risk-free rate mode: auto (US Treasury curve) or manual"`
-	RiskFreeRateManual *float64                           `json:"risk_free_rate_manual,omitempty" jsonschema:"Manual risk-free rate as decimal (e.g. 0.045 for 4.5%)"`
-	MarketData         *settings.MarketDataSettingsUpdate `json:"market_data,omitempty" jsonschema:"Historical market data source credentials (e.g. {\"sources\":[{\"provider\":\"databento\",\"api_key\":\"...\"}]})"`
+	RiskFreeRateMode        string                             `json:"risk_free_rate_mode,omitempty" jsonschema:"Risk-free rate mode: auto (US Treasury curve) or manual"`
+	RiskFreeRateManual      *float64                           `json:"risk_free_rate_manual,omitempty" jsonschema:"Manual risk-free rate as decimal (e.g. 0.045 for 4.5%)"`
+	MarketDataAccountID     *int64                             `json:"market_data_account_id,omitempty" jsonschema:"Optional broker account ID used for read-only live market data scanning (required for signal_only deployments)"`
+	ClearMarketDataAccount  bool                               `json:"clear_market_data_account_id,omitempty" jsonschema:"Set true to clear market_data_account_id"`
+	MarketData              *settings.MarketDataSettingsUpdate `json:"market_data,omitempty" jsonschema:"Historical market data source credentials (e.g. {\"sources\":[{\"provider\":\"databento\",\"api_key\":\"...\"}]})"`
 }
 
 func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
@@ -56,9 +58,11 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 			manual = &v
 		}
 		updated, err := svc.UpdateSettings(settings.UpdateInput{
-			RiskFreeRateMode:   mode,
-			RiskFreeRateManual: manual,
-			MarketData:         in.MarketData,
+			RiskFreeRateMode:        mode,
+			RiskFreeRateManual:      manual,
+			MarketDataAccountID:     in.MarketDataAccountID,
+			ClearMarketDataAccountID: in.ClearMarketDataAccount,
+			MarketData:              in.MarketData,
 		})
 		if err != nil {
 			return nil, settings.PublicConfig{}, wrapToolError("settings_update", err)

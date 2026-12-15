@@ -103,11 +103,9 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	spec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
 	spec.MaxOpenPositions = 1
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "SPY CSP Test",
-		Structure:   "csp",
-		Enabled:     true,
-		AutoExecute: true,
-		Spec:        spec,
+		Name:      "SPY CSP Test",
+		Structure: "csp",
+		Spec:      spec,
 	})
 	if err != nil {
 		t.Fatal(err)

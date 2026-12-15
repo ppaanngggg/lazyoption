@@ -62,11 +62,11 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.ID == 0 || !created.IsDefault || !created.TokenSet || created.RiskPolicy.MaxOpenPositions != 5 || created.RiskPolicy.MaxTradesPerDay != 3 {
+	if created.ID == 0 || !created.TokenSet || created.RiskPolicy.MaxOpenPositions != 5 || created.RiskPolicy.MaxTradesPerDay != 3 {
 		t.Fatalf("unexpected created account: %+v", created)
 	}
 
-	// Health now reflects default broker account.
+	// Health now reflects configured broker account.
 	req = httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -77,17 +77,16 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 		t.Fatalf("unexpected health after create: %+v", health)
 	}
 
-	// Creating strategy with invalid broker_account_id returns 400.
-	badStrat := `{"name":"Bad","broker_account_id":9999,"spec":{"symbols":["SPY"],"legs":[{"id":"short_put","side":"sell","right":"put","qty_ratio":1,"dte":{"min":14,"max":45},"selector":{"mode":"delta","min_delta":0.15,"max_delta":0.35}}]}}`
-	req = httptest.NewRequest(http.MethodPost, "/api/strategies", bytes.NewBufferString(badStrat))
+	// Legacy default endpoint is removed (SPA fallback or 404/405; must not be 200).
+	req = httptest.NewRequest(http.MethodPost, "/api/broker-accounts/1/default", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid broker_account_id, got %d", rec.Code)
+	if rec.Code == http.StatusOK {
+		t.Fatalf("expected removed /default endpoint not to return 200, got %d", rec.Code)
 	}
 
-	// Creating strategy with valid broker_account_id succeeds.
-	goodStrat := `{"name":"Good","broker_account_id":1,"spec":{"symbols":["SPY"],"legs":[{"id":"short_put","side":"sell","right":"put","qty_ratio":1,"dte":{"min":14,"max":45},"selector":{"mode":"delta","min_delta":0.15,"max_delta":0.35}}]}}`
+	// Creating a pure static strategy succeeds.
+	goodStrat := `{"name":"Good","spec":{"symbols":["SPY"],"legs":[{"id":"short_put","side":"sell","right":"put","qty_ratio":1,"dte":{"min":14,"max":45},"selector":{"mode":"delta","min_delta":0.15,"max_delta":0.35}}]}}`
 	req = httptest.NewRequest(http.MethodPost, "/api/strategies", bytes.NewBufferString(goodStrat))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -95,8 +94,32 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 		t.Fatalf("expected 201 for valid strategy, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Saving Databento API Key in settings sets market_data.sources[databento].key_set=true.
-	settingsBody := `{"risk_free_rate_mode":"auto","risk_free_rate_manual":0.045,"market_data":{"sources":[{"provider":"databento","api_key":"db-test-key"}]}}`
+	// Creating a deployment with invalid broker_account_id returns 400.
+	badDep := `{"strategy_id":1,"mode":"auto","broker_account_id":9999}`
+	req = httptest.NewRequest(http.MethodPost, "/api/deployments", bytes.NewBufferString(badDep))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid broker_account_id in deployment, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Creating a valid auto deployment returns 201; duplicate returns 409 Conflict.
+	goodDep := `{"strategy_id":1,"mode":"auto","broker_account_id":1}`
+	req = httptest.NewRequest(http.MethodPost, "/api/deployments", bytes.NewBufferString(goodDep))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid deployment, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/deployments", bytes.NewBufferString(goodDep))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate deployment, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Saving market_data_account_id and Databento API Key in settings succeeds.
+	settingsBody := `{"risk_free_rate_mode":"auto","risk_free_rate_manual":0.045,"market_data_account_id":1,"market_data":{"sources":[{"provider":"databento","api_key":"db-test-key"}]}}`
 	req = httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(settingsBody))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -106,6 +129,9 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	var pub settings.PublicConfig
 	if err := json.Unmarshal(rec.Body.Bytes(), &pub); err != nil {
 		t.Fatal(err)
+	}
+	if pub.MarketDataAccountID == nil || *pub.MarketDataAccountID != 1 {
+		t.Fatalf("expected market_data_account_id=1, got %+v", pub.MarketDataAccountID)
 	}
 	if len(pub.MarketData.Sources) == 0 || !pub.MarketData.Sources[0].KeySet || !pub.MarketData.Sources[0].Configured {
 		t.Fatalf("expected databento market_data source configured, got %+v", pub.MarketData)

@@ -31,9 +31,6 @@ type strategyIDInput struct {
 
 type createStrategyInput struct {
 	Name            string              `json:"name" jsonschema:"Strategy display name"`
-	BrokerAccountID *int64              `json:"broker_account_id,omitempty" jsonschema:"Optional broker account ID to bind this strategy to (call broker_account_list for IDs). Omit for signal-only scanning; required when auto_execute is true or before executing signals."`
-	Enabled         bool                `json:"enabled,omitempty" jsonschema:"Whether strategy is enabled for scheduled and all-strategy scans"`
-	AutoExecute     bool                `json:"auto_execute,omitempty" jsonschema:"WARNING: if true, scan_run and scheduled scans will automatically submit orders (sandbox-only by default). Requires an explicit broker_account_id."`
 	AutoCCPositions bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
 	Spec            engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions). Call strategy_presets for ready-to-use templates."`
 }
@@ -55,7 +52,7 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_list",
-		Description: "List all configured option scanning and execution strategies.",
+		Description: "List all configured static option strategy definitions. Use deployment_list to see which strategies are actively deployed to accounts.",
 		Annotations: readOnlyAnn("List Strategies", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, strategyListOutput, error) {
 		strategies, err := svc.ListStrategies()
@@ -89,14 +86,11 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_create",
-		Description: "Create a new option strategy using declarative StrategySpec (legs with per-leg DTE, schedule, filters, constraints, sizing, entry, exits with explicit per-rule order_type). Call strategy_presets first for templates.",
+		Description: "Create a pure static option Strategy definition using declarative StrategySpec (legs with per-leg DTE, schedule, filters, constraints, sizing, entry, exits with explicit per-rule order_type). Creating a strategy does NOT start live scanning or trading — call deployment_create afterwards to deploy it, or pass its ID to experiment_create to backtest it.",
 		Annotations: writeAnn("Create Strategy", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in createStrategyInput) (*mcp.CallToolResult, store.StrategyRecord, error) {
 		created, err := svc.CreateStrategy(store.StrategyRecord{
 			Name:            in.Name,
-			BrokerAccountID: in.BrokerAccountID,
-			Enabled:         in.Enabled,
-			AutoExecute:     in.AutoExecute,
 			AutoCCPositions: in.AutoCCPositions,
 			Spec:            in.Spec,
 		})
@@ -120,7 +114,7 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_delete",
-		Description: "Delete a strategy by ID. Does not close existing open positions or trade groups.",
+		Description: "Delete a strategy by ID (cascade-deletes all deployments for this strategy). Does not close existing open positions or trade groups.",
 		Annotations: destructiveAnn("Delete Strategy", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in strategyIDInput) (*mcp.CallToolResult, statusOutput, error) {
 		if err := svc.DeleteStrategy(in.ID); err != nil {

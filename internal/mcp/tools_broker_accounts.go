@@ -38,7 +38,6 @@ type createBrokerAccountInput struct {
 	Env        string                   `json:"env,omitempty" jsonschema:"Environment: sandbox (default) or production"`
 	AccountID  string                   `json:"account_id" jsonschema:"Alpaca API Key ID"`
 	Token      string                   `json:"token" jsonschema:"Alpaca API Secret Key (write-only)"`
-	IsDefault  bool                     `json:"is_default,omitempty" jsonschema:"Set as the default broker account"`
 	RiskPolicy engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Account-level portfolio risk limits (max_open_positions, max_trades_per_day)"`
 }
 
@@ -49,7 +48,6 @@ type updateBrokerAccountInput struct {
 	Env        *string                   `json:"env,omitempty" jsonschema:"Environment: sandbox or production"`
 	AccountID  *string                   `json:"account_id,omitempty" jsonschema:"Alpaca API Key ID"`
 	Token      *string                   `json:"token,omitempty" jsonschema:"New API Secret Key (omit to keep existing)"`
-	IsDefault  *bool                     `json:"is_default,omitempty" jsonschema:"Whether this account is default"`
 	RiskPolicy *engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Updated account-level portfolio risk limits"`
 }
 
@@ -71,7 +69,7 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_portfolio",
-		Description: "Fetch live account balances (equity, cash, option buying power), environment (sandbox vs production), and current broker positions for a broker account. Always call before signal_execute to verify buying power and environment.",
+		Description: "Fetch live account balances (equity, cash, option buying power), environment (sandbox vs production), and current broker positions for a broker account. Always call before creating or enabling an auto deployment to verify buying power and environment.",
 		Annotations: readOnlyAnn("Get Broker Portfolio", true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, executor.AccountPortfolio, error) {
 		portfolio, err := svc.GetBrokerAccountPortfolio(ctx, in.ID)
@@ -115,7 +113,6 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Env:        in.Env,
 			AccountID:  in.AccountID,
 			Token:      in.Token,
-			IsDefault:  in.IsDefault,
 			RiskPolicy: in.RiskPolicy,
 		})
 		if err != nil {
@@ -139,7 +136,6 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 			Env:        in.Env,
 			AccountID:  in.AccountID,
 			Token:      in.Token,
-			IsDefault:  in.IsDefault,
 			RiskPolicy: in.RiskPolicy,
 		})
 		if err != nil {
@@ -150,27 +146,12 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_delete",
-		Description: "Delete a broker account profile by ID. Does not close or affect positions at the broker.",
+		Description: "Delete a broker account profile by ID (cascade-deletes any deployments bound to this account and clears settings.market_data_account_id if matched). Does not close or affect positions at the broker.",
 		Annotations: destructiveAnn("Delete Broker Account", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, statusOutput, error) {
 		if err := svc.DeleteBrokerAccount(in.ID); err != nil {
 			return nil, statusOutput{}, wrapToolError("broker_account_delete", err)
 		}
 		return nil, statusOutput{Status: "deleted", Resource: "broker_account", ID: in.ID}, nil
-	})
-
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "broker_account_set_default",
-		Description: "Mark a broker account as the default account and return the updated list of accounts.",
-		Annotations: writeAnn("Set Default Broker Account", true, false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, brokerAccountListOutput, error) {
-		accounts, err := svc.SetDefaultBrokerAccount(in.ID)
-		if err != nil {
-			return nil, brokerAccountListOutput{}, wrapToolError("broker_account_set_default", err)
-		}
-		if accounts == nil {
-			accounts = []store.BrokerAccountRecord{}
-		}
-		return nil, brokerAccountListOutput{Accounts: accounts, Count: len(accounts)}, nil
 	})
 }

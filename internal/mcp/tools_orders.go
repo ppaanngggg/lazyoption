@@ -6,20 +6,13 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
-	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
-
-type executeSignalInput struct {
-	SignalID  int64  `json:"signal_id" jsonschema:"Signal ID to execute"`
-	Quantity  int    `json:"quantity,omitempty" jsonschema:"Number of contracts (defaults to strategy order_quantity or 1)"`
-	OrderType string `json:"order_type,omitempty" jsonschema:"Order type: limit or market"`
-	Duration  string `json:"duration,omitempty" jsonschema:"Order duration: day or gtc"`
-}
 
 type listOrdersInput struct {
 	BrokerAccountID *int64 `json:"broker_account_id,omitempty" jsonschema:"Filter by broker account ID"`
 	StrategyID      *int64 `json:"strategy_id,omitempty" jsonschema:"Filter by strategy ID"`
+	DeploymentID    *int64 `json:"deployment_id,omitempty" jsonschema:"Filter by deployment ID"`
 	Status          string `json:"status,omitempty" jsonschema:"Filter by order status (e.g. open, filled, canceled, rejected)"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"Maximum orders to return (default 50, max 200)"`
 	Offset          int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
@@ -63,6 +56,7 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 		orders, total, err := svc.ListOrdersPage(store.TradeOrderFilter{
 			BrokerAccountID: in.BrokerAccountID,
 			StrategyID:      in.StrategyID,
+			DeploymentID:    in.DeploymentID,
 			Status:          in.Status,
 			Limit:           limit,
 			Offset:          offset,
@@ -105,26 +99,6 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 	if opts.DisableTrading {
 		return
 	}
-
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "signal_execute",
-		Description: "Submit a REAL broker opening order for a persisted trade signal (supports both sandbox and production Alpaca accounts). The signal's strategy must have an explicit broker_account_id assigned (signal-only strategies cannot execute). Always inspect signal_payoff and broker_account_portfolio first, and obtain explicit user confirmation before calling.",
-		InputSchema: schemaWithEnums[executeSignalInput](map[string][]any{
-			"order_type": {"limit", "market"},
-			"duration":   {"day", "gtc"},
-		}),
-		Annotations: destructiveAnn("Execute Signal", true),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in executeSignalInput) (*mcp.CallToolResult, store.TradeOrderRecord, error) {
-		created, err := svc.ExecuteSignal(ctx, in.SignalID, executor.ExecuteOptions{
-			Quantity:  in.Quantity,
-			OrderType: in.OrderType,
-			Duration:  in.Duration,
-		})
-		if err != nil {
-			return nil, store.TradeOrderRecord{}, wrapToolError("signal_execute", err)
-		}
-		return nil, created, nil
-	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "order_cancel",

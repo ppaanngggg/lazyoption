@@ -9,10 +9,6 @@ import (
 	"lazyoption/internal/store"
 )
 
-type runScanInput struct {
-	StrategyID *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID to scan; omit to scan all enabled strategies"`
-}
-
 type listScanRunsInput struct {
 	Limit int `json:"limit,omitempty" jsonschema:"Maximum number of recent scan runs to return (default 30, max 100)"`
 }
@@ -111,7 +107,7 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "signal_payoff",
-		Description: "Compute the expiration payoff curve, breakevens, max profit, and max loss (in total USD per contract) for a persisted signal. Always call before signal_execute.",
+		Description: "Compute the expiration payoff curve, breakevens, max profit, and max loss (in total USD per contract) for a persisted signal.",
 		Annotations: readOnlyAnn("Signal Payoff", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in signalIDInput) (*mcp.CallToolResult, app.SignalPayoff, error) {
 		payoff, err := svc.GetSignalPayoff(in.ID)
@@ -119,21 +115,5 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 			return nil, app.SignalPayoff{}, wrapToolError("signal_payoff", err)
 		}
 		return nil, payoff, nil
-	})
-
-	if opts.ReadOnly {
-		return
-	}
-
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "scan_run",
-		Description: "Trigger an option chain scan (all enabled strategies or one specific strategy_id). WARNING: also automatically submits broker orders for any scanned strategy that has auto_execute=true (on both sandbox and production accounts). Call strategy_list first to check auto_execute flags if you only want a dry scan.",
-		Annotations: writeAnn("Run Option Scan", false, true),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runScanInput) (*mcp.CallToolResult, store.ScanRunRecord, error) {
-		run, err := svc.RunScan(ctx, in.StrategyID)
-		if err != nil {
-			return nil, store.ScanRunRecord{}, wrapToolError("scan_run", err)
-		}
-		return nil, run, nil
 	})
 }

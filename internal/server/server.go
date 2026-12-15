@@ -67,7 +67,6 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Post("/broker-accounts", s.handleCreateBrokerAccount)
 		r.Put("/broker-accounts/{id}", s.handleUpdateBrokerAccount)
 		r.Delete("/broker-accounts/{id}", s.handleDeleteBrokerAccount)
-		r.Post("/broker-accounts/{id}/default", s.handleSetDefaultBrokerAccount)
 		r.Get("/broker-accounts/{id}/portfolio", s.handleGetBrokerAccountPortfolio)
 		r.Get("/broker-accounts/{id}/equity-snapshots", s.handleListBrokerAccountEquitySnapshots)
 		r.Get("/broker-accounts/{id}/reconciliation", s.handleReconcileBrokerAccount)
@@ -85,12 +84,15 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Delete("/strategies/{id}", s.handleDeleteStrategy)
 		r.Get("/strategies/performance", s.handleStrategyPerformance)
 
-		r.Post("/scans/run", s.handleRunScan)
+		r.Get("/deployments", s.handleListDeployments)
+		r.Post("/deployments", s.handleCreateDeployment)
+		r.Put("/deployments/{id}", s.handleUpdateDeployment)
+		r.Delete("/deployments/{id}", s.handleDeleteDeployment)
+
 		r.Get("/scans/runs", s.handleListScanRuns)
 
 		r.Get("/signals", s.handleListSignals)
 		r.Get("/signals/{id}/payoff", s.handleSignalPayoff)
-		r.Post("/signals/{id}/execute", s.handleExecuteSignal)
 
 		r.Get("/orders", s.handleListOrders)
 		r.Post("/orders/sync", s.handleSyncOrders)
@@ -259,6 +261,8 @@ func writeAppError(w http.ResponseWriter, err error, notFoundMsg string) {
 		} else {
 			writeError(w, http.StatusNotFound, err.Error())
 		}
+	case errors.Is(err, app.ErrConflict):
+		writeError(w, http.StatusConflict, cleanErrMsg(err))
 	case errors.Is(err, app.ErrInvalidInput),
 		errors.Is(err, settings.ErrInvalidInput),
 		errors.Is(err, broker.ErrNotConfigured),

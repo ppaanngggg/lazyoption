@@ -65,9 +65,8 @@ func TestHandleEvents_SSEStream(t *testing.T) {
 	// Trigger an out-of-band mutation directly on app.Service (as MCP does).
 	icSpec, _ := engine.BuildPreset("iron_condor", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0})
 	created, err := svc.CreateStrategy(store.StrategyRecord{
-		Name:    "MCP Created IC",
-		Enabled: true,
-		Spec:    icSpec,
+		Name: "MCP Created IC",
+		Spec: icSpec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

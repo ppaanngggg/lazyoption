@@ -123,21 +123,14 @@ type listExperimentsOutput struct {
 type strategySnapshotInput struct {
 	ID              int64               `json:"id,omitempty" jsonschema:"Optional source strategy ID (omit or <=0 for a backtest-only strategy)"`
 	Name            string              `json:"name" jsonschema:"Strategy display name"`
-	AutoExecute     *bool               `json:"auto_execute,omitempty" jsonschema:"Whether to auto-execute simulated orders in this backtest (defaults to true when omitted)"`
 	AutoCCPositions bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
 	Spec            engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions)"`
 }
 
 func (in strategySnapshotInput) toRecord() store.StrategyRecord {
-	autoExec := true
-	if in.AutoExecute != nil {
-		autoExec = *in.AutoExecute
-	}
 	return store.StrategyRecord{
 		ID:              in.ID,
 		Name:            in.Name,
-		Enabled:         true,
-		AutoExecute:     autoExec,
 		AutoCCPositions: in.AutoCCPositions,
 		Spec:            in.Spec,
 	}

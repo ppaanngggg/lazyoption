@@ -1,34 +1,12 @@
 package server
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"lazyoption/internal/app"
 )
-
-func (s *Server) handleRunScan(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		StrategyID *int64 `json:"strategy_id"`
-	}
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, "invalid JSON payload")
-			return
-		}
-	}
-
-	run, err := s.svc.RunScan(r.Context(), body.StrategyID)
-	if err != nil {
-		writeAppError(w, err, "")
-		return
-	}
-	writeJSON(w, http.StatusOK, run)
-}
 
 func (s *Server) handleListScanRuns(w http.ResponseWriter, r *http.Request) {
 	runs, err := s.svc.ListScanRuns(30)

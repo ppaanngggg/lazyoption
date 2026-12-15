@@ -97,18 +97,7 @@ func mustPreset(t *testing.T, id string, symbols ...string) engine.StrategySpec 
 }
 
 func TestStrategiesCRUD(t *testing.T) {
-	srv, st := setupTestServer(t)
-	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name:      "CRUD Sandbox",
-		Provider:  "alpaca",
-		Env:       "sandbox",
-		AccountID: "PK-CRUD",
-		Token:     "tok",
-		IsDefault: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateBrokerAccount: %v", err)
-	}
+	srv, _ := setupTestServer(t)
 	h := srv.Handler()
 
 	// Strategy presets endpoint
@@ -144,11 +133,8 @@ func TestStrategiesCRUD(t *testing.T) {
 	spec.MaxOpenPositions = 3
 
 	createPayload := map[string]any{
-		"name":              "AAPL CSP",
-		"broker_account_id": acc.ID,
-		"enabled":           true,
-		"auto_execute":      true,
-		"spec":              spec,
+		"name": "AAPL CSP",
+		"spec": spec,
 	}
 	rec = doJSON(t, h, http.MethodPost, "/api/strategies", createPayload)
 	if rec.Code != http.StatusCreated {
@@ -159,14 +145,12 @@ func TestStrategiesCRUD(t *testing.T) {
 		t.Fatalf("unmarshal created strategy: %v", err)
 	}
 	if created.ID == 0 || created.Name != "AAPL CSP" || len(created.Spec.Symbols) != 2 || created.Spec.Symbols[0] != "AAPL" ||
-		!created.AutoExecute || created.Spec.Sizing.Quantity != 2 || created.Spec.MaxOpenPositions != 3 {
+		created.Spec.Sizing.Quantity != 2 || created.Spec.MaxOpenPositions != 3 {
 		t.Fatalf("unexpected created strategy: %+v", created)
 	}
 
 	// Update strategy
 	createPayload["name"] = "AAPL CSP Updated"
-	createPayload["enabled"] = false
-	createPayload["auto_execute"] = false
 	rec = doJSON(t, h, http.MethodPut, fmt.Sprintf("/api/strategies/%d", created.ID), createPayload)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/strategies/%d status=%d body=%s", created.ID, rec.Code, rec.Body.String())
@@ -175,7 +159,7 @@ func TestStrategiesCRUD(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("unmarshal updated strategy: %v", err)
 	}
-	if updated.Name != "AAPL CSP Updated" || updated.Enabled || updated.AutoExecute {
+	if updated.Name != "AAPL CSP Updated" {
 		t.Fatalf("unexpected updated strategy: %+v", updated)
 	}
 
@@ -336,74 +320,43 @@ func TestUnconfiguredBroker(t *testing.T) {
 		t.Fatalf("expected unconfigured health, got %+v", health)
 	}
 
-	// Scan without broker configured must return 400
+	// Removed legacy manual scan & execute routes must not return 200/201.
 	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 when broker unconfigured, got %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code == http.StatusOK || rec.Code == http.StatusCreated {
+		t.Fatalf("expected removed POST /api/scans/run not to succeed, got %d", rec.Code)
+	}
+	rec = doJSON(t, h, http.MethodPost, "/api/signals/1/execute", nil)
+	if rec.Code == http.StatusOK || rec.Code == http.StatusCreated {
+		t.Fatalf("expected removed POST /api/signals/1/execute not to succeed, got %d", rec.Code)
 	}
 }
 
-func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
+func TestSignalsAndPayoffEndpoints(t *testing.T) {
 	srv, st := setupTestServer(t)
-	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name:      "Scan Sandbox",
-		Provider:  "alpaca",
-		Env:       "sandbox",
-		AccountID: "PK-SCAN",
-		Token:     "tok",
-		IsDefault: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateBrokerAccount: %v", err)
-	}
-	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
-		return &stubBroker{exp: exp}, "sandbox", nil
-	})
 	h := srv.Handler()
 
-	mkSpec := func(preset string, symbols ...string) engine.StrategySpec {
-		s := mustPreset(t, preset, symbols...)
-		for i := range s.Legs {
-			s.Legs[i].Liquidity.MaxSpreadPct = 0.50
-		}
-		s.Constraints.MinAnnualReturn = 0.01
-		s.Entry.PricingMode = engine.PricingMid
-		return s
+	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
+	run, err := st.CreateScanRun("scheduled", nil, "sandbox")
+	if err != nil {
+		t.Fatalf("CreateScanRun: %v", err)
 	}
-	ccSpec := mkSpec("cc")
-	ccSpec.Symbols = []string{}
-
-	strategiesToCreate := []map[string]any{
-		{"name": "Demo CSP", "broker_account_id": acc.ID, "enabled": true, "spec": mkSpec("csp", "AAPL")},
-		{"name": "Demo CC Auto", "broker_account_id": acc.ID, "enabled": true, "auto_cc_positions": true, "spec": ccSpec},
-		{"name": "Demo Bull Put", "broker_account_id": acc.ID, "enabled": true, "spec": mkSpec("bull_put_spread", "NVDA")},
-		{"name": "Demo Bear Call", "broker_account_id": acc.ID, "enabled": true, "spec": mkSpec("bear_call_spread", "SPY")},
-		{"name": "Demo Iron Condor", "broker_account_id": acc.ID, "enabled": true, "spec": mkSpec("iron_condor", "TSLA")},
+	if err := st.SaveScanSignals(run.ID, []store.SignalRecord{
+		{
+			Symbol: "AAPL", Structure: "csp", Expiration: exp, DTE: 30, UnderlyingPrice: 200,
+			NetCredit: 3.50, Collateral: 19000, MaxProfit: 350, MaxLoss: 18650, POP: 0.72, SufficientBP: true,
+			Legs: []store.SignalLegRecord{
+				{Action: "sell", OptionType: "put", Strike: 190, Expiration: exp, ContractSymbol: "AAPL261218P00190000", Quantity: 1, Mid: 3.50},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SaveScanSignals: %v", err)
 	}
-
-	for _, r := range strategiesToCreate {
-		rec := doJSON(t, h, http.MethodPost, "/api/strategies", r)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("create strategy %s failed: status=%d body=%s", r["name"], rec.Code, rec.Body.String())
-		}
-	}
-
-	// Execute global scan
-	rec := doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/scans/run status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var run store.ScanRunRecord
-	if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
-		t.Fatalf("unmarshal scan run: %v", err)
-	}
-	if run.Mode != "sandbox" || run.Status != "completed" || run.SignalCount == 0 {
-		t.Fatalf("unexpected scan run: %+v", run)
+	if err := st.FinishScanRun(run.ID, "completed", 1, 0, ""); err != nil {
+		t.Fatalf("FinishScanRun: %v", err)
 	}
 
 	// List scan runs
-	rec = doJSON(t, h, http.MethodGet, "/api/scans/runs", nil)
+	rec := doJSON(t, h, http.MethodGet, "/api/scans/runs", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/scans/runs status=%d", rec.Code)
 	}
@@ -424,28 +377,11 @@ func TestScanAllFiveStrategiesAndPayoff(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &sigResp); err != nil {
 		t.Fatalf("unmarshal signals: %v", err)
 	}
-	if sigResp.Run == nil || len(sigResp.Signals) == 0 {
-		t.Fatalf("expected signals, got %+v", sigResp)
+	if sigResp.Run == nil || len(sigResp.Signals) != 1 {
+		t.Fatalf("expected 1 signal, got %+v", sigResp)
 	}
 
-	// Verify all 5 strategies produced at least 1 signal with valid POP and legs
-	seenStrategies := map[string]bool{}
-	for _, sig := range sigResp.Signals {
-		seenStrategies[sig.Structure] = true
-		if sig.POP <= 0 || sig.POP > 1 {
-			t.Fatalf("signal %d (%s) has invalid POP=%f", sig.ID, sig.Structure, sig.POP)
-		}
-		if len(sig.Legs) == 0 {
-			t.Fatalf("signal %d missing legs", sig.ID)
-		}
-	}
-	for _, expected := range []string{"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"} {
-		if !seenStrategies[expected] {
-			t.Errorf("missing signals for strategy %s", expected)
-		}
-	}
-
-	// Check payoff endpoint on an iron condor or first signal
+	// Check payoff endpoint
 	targetSig := sigResp.Signals[0]
 	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/signals/%d/payoff", targetSig.ID), nil)
 	if rec.Code != http.StatusOK {
@@ -596,7 +532,7 @@ func TestRiskFreeRateSettingsAndTreasurySync(t *testing.T) {
 	}
 }
 
-func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
+func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 	srv, st := setupTestServer(t)
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
 		Name:      "Sandbox Auto",
@@ -604,165 +540,123 @@ func TestAutoExecutionOnSandboxAndGuardrails(t *testing.T) {
 		Env:       "sandbox",
 		AccountID: "PK-AUTO",
 		Token:     "tok",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	sb := &stubBroker{exp: exp}
-	mode := "sandbox"
+	sb := &stubBroker{
+		exp: exp,
+		brokerOrders: []broker.BrokerOrder{
+			{ID: "ORD-1", Status: "filled", AvgFillPrice: 1.50, ExecQuantity: 1},
+			{ID: "ORD-2", Status: "open"},
+		},
+	}
 	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
-		return sb, mode, nil
+		return sb, "sandbox", nil
 	})
 	h := srv.Handler()
 
-	// Strategy A: auto_execute = true
-	specA := mustPreset(t, "bull_put_spread", "NVDA")
-	for i := range specA.Legs {
-		specA.Legs[i].Liquidity.MaxSpreadPct = 0.50
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "NVDA Bull Put",
+		Structure: "bull_put_spread",
+		Spec:      mustPreset(t, "bull_put_spread", "NVDA"),
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
 	}
-	specA.Constraints.MinAnnualReturn = 0.01
-	specA.Entry.PricingMode = engine.PricingMid
-	specA.Entry.OrderType = "limit"
-	specA.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
-	specA.MaxOpenPositions = 2
 
-	stratA := map[string]any{
-		"name":              "Auto Bull Put",
-		"broker_account_id": acc.ID,
-		"enabled":           true,
-		"auto_execute":      true,
-		"spec":              specA,
-	}
-	rec := doJSON(t, h, http.MethodPost, "/api/strategies", stratA)
+	// 1. Create signal_only & auto deployments via REST.
+	rec := doJSON(t, h, http.MethodPost, "/api/deployments", map[string]any{
+		"strategy_id": strat.ID,
+		"mode":        "signal_only",
+	})
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create stratA status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/deployments (signal_only) status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	var depSig store.DeploymentRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &depSig)
 
-	// Strategy B: auto_execute = false
-	specB := mustPreset(t, "csp", "AAPL")
-	specB.Legs[0].Liquidity.MaxSpreadPct = 0.50
-	specB.Constraints.MinAnnualReturn = 0.01
-	specB.Entry.PricingMode = engine.PricingMid
-
-	stratB := map[string]any{
-		"name":              "Manual CSP",
+	rec = doJSON(t, h, http.MethodPost, "/api/deployments", map[string]any{
+		"strategy_id":       strat.ID,
+		"mode":              "auto",
 		"broker_account_id": acc.ID,
-		"enabled":           true,
-		"auto_execute":      false,
-		"spec":              specB,
-	}
-	rec = doJSON(t, h, http.MethodPost, "/api/strategies", stratB)
+	})
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("create stratB status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /api/deployments (auto) status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var depAuto store.DeploymentRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &depAuto)
+	if depAuto.ID == 0 || !depAuto.Enabled || depAuto.StrategyName != strat.Name || depAuto.BrokerAccountName != acc.Name {
+		t.Fatalf("unexpected created deployment: %+v", depAuto)
 	}
 
-	// 1. Run scan in sandbox -> only Strategy A executes 1 order
-	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
+	// 2. List with filters.
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/deployments?strategy_id=%d&mode=auto&enabled=true", strat.ID), nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/scans/run status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/deployments status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var run1 store.ScanRunRecord
-	if err := json.Unmarshal(rec.Body.Bytes(), &run1); err != nil {
-		t.Fatalf("unmarshal run1: %v", err)
-	}
-	if run1.OrderCount != 1 || len(sb.placedOrders) != 1 {
-		t.Fatalf("expected 1 auto-executed order, got run.OrderCount=%d placed=%d", run1.OrderCount, len(sb.placedOrders))
+	var deps []store.DeploymentRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &deps)
+	if len(deps) != 1 || deps[0].ID != depAuto.ID {
+		t.Fatalf("expected 1 filtered auto deployment, got %+v", deps)
 	}
 
-	// 2. Run scan a second time -> dedupe prevents re-ordering exact same contract
-	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
+	// 3. Update (pause) deployment.
+	rec = doJSON(t, h, http.MethodPut, fmt.Sprintf("/api/deployments/%d", depAuto.ID), map[string]any{"enabled": false})
 	if rec.Code != http.StatusOK {
-		t.Fatalf("second scan status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("PUT /api/deployments/%d status=%d body=%s", depAuto.ID, rec.Code, rec.Body.String())
 	}
-	var run2 store.ScanRunRecord
-	_ = json.Unmarshal(rec.Body.Bytes(), &run2)
-	if run2.OrderCount != 0 || len(sb.placedOrders) != 1 {
-		t.Fatalf("expected dedupe to prevent duplicate order, got run2.OrderCount=%d placed=%d", run2.OrderCount, len(sb.placedOrders))
+	var updated store.DeploymentRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &updated)
+	if updated.Enabled {
+		t.Fatalf("expected deployment paused, got %+v", updated)
 	}
 
-	// 3. Verify /api/orders and /api/strategies/performance
-	rec = doJSON(t, h, http.MethodGet, "/api/orders", nil)
+	// 4. Seed orders stamped with deployment_id and verify GET /api/orders?deployment_id=...
+	ord1, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		StrategyID: &strat.ID, StrategyName: strat.Name, DeploymentID: &depAuto.ID,
+		BrokerAccountID: &acc.ID, BrokerAccountName: acc.Name, BrokerOrderID: "ORD-1",
+		Mode: "sandbox", Symbol: "NVDA", Structure: "bull_put_spread", Expiration: exp,
+		Quantity: 1, LimitPrice: 1.50, Status: "open", OrderIntent: "open", TriggerSource: "auto",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder 1: %v", err)
+	}
+	ord2, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		StrategyID: &strat.ID, StrategyName: strat.Name,
+		BrokerAccountID: &acc.ID, BrokerAccountName: acc.Name, BrokerOrderID: "ORD-2",
+		Mode: "sandbox", Symbol: "NVDA", Structure: "bull_put_spread", Expiration: exp,
+		Quantity: 1, LimitPrice: 1.50, Status: "open", OrderIntent: "open", TriggerSource: "auto",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder 2: %v", err)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/orders?deployment_id=%d", depAuto.ID), nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/orders status=%d", rec.Code)
+		t.Fatalf("GET /api/orders?deployment_id status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var orders []store.TradeOrderRecord
-	_ = json.Unmarshal(rec.Body.Bytes(), &orders)
-	if len(orders) != 1 || orders[0].Symbol != "NVDA" {
-		t.Fatalf("unexpected orders: %+v", orders)
+	var filteredOrders []store.TradeOrderRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &filteredOrders)
+	if len(filteredOrders) != 1 || filteredOrders[0].ID != ord1.ID {
+		t.Fatalf("expected only ord1 for deployment_id=%d, got %+v", depAuto.ID, filteredOrders)
 	}
 
-	// Sync orders -> should update to filled from stubBroker
+	// Sync orders -> ord1 becomes filled; cancel ord2.
 	rec = doJSON(t, h, http.MethodPost, "/api/orders/sync", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/orders/sync status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &orders)
-	if len(orders) != 1 || orders[0].Status != "filled" {
-		t.Fatalf("expected synced order status=filled, got %+v", orders)
-	}
-
-	rec = doJSON(t, h, http.MethodGet, "/api/strategies/performance", nil)
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/orders/%d/cancel", ord2.ID), nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/strategies/performance status=%d", rec.Code)
-	}
-	var perfs []store.StrategyPerformance
-	_ = json.Unmarshal(rec.Body.Bytes(), &perfs)
-	if len(perfs) != 2 || perfs[0].FilledOrders != 1 || perfs[1].TotalOrders != 0 {
-		t.Fatalf("unexpected strategy performance: %+v", perfs)
+		t.Fatalf("POST /api/orders/%d/cancel status=%d body=%s", ord2.ID, rec.Code, rec.Body.String())
 	}
 
-	// 4. Production mode scan completes with diagnostics (no sandbox-only block; dedupe prevents duplicate NVDA order)
-	mode = "production"
-	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("production scan status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var prodRun store.ScanRunRecord
-	_ = json.Unmarshal(rec.Body.Bytes(), &prodRun)
-	if prodRun.ErrorMsg != "" || prodRun.DiagnosticsJSON == "" || prodRun.DiagnosticsJSON == "{}" {
-		t.Fatalf("expected clean production scan with diagnostics, got %+v", prodRun)
-	}
-
-	// 5. Manual signal execution on sandbox & cancel order
-	mode = "sandbox"
-	rec = doJSON(t, h, http.MethodGet, "/api/signals?run_id=latest", nil)
-	var sigResp struct {
-		Signals []store.SignalRecord `json:"signals"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &sigResp)
-	var aaplSigID int64
-	for _, s := range sigResp.Signals {
-		if s.Symbol == "AAPL" {
-			aaplSigID = s.ID
-			break
-		}
-	}
-	if aaplSigID == 0 {
-		t.Fatalf("expected AAPL signal for manual execute")
-	}
-
-	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/signals/%d/execute", aaplSigID), map[string]any{
-		"quantity": 1,
-	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/signals/%d/execute status=%d body=%s", aaplSigID, rec.Code, rec.Body.String())
-	}
-	var manualOrd store.TradeOrderRecord
-	_ = json.Unmarshal(rec.Body.Bytes(), &manualOrd)
-	if manualOrd.TriggerSource != "manual" || manualOrd.BrokerOrderID == "" {
-		t.Fatalf("unexpected manual order: %+v", manualOrd)
-	}
-
-	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/orders/%d/cancel", manualOrd.ID), nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/orders/%d/cancel status=%d body=%s", manualOrd.ID, rec.Code, rec.Body.String())
-	}
-	var canceled store.TradeOrderRecord
-	_ = json.Unmarshal(rec.Body.Bytes(), &canceled)
-	if canceled.Status != "canceled" || len(sb.canceledIDs) != 1 {
-		t.Fatalf("expected canceled order, got %+v canceledIDs=%v", canceled, sb.canceledIDs)
+	// Delete signal_only deployment.
+	rec = doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/deployments/%d", depSig.ID), nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/deployments/%d status=%d body=%s", depSig.ID, rec.Code, rec.Body.String())
 	}
 }
 
@@ -805,61 +699,6 @@ func (t *tradingOnlyStub) ModifyOrder(ctx context.Context, accountID string, ord
 	return t.delegate.ModifyOrder(ctx, accountID, orderID, req)
 }
 
-func TestSplitMarketDataAndTradingBroker(t *testing.T) {
-	srv, st := setupTestServer(t)
-	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name:      "Split Sandbox",
-		Provider:  "alpaca",
-		Env:       "sandbox",
-		AccountID: "PK-SPLIT",
-		Token:     "tok",
-		IsDefault: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateBrokerAccount: %v", err)
-	}
-	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
-	backing := &stubBroker{exp: exp}
-
-	srv.SetMarketDataFactory(func(_ broker.Credentials) (broker.MarketDataProvider, error) {
-		return &mdOnlyStub{delegate: backing}, nil
-	})
-	srv.SetTradingBrokerFactory(func(_ broker.Credentials) (broker.TradingBroker, string, error) {
-		return &tradingOnlyStub{delegate: backing}, "sandbox", nil
-	})
-	h := srv.Handler()
-
-	splitSpec := mustPreset(t, "csp", "AAPL")
-	splitSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
-	splitSpec.Constraints.MinAnnualReturn = 0.01
-	splitSpec.Entry.PricingMode = engine.PricingMid
-	splitSpec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
-	splitSpec.MaxOpenPositions = 1
-
-	rec := doJSON(t, h, http.MethodPost, "/api/strategies", map[string]any{
-		"name":              "Split Provider CSP",
-		"broker_account_id": acc.ID,
-		"enabled":           true,
-		"auto_execute":      true,
-		"spec":              splitSpec,
-	})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create strategy status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	rec = doJSON(t, h, http.MethodPost, "/api/scans/run", nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/scans/run status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var run store.ScanRunRecord
-	if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
-		t.Fatalf("unmarshal run: %v", err)
-	}
-	if run.SignalCount == 0 || run.OrderCount != 1 || len(backing.placedOrders) != 1 {
-		t.Fatalf("expected scan+auto-execute with split providers, got run=%+v placed=%d", run, len(backing.placedOrders))
-	}
-}
-
 func TestAccountPortfolioAndAccountScopedOrders(t *testing.T) {
 	srv, st := setupTestServer(t)
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
@@ -875,7 +714,6 @@ func TestAccountPortfolioAndAccountScopedOrders(t *testing.T) {
 		Env:       "sandbox",
 		AccountID: "VA1111",
 		Token:     "tok-1",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount acc1: %v", err)
@@ -1005,28 +843,23 @@ func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 		Env:       "sandbox",
 		AccountID: "VA9001",
 		Token:     "tok-9001",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
 
 	strat1, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "SPY CSP #1",
-		BrokerAccountID: &acc.ID,
-		Structure:       "csp",
-		Enabled:         true,
-		Spec:            mustPreset(t, "csp", "SPY"),
+		Name:      "SPY CSP #1",
+		Structure: "csp",
+		Spec:      mustPreset(t, "csp", "SPY"),
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy strat1: %v", err)
 	}
 	strat2, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "SPY CSP #2",
-		BrokerAccountID: &acc.ID,
-		Structure:       "csp",
-		Enabled:         true,
-		Spec:            mustPreset(t, "csp", "SPY"),
+		Name:      "SPY CSP #2",
+		Structure: "csp",
+		Spec:      mustPreset(t, "csp", "SPY"),
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy strat2: %v", err)
