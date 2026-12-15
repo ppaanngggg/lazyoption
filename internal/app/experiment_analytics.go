@@ -39,29 +39,37 @@ type ExperimentMonthlyStat struct {
 
 // ExperimentTradeSummary aggregates trade-level statistics for an experiment.
 type ExperimentTradeSummary struct {
-	TotalScans       int                     `json:"total_scans"`
-	TotalSignals     int                     `json:"total_signals"`
-	TotalOrders      int                     `json:"total_orders"`
-	FilledEntries    int                     `json:"filled_entries"`
-	MissedEntries    int                     `json:"missed_entries"`
-	ClosedTrades     int                     `json:"closed_trades"`
-	OpenTrades       int                     `json:"open_trades"`
-	Wins             int                     `json:"wins"`
-	Losses           int                     `json:"losses"`
-	WinRate          float64                 `json:"win_rate"`
-	ProfitFactor     float64                 `json:"profit_factor"`
-	AvgWin           float64                 `json:"avg_win"`
-	AvgLoss          float64                 `json:"avg_loss"`
-	AvgHoldMinutes   float64                 `json:"avg_hold_minutes"`
-	RealizedPL       float64                 `json:"realized_pl"`
-	TotalReturnPct   float64                 `json:"total_return_pct"`
-	MaxDrawdownPct   float64                 `json:"max_drawdown_pct"`
-	PinRiskTrades    int                     `json:"pin_risk_trades"`
-	NearPinTrades    int                     `json:"near_pin_trades"`
-	FullITMTrades    int                     `json:"full_itm_trades"`
-	PinRiskRuns      int                     `json:"pin_risk_runs"`
-	ExitBreakdown    []ExperimentExitStat    `json:"exit_breakdown"`
-	MonthlyBreakdown []ExperimentMonthlyStat `json:"monthly_breakdown,omitempty"`
+	TotalScans           int                     `json:"total_scans"`
+	TotalSignals         int                     `json:"total_signals"`
+	TotalOrders          int                     `json:"total_orders"`
+	FilledEntries        int                     `json:"filled_entries"`
+	MissedEntries        int                     `json:"missed_entries"`
+	ClosedTrades         int                     `json:"closed_trades"`
+	OpenTrades           int                     `json:"open_trades"`
+	Wins                 int                     `json:"wins"`
+	Losses               int                     `json:"losses"`
+	WinRate              float64                 `json:"win_rate"`
+	ProfitFactor         float64                 `json:"profit_factor"`
+	AvgWin               float64                 `json:"avg_win"`
+	AvgLoss              float64                 `json:"avg_loss"`
+	AvgHoldMinutes       float64                 `json:"avg_hold_minutes"`
+	RealizedPL           float64                 `json:"realized_pl"`
+	TotalReturnPct       float64                 `json:"total_return_pct"`
+	MaxDrawdownPct       float64                 `json:"max_drawdown_pct"`
+	SharpeRatio          float64                 `json:"sharpe_ratio"`
+	SortinoRatio         float64                 `json:"sortino_ratio"`
+	CalmarRatio          float64                 `json:"calmar_ratio"`
+	Expectancy           float64                 `json:"expectancy"`
+	MaxConsecutiveLosses int                     `json:"max_consecutive_losses"`
+	LongestDrawdownDays  int                     `json:"longest_drawdown_days"`
+	WorstDayPL           float64                 `json:"worst_day_pl"`
+	CVaR95               float64                 `json:"cvar_95"`
+	PinRiskTrades        int                     `json:"pin_risk_trades"`
+	NearPinTrades        int                     `json:"near_pin_trades"`
+	FullITMTrades        int                     `json:"full_itm_trades"`
+	PinRiskRuns          int                     `json:"pin_risk_runs"`
+	ExitBreakdown        []ExperimentExitStat    `json:"exit_breakdown"`
+	MonthlyBreakdown     []ExperimentMonthlyStat `json:"monthly_breakdown,omitempty"`
 }
 
 // ExperimentChartTrade is a compact per-trade summary used to render overview P&L charts
@@ -85,7 +93,7 @@ type ExperimentTimelineQuery struct {
 	FromDate           string `json:"from_date,omitempty"` // Inclusive YYYY-MM-DD (US Eastern)
 	ToDate             string `json:"to_date,omitempty"`   // Inclusive YYYY-MM-DD (US Eastern)
 	StrategyID         *int64 `json:"strategy_id,omitempty"`
-	SortBy             string `json:"sort_by,omitempty"` // time (default), realized_pl, pl_pct, hold_minutes
+	SortBy             string `json:"sort_by,omitempty"`  // time (default), realized_pl, pl_pct, hold_minutes
 	SortDir            string `json:"sort_dir,omitempty"` // asc or desc
 	TradeGroupID       int64  `json:"trade_group_id,omitempty"`
 	Limit              int    `json:"limit,omitempty"`
@@ -674,6 +682,10 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
+	equityPoints, err := s.store.ListExperimentEquityPoints(id)
+	if err != nil {
+		return ExperimentTimeline{}, err
+	}
 
 	stratNameByID := make(map[int64]string, len(rec.StrategiesSnapshot))
 	for _, st := range rec.StrategiesSnapshot {
@@ -762,17 +774,20 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	tradeByOpenOrder := make(map[int64]ExperimentTradeItem, len(groups))
 
 	var (
-		closedTrades int
-		openTrades   int
-		wins         int
-		losses       int
-		grossWin     float64
-		grossLoss    float64
-		holdMinSum   float64
-		holdCount    int
-		pinRiskCount int
-		nearPinCount int
-		fullITMCount int
+		closedTrades      int
+		openTrades        int
+		wins              int
+		losses            int
+		grossWin          float64
+		grossLoss         float64
+		settledPLSum      float64
+		currentLossStreak int
+		maxLossStreak     int
+		holdMinSum        float64
+		holdCount         int
+		pinRiskCount      int
+		nearPinCount      int
+		fullITMCount      int
 	)
 	exitStatsMap := make(map[string]*ExperimentExitStat)
 	monthlyStatsMap := make(map[string]*ExperimentMonthlyStat)
@@ -908,13 +923,21 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 
 		if isSettledTradeGroupStatus(tg.Status) {
 			closedTrades++
+			settledPLSum += tg.RealizedPL
 			if tg.RealizedPL > 0 {
 				wins++
 				grossWin += tg.RealizedPL
 				stat.Wins++
+				currentLossStreak = 0
 			} else if tg.RealizedPL < 0 {
 				losses++
 				grossLoss += -tg.RealizedPL
+				currentLossStreak++
+				if currentLossStreak > maxLossStreak {
+					maxLossStreak = currentLossStreak
+				}
+			} else {
+				currentLossStreak = 0
 			}
 			monthKey := ""
 			if exp := strings.TrimSpace(tg.Expiration); len(exp) >= 7 {
@@ -967,27 +990,43 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		return exitBreakdown[i].Reason < exitBreakdown[j].Reason
 	})
 
+	eqMetrics := computeEquityRiskMetrics(
+		equityPoints,
+		rec.InitialEquity,
+		rec.AnnualizedReturnPct,
+		rec.MaxDrawdownPct,
+		rec.RiskFreeRate,
+	)
+
 	summary := ExperimentTradeSummary{
-		TotalScans:       len(runs),
-		TotalSignals:     len(signals),
-		TotalOrders:      len(orders),
-		FilledEntries:    filledEntries,
-		MissedEntries:    missedEntries,
-		ClosedTrades:     closedTrades,
-		OpenTrades:       openTrades,
-		Wins:             wins,
-		Losses:           losses,
-		RealizedPL:       math.Round(rec.RealizedPL*100) / 100,
-		TotalReturnPct:   math.Round(rec.TotalReturnPct*10000) / 10000,
-		MaxDrawdownPct:   math.Round(rec.MaxDrawdownPct*10000) / 10000,
-		PinRiskTrades:    pinRiskCount,
-		NearPinTrades:    nearPinCount,
-		FullITMTrades:    fullITMCount,
-		ExitBreakdown:    exitBreakdown,
-		MonthlyBreakdown: monthlyBreakdown,
+		TotalScans:           len(runs),
+		TotalSignals:         len(signals),
+		TotalOrders:          len(orders),
+		FilledEntries:        filledEntries,
+		MissedEntries:        missedEntries,
+		ClosedTrades:         closedTrades,
+		OpenTrades:           openTrades,
+		Wins:                 wins,
+		Losses:               losses,
+		RealizedPL:           math.Round(rec.RealizedPL*100) / 100,
+		TotalReturnPct:       math.Round(rec.TotalReturnPct*10000) / 10000,
+		MaxDrawdownPct:       math.Round(rec.MaxDrawdownPct*10000) / 10000,
+		SharpeRatio:          eqMetrics.sharpeRatio,
+		SortinoRatio:         eqMetrics.sortinoRatio,
+		CalmarRatio:          eqMetrics.calmarRatio,
+		MaxConsecutiveLosses: maxLossStreak,
+		LongestDrawdownDays:  eqMetrics.longestDrawdownDays,
+		WorstDayPL:           eqMetrics.worstDayPL,
+		CVaR95:               eqMetrics.cvar95,
+		PinRiskTrades:        pinRiskCount,
+		NearPinTrades:        nearPinCount,
+		FullITMTrades:        fullITMCount,
+		ExitBreakdown:        exitBreakdown,
+		MonthlyBreakdown:     monthlyBreakdown,
 	}
 	if closedTrades > 0 {
 		summary.WinRate = float64(wins) / float64(closedTrades)
+		summary.Expectancy = math.Round((settledPLSum/float64(closedTrades))*100) / 100
 	}
 	if wins > 0 {
 		summary.AvgWin = math.Round((grossWin/float64(wins))*100) / 100
@@ -1637,6 +1676,114 @@ func computeLegsCloseMid(legs []store.SignalLegRecord, legMids map[string]float6
 // FormatTrackError formats an informative hint when cached market data is unavailable for a track.
 func (t TradeGroupTrack) HasData() bool {
 	return len(t.Points) > 0
+}
+
+type equityRiskMetrics struct {
+	sharpeRatio         float64
+	sortinoRatio        float64
+	calmarRatio         float64
+	longestDrawdownDays int
+	worstDayPL          float64
+	cvar95              float64
+}
+
+func computeEquityRiskMetrics(
+	points []store.EquityPointRecord,
+	initialEquity float64,
+	annualizedReturnPct float64,
+	maxDrawdownPct float64,
+	riskFreeRate float64,
+) equityRiskMetrics {
+	var out equityRiskMetrics
+	if maxDrawdownPct > 1e-9 {
+		out.calmarRatio = math.Round((annualizedReturnPct/maxDrawdownPct)*100) / 100
+	}
+	if len(points) == 0 {
+		return out
+	}
+
+	// Longest underwater drawdown duration in trading days.
+	peak := initialEquity
+	if peak <= 0 {
+		peak = points[0].TotalEquity
+	}
+	curDD := 0
+	for _, pt := range points {
+		if pt.TotalEquity >= peak-1e-9 {
+			peak = pt.TotalEquity
+			curDD = 0
+		} else {
+			curDD++
+			if curDD > out.longestDrawdownDays {
+				out.longestDrawdownDays = curDD
+			}
+		}
+	}
+
+	// Daily simple returns and daily USD P&L.
+	startIdx := 0
+	prevEq := initialEquity
+	if prevEq <= 0 {
+		prevEq = points[0].TotalEquity
+		startIdx = 1
+	}
+	rfDaily := riskFreeRate / 252.0
+	excessReturns := make([]float64, 0, len(points))
+	dailyPLs := make([]float64, 0, len(points))
+	for i := startIdx; i < len(points); i++ {
+		eq := points[i].TotalEquity
+		if prevEq > 1e-9 {
+			dPL := eq - prevEq
+			dailyPLs = append(dailyPLs, dPL)
+			excessReturns = append(excessReturns, (dPL/prevEq)-rfDaily)
+		}
+		prevEq = eq
+	}
+
+	if n := len(excessReturns); n >= 2 {
+		sum := 0.0
+		for _, x := range excessReturns {
+			sum += x
+		}
+		mean := sum / float64(n)
+
+		varSq := 0.0
+		downsideSq := 0.0
+		for _, x := range excessReturns {
+			diff := x - mean
+			varSq += diff * diff
+			if x < 0 {
+				downsideSq += x * x
+			}
+		}
+		std := math.Sqrt(varSq / float64(n-1))
+		if std > 1e-12 {
+			out.sharpeRatio = math.Round(((mean/std)*math.Sqrt(252.0))*100) / 100
+		}
+		downsideDev := math.Sqrt(downsideSq / float64(n))
+		if downsideDev > 1e-12 {
+			out.sortinoRatio = math.Round(((mean/downsideDev)*math.Sqrt(252.0))*100) / 100
+		}
+	}
+
+	if n := len(dailyPLs); n > 0 {
+		sort.Float64s(dailyPLs)
+		out.worstDayPL = math.Round(dailyPLs[0]*100) / 100
+		tailCount := int(math.Ceil(0.05 * float64(n)))
+		if tailCount < 1 {
+			tailCount = 1
+		}
+		if tailCount > n {
+			tailCount = n
+		}
+		tailSum := 0.0
+		for i := 0; i < tailCount; i++ {
+			tailSum += dailyPLs[i]
+		}
+		out.cvar95 = math.Round((tailSum/float64(tailCount))*100) / 100
+	}
+
+	return out
 }
 
 var _ = fmt.Sprintf

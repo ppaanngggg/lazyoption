@@ -105,10 +105,10 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		"market_data_status", "market_data_inventory", "market_data_job_list",
 		"market_data_job_create", "market_data_job_cancel", "market_data_delete",
 		"market_data_download", "market_data_clear",
-		// Experiments (9)
+		// Experiments (10)
 		"experiment_list", "experiment_create", "experiment_get",
 		"experiment_orders", "experiment_signals", "experiment_ledger",
-		"experiment_timeline", "experiment_trade_group_track", "experiment_delete",
+		"experiment_timeline", "experiment_trade_group_track", "experiment_compare", "experiment_delete",
 	}
 
 	svc := setupService(t)

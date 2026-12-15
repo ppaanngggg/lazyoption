@@ -90,21 +90,21 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 	}
 
 	openOrd, err := scoped.CreateTradeOrder(store.TradeOrderRecord{
-		StrategyID:   &stratID,
-		StrategyName: "SPY 0DTE BPS",
-		SignalID:     &sigs[0].ID,
-		RunID:        &run.ID,
-		Symbol:       "SPY",
-		Structure:    "bull_put_spread",
-		Expiration:   "2026-05-04",
-		Legs:         legs,
+		StrategyID:     &stratID,
+		StrategyName:   "SPY 0DTE BPS",
+		SignalID:       &sigs[0].ID,
+		RunID:          &run.ID,
+		Symbol:         "SPY",
+		Structure:      "bull_put_spread",
+		Expiration:     "2026-05-04",
+		Legs:           legs,
 		Quantity:       1,
 		FilledQuantity: 1,
-		OrderType:    "credit",
-		LimitPrice:   0.50,
-		AvgFillPrice: 0.50,
-		Status:       "filled",
-		OrderIntent:  "open",
+		OrderType:      "credit",
+		LimitPrice:     0.50,
+		AvgFillPrice:   0.50,
+		Status:         "filled",
+		OrderIntent:    "open",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -133,20 +133,20 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 	}
 
 	if _, err := scoped.CreateTradeOrder(store.TradeOrderRecord{
-		StrategyID:    &stratID,
-		StrategyName:  "SPY 0DTE BPS",
-		TradeGroupID:  &tg.ID,
-		Symbol:        "SPY",
-		Structure:     "bull_put_spread",
-		Expiration:    "2026-05-04",
-		Legs:          legs,
+		StrategyID:     &stratID,
+		StrategyName:   "SPY 0DTE BPS",
+		TradeGroupID:   &tg.ID,
+		Symbol:         "SPY",
+		Structure:      "bull_put_spread",
+		Expiration:     "2026-05-04",
+		Legs:           legs,
 		Quantity:       1,
 		FilledQuantity: 1,
-		OrderType:     "market",
-		AvgFillPrice:  0.20,
-		Status:        "filled",
-		TriggerSource: "auto_tp",
-		OrderIntent:   "close",
+		OrderType:      "market",
+		AvgFillPrice:   0.20,
+		Status:         "filled",
+		TriggerSource:  "auto_tp",
+		OrderIntent:    "close",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -765,5 +765,130 @@ func TestGetExperimentTimeline_CrossStrategySpreadSettlePreservesPinRisk(t *test
 	ar := tl.Items[0].TradeGroups[0].AssignmentRisk
 	if ar == nil || ar.Level != "pin_risk" || math.Abs(ar.SettlementSpot-497.0) > 1e-6 {
 		t.Fatalf("cross-strategy spread_settle dropped Pin Risk: got %+v, want pin_risk @ spot 497.0", ar)
+	}
+}
+
+func TestComputeEquityRiskMetrics(t *testing.T) {
+	// Empty curve with zero drawdown -> all zero, no NaN/Inf.
+	empty := computeEquityRiskMetrics(nil, 100000, 0, 0, 0.045)
+	if empty != (equityRiskMetrics{}) {
+		t.Fatalf("empty metrics = %+v, want zero", empty)
+	}
+
+	// Deterministic 5-day equity path from 100,000:
+	// Day 1: 101,000 (+1,000, peak 101,000, dd 0)
+	// Day 2: 100,500 (-500, underwater 1)
+	// Day 3:  99,500 (-1,000, underwater 2)
+	// Day 4: 100,200 (+700, underwater 3)
+	// Day 5: 102,000 (+1,800, recovered -> peak 102,000, dd 0)
+	pts := []store.EquityPointRecord{
+		{Timestamp: "2026-01-02T20:00:00Z", TotalEquity: 101000},
+		{Timestamp: "2026-01-05T20:00:00Z", TotalEquity: 100500},
+		{Timestamp: "2026-01-06T20:00:00Z", TotalEquity: 99500},
+		{Timestamp: "2026-01-07T20:00:00Z", TotalEquity: 100200},
+		{Timestamp: "2026-01-08T20:00:00Z", TotalEquity: 102000},
+	}
+	m := computeEquityRiskMetrics(pts, 100000, 12.0, 1.5, 0.0)
+	if m.calmarRatio != 8.0 {
+		t.Fatalf("calmarRatio = %.2f, want 8.00", m.calmarRatio)
+	}
+	if m.longestDrawdownDays != 3 {
+		t.Fatalf("longestDrawdownDays = %d, want 3", m.longestDrawdownDays)
+	}
+	if m.worstDayPL != -1000.0 {
+		t.Fatalf("worstDayPL = %.2f, want -1000.00", m.worstDayPL)
+	}
+	// ceil(0.05 * 5) = 1 -> worst 1 day = -1000.
+	if m.cvar95 != -1000.0 {
+		t.Fatalf("cvar95 = %.2f, want -1000.00", m.cvar95)
+	}
+	if m.sharpeRatio <= 0 || m.sortinoRatio <= 0 || m.sortinoRatio <= m.sharpeRatio {
+		t.Fatalf("expected positive sharpe < sortino, got sharpe=%.2f sortino=%.2f", m.sharpeRatio, m.sortinoRatio)
+	}
+
+	// 25-day curve where ceil(0.05*25) = 2 -> CVaR95 averages worst 2 days (-500 and -300 => -400).
+	pts25 := make([]store.EquityPointRecord, 25)
+	eq := 100000.0
+	for i := 0; i < 25; i++ {
+		delta := 100.0
+		if i == 3 {
+			delta = -500.0
+		} else if i == 10 {
+			delta = -300.0
+		}
+		eq += delta
+		pts25[i] = store.EquityPointRecord{Timestamp: time.Date(2026, 2, 1+i, 20, 0, 0, 0, time.UTC).Format(time.RFC3339), TotalEquity: eq}
+	}
+	m25 := computeEquityRiskMetrics(pts25, 100000, 10.0, 0.5, 0.045)
+	if m25.worstDayPL != -500.0 {
+		t.Fatalf("m25 worstDayPL = %.2f, want -500.00", m25.worstDayPL)
+	}
+	if m25.cvar95 != -400.0 {
+		t.Fatalf("m25 cvar95 = %.2f, want -400.00", m25.cvar95)
+	}
+}
+
+func TestGetExperimentTimeline_InstitutionalRiskMetrics(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	exp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name: "Institutional Metrics Test", FromDate: "2026-01-02", ToDate: "2026-01-08",
+		Status: "completed", InitialCash: 100000, InitialEquity: 100000, FinalEquity: 100300,
+		AnnualizedReturnPct: 9.0, MaxDrawdownPct: 1.5, RiskFreeRate: 0.0, RealizedPL: 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tOpen := time.Date(2026, 1, 2, 14, 0, 0, 0, time.UTC)
+	closedTS := time.Date(2026, 1, 2, 20, 0, 0, 0, time.UTC).Format(time.RFC3339)
+
+	// 4 settled trades: +400, -100, -200, +200 -> expectancy = +75.00, max_consecutive_losses = 2.
+	pls := []float64{400, -100, -200, 200}
+	tgs := make([]store.TradeGroupRecord, 0, len(pls))
+	for i, pl := range pls {
+		tgs = append(tgs, store.TradeGroupRecord{
+			Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-01-02",
+			OpenQuantity: 1, RemainingQuantity: 0, EntryCredit: 1.0, RealizedPL: pl,
+			Status: "expired", CloseReason: "expired",
+			OpenedAt: tOpen.Add(time.Duration(i) * time.Minute).Format(time.RFC3339),
+			ClosedAt: &closedTS,
+		})
+	}
+	if err := st.PersistExperimentRun(exp.ID, store.ExperimentRunData{
+		Experiment:  exp,
+		TradeGroups: tgs,
+		EquityPoints: []store.EquityPointRecord{
+			{Timestamp: "2026-01-02T20:00:00Z", TotalEquity: 100400},
+			{Timestamp: "2026-01-05T20:00:00Z", TotalEquity: 100300},
+			{Timestamp: "2026-01-06T20:00:00Z", TotalEquity: 100100},
+			{Timestamp: "2026-01-07T20:00:00Z", TotalEquity: 100300},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tl, err := svc.GetExperimentTimeline(exp.ID, ExperimentTimelineQuery{})
+	if err != nil {
+		t.Fatalf("GetExperimentTimeline: %v", err)
+	}
+	s := tl.Summary
+	if s.Expectancy != 75.0 {
+		t.Fatalf("Expectancy = %.2f, want 75.00", s.Expectancy)
+	}
+	if s.MaxConsecutiveLosses != 2 {
+		t.Fatalf("MaxConsecutiveLosses = %d, want 2", s.MaxConsecutiveLosses)
+	}
+	if s.CalmarRatio != 6.0 {
+		t.Fatalf("CalmarRatio = %.2f, want 6.00", s.CalmarRatio)
+	}
+	if s.LongestDrawdownDays != 3 {
+		t.Fatalf("LongestDrawdownDays = %d, want 3 (unrecovered after Day 1 peak)", s.LongestDrawdownDays)
+	}
+	if s.WorstDayPL != -200.0 || s.CVaR95 != -200.0 {
+		t.Fatalf("WorstDayPL=%.2f CVaR95=%.2f, want -200/-200", s.WorstDayPL, s.CVaR95)
+	}
+	if s.SharpeRatio == 0 || s.SortinoRatio == 0 {
+		t.Fatalf("expected non-zero Sharpe/Sortino, got %.2f / %.2f", s.SharpeRatio, s.SortinoRatio)
 	}
 }

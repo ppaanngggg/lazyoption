@@ -146,6 +146,20 @@ func (s *Server) handleCreateExperiment(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusAccepted, created)
 }
 
+func (s *Server) handleCompareExperiments(w http.ResponseWriter, r *http.Request) {
+	var req app.CompareExperimentsInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	res, err := s.svc.CompareExperiments(req)
+	if err != nil {
+		writeAppError(w, err, "experiment not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleGetExperiment(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {

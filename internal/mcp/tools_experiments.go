@@ -14,45 +14,45 @@ import (
 )
 
 type experimentSummary struct {
-	ID                    int64                       `json:"id"`
-	Name                  string                      `json:"name"`
-	Status                string                      `json:"status"`
-	ErrorMsg              string                      `json:"error_msg,omitempty"`
-	FromDate              string                      `json:"from_date"`
-	ToDate                string                      `json:"to_date"`
-	InitialCash           float64                     `json:"initial_cash"`
-	Commission            float64                     `json:"commission"`
-	Slippage              float64                     `json:"slippage"`
-	RiskFreeRate          float64                     `json:"risk_free_rate"`
-	StrategyIDs           []int64                     `json:"strategy_ids"`
-	ElapsedMs             int64                       `json:"elapsed_ms"`
-	ScanRuns              int                         `json:"scan_runs"`
-	TotalSignals          int                         `json:"total_signals"`
-	OrdersPlaced          int                         `json:"orders_placed"`
-	OrdersFilled          int                         `json:"orders_filled"`
-	OrdersExpired         int                         `json:"orders_expired"`
-	Assignments           int                         `json:"assignments"`
-	Expirations           int                         `json:"expirations"`
-	InitialEquity         float64                     `json:"initial_equity"`
-	FinalEquity           float64                     `json:"final_equity"`
-	TotalReturnPct        float64                     `json:"total_return_pct"`
-	AnnualizedReturnPct   float64                     `json:"annualized_return_pct"`
-	MaxDrawdownPct        float64                     `json:"max_drawdown_pct"`
-	RealizedPL            float64                     `json:"realized_pl"`
-	UnrealizedPL          float64                     `json:"unrealized_pl"`
-	TotalCommissions      float64                     `json:"total_commissions"`
-	EquityCurvePoints     int                         `json:"equity_curve_points"`
-	FinalPositions        []broker.Position           `json:"final_positions"`
-	Performance           []store.StrategyPerformance `json:"performance"`
-	TradeSummary          *app.ExperimentTradeSummary `json:"trade_summary,omitempty"`
-	EquityCurve           []sim.EquityPoint           `json:"equity_curve,omitempty"`
-	StrategiesSnapshot    []store.StrategyRecord      `json:"strategies_snapshot,omitempty"`
-	ProgressPct           float64                     `json:"progress_pct,omitempty"`
-	CompletedDays         int                         `json:"completed_days,omitempty"`
-	TotalDays             int                         `json:"total_days,omitempty"`
-	CurrentDate           string                      `json:"current_date,omitempty"`
-	CreatedAt             string                      `json:"created_at"`
-	FinishedAt            *string                     `json:"finished_at,omitempty"`
+	ID                  int64                       `json:"id"`
+	Name                string                      `json:"name"`
+	Status              string                      `json:"status"`
+	ErrorMsg            string                      `json:"error_msg,omitempty"`
+	FromDate            string                      `json:"from_date"`
+	ToDate              string                      `json:"to_date"`
+	InitialCash         float64                     `json:"initial_cash"`
+	Commission          float64                     `json:"commission"`
+	Slippage            float64                     `json:"slippage"`
+	RiskFreeRate        float64                     `json:"risk_free_rate"`
+	StrategyIDs         []int64                     `json:"strategy_ids"`
+	ElapsedMs           int64                       `json:"elapsed_ms"`
+	ScanRuns            int                         `json:"scan_runs"`
+	TotalSignals        int                         `json:"total_signals"`
+	OrdersPlaced        int                         `json:"orders_placed"`
+	OrdersFilled        int                         `json:"orders_filled"`
+	OrdersExpired       int                         `json:"orders_expired"`
+	Assignments         int                         `json:"assignments"`
+	Expirations         int                         `json:"expirations"`
+	InitialEquity       float64                     `json:"initial_equity"`
+	FinalEquity         float64                     `json:"final_equity"`
+	TotalReturnPct      float64                     `json:"total_return_pct"`
+	AnnualizedReturnPct float64                     `json:"annualized_return_pct"`
+	MaxDrawdownPct      float64                     `json:"max_drawdown_pct"`
+	RealizedPL          float64                     `json:"realized_pl"`
+	UnrealizedPL        float64                     `json:"unrealized_pl"`
+	TotalCommissions    float64                     `json:"total_commissions"`
+	EquityCurvePoints   int                         `json:"equity_curve_points"`
+	FinalPositions      []broker.Position           `json:"final_positions"`
+	Performance         []store.StrategyPerformance `json:"performance"`
+	TradeSummary        *app.ExperimentTradeSummary `json:"trade_summary,omitempty"`
+	EquityCurve         []sim.EquityPoint           `json:"equity_curve,omitempty"`
+	StrategiesSnapshot  []store.StrategyRecord      `json:"strategies_snapshot,omitempty"`
+	ProgressPct         float64                     `json:"progress_pct,omitempty"`
+	CompletedDays       int                         `json:"completed_days,omitempty"`
+	TotalDays           int                         `json:"total_days,omitempty"`
+	CurrentDate         string                      `json:"current_date,omitempty"`
+	CreatedAt           string                      `json:"created_at"`
+	FinishedAt          *string                     `json:"finished_at,omitempty"`
 }
 
 func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot bool) experimentSummary {
@@ -137,25 +137,25 @@ func (in strategySnapshotInput) toRecord() store.StrategyRecord {
 }
 
 type createExperimentInput struct {
-	Name               string                  `json:"name,omitempty" jsonschema:"Optional experiment name"`
-	FromDate           string                  `json:"from_date" jsonschema:"Backtest start date YYYY-MM-DD (US Eastern)"`
-	ToDate             string                  `json:"to_date" jsonschema:"Backtest end date YYYY-MM-DD (US Eastern)"`
-	InitialCash        float64                 `json:"initial_cash,omitempty" jsonschema:"Starting cash balance in total USD (default 100000)"`
-	Commission         *float64                `json:"commission,omitempty" jsonschema:"Commission in USD per contract (default 0.65)"`
-	Slippage           *float64                `json:"slippage,omitempty" jsonschema:"Half-spread slippage factor for limit order fills in [0, 1]: 0 = exact mid, 0.5 = halfway between mid and natural bid/ask, 1 = natural bid/ask must cross limit price (default 0)"`
-	RiskFreeRate       float64                 `json:"risk_free_rate,omitempty" jsonschema:"Risk-free rate as decimal (default 0.045 = 4.5%)"`
+	Name               string                   `json:"name,omitempty" jsonschema:"Optional experiment name"`
+	FromDate           string                   `json:"from_date" jsonschema:"Backtest start date YYYY-MM-DD (US Eastern)"`
+	ToDate             string                   `json:"to_date" jsonschema:"Backtest end date YYYY-MM-DD (US Eastern)"`
+	InitialCash        float64                  `json:"initial_cash,omitempty" jsonschema:"Starting cash balance in total USD (default 100000)"`
+	Commission         *float64                 `json:"commission,omitempty" jsonschema:"Commission in USD per contract (default 0.65)"`
+	Slippage           *float64                 `json:"slippage,omitempty" jsonschema:"Half-spread slippage factor for limit order fills in [0, 1]: 0 = exact mid, 0.5 = halfway between mid and natural bid/ask, 1 = natural bid/ask must cross limit price (default 0)"`
+	RiskFreeRate       float64                  `json:"risk_free_rate,omitempty" jsonschema:"Risk-free rate as decimal (default 0.045 = 4.5%)"`
 	StrategyIDs        []int64                  `json:"strategy_ids,omitempty" jsonschema:"Persisted strategy IDs to snapshot and replay. Required unless strategies_snapshot is provided."`
 	StrategiesSnapshot []strategySnapshotInput  `json:"strategies_snapshot,omitempty" jsonschema:"Strategy definitions to replay directly (can be backtest-only without saving to the global strategies table). Required unless strategy_ids is provided."`
 	RiskPolicy         engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Experiment-level portfolio risk limits (max_open_positions, max_trades_per_day)"`
-	APIKey             string                  `json:"api_key,omitempty" jsonschema:"Optional Databento API key for auto_download"`
-	AutoDownload       bool                    `json:"auto_download,omitempty" jsonschema:"Automatically download missing Databento market data before replaying"`
-	Wait               bool                    `json:"wait,omitempty" jsonschema:"If true, wait up to wait_timeout_sec for the replay to finish before returning"`
-	WaitTimeout        int                     `json:"wait_timeout_sec,omitempty" jsonschema:"Max seconds to wait when wait=true (default 60, max 300)"`
+	APIKey             string                   `json:"api_key,omitempty" jsonschema:"Optional Databento API key for auto_download"`
+	AutoDownload       bool                     `json:"auto_download,omitempty" jsonschema:"Automatically download missing Databento market data before replaying"`
+	Wait               bool                     `json:"wait,omitempty" jsonschema:"If true, wait up to wait_timeout_sec for the replay to finish before returning"`
+	WaitTimeout        int                      `json:"wait_timeout_sec,omitempty" jsonschema:"Max seconds to wait when wait=true (default 60, max 300)"`
 }
 
 type getExperimentInput struct {
 	ID                        int64 `json:"id" jsonschema:"Experiment ID"`
-	IncludeSummary            bool  `json:"include_summary,omitempty" jsonschema:"Include trade-level summary (win_rate, profit_factor, pin_risk_trades, exit_breakdown, monthly_breakdown) in one call (default false)"`
+	IncludeSummary            bool  `json:"include_summary,omitempty" jsonschema:"Include trade-level and institutional risk summary (win_rate, profit_factor, expectancy in USD, sharpe_ratio, sortino_ratio, calmar_ratio, max_consecutive_losses, longest_drawdown_days in trading days, worst_day_pl in USD, cvar_95 in USD, pin_risk_trades, exit_breakdown, monthly_breakdown) in one call (default false)"`
 	IncludeEquityCurve        bool  `json:"include_equity_curve,omitempty" jsonschema:"Include full equity curve time-series (default false to save context)"`
 	IncludeStrategiesSnapshot bool  `json:"include_strategies_snapshot,omitempty" jsonschema:"Include full strategy snapshots (default false)"`
 }
@@ -209,6 +209,13 @@ type experimentIDInput struct {
 	ID int64 `json:"id" jsonschema:"Experiment ID"`
 }
 
+type compareExperimentsInput struct {
+	IDs           []int64   `json:"ids" jsonschema:"2 to 10 completed experiment IDs to compare"`
+	Weights       []float64 `json:"weights,omitempty" jsonschema:"Optional non-negative allocation weights matching ids length (auto-normalized to 1.0; omit for equal weight)"`
+	Capital       float64   `json:"capital,omitempty" jsonschema:"Optional virtual portfolio capital in USD (defaults to first experiment initial equity or 100000)"`
+	IncludeSeries bool      `json:"include_series,omitempty" jsonschema:"Include aligned daily cumulative return and blended drawdown time-series (default false to save context)"`
+}
+
 func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_list",
@@ -244,7 +251,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_get",
-		Description: "Get detailed metrics, final positions, and strategy performance for a backtest experiment. Set include_summary=true to also include win_rate, profit_factor, pin_risk_trades, exit_breakdown, and monthly_breakdown in one call. Set include_equity_curve=true for the full equity time-series. Note: performance[].estimated_roc is static credit_collected/collateral_deployed, NOT realized return.",
+		Description: "Get detailed metrics, final positions, and strategy performance for a backtest experiment. Set include_summary=true to also include win_rate, profit_factor, expectancy (USD/trade), sharpe_ratio, sortino_ratio, calmar_ratio, max_consecutive_losses, longest_drawdown_days (trading days), worst_day_pl (USD), cvar_95 (USD), pin_risk_trades, exit_breakdown, and monthly_breakdown in one call. Set include_equity_curve=true for the full equity time-series. Note: performance[].estimated_roc is static credit_collected/collateral_deployed, NOT realized return.",
 		Annotations: readOnlyAnn("Get Experiment", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in getExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
 		exp, err := svc.GetExperiment(in.ID)
@@ -449,6 +456,24 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 
 		return nil, summarizeExperiment(created, false, false), nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "experiment_compare",
+		Description: "Compare 2 to 10 completed backtest experiments using their daily equity curves: computes side-by-side risk metrics (return, MaxDD, Sharpe, Sortino, Calmar, CVaR 95% in USD), an N×N daily simple-return Pearson correlation matrix over overlapping trading days, and a weighted virtual portfolio blend for capital allocation analysis. Set include_series=true to include aligned daily curves (default false to save context).",
+		Annotations: readOnlyAnn("Compare Experiments", false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in compareExperimentsInput) (*mcp.CallToolResult, app.ExperimentComparison, error) {
+		inc := in.IncludeSeries
+		res, err := svc.CompareExperiments(app.CompareExperimentsInput{
+			IDs:           in.IDs,
+			Weights:       in.Weights,
+			Capital:       in.Capital,
+			IncludeSeries: &inc,
+		})
+		if err != nil {
+			return nil, app.ExperimentComparison{}, wrapToolError("experiment_compare", err)
+		}
+		return nil, res, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{

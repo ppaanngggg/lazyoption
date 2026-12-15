@@ -109,6 +109,7 @@ func NewWithService(svc *app.Service) (*Server, error) {
 
 		r.Get("/experiments", s.handleListExperiments)
 		r.Post("/experiments", s.handleCreateExperiment)
+		r.Post("/experiments/compare", s.handleCompareExperiments)
 		r.Get("/experiments/{id}", s.handleGetExperiment)
 		r.Get("/experiments/{id}/orders", s.handleListExperimentOrders)
 		r.Get("/experiments/{id}/signals", s.handleListExperimentSignals)
