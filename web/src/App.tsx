@@ -17,6 +17,7 @@ import { ExperimentDetailView } from './components/experiments/ExperimentDetailV
 import { ExperimentsView } from './components/experiments/ExperimentsView'
 import { MarketDataView } from './components/marketdata/MarketDataView'
 import { SettingsModal } from './components/settings/SettingsModal'
+import { DeploymentDetailView } from './components/signals/DeploymentDetailView'
 import { DeploymentsView } from './components/signals/DeploymentsView'
 import { StrategiesView } from './components/signals/StrategiesView'
 import { StrategyDetailView } from './components/signals/StrategyDetailView'
@@ -239,6 +240,7 @@ function AppShell() {
             <Route path="/strategies" element={<StrategiesView />} />
             <Route path="/strategies/:strategyId" element={<StrategyDetailView />} />
             <Route path="/deployments" element={<DeploymentsView />} />
+            <Route path="/deployments/:deploymentId" element={<DeploymentDetailView />} />
             <Route path="/signals" element={<Navigate to="/strategies" replace />} />
             <Route
               path="/accounts"

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Plus, Search, Trash2 } from 'lucide-react'
+import { Loader2, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { api, type Deployment, type DeploymentMode } from '../../lib/api'
@@ -21,6 +21,7 @@ export function DeploymentsView() {
   const [strategyFilter, setStrategyFilter] = useState<string>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
+  const [editingDeployment, setEditingDeployment] = useState<Deployment | null>(null)
 
   const deploymentsQuery = useQuery({
     queryKey: queryKeys.deployments(),
@@ -348,9 +349,12 @@ export function DeploymentsView() {
                     }`}
                   >
                     <td className="pl-4 pr-3 py-3 align-middle">
-                      <div className="font-medium text-(--e-ink)">
+                      <Link
+                        to={`/deployments/${dep.id}`}
+                        className="font-medium text-(--e-ink) hover:underline"
+                      >
                         {dep.name || `Deployment #${dep.id}`}
-                      </div>
+                      </Link>
                       <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-xs font-mono-num text-(--e-muted)">
                         {allSymbols.length > 0 && (
                           <span className="truncate max-w-[180px]">{allSymbols.join(', ')}</span>
@@ -367,23 +371,27 @@ export function DeploymentsView() {
                     </td>
 
                     <td className="px-3 py-3 align-middle">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {dep.strategies.map((sRef) => {
-                          const meta = getStrategyMeta(sRef.structure)
-                          return (
-                            <Link
-                              key={sRef.id}
-                              to={`/strategies/${sRef.id}`}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs text-(--e-ink)"
-                            >
-                              <span className="truncate max-w-[140px]">{sRef.name}</span>
-                              <span className="text-(--e-muted) font-mono-num">
-                                {meta.shortLabel}
-                              </span>
-                            </Link>
-                          )
-                        })}
-                      </div>
+                      {dep.strategies.length === 0 ? (
+                        <span className="text-xs text-(--e-muted)">0 strategies</span>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {dep.strategies.map((sRef) => {
+                            const meta = getStrategyMeta(sRef.structure)
+                            return (
+                              <Link
+                                key={sRef.id}
+                                to={`/strategies/${sRef.id}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs text-(--e-ink)"
+                              >
+                                <span className="truncate max-w-[140px]">{sRef.name}</span>
+                                <span className="text-(--e-muted) font-mono-num">
+                                  {meta.shortLabel}
+                                </span>
+                              </Link>
+                            )
+                          })}
+                        </div>
+                      )}
                     </td>
 
                     <td className="px-3 py-3 align-middle whitespace-nowrap">
@@ -420,14 +428,21 @@ export function DeploymentsView() {
                     <td className="px-3 py-3 align-middle whitespace-nowrap">
                       <button
                         type="button"
-                        disabled={toggleMutation.isPending}
+                        disabled={
+                          toggleMutation.isPending ||
+                          (!dep.enabled && dep.strategy_ids.length === 0)
+                        }
                         onClick={() => toggleMutation.mutate(dep)}
-                        className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
+                        className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors disabled:opacity-50 ${
                           dep.enabled
                             ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
                             : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
                         }`}
-                        title="Toggle deployment running/paused"
+                        title={
+                          !dep.enabled && dep.strategy_ids.length === 0
+                            ? 'Attach at least one strategy before enabling'
+                            : 'Toggle deployment running/paused'
+                        }
                       >
                         {dep.enabled ? 'Running' : 'Paused'}
                       </button>
@@ -446,23 +461,33 @@ export function DeploymentsView() {
                     </td>
 
                     <td className="pl-3 pr-4 py-3 align-middle text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={deleteMutation.isPending}
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              `Delete ${dep.mode === 'auto' ? 'Auto' : 'Signal Only'} deployment "${dep.name || `#${dep.id}`}"?`,
-                            )
-                          ) {
-                            deleteMutation.mutate(dep.id)
-                          }
-                        }}
-                        className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
-                        title="Delete deployment"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingDeployment(dep)}
+                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                          title="Edit deployment"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deleteMutation.isPending}
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Delete ${dep.mode === 'auto' ? 'Auto' : 'Signal Only'} deployment "${dep.name || `#${dep.id}`}"?`,
+                              )
+                            ) {
+                              deleteMutation.mutate(dep.id)
+                            }
+                          }}
+                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                          title="Delete deployment"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 )
@@ -473,6 +498,12 @@ export function DeploymentsView() {
       )}
 
       {modalOpen && <DeploymentModal onClose={() => setModalOpen(false)} />}
+      {editingDeployment && (
+        <DeploymentModal
+          editingDeployment={editingDeployment}
+          onClose={() => setEditingDeployment(null)}
+        />
+      )}
     </div>
   )
 }

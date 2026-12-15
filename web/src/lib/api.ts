@@ -341,6 +341,7 @@ export interface ScanRun {
   id: number
   trigger_type: string
   strategy_id: number | null
+  strategy_name?: string
   mode: string
   status: string
   signal_count: number
@@ -373,6 +374,7 @@ export interface Signal {
   id: number
   run_id: number
   strategy_id: number | null
+  strategy_name?: string
   symbol: string
   underlying_price: number
   structure: StrategyType
@@ -411,6 +413,7 @@ export interface SignalPayoffResponse {
 
 export interface GetSignalsParams {
   run_id?: string | number
+  deployment_id?: number | null
   strategy_id?: number | null
   structure?: StrategyType | ''
   symbol?: string
@@ -1142,10 +1145,23 @@ export const api = {
     }),
 
   // Scans & Signals
-  getScanRuns: () => request<ScanRun[]>('/api/scans/runs'),
+  getScanRuns: (params: { deployment_id?: number | null; limit?: number } = {}) => {
+    const query = new URLSearchParams()
+    if (params.deployment_id != null) {
+      query.set('deployment_id', String(params.deployment_id))
+    }
+    if (params.limit != null && params.limit > 0) {
+      query.set('limit', String(params.limit))
+    }
+    const qs = query.toString()
+    return request<ScanRun[]>(`/api/scans/runs${qs ? `?${qs}` : ''}`)
+  },
   getSignals: (params: GetSignalsParams = {}) => {
     const query = new URLSearchParams()
     query.set('run_id', String(params.run_id ?? 'latest'))
+    if (params.deployment_id != null) {
+      query.set('deployment_id', String(params.deployment_id))
+    }
     if (params.strategy_id != null) {
       query.set('strategy_id', String(params.strategy_id))
     }

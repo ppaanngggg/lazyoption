@@ -1,153 +1,158 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  ChevronDown,
-  ChevronRight,
-  FlaskConical,
-  Layers,
-  Loader2,
-  Pencil,
-  Plus,
-  Trash2,
-  XCircle,
-} from 'lucide-react'
+import { FlaskConical, Layers, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import {
   api,
-  type CloseTradeGroupPayload,
   type Deployment,
-  type MarkTradeGroupPayload,
-  type ScanRun,
-  type Signal,
+  type ExitRuleSpec,
+  type FilterSpec,
+  type LegSpec,
+  type RankBy,
   type StrategyPayload,
-  type TradeGroup,
 } from '../../lib/api'
-import {
-  formatCurrency,
-  formatLegsSummary,
-  formatPct,
-  getStrategyMeta,
-  statusBadgeClass,
-} from '../../lib/format'
+import { formatCurrency, formatPct, getStrategyMeta } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
-import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
-import { CloseTradeGroupModal, MarkTradeGroupModal } from '../accounts/TradeGroupModals'
+import { parsePositiveInt } from '../../lib/routing'
 import { NewExperimentModal } from '../experiments/NewExperimentModal'
 import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
 import { DeploymentModal } from './DeploymentModal'
-import { SignalDetailPanel } from './SignalDetailPanel'
 import { StrategyDrawer } from './StrategyDrawer'
 import {
-  buildSignalExecutionMap,
-  calcExpirationDTE,
   formatExitChip,
   formatFilterChip,
   formatShortDateTime,
-  formatSpecDTE,
   formatSpecSchedule,
-  formatSpecShortDelta,
   formatSpecSizing,
-  isCancelableOrderStatus,
 } from './strategyUtils'
 
-const DETAIL_TABS = ['signals', 'positions', 'orders'] as const
-type DetailTab = (typeof DETAIL_TABS)[number]
+const WEEKDAY_LABELS: Record<number, string> = {
+  1: 'Mon',
+  2: 'Tue',
+  3: 'Wed',
+  4: 'Thu',
+  5: 'Fri',
+}
 
-const SIGNAL_SORT_OPTIONS = ['newest', 'strategy', 'risk_adjusted', 'pop', 'annual_return'] as const
-type SignalSortBy = (typeof SIGNAL_SORT_OPTIONS)[number]
+function formatRankByLabel(rankBy?: RankBy): string {
+  switch (rankBy) {
+    case 'risk_adjusted':
+      return 'Risk-Adjusted (AR × POP)'
+    case 'target_fit':
+      return 'Target Fit'
+    case 'pop':
+      return 'Probability of Profit (POP)'
+    case 'annual_return':
+      return 'Annualized Yield'
+    default:
+      return 'Risk-Adjusted (AR × POP)'
+  }
+}
 
-const GROUP_STATUS_VALUES = ['all', 'open', 'closed', 'expired', 'assigned'] as const
-const ORDER_STATUS_VALUES = ['', 'open', 'filled', 'canceled', 'rejected'] as const
+function formatLegSelector(leg: LegSpec): string {
+  const sel = leg.selector
+  if (!sel) return '—'
+  switch (sel.mode) {
+    case 'delta': {
+      const minD = sel.min_delta ?? 0
+      const maxD = sel.max_delta ?? 0
+      if (minD > 0 && maxD > 0) {
+        return Math.abs(minD - maxD) < 1e-6
+          ? `Delta ${minD.toFixed(2)}`
+          : `Delta ${minD.toFixed(2)} – ${maxD.toFixed(2)}`
+      }
+      if (maxD > 0) return `Delta ≤ ${maxD.toFixed(2)}`
+      if (minD > 0) return `Delta ≥ ${minD.toFixed(2)}`
+      return 'Delta'
+    }
+    case 'atm':
+      return 'At-the-Money (ATM)'
+    case 'offset_from': {
+      const offset = sel.strike_offset ?? 0
+      const sign = offset >= 0 ? '+' : '-'
+      const anchor = sel.anchor_leg_id || 'anchor'
+      const tol = sel.max_tolerance ? ` (±$${sel.max_tolerance})` : ''
+      return `${anchor} ${sign} $${Math.abs(offset)}${tol}`
+    }
+    case 'delta_from': {
+      const offset = sel.strike_offset ?? 0
+      const sign = offset >= 0 ? '+' : '-'
+      const anchor = sel.anchor_leg_id || 'anchor'
+      return `Delta ${sign}${Math.abs(offset).toFixed(2)} from ${anchor}`
+    }
+    default:
+      return sel.mode
+  }
+}
 
-function formatRunLabel(run: ScanRun): string {
-  const time = formatShortDateTime(run.started_at)
-  const mode = run.mode ? run.mode.toUpperCase() : 'SCAN'
-  return `#${run.id} · ${time} · ${mode}`
+function formatLegLiquidity(leg: LegSpec): string {
+  const liq = leg.liquidity
+  if (!liq) return 'Default'
+  const parts: string[] = []
+  if (liq.max_spread_pct && liq.max_spread_pct > 0) {
+    parts.push(`Spread ≤ ${formatPct(liq.max_spread_pct)}`)
+  }
+  if (liq.max_spread_abs && liq.max_spread_abs > 0) {
+    parts.push(`Spread ≤ ${formatCurrency(liq.max_spread_abs)}`)
+  }
+  if (liq.min_volume && liq.min_volume > 0) {
+    parts.push(`Vol ≥ ${liq.min_volume}`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Default'
+}
+
+function formatFilterTitle(f: FilterSpec): string {
+  switch (f.type) {
+    case 'orb':
+      return 'Opening Range Breakout (ORB)'
+    case 'trend':
+      return 'Intraday Trend'
+    case 'gap':
+      return 'Overnight Gap'
+    case 'vol_regime':
+      return 'Volatility Regime'
+    default:
+      return f.type
+  }
+}
+
+function formatExitTitle(e: ExitRuleSpec): string {
+  if (e.name?.trim()) return e.name.trim()
+  switch (e.trigger.type) {
+    case 'profit_pct':
+      return 'Take Profit'
+    case 'loss_pct':
+      return 'Stop Loss'
+    case 'trailing_stop':
+      return 'Trailing Stop'
+    case 'breakeven':
+      return 'Breakeven Stop'
+    case 'underlying_breach':
+      return 'Underlying Breach'
+    case 'short_delta_gte':
+      return 'Short Delta Limit'
+    case 'time_before_close':
+      return 'Forced EOD Close'
+    case 'dte_lte':
+      return 'DTE Exit'
+    default:
+      return e.trigger.type
+  }
 }
 
 export function StrategyDetailView() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const { strategyId: strategyIdParam } = useParams<{ strategyId: string }>()
-  const [searchParams, setSearchParams] = useSearchParams()
-
   const strategyId = parsePositiveInt(strategyIdParam)
 
-  // URL-synced view state
-  const activeTab = parseEnumParam<DetailTab>(searchParams.get('tab'), DETAIL_TABS, 'signals')
-  const selectedRunId = searchParams.get('run') || 'all'
-  const onlyAffordable = searchParams.get('affordable') === '1'
-  const onlyExecuted = searchParams.get('executed') === '1'
-  const viewSortBy = parseEnumParam<SignalSortBy>(
-    searchParams.get('sort'),
-    SIGNAL_SORT_OPTIONS,
-    'newest',
-  )
-  const selectedSignalId = parsePositiveInt(searchParams.get('signal'))
-  const groupStatusFilter = parseEnumParam(
-    searchParams.get('group_status'),
-    GROUP_STATUS_VALUES,
-    'all',
-  )
-  const orderStatusFilter = parseEnumParam(
-    searchParams.get('order_status'),
-    ORDER_STATUS_VALUES,
-    '',
-  )
-
-  const updateUrlParams = (updates: Record<string, string | null | undefined>, replace = true) => {
-    setSearchParams((prev) => mergeSearchParams(prev, updates), { replace })
-  }
-
-  const setActiveTab = (tab: DetailTab) => {
-    updateUrlParams({ tab: tab === 'signals' ? null : tab }, false)
-  }
-  const setSelectedRunId = (runId: string) => {
-    updateUrlParams({ run: runId === 'all' ? null : runId, signal: null })
-  }
-  const setOnlyAffordable = (checked: boolean) => {
-    updateUrlParams({ affordable: checked ? '1' : null })
-  }
-  const setOnlyExecuted = (checked: boolean) => {
-    updateUrlParams({ executed: checked ? '1' : null })
-  }
-  const setViewSortBy = (sort: SignalSortBy) => {
-    updateUrlParams({ sort: sort === 'newest' ? null : sort })
-  }
-  const setSelectedSignalId = (id: number | null) => {
-    updateUrlParams({ signal: id !== null ? String(id) : null }, false)
-  }
-  const setGroupStatusFilter = (status: string) => {
-    updateUrlParams({ group_status: status === 'all' ? null : status })
-  }
-  const setOrderStatusFilter = (status: string) => {
-    updateUrlParams({ order_status: status || null })
-  }
-  const jumpToSignal = (sigId: number) => {
-    updateUrlParams(
-      {
-        tab: null,
-        run: null,
-        affordable: null,
-        executed: null,
-        signal: String(sigId),
-      },
-      false,
-    )
-  }
-
-  // Local UI state
-  const [configExpanded, setConfigExpanded] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [deploymentModalOpen, setDeploymentModalOpen] = useState(false)
+  const [editingDeployment, setEditingDeployment] = useState<Deployment | null>(null)
   const [backtestModalOpen, setBacktestModalOpen] = useState(false)
-  const [closingGroup, setClosingGroup] = useState<TradeGroup | null>(null)
-  const [markingGroup, setMarkingGroup] = useState<TradeGroup | null>(null)
-  const [cancelingOrderId, setCancelingOrderId] = useState<number | null>(null)
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
-  // Queries
   const strategiesQuery = useQuery({
     queryKey: queryKeys.strategies,
     queryFn: api.getStrategies,
@@ -162,40 +167,6 @@ export function StrategyDetailView() {
   const accountsQuery = useQuery({
     queryKey: queryKeys.brokerAccounts,
     queryFn: api.getBrokerAccounts,
-  })
-
-  const perfQuery = useQuery({
-    queryKey: queryKeys.strategyPerformance,
-    queryFn: api.getStrategyPerformance,
-  })
-
-  const runsQuery = useQuery({
-    queryKey: queryKeys.scanRuns,
-    queryFn: api.getScanRuns,
-  })
-
-  const signalsQuery = useQuery({
-    queryKey: queryKeys.signals(selectedRunId, '', onlyAffordable, strategyId),
-    queryFn: () =>
-      api.getSignals({
-        run_id: selectedRunId,
-        strategy_id: strategyId,
-        only_affordable: onlyAffordable,
-        limit: 200,
-      }),
-    enabled: strategyId !== null,
-  })
-
-  const ordersQuery = useQuery({
-    queryKey: queryKeys.orders(null, strategyId, ''),
-    queryFn: () => api.getOrders({ strategy_id: strategyId }),
-    enabled: strategyId !== null,
-  })
-
-  const tradeGroupsQuery = useQuery({
-    queryKey: queryKeys.tradeGroups(null, strategyId, 'all'),
-    queryFn: () => api.getTradeGroups({ strategy_id: strategyId, status: 'all' }),
-    enabled: strategyId !== null,
   })
 
   const strategies = strategiesQuery.data ?? []
@@ -215,135 +186,29 @@ export function StrategyDetailView() {
   }, [strategyIdParam, strategyId, strategiesQuery.isLoading, strategy, navigate])
 
   const accounts = accountsQuery.data ?? []
+  const strategyDeployments = deploymentsQuery.data ?? []
 
-  const perf = useMemo(
-    () => (perfQuery.data ?? []).find((p) => p.strategy_id === strategyId) ?? null,
-    [perfQuery.data, strategyId],
-  )
-
-  const allOrders = ordersQuery.data ?? []
-  const allTradeGroups = tradeGroupsQuery.data ?? []
-  const rawSignals = signalsQuery.data?.signals ?? []
-
-  // Map open_order_id -> signal_id so Positions tab can link back to the originating signal
-  const orderById = useMemo(() => {
-    const map = new Map<number, (typeof allOrders)[number]>()
-    for (const o of allOrders) {
-      map.set(o.id, o)
-    }
-    return map
-  }, [allOrders])
-
-  // Map signal_id -> linked orders & trade groups
-  const signalExecMap = useMemo(
-    () => buildSignalExecutionMap(rawSignals, allOrders, allTradeGroups),
-    [rawSignals, allOrders, allTradeGroups],
-  )
-
-  // Relevant scan runs for the run selector dropdown
-  const strategyRuns = useMemo(() => {
-    const signalRunIds = new Set(rawSignals.map((s) => s.run_id))
-    return (runsQuery.data ?? []).filter(
-      (r) => r.strategy_id === strategyId || signalRunIds.has(r.id),
-    )
-  }, [runsQuery.data, rawSignals, strategyId])
-
-  const runById = useMemo(() => {
-    const map = new Map<number, ScanRun>()
-    for (const r of runsQuery.data ?? []) {
-      map.set(r.id, r)
-    }
-    return map
-  }, [runsQuery.data])
-
-  const filteredAndSortedSignals = useMemo<Signal[]>(() => {
-    let list = rawSignals
-    if (onlyExecuted) {
-      list = list.filter((sig) => {
-        const link = signalExecMap.get(sig.id)
-        return Boolean(link && (link.orders.length > 0 || link.tradeGroups.length > 0))
-      })
-    }
-    if (viewSortBy === 'newest') {
-      // Backend returns ORDER BY run_id DESC, id ASC when run_id=all
-      return list
-    }
-    if (viewSortBy === 'strategy') {
-      return [...list].sort((a, b) => a.id - b.id)
-    }
-    return [...list].sort((a, b) => {
-      if (viewSortBy === 'risk_adjusted') {
-        return b.annual_return * (b.pop ?? 0) - a.annual_return * (a.pop ?? 0)
-      }
-      if (viewSortBy === 'pop') {
-        const diff = (b.pop ?? 0) - (a.pop ?? 0)
-        return Math.abs(diff) > 1e-9 ? diff : b.annual_return - a.annual_return
-      }
-      return b.annual_return - a.annual_return
-    })
-  }, [rawSignals, onlyExecuted, signalExecMap, viewSortBy])
-
-  const selectedSignal = useMemo(
-    () => filteredAndSortedSignals.find((s) => s.id === selectedSignalId) ?? null,
-    [filteredAndSortedSignals, selectedSignalId],
-  )
-
-  const filteredTradeGroups = useMemo(() => {
-    if (groupStatusFilter === 'all') return allTradeGroups
-    return allTradeGroups.filter((g) => g.status.toLowerCase() === groupStatusFilter)
-  }, [allTradeGroups, groupStatusFilter])
-
-  const filteredOrders = useMemo(() => {
-    if (!orderStatusFilter) return allOrders
-    return allOrders.filter((o) => o.status.toLowerCase() === orderStatusFilter)
-  }, [allOrders, orderStatusFilter])
-
-  // Summary KPIs
-  const openGroups = useMemo(
-    () => allTradeGroups.filter((g) => g.status.toLowerCase() === 'open'),
-    [allTradeGroups],
-  )
-  const openCollateral = useMemo(
-    () => openGroups.reduce((sum, g) => sum + g.collateral, 0),
-    [openGroups],
-  )
-  const totalRealizedPL = useMemo(
-    () => allTradeGroups.reduce((sum, g) => sum + g.realized_pl, 0),
-    [allTradeGroups],
-  )
-  const executedSignalCount = useMemo(() => {
-    let count = 0
-    for (const sig of rawSignals) {
-      const link = signalExecMap.get(sig.id)
-      if (link && (link.orders.length > 0 || link.tradeGroups.length > 0)) {
-        count += 1
-      }
-    }
-    return count
-  }, [rawSignals, signalExecMap])
-
-  // Mutations
   const saveStrategyMutation = useMutation({
     mutationFn: (payload: StrategyPayload) => {
-      if (strategyId === null) {
-        return Promise.reject(new Error('Invalid strategy ID'))
-      }
-      return api.updateStrategy(strategyId, payload)
+      if (!strategy) throw new Error('Strategy not loaded')
+      return api.updateStrategy(strategy.id, payload)
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
       setDrawerOpen(false)
+      setBanner({ type: 'ok', text: 'Strategy parameters updated.' })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
     },
   })
-
-  const strategyDeployments = deploymentsQuery.data ?? []
 
   const toggleDeploymentMutation = useMutation({
     mutationFn: (dep: Deployment) => api.updateDeployment(dep.id, { enabled: !dep.enabled }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+    },
+    onError: (err) => {
+      setBanner({ type: 'err', text: (err as Error).message || 'Failed to toggle deployment.' })
     },
   })
 
@@ -366,66 +231,6 @@ export function StrategyDetailView() {
     },
   })
 
-  const closeGroupMutation = useMutation({
-    mutationFn: ({ id, payload }: { id: number; payload: CloseTradeGroupPayload }) =>
-      api.closeTradeGroup(id, payload),
-    onSuccess: (order) => {
-      setClosingGroup(null)
-      setBanner({
-        type: 'ok',
-        text: `Submitted closing order #${order.broker_order_id || order.id} (${order.status}).`,
-      })
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-    },
-  })
-
-  const markGroupMutation = useMutation({
-    mutationFn: ({ id, payload }: { id: number; payload: MarkTradeGroupPayload }) =>
-      api.markTradeGroup(id, payload),
-    onSuccess: (tg) => {
-      setMarkingGroup(null)
-      setBanner({
-        type: 'ok',
-        text: `Updated Group #${tg.id} to ${tg.status}.`,
-      })
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-    },
-  })
-
-  const deleteGroupMutation = useMutation({
-    mutationFn: (id: number) => api.deleteTradeGroup(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-    },
-    onError: (err) => {
-      setBanner({ type: 'err', text: (err as Error).message || 'Failed to delete position.' })
-    },
-  })
-
-  const cancelOrderMutation = useMutation({
-    mutationFn: (id: number) => {
-      setCancelingOrderId(id)
-      return api.cancelOrder(id)
-    },
-    onSuccess: (order) => {
-      setCancelingOrderId(null)
-      setBanner({
-        type: 'ok',
-        text: `Order #${order.broker_order_id || order.id} status: ${order.status}.`,
-      })
-      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-    },
-    onError: (err) => {
-      setCancelingOrderId(null)
-      setBanner({ type: 'err', text: (err as Error).message || 'Failed to cancel order.' })
-    },
-  })
-
   if (strategiesQuery.isLoading || !strategy) {
     return (
       <div className="p-12 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
@@ -436,11 +241,13 @@ export function StrategyDetailView() {
   }
 
   const meta = getStrategyMeta(strategy.structure)
-  const closingGroupAccount =
-    closingGroup?.broker_account_id != null
-      ? (accounts.find((a) => a.id === closingGroup.broker_account_id) ?? null)
-      : null
-  const isProductionAccount = closingGroupAccount?.env === 'production'
+  const spec = strategy.spec
+  const legs = spec?.legs ?? []
+  const filters = spec?.filters ?? []
+  const exits = spec?.exits ?? []
+  const constraints = spec?.constraints ?? {}
+  const weekdays = spec?.schedule?.weekdays ?? []
+  const entryWindow = spec?.schedule?.entry_window
 
   return (
     <div className="space-y-6">
@@ -483,7 +290,7 @@ export function StrategyDetailView() {
               onClick={() => {
                 if (
                   window.confirm(
-                    `Delete strategy "${strategy.name}"? Any deployments bound to it will also be deleted.`,
+                    `Delete strategy "${strategy.name}"? It will be unlinked from any deployments (empty deployments will be paused, preserving historical signals, orders, and positions).`,
                   )
                 ) {
                   deleteStrategyMutation.mutate(strategy.id)
@@ -508,7 +315,7 @@ export function StrategyDetailView() {
           <span
             className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${meta.badgeClass}`}
           >
-            {meta.shortLabel}
+            {meta.label}
           </span>
           <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)">
             {strategyDeployments.filter((d) => d.enabled).length} running /{' '}
@@ -517,18 +324,12 @@ export function StrategyDetailView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-(--e-secondary)">
-          <span className="font-mono-num">
-            {(strategy.spec?.symbols?.length ?? 0) > 0
-              ? strategy.spec.symbols.join(', ')
-              : 'No symbols'}
+          <span className="font-mono-num text-(--e-ink)">
+            {(spec?.symbols?.length ?? 0) > 0 ? spec.symbols.join(', ') : 'No symbols'}
           </span>
           <span className="text-(--e-muted)">·</span>
-          <span className="font-mono-num text-(--e-muted)">
-            Schedule: <span className="text-(--e-ink)">{formatSpecSchedule(strategy.spec)}</span>
-          </span>
-          <span className="text-(--e-muted)">·</span>
-          <span className="font-mono-num text-(--e-muted)">
-            Sizing: <span className="text-(--e-ink)">{formatSpecSizing(strategy.spec)}</span>
+          <span className="font-mono-num text-xs text-(--e-muted)">
+            Updated {formatShortDateTime(strategy.updated_at || strategy.created_at)}
           </span>
         </div>
       </div>
@@ -553,127 +354,290 @@ export function StrategyDetailView() {
         </div>
       )}
 
-      {/* Strategy KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 border border-(--e-hairline) rounded-(--r-md) bg-(--e-surface) overflow-hidden">
-        <div className="p-4 border-b lg:border-b-0 border-r border-(--e-hairline)">
-          <p className="text-xs text-(--e-muted)">Open Positions</p>
-          <p className="font-mono-num text-xl font-semibold text-(--e-ink) mt-1">
-            {openGroups.length}
-            <span className="text-sm font-normal text-(--e-muted) ml-1.5">
-              / {allTradeGroups.length} total
-            </span>
-          </p>
-          <p className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            Collateral: {formatCurrency(openCollateral, 0)}
-          </p>
-        </div>
-
-        <div className="p-4 border-b lg:border-b-0 lg:border-r border-(--e-hairline)">
-          <p className="text-xs text-(--e-muted)">Signals</p>
-          <p className="font-mono-num text-xl font-semibold text-(--e-ink) mt-1">
-            {rawSignals.length}
-          </p>
-          <p className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            {executedSignalCount} executed
-          </p>
-        </div>
-
-        <div className="p-4 border-r border-(--e-hairline)">
-          <p className="text-xs text-(--e-muted)">Orders</p>
-          <p className="font-mono-num text-xl font-semibold text-(--e-ink) mt-1">
-            {perf?.filled_orders ?? allOrders.filter((o) => o.status === 'filled').length}
-            <span className="text-sm font-normal text-(--e-muted) ml-1.5">
-              filled / {perf?.total_orders ?? allOrders.length}
-            </span>
-          </p>
-          <p className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            {perf?.open_orders ?? allOrders.filter((o) => isCancelableOrderStatus(o.status)).length}{' '}
-            working
-          </p>
-        </div>
-
-        <div className="p-4">
-          <p className="text-xs text-(--e-muted)">Realized P&amp;L</p>
-          <p
-            className={`font-mono-num text-xl font-semibold mt-1 ${
-              totalRealizedPL > 0
-                ? 'text-(--e-profit)'
-                : totalRealizedPL < 0
-                  ? 'text-(--e-loss)'
-                  : 'text-(--e-ink)'
-            }`}
-          >
-            {totalRealizedPL >= 0 ? '+' : ''}
-            {formatCurrency(totalRealizedPL)}
-          </p>
-          <p className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            Credit collected: {formatCurrency(perf?.credit_collected ?? 0)}
-          </p>
-        </div>
-      </div>
-
-      {/* Collapsible Strategy Parameters Strip */}
+      {/* Strategy Specification Overview (Always Expanded) */}
       <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setConfigExpanded((v) => !v)}
-          className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-(--e-row-active) transition-colors"
-        >
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-            <span className="inline-flex items-center gap-1.5 font-medium text-(--e-ink)">
-              {configExpanded ? (
-                <ChevronDown className="w-4 h-4 text-(--e-muted)" />
-              ) : (
-                <ChevronRight className="w-4 h-4 text-(--e-muted)" />
-              )}
-              Parameters
-            </span>
-            <span className="font-mono-num text-xs text-(--e-muted)">
-              {formatSpecDTE(strategy.spec)} · {formatSpecShortDelta(strategy.spec)} · Min Yield{' '}
-              {formatPct(strategy.spec?.constraints?.min_annual_return ?? 0)} ·{' '}
-              <span className="capitalize">{strategy.spec?.entry?.pricing_mode ?? 'mid'}</span>
-            </span>
-          </div>
-          <span className="text-xs text-(--e-muted) shrink-0">
-            {configExpanded ? 'Hide' : 'Details'}
-          </span>
-        </button>
+        <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between gap-3">
+          <h3 className="font-serif-editorial text-base text-(--e-ink)">Strategy Specification</h3>
+          <button
+            type="button"
+            onClick={() => {
+              saveStrategyMutation.reset()
+              setDrawerOpen(true)
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            Edit Parameters
+          </button>
+        </div>
 
-        {configExpanded && (
-          <div className="px-4 py-3 border-t border-(--e-hairline) grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
-            <div>
-              <p className="text-xs text-(--e-muted)">Legs ({strategy.spec?.legs?.length ?? 0})</p>
-              <p className="font-mono-num text-(--e-ink) mt-0.5">
-                {formatSpecDTE(strategy.spec)} · {formatSpecShortDelta(strategy.spec)}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-(--e-muted)">Filters</p>
-              <p className="font-mono-num text-(--e-ink) mt-0.5">
-                {(strategy.spec?.filters?.length ?? 0) > 0
-                  ? (strategy.spec.filters ?? []).map(formatFilterChip).join(' · ')
-                  : 'None'}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-(--e-muted)">Exit Rules</p>
-              <p className="font-mono-num text-(--e-ink) mt-0.5">
-                {(strategy.spec?.exits?.length ?? 0) > 0
-                  ? (strategy.spec.exits ?? []).map(formatExitChip).join(' · ')
-                  : 'Manual Exit'}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-(--e-muted)">Entry &amp; Sizing</p>
-              <p className="font-mono-num text-(--e-ink) mt-0.5">
-                {`${formatSpecSizing(strategy.spec)} · ${strategy.spec?.entry?.pricing_mode ?? 'mid'}/${strategy.spec?.entry?.order_type ?? 'limit'}${strategy.spec?.max_open_positions ? ` · Max ${strategy.spec.max_open_positions} open` : ''}`}
-              </p>
+        {/* Core Parameters 4-Column Summary Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border-b border-(--e-hairline)">
+          {/* Schedule */}
+          <div className="p-4 border-b lg:border-b-0 sm:border-r border-(--e-hairline) space-y-2">
+            <p className="text-xs font-medium text-(--e-muted) uppercase tracking-wider">
+              Schedule (ET)
+            </p>
+            <div className="space-y-1 text-sm">
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Cadence</span>
+                <span className="font-mono-num text-(--e-ink) text-right">
+                  {formatSpecSchedule(spec)}
+                </span>
+              </div>
+              {entryWindow?.start && entryWindow?.end && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-(--e-muted)">Entry Window</span>
+                  <span className="font-mono-num text-(--e-ink)">
+                    {entryWindow.start} – {entryWindow.end}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Weekdays</span>
+                <span className="font-mono-num text-(--e-ink)">
+                  {weekdays.length > 0 && weekdays.length < 5
+                    ? weekdays.map((d) => WEEKDAY_LABELS[d] ?? String(d)).join(', ')
+                    : 'Mon – Fri'}
+                </span>
+              </div>
             </div>
           </div>
-        )}
+
+          {/* Entry & Execution */}
+          <div className="p-4 border-b lg:border-b-0 lg:border-r border-(--e-hairline) space-y-2">
+            <p className="text-xs font-medium text-(--e-muted) uppercase tracking-wider">
+              Entry &amp; Pricing
+            </p>
+            <div className="space-y-1 text-sm">
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Order Type</span>
+                <span className="font-mono-num text-(--e-ink) capitalize">
+                  {spec?.entry?.order_type ?? 'limit'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Pricing Mode</span>
+                <span className="font-mono-num text-(--e-ink) capitalize">
+                  {spec?.entry?.pricing_mode ?? 'mid'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Cancel Timeout</span>
+                <span className="font-mono-num text-(--e-ink)">
+                  {spec?.entry?.cancel_after_min ? `${spec.entry.cancel_after_min} min` : 'Day'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Sizing & Risk Cap */}
+          <div className="p-4 border-b sm:border-b-0 sm:border-r border-(--e-hairline) space-y-2">
+            <p className="text-xs font-medium text-(--e-muted) uppercase tracking-wider">
+              Sizing &amp; Limits
+            </p>
+            <div className="space-y-1 text-sm">
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Position Size</span>
+                <span className="font-mono-num text-(--e-ink)">{formatSpecSizing(spec)}</span>
+              </div>
+              {spec?.sizing?.mode === 'risk_pct' && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-(--e-muted)">Qty Bounds</span>
+                  <span className="font-mono-num text-(--e-ink)">
+                    {spec.sizing.min_qty ?? 1} – {spec.sizing.max_qty || '∞'}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Max Open Positions</span>
+                <span className="font-mono-num text-(--e-ink)">
+                  {spec?.max_open_positions ? `${spec.max_open_positions}` : 'Unlimited'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Candidate Policy & Ranking */}
+          <div className="p-4 space-y-2">
+            <p className="text-xs font-medium text-(--e-muted) uppercase tracking-wider">
+              Selection Policy
+            </p>
+            <div className="space-y-1 text-sm">
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Rank By</span>
+                <span className="font-mono-num text-(--e-ink) text-right">
+                  {formatRankByLabel(constraints.rank_by)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Min Yield / POP</span>
+                <span className="font-mono-num text-(--e-ink)">
+                  {constraints.min_annual_return ? formatPct(constraints.min_annual_return) : '0%'}
+                  {' / '}
+                  {constraints.min_pop ? formatPct(constraints.min_pop) : 'Any'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-(--e-muted)">Credit / Width</span>
+                <span className="font-mono-num text-(--e-ink)">
+                  {constraints.min_net_credit
+                    ? `≥ ${formatCurrency(constraints.min_net_credit)}`
+                    : 'Any'}
+                  {constraints.min_credit_to_width
+                    ? ` · ≥ ${formatPct(constraints.min_credit_to_width)}`
+                    : ''}
+                  {constraints.max_net_debit
+                    ? ` · Debit ≤ ${formatCurrency(constraints.max_net_debit)}`
+                    : ''}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Legs Breakdown Table */}
+        <div className="border-b border-(--e-hairline)">
+          <div className="px-4 py-2.5 bg-(--e-canvas)/50 border-b border-(--e-hairline) flex items-center justify-between">
+            <span className="text-xs font-medium text-(--e-muted) uppercase tracking-wider">
+              Option Legs ({legs.length})
+            </span>
+          </div>
+          {legs.length === 0 ? (
+            <div className="px-4 py-4 text-sm text-(--e-muted)">No legs configured.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
+                    <th className="pl-4 pr-3 py-2 font-medium">Leg ID</th>
+                    <th className="px-3 py-2 font-medium">Side</th>
+                    <th className="px-3 py-2 font-medium">Option</th>
+                    <th className="px-3 py-2 font-medium">Ratio</th>
+                    <th className="px-3 py-2 font-medium">DTE Range</th>
+                    <th className="px-3 py-2 font-medium">Strike Selection</th>
+                    <th className="pl-3 pr-4 py-2 font-medium">Liquidity</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {legs.map((leg, idx) => {
+                    const minDte = leg.dte?.min ?? 0
+                    const maxDte = leg.dte?.max ?? 0
+                    const dteLabel =
+                      minDte === 0 && maxDte === 0
+                        ? '0DTE'
+                        : minDte === maxDte
+                          ? `${minDte}d`
+                          : `${minDte} – ${maxDte}d`
+                    return (
+                      <tr
+                        key={leg.id || idx}
+                        className="border-b last:border-b-0 border-(--e-hairline)"
+                      >
+                        <td className="pl-4 pr-3 py-2.5 font-mono-num text-xs text-(--e-secondary)">
+                          {leg.id || `leg_${idx + 1}`}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium uppercase border ${
+                              leg.side === 'sell'
+                                ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+                                : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)'
+                            }`}
+                          >
+                            {leg.side}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-num uppercase text-(--e-ink)">
+                          {leg.right}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-num text-(--e-ink)">
+                          {leg.qty_ratio || 1}x
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-num text-(--e-ink) whitespace-nowrap">
+                          {dteLabel}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono-num text-(--e-ink) whitespace-nowrap">
+                          {formatLegSelector(leg)}
+                        </td>
+                        <td className="pl-3 pr-4 py-2.5 font-mono-num text-xs text-(--e-secondary) whitespace-nowrap">
+                          {formatLegLiquidity(leg)}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Entry Filters & Exit Rules (2-Column Breakdown) */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-(--e-hairline)">
+          {/* Entry Filters */}
+          <div className="p-4 space-y-2.5">
+            <p className="text-xs font-medium text-(--e-muted) uppercase tracking-wider">
+              Entry Filters ({filters.length})
+            </p>
+            {filters.length === 0 ? (
+              <p className="text-sm text-(--e-muted)">
+                No market filters — strategy scans every scheduled tick.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {filters.map((f) => {
+                  const chip = formatFilterChip(f)
+                  return (
+                    <div
+                      key={`${f.type}-${chip}`}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)"
+                    >
+                      <span className="text-sm text-(--e-ink)">{formatFilterTitle(f)}</span>
+                      <span className="font-mono-num text-xs text-(--e-secondary)">{chip}</span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Exit Rules */}
+          <div className="p-4 space-y-2.5">
+            <p className="text-xs font-medium text-(--e-muted) uppercase tracking-wider">
+              Exit Rules ({exits.length})
+            </p>
+            {exits.length === 0 ? (
+              <p className="text-sm text-(--e-muted)">
+                Manual exit only — open positions are held until expiration or manual close.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {exits.map((ex) => {
+                  const chip = formatExitChip(ex)
+                  return (
+                    <div
+                      key={`${ex.name ?? ''}-${ex.trigger.type}-${chip}`}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas)"
+                    >
+                      <div className="min-w-0">
+                        <span className="text-sm text-(--e-ink)">{formatExitTitle(ex)}</span>
+                        <span className="text-xs text-(--e-muted) ml-2 uppercase font-mono-num">
+                          {ex.order_type || 'limit'}
+                        </span>
+                      </div>
+                      <span className="font-mono-num text-xs text-(--e-secondary) shrink-0">
+                        {chip}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
-      {/* Deployments Management Section */}
+      {/* Deployments Section */}
       <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
         <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between gap-3">
           <div className="flex items-center gap-1.5">
@@ -701,15 +665,16 @@ export function StrategyDetailView() {
         ) : strategyDeployments.length === 0 ? (
           <div className="px-4 py-6 text-center text-sm text-(--e-muted)">
             Not deployed — create a <span className="text-(--e-ink)">Signal Only</span> or{' '}
-            <span className="text-(--e-ink)">Auto</span> deployment to run this strategy on
-            schedule.
+            <span className="text-(--e-ink)">Auto</span> deployment to run this strategy on schedule
+            and view live signals, positions, and orders.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm border-collapse text-left">
               <thead>
                 <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                  <th className="pl-4 pr-3 py-2 font-medium">Mode</th>
+                  <th className="pl-4 pr-3 py-2 font-medium">Deployment</th>
+                  <th className="px-3 py-2 font-medium">Mode</th>
                   <th className="px-3 py-2 font-medium">Account</th>
                   <th className="px-3 py-2 font-medium">Status</th>
                   <th className="px-3 py-2 font-medium">Created</th>
@@ -730,6 +695,19 @@ export function StrategyDetailView() {
                       className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active)"
                     >
                       <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
+                        <Link
+                          to={`/deployments/${dep.id}`}
+                          className="font-medium text-(--e-ink) hover:underline"
+                        >
+                          {dep.name || `Deployment #${dep.id}`}
+                        </Link>
+                        {dep.strategies.length > 1 && (
+                          <span className="ml-2 text-xs font-mono-num text-(--e-muted)">
+                            ({dep.strategies.length} strategies)
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
                         {dep.mode === 'auto' ? (
                           <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
                             Auto
@@ -755,9 +733,12 @@ export function StrategyDetailView() {
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         <button
                           type="button"
-                          disabled={toggleDeploymentMutation.isPending}
+                          disabled={
+                            toggleDeploymentMutation.isPending ||
+                            (!dep.enabled && dep.strategy_ids.length === 0)
+                          }
                           onClick={() => toggleDeploymentMutation.mutate(dep)}
-                          className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
+                          className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors disabled:opacity-50 ${
                             dep.enabled
                               ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
                               : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
@@ -770,636 +751,35 @@ export function StrategyDetailView() {
                         {formatShortDateTime(dep.created_at)}
                       </td>
                       <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={deleteDeploymentMutation.isPending}
-                          onClick={() => {
-                            if (window.confirm('Delete this deployment?')) {
-                              deleteDeploymentMutation.mutate(dep.id)
-                            }
-                          }}
-                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
-                          title="Delete deployment"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingDeployment(dep)}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                            title="Edit deployment"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deleteDeploymentMutation.isPending}
+                            onClick={() => {
+                              if (window.confirm('Delete this deployment?')) {
+                                deleteDeploymentMutation.mutate(dep.id)
+                              }
+                            }}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                            title="Delete deployment"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )
                 })}
               </tbody>
             </table>
-          </div>
-        )}
-      </div>
-
-      {/* Main Tabbed Workspace */}
-      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-        {/* Top Tab Bar */}
-        <div className="px-4 pt-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-6 overflow-x-auto whitespace-nowrap">
-            <button
-              type="button"
-              onClick={() => setActiveTab('signals')}
-              className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
-                activeTab === 'signals'
-                  ? 'border-(--e-ink) text-(--e-ink)'
-                  : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
-              }`}
-            >
-              Signals{' '}
-              <span className="font-mono-num text-xs text-(--e-muted) ml-1">
-                ({rawSignals.length})
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('positions')}
-              className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
-                activeTab === 'positions'
-                  ? 'border-(--e-ink) text-(--e-ink)'
-                  : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
-              }`}
-            >
-              Positions{' '}
-              <span className="font-mono-num text-xs text-(--e-muted) ml-1">
-                ({openGroups.length} open / {allTradeGroups.length})
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('orders')}
-              className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
-                activeTab === 'orders'
-                  ? 'border-(--e-ink) text-(--e-ink)'
-                  : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
-              }`}
-            >
-              Orders{' '}
-              <span className="font-mono-num text-xs text-(--e-muted) ml-1">
-                ({allOrders.length})
-              </span>
-            </button>
-          </div>
-
-          {/* Contextual Filters per Tab */}
-          {activeTab === 'signals' && (
-            <div className="flex flex-wrap items-center gap-3 pb-2.5">
-              <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={onlyExecuted}
-                  onChange={(e) => setOnlyExecuted(e.target.checked)}
-                  className="accent-(--e-ink)"
-                />
-                Executed Only
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={onlyAffordable}
-                  onChange={(e) => setOnlyAffordable(e.target.checked)}
-                  className="accent-(--e-ink)"
-                />
-                Affordable Only
-              </label>
-
-              <select
-                value={viewSortBy}
-                onChange={(e) => setViewSortBy(e.target.value as SignalSortBy)}
-                className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1.5 text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
-                title="Sort signals"
-              >
-                <option value="newest">Sort: Newest Runs</option>
-                <option value="strategy">Sort: Strategy Rank</option>
-                <option value="risk_adjusted">Sort: Risk-Adj (AR × POP)</option>
-                <option value="pop">Sort: POP</option>
-                <option value="annual_return">Sort: Ann. Yield</option>
-              </select>
-
-              <select
-                value={selectedRunId}
-                onChange={(e) => setSelectedRunId(e.target.value)}
-                className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1.5 text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
-                title="Filter by scan run"
-              >
-                <option value="all">All Runs</option>
-                {strategyRuns.map((run) => (
-                  <option key={run.id} value={String(run.id)}>
-                    {formatRunLabel(run)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {activeTab === 'positions' && (
-            <div className="flex items-center gap-1.5 pb-2.5">
-              {GROUP_STATUS_VALUES.map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setGroupStatusFilter(st)}
-                  className={`px-2.5 py-1 rounded-(--r-sm) text-xs font-medium capitalize border transition-colors ${
-                    groupStatusFilter === st
-                      ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink)'
-                      : 'border-(--e-hairline) text-(--e-muted) hover:text-(--e-ink)'
-                  }`}
-                >
-                  {st}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {activeTab === 'orders' && (
-            <div className="flex items-center gap-1.5 pb-2.5">
-              {ORDER_STATUS_VALUES.map((st) => (
-                <button
-                  key={st || 'all'}
-                  type="button"
-                  onClick={() => setOrderStatusFilter(st)}
-                  className={`px-2.5 py-1 rounded-(--r-sm) text-xs font-medium capitalize border transition-colors ${
-                    orderStatusFilter === st
-                      ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink)'
-                      : 'border-(--e-hairline) text-(--e-muted) hover:text-(--e-ink)'
-                  }`}
-                >
-                  {st || 'All'}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Tab 1: Signals (with linked Positions & Orders) */}
-        {activeTab === 'signals' && (
-          <div className="grid grid-cols-1 xl:grid-cols-12 items-start">
-            <div className={`${selectedSignal ? 'xl:col-span-7' : 'xl:col-span-12'} min-w-0`}>
-              {signalsQuery.isLoading ? (
-                <div className="p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                  <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
-                  Loading signals...
-                </div>
-              ) : signalsQuery.isError ? (
-                <div className="p-8 text-center text-sm text-(--e-loss)">
-                  {(signalsQuery.error as Error).message}
-                </div>
-              ) : filteredAndSortedSignals.length === 0 ? (
-                <div className="p-10 text-center space-y-1">
-                  <p className="font-serif-editorial text-lg text-(--e-ink)">No signals</p>
-                  <p className="text-sm text-(--e-muted)">Run a scan or adjust filters.</p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                        <th className="pl-4 pr-3 py-2.5 font-medium">Time / Run</th>
-                        <th className="px-3 py-2.5 font-medium">Ticker</th>
-                        <th className="px-3 py-2.5 font-medium">
-                          <span className="inline-flex items-center gap-1">
-                            Exp / DTE <InfoTip term="dte" />
-                          </span>
-                        </th>
-                        <th className="px-3 py-2.5 font-medium">Legs</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Credit</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Risk</th>
-                        <th className="px-3 py-2.5 font-medium text-right">
-                          <span className="inline-flex items-center gap-1">
-                            POP / Yield <InfoTip term="pop" />
-                          </span>
-                        </th>
-                        <th className="pl-3 pr-4 py-2.5 font-medium">Position / Order</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredAndSortedSignals.map((sig) => {
-                        const active = sig.id === selectedSignalId
-                        const link = signalExecMap.get(sig.id)
-                        const primaryGroup = link?.tradeGroups[0] ?? null
-                        const primaryOrder = link?.openOrders[0] ?? null
-                        const runInfo = runById.get(sig.run_id)
-                        return (
-                          <tr
-                            key={sig.id}
-                            onClick={() => setSelectedSignalId(sig.id)}
-                            className={`cursor-pointer border-b border-(--e-hairline) transition-colors ${
-                              active
-                                ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
-                                : 'hover:bg-(--e-row-active)'
-                            }`}
-                          >
-                            <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
-                              <div className="text-(--e-ink) font-mono-num text-xs">
-                                {formatShortDateTime(sig.created_at || runInfo?.started_at)}
-                              </div>
-                              <div className="text-xs font-mono-num text-(--e-muted)">
-                                Run #{sig.run_id}
-                              </div>
-                            </td>
-                            <td className="px-3 py-2.5 whitespace-nowrap">
-                              <div className="font-semibold text-(--e-ink)">{sig.symbol}</div>
-                              <div className="text-xs text-(--e-muted) font-mono-num">
-                                ${sig.underlying_price.toFixed(2)}
-                              </div>
-                            </td>
-                            <td className="px-3 py-2.5 whitespace-nowrap">
-                              <div className="text-(--e-ink) font-mono-num">{sig.expiration}</div>
-                              <div className="text-xs font-mono-num">
-                                {sig.dte === 0 ? (
-                                  <span className="text-(--e-caution) font-semibold">0DTE</span>
-                                ) : (
-                                  <span className="text-(--e-muted)">{sig.dte}d</span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
-                              {formatLegsSummary(sig.legs)}
-                            </td>
-                            <td className="px-3 py-2.5 text-right font-mono-num font-medium text-(--e-profit) whitespace-nowrap">
-                              {formatCurrency(sig.net_credit)}
-                            </td>
-                            <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                              {formatCurrency(sig.max_loss || sig.collateral, 0)}
-                            </td>
-                            <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                              <div className="font-semibold text-(--e-ink)">
-                                {formatPct(sig.annual_return)}
-                              </div>
-                              <div className="text-xs text-(--e-muted)">
-                                POP {formatPct(sig.pop ?? 0)}
-                              </div>
-                            </td>
-                            <td className="pl-3 pr-4 py-2.5 whitespace-nowrap">
-                              {primaryGroup ? (
-                                <div className="space-y-0.5">
-                                  <span
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(primaryGroup.status)}`}
-                                  >
-                                    {primaryGroup.status} · {primaryGroup.remaining_quantity}/
-                                    {primaryGroup.open_quantity}x
-                                  </span>
-                                  <div className="text-xs font-mono-num">
-                                    {primaryGroup.status === 'open' ? (
-                                      <span className="text-(--e-muted)">
-                                        Entry {formatCurrency(primaryGroup.entry_credit)}
-                                      </span>
-                                    ) : (
-                                      <span
-                                        className={
-                                          primaryGroup.realized_pl >= 0
-                                            ? 'text-(--e-profit)'
-                                            : 'text-(--e-loss)'
-                                        }
-                                      >
-                                        P&amp;L {primaryGroup.realized_pl >= 0 ? '+' : ''}
-                                        {formatCurrency(primaryGroup.realized_pl)}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              ) : primaryOrder ? (
-                                <div className="space-y-0.5">
-                                  <span
-                                    className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(primaryOrder.status)}`}
-                                  >
-                                    Order {primaryOrder.status}
-                                  </span>
-                                  <div className="text-xs font-mono-num text-(--e-muted)">
-                                    {primaryOrder.quantity}x @{' '}
-                                    {formatCurrency(
-                                      primaryOrder.avg_fill_price || primaryOrder.limit_price,
-                                    )}
-                                  </div>
-                                </div>
-                              ) : (
-                                <span className="text-xs text-(--e-muted)">Not executed</span>
-                              )}
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-            {/* Right Signal Detail Panel (with Linked Position & Orders) */}
-            {selectedSignal && (
-              <div className="xl:col-span-5 border-t xl:border-t-0 xl:border-l border-(--e-hairline) min-w-0">
-                <SignalDetailPanel
-                  signal={selectedSignal}
-                  executionLink={signalExecMap.get(selectedSignal.id)}
-                  onCloseGroup={(tg) => {
-                    closeGroupMutation.reset()
-                    setClosingGroup(tg)
-                  }}
-                  onMarkGroup={(tg) => {
-                    markGroupMutation.reset()
-                    setMarkingGroup(tg)
-                  }}
-                  onCancelOrder={(orderId) => cancelOrderMutation.mutate(orderId)}
-                  cancelingOrderId={cancelingOrderId}
-                  onClose={() => setSelectedSignalId(null)}
-                />
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 2: Strategy Positions (Trade Groups) */}
-        {activeTab === 'positions' && (
-          <div>
-            {tradeGroupsQuery.isLoading ? (
-              <div className="p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
-                Loading positions...
-              </div>
-            ) : filteredTradeGroups.length === 0 ? (
-              <div className="p-10 text-center space-y-1">
-                <p className="font-serif-editorial text-lg text-(--e-ink)">No positions</p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                      <th className="pl-4 pr-3 py-2.5 font-medium">Group</th>
-                      <th className="px-3 py-2.5 font-medium">Symbol / Legs</th>
-                      <th className="px-3 py-2.5 font-medium">Exp / DTE</th>
-                      <th className="px-3 py-2.5 font-medium text-right">Qty</th>
-                      <th className="px-3 py-2.5 font-medium text-right">Entry Credit</th>
-                      <th className="px-3 py-2.5 font-medium text-right">
-                        <span className="inline-flex items-center gap-1">
-                          Collateral <InfoTip term="collateral" />
-                        </span>
-                      </th>
-                      <th className="px-3 py-2.5 font-medium text-right">
-                        <span className="inline-flex items-center gap-1">
-                          Realized P&amp;L <InfoTip term="realized_pl" />
-                        </span>
-                      </th>
-                      <th className="px-3 py-2.5 font-medium">Signal</th>
-                      <th className="px-3 py-2.5 font-medium">Status</th>
-                      <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredTradeGroups.map((tg) => {
-                      const openOrder =
-                        tg.open_order_id != null ? orderById.get(tg.open_order_id) : null
-                      const sourceSignalId = openOrder?.signal_id ?? null
-                      return (
-                        <tr
-                          key={tg.id}
-                          className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
-                        >
-                          <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
-                            <div className="font-mono-num font-medium text-(--e-ink)">#{tg.id}</div>
-                            <div className="text-xs font-mono-num text-(--e-muted)">
-                              {formatShortDateTime(tg.opened_at)}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            <div className="font-semibold text-(--e-ink)">{tg.symbol}</div>
-                            <div className="text-xs font-mono-num text-(--e-secondary)">
-                              {formatLegsSummary(tg.legs)}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap font-mono-num">
-                            <div className="text-(--e-ink)">{tg.expiration || '—'}</div>
-                            <div className="text-xs text-(--e-muted)">
-                              {calcExpirationDTE(tg.expiration)}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap text-(--e-ink)">
-                            {tg.remaining_quantity} / {tg.open_quantity}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit) whitespace-nowrap">
-                            {formatCurrency(tg.entry_credit)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                            {formatCurrency(tg.collateral, 0)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                            <span
-                              className={
-                                tg.realized_pl > 0
-                                  ? 'text-(--e-profit) font-medium'
-                                  : tg.realized_pl < 0
-                                    ? 'text-(--e-loss) font-medium'
-                                    : 'text-(--e-muted)'
-                              }
-                            >
-                              {tg.realized_pl >= 0 ? '+' : ''}
-                              {formatCurrency(tg.realized_pl)}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            {sourceSignalId != null ? (
-                              <button
-                                type="button"
-                                onClick={() => jumpToSignal(sourceSignalId)}
-                                className="font-mono-num text-xs text-(--e-ink) underline decoration-(--e-hairline-strong) hover:opacity-80"
-                              >
-                                Signal #{sourceSignalId}
-                              </button>
-                            ) : (
-                              <span className="text-xs text-(--e-muted) capitalize">
-                                {tg.source || '—'}
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            <span
-                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(tg.status)}`}
-                            >
-                              {tg.status}
-                            </span>
-                            {tg.close_reason && (
-                              <div className="text-xs text-(--e-muted) mt-0.5">
-                                {tg.close_reason}
-                              </div>
-                            )}
-                          </td>
-                          <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
-                              {tg.status === 'open' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      closeGroupMutation.reset()
-                                      setClosingGroup(tg)
-                                    }}
-                                    className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
-                                  >
-                                    Close
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      markGroupMutation.reset()
-                                      setMarkingGroup(tg)
-                                    }}
-                                    className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-secondary) hover:text-(--e-ink) transition-colors"
-                                  >
-                                    Mark
-                                  </button>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (window.confirm(`Delete trade group #${tg.id}?`)) {
-                                    deleteGroupMutation.mutate(tg.id)
-                                  }
-                                }}
-                                className="p-1 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
-                                title="Delete trade group"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 3: Strategy Orders */}
-        {activeTab === 'orders' && (
-          <div>
-            {ordersQuery.isLoading ? (
-              <div className="p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
-                Loading orders...
-              </div>
-            ) : filteredOrders.length === 0 ? (
-              <div className="p-10 text-center space-y-1">
-                <p className="font-serif-editorial text-lg text-(--e-ink)">No orders</p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                      <th className="pl-4 pr-3 py-2.5 font-medium">Time / ID</th>
-                      <th className="px-3 py-2.5 font-medium">Intent</th>
-                      <th className="px-3 py-2.5 font-medium">Symbol / Legs</th>
-                      <th className="px-3 py-2.5 font-medium text-right">Qty</th>
-                      <th className="px-3 py-2.5 font-medium text-right">Limit / Fill</th>
-                      <th className="px-3 py-2.5 font-medium">Signal / Group</th>
-                      <th className="px-3 py-2.5 font-medium">Status</th>
-                      <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredOrders.map((ord) => (
-                      <tr
-                        key={ord.id}
-                        className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
-                      >
-                        <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
-                          <div className="font-mono-num text-xs text-(--e-ink)">
-                            {formatShortDateTime(ord.created_at)}
-                          </div>
-                          <div className="font-mono-num text-xs text-(--e-muted)">
-                            #{ord.broker_order_id || ord.id}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 whitespace-nowrap font-mono-num text-xs uppercase text-(--e-secondary)">
-                          {ord.order_intent || 'open'}
-                        </td>
-                        <td className="px-3 py-2.5 whitespace-nowrap">
-                          <div className="font-semibold text-(--e-ink)">{ord.symbol}</div>
-                          <div className="text-xs font-mono-num text-(--e-secondary)">
-                            {formatLegsSummary(ord.legs)}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap text-(--e-ink)">
-                          {ord.filled_quantity ?? 0}/{ord.quantity}
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                          <div className="text-(--e-ink)">{formatCurrency(ord.limit_price)}</div>
-                          {ord.avg_fill_price > 0 && (
-                            <div className="text-xs text-(--e-profit)">
-                              Fill {formatCurrency(ord.avg_fill_price)}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-3 py-2.5 whitespace-nowrap">
-                          <div className="flex flex-col gap-0.5 text-xs font-mono-num">
-                            {ord.signal_id != null && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (ord.signal_id != null) jumpToSignal(ord.signal_id)
-                                }}
-                                className="text-left text-(--e-ink) underline decoration-(--e-hairline-strong) hover:opacity-80"
-                              >
-                                Signal #{ord.signal_id}
-                              </button>
-                            )}
-                            {ord.trade_group_id != null && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab('positions')}
-                                className="text-left text-(--e-secondary) hover:text-(--e-ink)"
-                              >
-                                Group #{ord.trade_group_id}
-                              </button>
-                            )}
-                            {ord.signal_id == null && ord.trade_group_id == null && (
-                              <span className="text-(--e-muted)">—</span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 whitespace-nowrap">
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(ord.status)}`}
-                          >
-                            {ord.status}
-                          </span>
-                          {ord.error_msg && (
-                            <div className="text-xs text-(--e-loss) max-w-[220px] truncate mt-0.5">
-                              {ord.error_msg}
-                            </div>
-                          )}
-                        </td>
-                        <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                          {isCancelableOrderStatus(ord.status) ? (
-                            <button
-                              type="button"
-                              onClick={() => cancelOrderMutation.mutate(ord.id)}
-                              disabled={cancelingOrderId === ord.id}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-loss)/35 text-xs text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-50 transition-colors"
-                            >
-                              {cancelingOrderId === ord.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <XCircle className="w-3.5 h-3.5" />
-                              )}
-                              Cancel
-                            </button>
-                          ) : (
-                            <span className="text-xs text-(--e-muted)">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </div>
         )}
       </div>
@@ -1416,32 +796,18 @@ export function StrategyDetailView() {
         onSave={(payload) => saveStrategyMutation.mutate(payload)}
       />
 
-      {/* Position Close / Mark Modals */}
-      {closingGroup && (
-        <CloseTradeGroupModal
-          group={closingGroup}
-          isProduction={isProductionAccount}
-          isPending={closeGroupMutation.isPending}
-          error={closeGroupMutation.isError ? (closeGroupMutation.error as Error).message : null}
-          onClose={() => setClosingGroup(null)}
-          onSubmit={(payload) => closeGroupMutation.mutate({ id: closingGroup.id, payload })}
-        />
-      )}
-
-      {markingGroup && (
-        <MarkTradeGroupModal
-          group={markingGroup}
-          isPending={markGroupMutation.isPending}
-          error={markGroupMutation.isError ? (markGroupMutation.error as Error).message : null}
-          onClose={() => setMarkingGroup(null)}
-          onSubmit={(payload) => markGroupMutation.mutate({ id: markingGroup.id, payload })}
-        />
-      )}
-
       {deploymentModalOpen && (
         <DeploymentModal
           initialStrategyId={strategy.id}
+          onCreated={(dep) => navigate(`/deployments/${dep.id}`)}
           onClose={() => setDeploymentModalOpen(false)}
+        />
+      )}
+
+      {editingDeployment && (
+        <DeploymentModal
+          editingDeployment={editingDeployment}
+          onClose={() => setEditingDeployment(null)}
         />
       )}
 

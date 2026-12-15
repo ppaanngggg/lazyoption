@@ -9,6 +9,7 @@ import {
   type DeploymentMode,
   type Experiment,
   type PortfolioRiskSpec,
+  type UpdateDeploymentPayload,
 } from '../../lib/api'
 import { getStrategyMeta } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
@@ -19,6 +20,7 @@ interface DeploymentModalProps {
   initialStrategyId?: number | null
   initialBrokerAccountId?: number | null
   sourceExperiment?: Experiment | null
+  editingDeployment?: Deployment | null
   onCreated?: (deployment: Deployment) => void
   onClose: () => void
 }
@@ -27,12 +29,14 @@ export function DeploymentModal({
   initialStrategyId = null,
   initialBrokerAccountId = null,
   sourceExperiment = null,
+  editingDeployment = null,
   onCreated,
   onClose,
 }: DeploymentModalProps) {
   const queryClient = useQueryClient()
-  const lockAccount = initialBrokerAccountId != null
-  const isExperimentDeploy = sourceExperiment != null
+  const isEditing = editingDeployment != null
+  const lockAccount = !isEditing && initialBrokerAccountId != null
+  const isExperimentDeploy = !isEditing && sourceExperiment != null
 
   const strategiesQuery = useQuery({
     queryKey: queryKeys.strategies,
@@ -48,25 +52,39 @@ export function DeploymentModal({
   const strategies = strategiesQuery.data ?? []
   const accounts = accountsQuery.data ?? []
 
-  const [name, setName] = useState<string>(sourceExperiment?.name ?? '')
+  const [name, setName] = useState<string>(editingDeployment?.name ?? sourceExperiment?.name ?? '')
   const [selectedStrategyIds, setSelectedStrategyIds] = useState<number[]>(
-    initialStrategyId != null ? [initialStrategyId] : [],
+    editingDeployment
+      ? editingDeployment.strategy_ids
+      : initialStrategyId != null
+        ? [initialStrategyId]
+        : [],
   )
-  const [mode, setMode] = useState<DeploymentMode>(lockAccount ? 'auto' : 'signal_only')
+  const [mode, setMode] = useState<DeploymentMode>(
+    editingDeployment?.mode ?? (lockAccount ? 'auto' : 'signal_only'),
+  )
   const [brokerAccountId, setBrokerAccountId] = useState<string>(
-    initialBrokerAccountId != null ? String(initialBrokerAccountId) : '',
+    editingDeployment?.broker_account_id != null
+      ? String(editingDeployment.broker_account_id)
+      : initialBrokerAccountId != null
+        ? String(initialBrokerAccountId)
+        : '',
   )
   const [maxOpenPositions, setMaxOpenPositions] = useState<string>(
-    sourceExperiment?.risk_policy?.max_open_positions
-      ? String(sourceExperiment.risk_policy.max_open_positions)
-      : '',
+    editingDeployment?.risk_policy?.max_open_positions
+      ? String(editingDeployment.risk_policy.max_open_positions)
+      : sourceExperiment?.risk_policy?.max_open_positions
+        ? String(sourceExperiment.risk_policy.max_open_positions)
+        : '',
   )
   const [maxTradesPerDay, setMaxTradesPerDay] = useState<string>(
-    sourceExperiment?.risk_policy?.max_trades_per_day
-      ? String(sourceExperiment.risk_policy.max_trades_per_day)
-      : '',
+    editingDeployment?.risk_policy?.max_trades_per_day
+      ? String(editingDeployment.risk_policy.max_trades_per_day)
+      : sourceExperiment?.risk_policy?.max_trades_per_day
+        ? String(sourceExperiment.risk_policy.max_trades_per_day)
+        : '',
   )
-  const [enabled, setEnabled] = useState(true)
+  const [enabled, setEnabled] = useState(editingDeployment ? editingDeployment.enabled : true)
   const [formError, setFormError] = useState<string | null>(null)
 
   const invalidateAll = () => {
@@ -88,6 +106,19 @@ export function DeploymentModal({
     },
   })
 
+  const updateMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: number; payload: UpdateDeploymentPayload }) =>
+      api.updateDeployment(id, payload),
+    onSuccess: (updated) => {
+      invalidateAll()
+      onCreated?.(updated)
+      onClose()
+    },
+    onError: (err) => {
+      setFormError((err as Error).message || 'Failed to update deployment.')
+    },
+  })
+
   const deployExpMutation = useMutation({
     mutationFn: ({ id, payload }: { id: number; payload: DeployExperimentPayload }) =>
       api.deployExperiment(id, payload),
@@ -101,12 +132,13 @@ export function DeploymentModal({
     },
   })
 
-  const isPending = createMutation.isPending || deployExpMutation.isPending
+  const isPending =
+    createMutation.isPending || updateMutation.isPending || deployExpMutation.isPending
 
   const effectiveStrategyIds =
     selectedStrategyIds.length > 0
       ? selectedStrategyIds
-      : strategies.length > 0
+      : !isEditing && strategies.length > 0
         ? [strategies[0].id]
         : []
 
@@ -157,6 +189,25 @@ export function DeploymentModal({
       parsedAccountId = id
     }
 
+    if (editingDeployment != null) {
+      if (effectiveStrategyIds.length === 0) {
+        setFormError('Please select at least one strategy.')
+        return
+      }
+      updateMutation.mutate({
+        id: editingDeployment.id,
+        payload: {
+          name: name.trim() || editingDeployment.name || undefined,
+          strategy_ids: effectiveStrategyIds,
+          mode,
+          broker_account_id: parsedAccountId,
+          risk_policy: riskPolicy,
+          enabled,
+        },
+      })
+      return
+    }
+
     if (sourceExperiment != null) {
       deployExpMutation.mutate({
         id: sourceExperiment.id,
@@ -191,16 +242,20 @@ export function DeploymentModal({
   return (
     <Modal
       title={
-        isExperimentDeploy
-          ? `Deploy Experiment #${sourceExperiment.id}`
-          : lockAccount
-            ? 'Deploy Strategies to Account'
-            : 'Create Deployment'
+        isEditing
+          ? `Edit Deployment #${editingDeployment.id}`
+          : isExperimentDeploy
+            ? `Deploy Experiment #${sourceExperiment.id}`
+            : lockAccount
+              ? 'Deploy Strategies to Account'
+              : 'Create Deployment'
       }
       subtitle={
-        isExperimentDeploy
-          ? 'Promote all frozen strategies from this backtest into a single scheduled Deployment bundle.'
-          : 'Attach one or more strategy templates to run together on schedule in Signal Only or Auto mode.'
+        isEditing
+          ? 'Update the strategies, mode, account binding, or bundle risk limits for this deployment.'
+          : isExperimentDeploy
+            ? 'Promote all frozen strategies from this backtest into a single scheduled Deployment bundle.'
+            : 'Attach one or more strategy templates to run together on schedule in Signal Only or Auto mode.'
       }
       onClose={onClose}
     >
@@ -432,7 +487,11 @@ export function DeploymentModal({
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
             {isPending && <Loader2 className="w-4 h-4 animate-spin" />}
-            {isExperimentDeploy ? 'Deploy Experiment' : 'Create Deployment'}
+            {isEditing
+              ? 'Save Changes'
+              : isExperimentDeploy
+                ? 'Deploy Experiment'
+                : 'Create Deployment'}
           </button>
         </div>
       </form>
