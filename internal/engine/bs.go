@@ -187,6 +187,21 @@ func ComputeContractGreeksWithTime(c broker.OptionContract, spot, tYears, r floa
 
 	iv, ok := ImpliedVolatility(c.OptionType, marketPrice, spot, c.Strike, tYears, r)
 	if !ok {
+		// When an ITM option trades at or below intrinsic / minimal-vol value (common near
+		// expiry when time value vanishes or quotes lag spot), IV inversion fails. Fall back
+		// to intrinsic delta (±1.0) so ITM risk rules (e.g. short_delta_gte) never see delta = 0.
+		if c.Strike > 0 {
+			discK := c.Strike * math.Exp(-r*tYears)
+			if strings.EqualFold(c.OptionType, "put") {
+				if spot < discK && marketPrice < discK && marketPrice <= BSPrice(c.OptionType, spot, c.Strike, tYears, r, minBSVol)+1e-6 {
+					c.Greeks.Delta = -1.0
+				}
+			} else {
+				if spot > discK && marketPrice < spot && marketPrice <= BSPrice(c.OptionType, spot, c.Strike, tYears, r, minBSVol)+1e-6 {
+					c.Greeks.Delta = 1.0
+				}
+			}
+		}
 		return c
 	}
 	c.Greeks = BSGreeks(c.OptionType, spot, c.Strike, tYears, r, iv)

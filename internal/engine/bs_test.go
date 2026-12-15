@@ -652,3 +652,43 @@ func TestZeroBidSellRejected_BuyAllowed_AndNoStaleLastDelta(t *testing.T) {
 		t.Fatalf("zero-bid $0.00/$0.02 option with stale Last=0.85 got phantom delta=%.4f (want <= 0.05)", g.Greeks.Delta)
 	}
 }
+
+func TestComputeContractGreeksWithTime_ITMZeroTimeValueFallback(t *testing.T) {
+	tYears := 2.0 / (365.0 * 24.0 * 60.0) // 2 minutes to expiry
+
+	// Deep ITM put trading at/below intrinsic (mid = 1.995 <= intrinsic ≈ 1.9999) -> must fall back to Delta = -1.0.
+	itmPut := broker.OptionContract{
+		Symbol: "SPY_600P", OptionType: "put", Strike: 600, Bid: 1.98, Ask: 2.01,
+	}
+	gp := ComputeContractGreeksWithTime(itmPut, 598.0, tYears, DefaultRiskFreeRate)
+	if gp.Greeks.Delta != -1.0 {
+		t.Fatalf("ITM put at intrinsic near expiry: Delta = %v, want -1.0", gp.Greeks.Delta)
+	}
+
+	// Deep ITM call trading slightly below intrinsic due to quote lag -> must fall back to Delta = +1.0.
+	itmCall := broker.OptionContract{
+		Symbol: "SPY_600C", OptionType: "call", Strike: 600, Bid: 1.90, Ask: 2.00,
+	}
+	gc := ComputeContractGreeksWithTime(itmCall, 602.0, tYears, DefaultRiskFreeRate)
+	if gc.Greeks.Delta != 1.0 {
+		t.Fatalf("ITM call below intrinsic near expiry: Delta = %v, want 1.0", gc.Greeks.Delta)
+	}
+
+	// OTM put near expiry must NOT trigger ITM fallback.
+	otmPut := broker.OptionContract{
+		Symbol: "SPY_600P_OTM", OptionType: "put", Strike: 600, Bid: 0.0, Ask: 0.02,
+	}
+	goPut := ComputeContractGreeksWithTime(otmPut, 602.0, tYears, DefaultRiskFreeRate)
+	if math.Abs(goPut.Greeks.Delta) > 0.05 {
+		t.Fatalf("OTM put near expiry: Delta = %v, want ~0", goPut.Greeks.Delta)
+	}
+
+	// Corrupt quote above upper bound must stay 0.
+	badPut := broker.OptionContract{
+		Symbol: "SPY_600P_BAD", OptionType: "put", Strike: 600, Bid: 610.0, Ask: 620.0,
+	}
+	gb := ComputeContractGreeksWithTime(badPut, 598.0, tYears, DefaultRiskFreeRate)
+	if gb.Greeks.Delta != 0 {
+		t.Fatalf("corrupt quote above upper bound: Delta = %v, want 0", gb.Greeks.Delta)
+	}
+}
