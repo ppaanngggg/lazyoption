@@ -19,9 +19,10 @@ type supervisorMockBroker struct {
 	modifyCalls       []broker.ModifyOrderRequest
 	cancelCalls       []string
 	nextBrokerID      int
-	replaceIDs        bool
-	pendingCancelMode bool
-	quotes            map[string]float64
+	replaceIDs         bool
+	pendingCancelMode  bool
+	pendingCancelPolls int
+	quotes             map[string]float64
 	chains            map[string][]broker.OptionContract
 }
 
@@ -96,6 +97,17 @@ func (m *supervisorMockBroker) ModifyOrder(_ context.Context, _ string, orderID 
 func (m *supervisorMockBroker) GetOrders(_ context.Context, _ string) ([]broker.BrokerOrder, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.pendingCancelPolls > 0 {
+		m.pendingCancelPolls--
+		if m.pendingCancelPolls == 0 {
+			for id, o := range m.orders {
+				if o.Status == "pending_cancel" {
+					o.Status = "canceled"
+					m.orders[id] = o
+				}
+			}
+		}
+	}
 	out := make([]broker.BrokerOrder, 0, len(m.orders))
 	for _, o := range m.orders {
 		out = append(out, o)

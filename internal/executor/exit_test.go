@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -956,5 +957,164 @@ func TestNewReplay_ExecutesAndSupervisesWithoutLiveStoreOrSettings(t *testing.T)
 	// SyncOrders works with nil liveStore.
 	if orders, err := exec.SyncOrders(ctx); err != nil || len(orders) != 1 {
 		t.Fatalf("NewReplay SyncOrders = (%d, %v), want 1 order", len(orders), err)
+	}
+}
+
+func TestSuperviseOpenOrders_DoesNotTTLCancelCloseOrders(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	loc := nyLocation()
+	*nowPtr = time.Date(2026, 5, 1, 15, 55, 0, 0, loc)
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "TTL Entry Only",
+		Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Entry: engine.EntrySpec{
+				CancelAfterMin: 2,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	oldTS := nowPtr.Add(-5 * time.Minute).UTC().Format(time.RFC3339)
+	openOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		StrategyID:    &strat.ID,
+		BrokerOrderID: "B-OPEN-1",
+		Symbol:        "SPY",
+		Structure:     "csp",
+		Expiration:    "2026-05-01",
+		Quantity:      1,
+		OrderType:     "limit",
+		LimitPrice:    1.00,
+		Status:        "open",
+		OrderIntent:   "open",
+		CreatedAt:     oldTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(open): %v", err)
+	}
+	closeOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		StrategyID:    &strat.ID,
+		BrokerOrderID: "B-CLOSE-1",
+		Symbol:        "SPY",
+		Structure:     "csp",
+		Expiration:    "2026-05-01",
+		Quantity:      1,
+		OrderType:     "limit",
+		LimitPrice:    0.50,
+		Status:        "open",
+		OrderIntent:   "close",
+		TriggerSource: "auto_delta",
+		CreatedAt:     oldTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(close): %v", err)
+	}
+	// Backdate created_at directly since CreateTradeOrder sets created_at to wall-clock now.
+	*nowPtr = time.Now().UTC().Add(10 * time.Minute)
+	mock.orders["B-OPEN-1"] = broker.BrokerOrder{ID: "B-OPEN-1", Status: "open"}
+	mock.orders["B-CLOSE-1"] = broker.BrokerOrder{ID: "B-CLOSE-1", Status: "open"}
+
+	res, err := exec.SuperviseOpenOrders(ctx)
+	if err != nil {
+		t.Fatalf("SuperviseOpenOrders: %v", err)
+	}
+	if res.Canceled != 1 {
+		t.Fatalf("expected only open order canceled (Canceled=1), got %+v", res)
+	}
+	gotOpen, _ := st.GetTradeOrder(openOrd.ID)
+	gotClose, _ := st.GetTradeOrder(closeOrd.ID)
+	if gotOpen == nil || gotOpen.Status != "canceled" {
+		t.Fatalf("open order status = %+v, want canceled", gotOpen)
+	}
+	if gotClose == nil || gotClose.Status != "open" {
+		t.Fatalf("close order must NOT be TTL-canceled, got %+v", gotClose)
+	}
+}
+
+func TestSuperviseTradeGroup_ExitSnapshotStableWhileResting_AndAsyncCancelRetries(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	exec.preemptSyncRetries = 3
+	exec.preemptSyncInterval = time.Millisecond
+
+	loc := nyLocation()
+	putSym := "SPY   260501P00600000"
+	mock.quotes["SPY"] = 598.0
+	// Deep ITM put at/below intrinsic (mid=1.995 <= intrinsic ≈ 1.9999) -> exercises ITM Delta fallback (-1.0) too!
+	mock.chains["SPY|2026-05-01"] = []broker.OptionContract{
+		{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 600, ExpirationDate: "2026-05-01", Bid: 1.98, Ask: 2.01},
+	}
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "Chained Delta EOD",
+		Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "delta_0.25_10L", Trigger: engine.ExitTrigger{Type: "short_delta_gte", Value: 0.25, OnlyWithinMinOfClose: 10}, OrderType: "limit"},
+				{Name: "delta_0.25_2M", Trigger: engine.ExitTrigger{Type: "short_delta_gte", Value: 0.25, OnlyWithinMinOfClose: 2}, OrderType: "market"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+	tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		Symbol:            "SPY",
+		Structure:         "csp",
+		Expiration:        "2026-05-01",
+		Legs:              []store.SignalLegRecord{{Action: "sell_to_open", OptionType: "put", Strike: 600, Expiration: "2026-05-01", ContractSymbol: putSym, Quantity: 1}},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       1.00,
+		Status:            "open",
+		Source:            "order",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	// 1. 15:50 ET -> triggers delta_0.25_10L (limit) and records initial ExitSnapshotJSON.
+	*nowPtr = time.Date(2026, 5, 1, 15, 50, 0, 0, loc)
+	res1, keep1, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || !keep1 || res1.ExitsTriggered != 1 {
+		t.Fatalf("step 1 (15:50 limit): res=%+v keep=%v err=%v", res1, keep1, err)
+	}
+	tgAfter1, _ := st.GetTradeGroup(tg.ID)
+	snap1 := tgAfter1.ExitSnapshotJSON
+	if snap1 == "" || !strings.Contains(snap1, `"delta_0.25_10L"`) {
+		t.Fatalf("step 1 ExitSnapshotJSON = %q, want delta_0.25_10L", snap1)
+	}
+
+	// 2. 15:52 ET -> resting limit is not preempted; ExitSnapshotJSON MUST NOT be overwritten.
+	*nowPtr = time.Date(2026, 5, 1, 15, 52, 0, 0, loc)
+	res2, keep2, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || !keep2 || res2.ExitsTriggered != 0 {
+		t.Fatalf("step 2 (15:52 resting): res=%+v keep=%v err=%v", res2, keep2, err)
+	}
+	tgAfter2, _ := st.GetTradeGroup(tg.ID)
+	if tgAfter2.ExitSnapshotJSON != snap1 {
+		t.Fatalf("ExitSnapshotJSON overwritten while resting:\ngot:  %s\nwant: %s", tgAfter2.ExitSnapshotJSON, snap1)
+	}
+
+	// 3. 15:58:30 ET -> delta_0.25_2M (market) preempts resting limit even when broker confirms cancel asynchronously
+	// on the 2nd post-cancel sync poll (pendingCancelMode + pendingCancelPolls = 2).
+	*nowPtr = time.Date(2026, 5, 1, 15, 58, 30, 0, loc)
+	mock.pendingCancelMode = true
+	mock.pendingCancelPolls = 2
+	res3, keep3, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || !keep3 || res3.ExitsTriggered != 1 || res3.Canceled != 1 {
+		t.Fatalf("step 3 (15:58:30 async preempt): res=%+v keep=%v err=%v, want ExitsTriggered=1 Canceled=1", res3, keep3, err)
+	}
+	tgAfter3, _ := st.GetTradeGroup(tg.ID)
+	if !strings.Contains(tgAfter3.ExitSnapshotJSON, `"delta_0.25_2M"`) || !strings.Contains(tgAfter3.ExitSnapshotJSON, `"market"`) {
+		t.Fatalf("step 3 ExitSnapshotJSON = %q, want delta_0.25_2M market", tgAfter3.ExitSnapshotJSON)
 	}
 }

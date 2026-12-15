@@ -101,6 +101,10 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 				if (!isOpen && !isPartiallyFilled) || strings.TrimSpace(ord.BrokerOrderID) == "" {
 					continue
 				}
+				// Entry.CancelAfterMin applies only to opening orders, never to close/exit orders.
+				if strings.EqualFold(ord.OrderIntent, "close") {
+					continue
+				}
 				if ord.StrategyID == nil {
 					continue
 				}
@@ -314,9 +318,9 @@ func (e *Executor) evaluateTradeGroupExit(
 	mdClient broker.MarketDataProvider,
 	now time.Time,
 	chainCache map[string][]broker.OptionContract,
-) (engine.ExitDecision, float64, bool) {
+) (engine.ExitDecision, float64, bool, string) {
 	if strat == nil || len(strat.Spec.Exits) == 0 {
-		return engine.ExitDecision{}, 0, false
+		return engine.ExitDecision{}, 0, false, ""
 	}
 
 	needsChain, needsSpot, needsDelta := exitRulesNeedQuotes(strat.Spec.Exits)
@@ -437,7 +441,8 @@ func (e *Executor) evaluateTradeGroupExit(
 	}
 
 	dec := engine.EvaluateExitRules(strat.Spec.Exits, state)
-	if dec.Triggered && e.store != nil {
+	var exitSnapJSON string
+	if dec.Triggered {
 		snapBytes, _ := json.Marshal(map[string]any{
 			"triggered_at":        now.UTC().Format(time.RFC3339),
 			"rule_name":           dec.RuleName,
@@ -450,10 +455,9 @@ func (e *Executor) evaluateTradeGroupExit(
 			"remaining_dte":       remDTE,
 			"minutes_to_close":    minsToClose,
 		})
-		tg.ExitSnapshotJSON = string(snapBytes)
-		_, _ = e.store.UpdateTradeGroup(*tg)
+		exitSnapJSON = string(snapBytes)
 	}
-	return dec, markCost, hasQuote
+	return dec, markCost, hasQuote, exitSnapJSON
 }
 
 // SuperviseExitRules evaluates open TradeGroups against strategy take-profit, stop-loss, and DTE exit rules.
@@ -580,7 +584,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					mdResolved = true
 				}
 
-				dec, markCost, hasQuote := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, now, chainCache)
+				dec, markCost, hasQuote, exitSnapJSON := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, now, chainCache)
 				if !dec.Triggered {
 					continue
 				}
@@ -609,6 +613,10 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					res.Errors++
 					log.Printf("supervisor: auto-exit trade group #%d (%s) failed: %v", tg.ID, dec.CloseReason, cErr)
 					continue
+				}
+				if exitSnapJSON != "" && e.store != nil {
+					tg.ExitSnapshotJSON = exitSnapJSON
+					_, _ = e.store.UpdateTradeGroup(*tg)
 				}
 				e.clearPeakProfit(tg.ID)
 				activeCloseByGroup[tg.ID] = []store.TradeOrderRecord{createdOrd}
@@ -702,17 +710,48 @@ func (e *Executor) preemptRestingClosesLocked(
 		}
 		res.Canceled++
 	}
-	if _, sErr := e.syncOrdersWithBroker(ctx, client, brokerAccountID, accIDPtr, nowTS); sErr != nil {
-		log.Printf("supervisor: post-preempt cancel sync for trade group #%d failed: %v", tgID, sErr)
-		return nil, false
-	}
-	for _, rc := range restingCloses {
-		if curOrd, gErr := e.store.GetTradeOrder(rc.ID); gErr == nil && curOrd != nil {
-			stLower := strings.ToLower(strings.TrimSpace(curOrd.Status))
-			if stLower != "canceled" && stLower != "expired" && stLower != "rejected" && stLower != "filled" {
-				return nil, false
+	allTerminal := func() bool {
+		for _, rc := range restingCloses {
+			if curOrd, gErr := e.store.GetTradeOrder(rc.ID); gErr == nil && curOrd != nil {
+				stLower := strings.ToLower(strings.TrimSpace(curOrd.Status))
+				if stLower != "canceled" && stLower != "expired" && stLower != "rejected" && stLower != "filled" {
+					return false
+				}
 			}
 		}
+		return true
+	}
+
+	maxAttempts := 1
+	if !e.isReplay && e.preemptSyncRetries > 0 {
+		maxAttempts += e.preemptSyncRetries
+	}
+	confirmed := false
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := e.preemptSyncInterval
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, false
+				case <-timer.C:
+				}
+			}
+		}
+		syncTS := e.now().UTC().Format(time.RFC3339)
+		if _, sErr := e.syncOrdersWithBroker(ctx, client, brokerAccountID, accIDPtr, syncTS); sErr != nil {
+			log.Printf("supervisor: post-preempt cancel sync for trade group #%d failed: %v", tgID, sErr)
+			return nil, false
+		}
+		if allTerminal() {
+			confirmed = true
+			break
+		}
+	}
+	if !confirmed {
+		return nil, false
 	}
 	tg, err := e.store.GetTradeGroup(tgID)
 	if err != nil || tg == nil || !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
@@ -835,7 +874,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		mdClient, _ = e.ResolveMarketData(creds)
 	}
 
-	dec, markCost, hasQuote := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, now, nil)
+	dec, markCost, hasQuote, exitSnapJSON := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, now, nil)
 	if !dec.Triggered {
 		return res, true, nil
 	}
@@ -871,6 +910,10 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		res.Errors++
 		log.Printf("supervisor: auto-exit trade group #%d (%s) failed: %v", tg.ID, dec.CloseReason, cErr)
 		return res, true, cErr
+	}
+	if exitSnapJSON != "" && e.store != nil {
+		tg.ExitSnapshotJSON = exitSnapJSON
+		_, _ = e.store.UpdateTradeGroup(*tg)
 	}
 	e.clearPeakProfit(tg.ID)
 	res.ExitsTriggered++
