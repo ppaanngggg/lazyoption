@@ -361,6 +361,65 @@ export function ExperimentDetailView() {
             />
           </div>
 
+          {/* Institutional Risk-Adjusted & Tail-Risk KPI Strip */}
+          {summary && (
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+              <KpiCard
+                label="Sharpe Ratio"
+                term="sharpe_sortino"
+                value={(summary.sharpe_ratio ?? 0).toFixed(2)}
+                sub={`Sortino ${(summary.sortino_ratio ?? 0).toFixed(2)}`}
+                tone={
+                  (summary.sharpe_ratio ?? 0) >= 1
+                    ? 'profit'
+                    : (summary.sharpe_ratio ?? 0) < 0
+                      ? 'loss'
+                      : 'neutral'
+                }
+              />
+              <KpiCard
+                label="Calmar Ratio"
+                term="calmar_ratio"
+                value={(summary.calmar_ratio ?? 0).toFixed(2)}
+                sub="Ann. Return / Max DD"
+                tone={
+                  (summary.calmar_ratio ?? 0) >= 2
+                    ? 'profit'
+                    : (summary.calmar_ratio ?? 0) < 0
+                      ? 'loss'
+                      : 'neutral'
+                }
+              />
+              <KpiCard
+                label="Expectancy"
+                term="expectancy"
+                value={`${(summary.expectancy ?? 0) >= 0 ? '+' : ''}${formatCurrency(summary.expectancy ?? 0)}`}
+                sub="Avg P&L per closed trade"
+                tone={
+                  (summary.expectancy ?? 0) > 0
+                    ? 'profit'
+                    : (summary.expectancy ?? 0) < 0
+                      ? 'loss'
+                      : 'neutral'
+                }
+              />
+              <KpiCard
+                label="Max Loss Streak"
+                term="loss_streak_dd"
+                value={`${summary.max_consecutive_losses ?? 0} trades`}
+                sub={`Longest DD ${summary.longest_drawdown_days ?? 0}d`}
+                tone={(summary.max_consecutive_losses ?? 0) >= 5 ? 'loss' : 'neutral'}
+              />
+              <KpiCard
+                label="Tail Risk (CVaR 95%)"
+                term="tail_risk"
+                value={formatCurrency(summary.cvar_95 ?? 0)}
+                sub={`Worst day ${formatCurrency(summary.worst_day_pl ?? 0)}`}
+                tone={(summary.cvar_95 ?? 0) < 0 ? 'loss' : 'neutral'}
+              />
+            </div>
+          )}
+
           {/* Primary Chart: Equity Curve + Underwater Drawdown */}
           <EquityDrawdownChart
             points={experiment.equity_curve}

@@ -1,5 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clock, Copy, FlaskConical, Loader2, Plus, Search, Trash2 } from 'lucide-react'
+import {
+  Clock,
+  Copy,
+  FlaskConical,
+  GitCompareArrows,
+  Loader2,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { api, type Experiment } from '../../lib/api'
@@ -7,6 +16,7 @@ import { formatCurrency, getStrategyMeta, statusBadgeClass } from '../../lib/for
 import { queryKeys } from '../../lib/queryKeys'
 import { formatSpecDTE } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
+import { ExperimentComparePanel } from './ExperimentComparePanel'
 import { NewExperimentModal } from './NewExperimentModal'
 
 type StatusFilter = 'all' | 'completed' | 'running' | 'queued' | 'failed'
@@ -45,6 +55,8 @@ export function ExperimentsView() {
   const [cloneSource, setCloneSource] = useState<Experiment | null>(null)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
+  const [comparing, setComparing] = useState(false)
 
   const experimentsQuery = useQuery({
     queryKey: queryKeys.experiments,
@@ -62,6 +74,22 @@ export function ExperimentsView() {
   const runningCount = experiments.filter((e) => e.status === 'running').length
   const queuedCount = experiments.filter((e) => e.status === 'queued').length
 
+  const selectedExperiments = useMemo(
+    () =>
+      selectedIds
+        .map((id) => experiments.find((e) => e.id === id && e.status === 'completed'))
+        .filter((e): e is Experiment => e !== undefined),
+    [selectedIds, experiments],
+  )
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id)
+      if (prev.length >= 10) return prev
+      return [...prev, id]
+    })
+  }
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return experiments.filter((exp) => {
@@ -78,6 +106,15 @@ export function ExperimentsView() {
     })
   }, [experiments, search, statusFilter])
 
+  if (comparing && selectedExperiments.length >= 2) {
+    return (
+      <ExperimentComparePanel
+        experiments={selectedExperiments}
+        onBack={() => setComparing(false)}
+      />
+    )
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -93,17 +130,29 @@ export function ExperimentsView() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setCloneSource(null)
-            setNewExpOpen(true)
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Experiment</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {selectedExperiments.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => setComparing(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-ink) text-sm font-medium hover:bg-(--e-subtle) transition-colors"
+            >
+              <GitCompareArrows className="w-4 h-4" />
+              <span>Compare ({selectedExperiments.length})</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setCloneSource(null)
+              setNewExpOpen(true)
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Experiment</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Bar */}
@@ -189,7 +238,11 @@ export function ExperimentsView() {
             <table className="w-full text-left text-sm border-collapse">
               <thead>
                 <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                  <th className="py-3 pl-5 pr-4 font-medium">Experiment</th>
+                  <th
+                    className="py-3 pl-4 pr-2 font-medium w-8"
+                    aria-label="Select for comparison"
+                  />
+                  <th className="py-3 pl-2 pr-4 font-medium">Experiment</th>
                   <th className="py-3 pr-4 font-medium">Strategy / Symbols</th>
                   <th className="py-3 pr-4 font-medium">Period</th>
                   <th className="py-3 pr-4 font-medium text-right">
@@ -223,7 +276,19 @@ export function ExperimentsView() {
                       onClick={() => navigate(`/experiments/${exp.id}`)}
                       className="cursor-pointer hover:bg-(--e-row-active) transition-colors"
                     >
-                      <td className="py-3.5 pl-5 pr-4 min-w-[220px]">
+                      <td className="py-3.5 pl-4 pr-2 w-8">
+                        {exp.status === 'completed' && (
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(exp.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleSelect(exp.id)}
+                            aria-label={`Select experiment ${exp.id} for comparison`}
+                            className="w-4 h-4 accent-(--e-ink) cursor-pointer"
+                          />
+                        )}
+                      </td>
+                      <td className="py-3.5 pl-2 pr-4 min-w-[220px]">
                         <Link
                           to={`/experiments/${exp.id}`}
                           onClick={(e) => e.stopPropagation()}

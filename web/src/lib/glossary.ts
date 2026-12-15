@@ -50,6 +50,41 @@ export const GLOSSARY = {
     description:
       'Filled entry orders out of total entry attempts (excluding missed/canceled orders), plus average position holding time.',
   },
+  sharpe_sortino: {
+    title: 'Sharpe & Sortino Ratio',
+    description:
+      'Annualized risk-adjusted return from daily equity returns in excess of the risk-free rate. Sharpe penalizes all volatility; Sortino penalizes only downside volatility.',
+  },
+  calmar_ratio: {
+    title: 'Calmar Ratio',
+    description:
+      'Annualized return divided by Maximum Drawdown (%). Higher values indicate stronger return per unit of peak-to-trough drawdown.',
+  },
+  expectancy: {
+    title: 'Expectancy ($ / trade)',
+    description:
+      'Average realized P&L in USD per closed trade across all settled winners and losers.',
+  },
+  loss_streak_dd: {
+    title: 'Max Loss Streak & Longest DD',
+    description:
+      'Longest consecutive sequence of losing closed trades, paired with the longest underwater drawdown duration in trading days.',
+  },
+  tail_risk: {
+    title: 'Tail Risk (CVaR 95% & Worst Day)',
+    description:
+      'Conditional Value at Risk (Expected Shortfall): average daily USD P&L across the worst 5% of trading days, alongside the single worst day P&L.',
+  },
+  correlation_matrix: {
+    title: 'Daily Return Correlation Matrix',
+    description:
+      'Pairwise Pearson correlation (-1 to +1) of daily simple returns across overlapping trading days. Lower values indicate stronger diversification when combining strategies.',
+  },
+  blended_portfolio: {
+    title: 'Weighted Blended Portfolio',
+    description:
+      'Post-hoc linear combination of daily strategy returns using the selected capital weights (assumes independent capital slices without shared margin netting).',
+  },
 
   // Option Greeks & Signal Columns
   dte: {

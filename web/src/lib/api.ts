@@ -815,6 +815,14 @@ export interface ExperimentTradeSummary {
   realized_pl?: number
   total_return_pct?: number
   max_drawdown_pct?: number
+  sharpe_ratio?: number
+  sortino_ratio?: number
+  calmar_ratio?: number
+  expectancy?: number
+  max_consecutive_losses?: number
+  longest_drawdown_days?: number
+  worst_day_pl?: number
+  cvar_95?: number
   pin_risk_trades?: number
   near_pin_trades?: number
   full_itm_trades?: number
@@ -834,6 +842,76 @@ export interface ExperimentChartTrade {
   hold_minutes: number
   status: string
   assignment_risk_level?: string
+}
+
+export interface CompareExperimentsRequest {
+  ids: number[]
+  weights?: number[]
+  capital?: number
+  include_series?: boolean
+}
+
+export interface ExperimentCompareItem {
+  id: number
+  name: string
+  from_date: string
+  to_date: string
+  weight: number
+  allocated_capital: number
+  initial_equity: number
+  final_equity: number
+  realized_pl: number
+  total_return_pct: number
+  annualized_return_pct: number
+  max_drawdown_pct: number
+  sharpe_ratio: number
+  sortino_ratio: number
+  calmar_ratio: number
+  longest_drawdown_days: number
+  worst_day_pl: number
+  cvar_95: number
+  equity_points: number
+}
+
+export interface ExperimentCorrelationMatrix {
+  experiment_ids: number[]
+  labels: string[]
+  matrix: number[][]
+  overlap_days: number[][]
+}
+
+export interface BlendedPortfolioSummary {
+  from_date: string
+  to_date: string
+  trading_days: number
+  initial_capital: number
+  final_equity: number
+  net_pl: number
+  total_return_pct: number
+  annualized_return_pct: number
+  max_drawdown_pct: number
+  sharpe_ratio: number
+  sortino_ratio: number
+  calmar_ratio: number
+  longest_drawdown_days: number
+  worst_day_pl: number
+  cvar_95: number
+}
+
+export interface ExperimentComparePoint {
+  date: string
+  blended_return_pct: number
+  blended_drawdown_pct: number
+  returns_pct: Record<string, number>
+}
+
+export interface ExperimentComparison {
+  capital: number
+  total_points: number
+  items: ExperimentCompareItem[]
+  correlation: ExperimentCorrelationMatrix
+  blended: BlendedPortfolioSummary
+  series?: ExperimentComparePoint[]
 }
 
 export interface ExperimentTradeItem {
@@ -1214,6 +1292,11 @@ export const api = {
   },
   getExperimentTradeGroupTrack: (expId: number, groupId: number) =>
     request<TradeGroupTrack>(`/api/experiments/${expId}/trade-groups/${groupId}/track`),
+  compareExperiments: (req: CompareExperimentsRequest) =>
+    request<ExperimentComparison>('/api/experiments/compare', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
   deleteExperiment: (id: number) =>
     request<void>(`/api/experiments/${id}`, {
       method: 'DELETE',
