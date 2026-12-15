@@ -50,9 +50,74 @@ export interface BrokerBalance {
 
 export interface BrokerPosition {
   symbol: string
+  side?: 'long' | 'short' | string
   quantity: number
   cost_basis: number
+  avg_entry_price?: number
+  current_price?: number
+  market_value?: number
+  unrealized_pl?: number
+  unrealized_pl_pct?: number
   date_acquired: string
+}
+
+export interface BrokerOrderLeg {
+  id?: string
+  symbol: string
+  side: string
+  position_intent?: string
+  quantity: number
+  exec_quantity: number
+  avg_fill_price?: number
+  status?: string
+}
+
+export interface BrokerAccountOrder {
+  id: string
+  class: string
+  symbol: string
+  option_symbol: string
+  side: string
+  quantity: number
+  type: string
+  duration: string
+  price: number
+  avg_fill_price: number
+  net_fill_credit?: number | null
+  exec_quantity: number
+  status: string
+  tag: string
+  replaced_by: string
+  reason: string
+  create_date: string
+  transaction_date: string
+  filled_at?: string
+  legs?: BrokerOrderLeg[]
+  local_order_id?: number
+  local_strategy_name?: string
+  local_trade_group_id?: number
+}
+
+export interface CancelBrokerOrderResponse {
+  status: string
+  broker_order_id: string
+}
+
+export interface AccountEquitySnapshot {
+  id: number
+  broker_account_id: number
+  trading_date: string
+  ts: string
+  total_equity: number
+  total_cash: number
+  option_bp: number
+  unrealized_pl: number
+  realized_pl: number
+}
+
+export interface AccountEquitySnapshotsResponse {
+  snapshots: AccountEquitySnapshot[]
+  count: number
 }
 
 export interface AccountPortfolio {
@@ -280,61 +345,41 @@ export type StrategyPayload = {
   spec: StrategySpec
 }
 
-export type DeploymentMode = 'signal_only' | 'auto'
+export type AccountStrategyMode = 'signal_only' | 'auto'
 
-export interface DeploymentStrategyRef {
-  id: number
-  name: string
-  structure: StrategyType
-}
-
-export interface Deployment {
-  id: number
-  name: string
-  strategy_ids: number[]
-  strategies: DeploymentStrategyRef[]
-  mode: DeploymentMode
-  broker_account_id: number | null
+export interface AccountStrategy {
+  broker_account_id: number
   broker_account_name?: string
   broker_account_env?: 'sandbox' | 'production' | string
-  risk_policy?: PortfolioRiskSpec
-  source_experiment_id?: number | null
+  strategy_id: number
+  strategy_name?: string
+  strategy_structure?: StrategyType
+  mode: AccountStrategyMode
   enabled: boolean
+  position: number
   created_at: string
   updated_at: string
 }
 
-export interface CreateDeploymentPayload {
-  name?: string
-  strategy_ids: number[]
-  mode: DeploymentMode
-  broker_account_id?: number | null
-  risk_policy?: PortfolioRiskSpec
-  source_experiment_id?: number | null
+export interface UpsertAccountStrategyPayload {
+  mode?: AccountStrategyMode
   enabled?: boolean
-}
-
-export interface UpdateDeploymentPayload {
-  name?: string
-  strategy_ids?: number[]
-  enabled?: boolean
-  mode?: DeploymentMode
-  broker_account_id?: number | null
-  risk_policy?: PortfolioRiskSpec
+  position?: number
 }
 
 export interface DeployExperimentPayload {
-  name?: string
-  mode: DeploymentMode
-  broker_account_id?: number | null
-  risk_policy?: PortfolioRiskSpec
+  broker_account_id: number
+  mode?: AccountStrategyMode
   enabled?: boolean
+  apply_risk_policy?: boolean
 }
 
 export interface DeployExperimentResult {
-  deployment: Deployment
+  broker_account_id: number
+  account_strategies: AccountStrategy[]
   created_strategies: Strategy[]
   reused_strategy_ids: number[]
+  risk_policy_applied: boolean
 }
 
 export interface ScanRun {
@@ -413,7 +458,7 @@ export interface SignalPayoffResponse {
 
 export interface GetSignalsParams {
   run_id?: string | number
-  deployment_id?: number | null
+  broker_account_id?: number | null
   strategy_id?: number | null
   structure?: StrategyType | ''
   symbol?: string
@@ -430,7 +475,6 @@ export interface TradeOrder {
   id: number
   strategy_id: number | null
   strategy_name: string
-  deployment_id?: number | null
   broker_account_id: number | null
   broker_account_name: string
   signal_id: number | null
@@ -465,7 +509,6 @@ export interface TradeGroup {
   id: number
   broker_account_id: number | null
   broker_account_name: string
-  deployment_id?: number | null
   strategy_id: number | null
   strategy_name: string
   open_order_id: number | null
@@ -512,6 +555,18 @@ export interface AccountReconciliation {
   matched_count: number
   items: ReconciliationItem[]
   fetched_at: string
+}
+
+export interface AccountReconciliationSummaryItem {
+  broker_account_id: number
+  broker_account_name: string
+  drift_count: number
+  checked_at: string
+}
+
+export interface ReconciliationSummary {
+  total_drift_count: number
+  accounts: AccountReconciliationSummaryItem[]
 }
 
 export interface CloseTradeGroupPayload {
@@ -1081,6 +1136,28 @@ export const api = {
     }),
   getAccountPortfolio: (id: number) =>
     request<AccountPortfolio>(`/api/broker-accounts/${id}/portfolio`),
+  getAccountEquitySnapshots: (
+    id: number,
+    params: { from_date?: string; to_date?: string; limit?: number } = {},
+  ) => {
+    const query = new URLSearchParams()
+    if (params.from_date) query.set('from_date', params.from_date)
+    if (params.to_date) query.set('to_date', params.to_date)
+    if (params.limit != null && params.limit > 0) query.set('limit', String(params.limit))
+    const qs = query.toString()
+    return request<AccountEquitySnapshotsResponse>(
+      `/api/broker-accounts/${id}/equity-snapshots${qs ? `?${qs}` : ''}`,
+    )
+  },
+  getBrokerAccountOrders: (id: number) =>
+    request<BrokerAccountOrder[]>(`/api/broker-accounts/${id}/broker-orders`),
+  cancelBrokerAccountOrder: (accountId: number, brokerOrderId: string) =>
+    request<CancelBrokerOrderResponse>(
+      `/api/broker-accounts/${accountId}/broker-orders/${encodeURIComponent(brokerOrderId)}/cancel`,
+      {
+        method: 'POST',
+      },
+    ),
 
   // Strategies
   getStrategyPresets: () => request<StrategyPreset[]>('/api/strategy-presets'),
@@ -1101,41 +1178,38 @@ export const api = {
     }),
   getStrategyPerformance: () => request<StrategyPerformance[]>('/api/strategies/performance'),
 
-  // Deployments
-  getDeployments: (
+  // Account-Strategy Bindings
+  getAccountStrategies: (
     params: {
-      strategy_id?: number | null
       broker_account_id?: number | null
-      source_experiment_id?: number | null
-      mode?: DeploymentMode | ''
+      strategy_id?: number | null
+      mode?: AccountStrategyMode | ''
       enabled?: boolean
     } = {},
   ) => {
     const query = new URLSearchParams()
-    if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
     if (params.broker_account_id != null) {
       query.set('broker_account_id', String(params.broker_account_id))
     }
-    if (params.source_experiment_id != null) {
-      query.set('source_experiment_id', String(params.source_experiment_id))
-    }
+    if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
     if (params.mode) query.set('mode', params.mode)
     if (params.enabled != null) query.set('enabled', String(params.enabled))
     const qs = query.toString()
-    return request<Deployment[]>(`/api/deployments${qs ? `?${qs}` : ''}`)
+    return request<AccountStrategy[]>(`/api/account-strategies${qs ? `?${qs}` : ''}`)
   },
-  createDeployment: (payload: CreateDeploymentPayload) =>
-    request<Deployment>('/api/deployments', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  updateDeployment: (id: number, payload: UpdateDeploymentPayload) =>
-    request<Deployment>(`/api/deployments/${id}`, {
+  getBrokerAccountStrategies: (accountId: number) =>
+    request<AccountStrategy[]>(`/api/broker-accounts/${accountId}/strategies`),
+  upsertAccountStrategy: (
+    accountId: number,
+    strategyId: number,
+    payload: UpsertAccountStrategyPayload,
+  ) =>
+    request<AccountStrategy>(`/api/broker-accounts/${accountId}/strategies/${strategyId}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  deleteDeployment: (id: number) =>
-    request<void>(`/api/deployments/${id}`, {
+  deleteAccountStrategy: (accountId: number, strategyId: number) =>
+    request<void>(`/api/broker-accounts/${accountId}/strategies/${strategyId}`, {
       method: 'DELETE',
     }),
   deployExperiment: (experimentId: number, payload: DeployExperimentPayload) =>
@@ -1145,10 +1219,10 @@ export const api = {
     }),
 
   // Scans & Signals
-  getScanRuns: (params: { deployment_id?: number | null; limit?: number } = {}) => {
+  getScanRuns: (params: { broker_account_id?: number | null; limit?: number } = {}) => {
     const query = new URLSearchParams()
-    if (params.deployment_id != null) {
-      query.set('deployment_id', String(params.deployment_id))
+    if (params.broker_account_id != null) {
+      query.set('broker_account_id', String(params.broker_account_id))
     }
     if (params.limit != null && params.limit > 0) {
       query.set('limit', String(params.limit))
@@ -1159,8 +1233,8 @@ export const api = {
   getSignals: (params: GetSignalsParams = {}) => {
     const query = new URLSearchParams()
     query.set('run_id', String(params.run_id ?? 'latest'))
-    if (params.deployment_id != null) {
-      query.set('deployment_id', String(params.deployment_id))
+    if (params.broker_account_id != null) {
+      query.set('broker_account_id', String(params.broker_account_id))
     }
     if (params.strategy_id != null) {
       query.set('strategy_id', String(params.strategy_id))
@@ -1186,7 +1260,6 @@ export const api = {
     params: {
       broker_account_id?: number | null
       strategy_id?: number | null
-      deployment_id?: number | null
       status?: string
     } = {},
   ) => {
@@ -1195,7 +1268,6 @@ export const api = {
       query.set('broker_account_id', String(params.broker_account_id))
     }
     if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
-    if (params.deployment_id != null) query.set('deployment_id', String(params.deployment_id))
     if (params.status) query.set('status', params.status)
     const qs = query.toString()
     return request<TradeOrder[]>(`/api/orders${qs ? `?${qs}` : ''}`)
@@ -1217,7 +1289,6 @@ export const api = {
     params: {
       broker_account_id?: number | null
       strategy_id?: number | null
-      deployment_id?: number | null
       status?: string
     } = {},
   ) => {
@@ -1226,7 +1297,6 @@ export const api = {
       query.set('broker_account_id', String(params.broker_account_id))
     }
     if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
-    if (params.deployment_id != null) query.set('deployment_id', String(params.deployment_id))
     if (params.status) query.set('status', params.status)
     const qs = query.toString()
     return request<TradeGroup[]>(`/api/trade-groups${qs ? `?${qs}` : ''}`)
@@ -1247,6 +1317,7 @@ export const api = {
     }),
   getAccountReconciliation: (accountId: number) =>
     request<AccountReconciliation>(`/api/broker-accounts/${accountId}/reconciliation`),
+  getReconciliationSummary: () => request<ReconciliationSummary>('/api/reconciliation/summary'),
   claimBrokerPosition: (accountId: number, payload: ClaimPositionPayload) =>
     request<TradeGroup>(`/api/broker-accounts/${accountId}/trade-groups/claim`, {
       method: 'POST',

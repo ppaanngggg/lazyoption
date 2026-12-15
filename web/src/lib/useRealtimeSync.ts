@@ -105,14 +105,24 @@ export function useRealtimeSync() {
       switch (evt.topic) {
         case 'strategies':
           queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
-          queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+          queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
           break
-        case 'deployments':
-          queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+        case 'account_strategies':
+          queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
           queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
           queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
+          break
+        case 'reconciliation':
+          queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
+          if (typeof evt.resource_id === 'number' && evt.resource_id > 0) {
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.accountReconciliation(evt.resource_id),
+            })
+          } else {
+            queryClient.invalidateQueries({ queryKey: ['account-reconciliation'] })
+          }
           break
         case 'signals':
           queryClient.invalidateQueries({ queryKey: queryKeys.scanRuns })
@@ -121,18 +131,22 @@ export function useRealtimeSync() {
           break
         case 'orders':
           queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
+          queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccountOrdersAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
           queryClient.invalidateQueries({ queryKey: ['account-portfolio'] })
           queryClient.invalidateQueries({ queryKey: ['account-reconciliation'] })
+          queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
           break
         case 'trade_groups':
           queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
           queryClient.invalidateQueries({ queryKey: ['account-reconciliation'] })
+          queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
           break
         case 'broker_accounts':
           queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
-          queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+          queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
+          queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
           queryClient.invalidateQueries({ queryKey: queryKeys.health })
           break
         case 'experiments':

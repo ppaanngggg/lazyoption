@@ -2,7 +2,6 @@ import { useQuery } from '@tanstack/react-query'
 import {
   Database,
   FlaskConical,
-  Layers,
   PanelLeftClose,
   PanelLeftOpen,
   ScanSearch,
@@ -17,8 +16,6 @@ import { ExperimentDetailView } from './components/experiments/ExperimentDetailV
 import { ExperimentsView } from './components/experiments/ExperimentsView'
 import { MarketDataView } from './components/marketdata/MarketDataView'
 import { SettingsModal } from './components/settings/SettingsModal'
-import { DeploymentDetailView } from './components/signals/DeploymentDetailView'
-import { DeploymentsView } from './components/signals/DeploymentsView'
 import { StrategiesView } from './components/signals/StrategiesView'
 import { StrategyDetailView } from './components/signals/StrategyDetailView'
 import { api } from './lib/api'
@@ -35,7 +32,6 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'strategies', to: '/strategies', label: 'Strategies', icon: ScanSearch },
-  { id: 'deployments', to: '/deployments', label: 'Deployments', icon: Layers },
   { id: 'accounts', to: '/accounts', label: 'Accounts', icon: Wallet },
   { id: 'experiments', to: '/experiments', label: 'Experiments', icon: FlaskConical },
   { id: 'market-data', to: '/market-data', label: 'Market Data', icon: Database },
@@ -71,6 +67,15 @@ function AppShell() {
     queryKey: queryKeys.health,
     queryFn: api.getHealth,
   })
+
+  const reconciliationSummaryQuery = useQuery({
+    queryKey: queryKeys.reconciliationSummary,
+    queryFn: api.getReconciliationSummary,
+    staleTime: 30_000,
+    retry: false,
+  })
+
+  const totalDriftCount = reconciliationSummaryQuery.data?.total_drift_count ?? 0
 
   useEffect(() => {
     try {
@@ -158,7 +163,16 @@ function AppShell() {
                       isActive ? 'text-(--e-ink)' : 'text-(--e-muted)'
                     }`}
                   />
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate flex-1">{item.label}</span>
+                  {item.id === 'accounts' && totalDriftCount > 0 && (
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs text-(--e-caution) shrink-0"
+                      title={`${totalDriftCount} reconciliation drift${totalDriftCount === 1 ? '' : 's'} detected`}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-(--e-caution)" />
+                      {totalDriftCount}
+                    </span>
+                  )}
                 </>
               )}
             </NavLink>
@@ -239,8 +253,6 @@ function AppShell() {
             <Route path="/" element={<Navigate to="/strategies" replace />} />
             <Route path="/strategies" element={<StrategiesView />} />
             <Route path="/strategies/:strategyId" element={<StrategyDetailView />} />
-            <Route path="/deployments" element={<DeploymentsView />} />
-            <Route path="/deployments/:deploymentId" element={<DeploymentDetailView />} />
             <Route path="/signals" element={<Navigate to="/strategies" replace />} />
             <Route
               path="/accounts"

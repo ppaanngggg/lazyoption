@@ -238,25 +238,30 @@ export const GLOSSARY = {
   },
 
   // Execution & Guardrails
-  deployment: {
-    title: 'Strategy Deployment',
+  account_strategy: {
+    title: 'Attached Strategy',
     description:
-      'A live runtime binding that schedules a pure Strategy template either in Signal Only mode (record signals without trading) or Auto mode (automatically submit orders to a specific Broker Account).',
+      'A direct binding between a reusable Strategy template and a Broker Account. Runs on the strategy schedule in either Signal Only mode (record signals without trading) or Auto mode (automatically submit orders to this account).',
   },
-  deployment_mode: {
-    title: 'Deployment Mode',
+  execution_mode: {
+    title: 'Execution Mode',
     description:
-      'Signal Only evaluates the strategy on schedule and records signals without placing orders. Auto evaluates and automatically submits qualifying orders to the bound Broker Account.',
+      'Signal Only evaluates the strategy on schedule and records signals for the account without placing orders. Auto evaluates and automatically submits qualifying orders to the broker account.',
   },
   market_data_account: {
     title: 'Live Quote Source Account',
     description:
-      'Read-only broker account credentials used to fetch live option quotes for Signal Only deployments. Never used to place orders.',
+      'Read-only broker account credentials used to fetch live option quotes for scanning and exit monitoring. Never used to place orders.',
   },
   auto_execute: {
-    title: 'Auto Deployment',
+    title: 'Auto Execution',
     description:
-      'Automatically submits qualifying top signals to the bound Broker Account on schedule (restricted to paper/sandbox or replay by default).',
+      'Automatically submits qualifying top signals to the attached Broker Account on schedule (restricted to paper/sandbox or replay by default).',
+  },
+  broker_orders: {
+    title: 'Live Broker Orders',
+    description:
+      'Raw orders retrieved directly from the brokerage API, including both LazyOption-managed strategy orders and any external/manual orders placed outside LazyOption.',
   },
   order_quantity: {
     title: 'Order Quantity',

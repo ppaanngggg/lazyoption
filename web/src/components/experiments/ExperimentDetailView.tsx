@@ -7,7 +7,7 @@ import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import type { GlossaryKey } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
-import { DeploymentModal } from '../signals/DeploymentModal'
+import { AttachStrategyModal } from '../accounts/AttachStrategyModal'
 import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
 import { EquityDrawdownChart } from './EquityDrawdownChart'
@@ -200,7 +200,7 @@ export function ExperimentDetailView() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) hover:opacity-90 text-sm font-medium transition-opacity"
               >
                 <Rocket className="w-3.5 h-3.5" />
-                <span>Deploy</span>
+                <span>Deploy to Account</span>
               </button>
             )}
 
@@ -612,9 +612,9 @@ export function ExperimentDetailView() {
       )}
 
       {deployOpen && (
-        <DeploymentModal
+        <AttachStrategyModal
           sourceExperiment={experiment}
-          onCreated={() => navigate('/deployments')}
+          onAttached={(accountId) => navigate(`/accounts/${accountId}`)}
           onClose={() => setDeployOpen(false)}
         />
       )}

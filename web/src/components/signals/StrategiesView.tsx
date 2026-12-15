@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { api, type Deployment, type Strategy, type StrategyPayload } from '../../lib/api'
+import { type AccountStrategy, api, type Strategy, type StrategyPayload } from '../../lib/api'
 import { formatCurrency, formatPct, getStrategyMeta } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { StrategyDrawer } from './StrategyDrawer'
@@ -20,9 +20,9 @@ export function StrategiesView() {
     queryFn: api.getStrategies,
   })
 
-  const deploymentsQuery = useQuery({
-    queryKey: queryKeys.deployments(),
-    queryFn: () => api.getDeployments(),
+  const accountStrategiesQuery = useQuery({
+    queryKey: queryKeys.accountStrategies(),
+    queryFn: () => api.getAccountStrategies(),
   })
 
   const accountsQuery = useQuery({
@@ -47,7 +47,7 @@ export function StrategiesView() {
         : api.createStrategy(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
-      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
       setDrawerOpen(false)
       setEditingStrategy(null)
@@ -58,7 +58,7 @@ export function StrategiesView() {
     mutationFn: (id: number) => api.deleteStrategy(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
-      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
     },
   })
@@ -73,17 +73,15 @@ export function StrategiesView() {
     return map
   }, [accountsQuery.data])
 
-  const deploymentsByStrategyId = useMemo(() => {
-    const map = new Map<number, Deployment[]>()
-    for (const dep of deploymentsQuery.data ?? []) {
-      for (const sid of dep.strategy_ids) {
-        const list = map.get(sid) ?? []
-        list.push(dep)
-        map.set(sid, list)
-      }
+  const bindingsByStrategyId = useMemo(() => {
+    const map = new Map<number, AccountStrategy[]>()
+    for (const binding of accountStrategiesQuery.data ?? []) {
+      const list = map.get(binding.strategy_id) ?? []
+      list.push(binding)
+      map.set(binding.strategy_id, list)
     }
     return map
-  }, [deploymentsQuery.data])
+  }, [accountStrategiesQuery.data])
 
   const perfByStrategyId = useMemo(() => {
     const map = new Map<number, typeof perfQuery.data extends (infer T)[] | undefined ? T : never>()
@@ -115,7 +113,9 @@ export function StrategiesView() {
     setDrawerOpen(true)
   }
 
-  const activeDeployCount = (deploymentsQuery.data ?? []).filter((d) => d.enabled).length
+  const allBindings = accountStrategiesQuery.data ?? []
+  const activeBindingCount = allBindings.filter((b) => b.enabled).length
+  const uniqueBoundAccountCount = new Set(allBindings.map((b) => b.broker_account_id)).size
 
   return (
     <div className="space-y-6">
@@ -147,7 +147,7 @@ export function StrategiesView() {
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) py-12 px-6 text-center space-y-3">
           <p className="font-serif-editorial text-lg text-(--e-ink)">No strategies yet</p>
           <p className="text-sm text-(--e-muted)">
-            Create a reusable strategy template, then backtest it or deploy it to an account.
+            Create a reusable strategy template, then backtest it or attach it to an account.
           </p>
           <button
             type="button"
@@ -162,7 +162,8 @@ export function StrategiesView() {
         <div className="space-y-3">
           <div className="text-xs font-mono-num text-(--e-muted)">
             {strategies.length} {strategies.length === 1 ? 'strategy' : 'strategies'} ·{' '}
-            {activeDeployCount} running {activeDeployCount === 1 ? 'deployment' : 'deployments'}
+            {activeBindingCount} running / {uniqueBoundAccountCount}{' '}
+            {uniqueBoundAccountCount === 1 ? 'account' : 'accounts'}
           </div>
 
           <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-x-auto">
@@ -172,7 +173,7 @@ export function StrategiesView() {
                   <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
                   <th className="px-3 py-2.5 font-medium">Structure</th>
                   <th className="px-3 py-2.5 font-medium">Rules &amp; Schedule</th>
-                  <th className="px-3 py-2.5 font-medium">Deployments</th>
+                  <th className="px-3 py-2.5 font-medium">Attached Accounts</th>
                   <th className="px-3 py-2.5 font-medium text-right">Open</th>
                   <th className="px-3 py-2.5 font-medium text-right">Filled</th>
                   <th className="px-3 py-2.5 font-medium text-right">Credit</th>
@@ -186,7 +187,7 @@ export function StrategiesView() {
                   const perf = perfByStrategyId.get(strat.id)
                   const openPosCount = openPositionsByStrategyId.get(strat.id) ?? 0
                   const symbols = spec?.symbols ?? []
-                  const deps = deploymentsByStrategyId.get(strat.id) ?? []
+                  const bindings = bindingsByStrategyId.get(strat.id) ?? []
 
                   return (
                     <tr
@@ -229,36 +230,36 @@ export function StrategiesView() {
                       </td>
 
                       <td className="px-3 py-3 align-middle">
-                        {deps.length === 0 ? (
+                        {bindings.length === 0 ? (
                           <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)">
-                            Idle
+                            Unattached
                           </span>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1.5 max-w-[300px]">
-                            {deps.map((dep) => {
+                            {bindings.map((binding) => {
                               const accLabel =
-                                dep.broker_account_id != null
-                                  ? (dep.broker_account_name ??
-                                    accountNameById.get(dep.broker_account_id) ??
-                                    `Account #${dep.broker_account_id}`)
-                                  : 'Signal Only'
-                              const badgeStyle = !dep.enabled
+                                binding.broker_account_name ??
+                                accountNameById.get(binding.broker_account_id) ??
+                                `Account #${binding.broker_account_id}`
+                              const badgeStyle = !binding.enabled
                                 ? 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
-                                : dep.mode === 'auto'
+                                : binding.mode === 'auto'
                                   ? 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
                                   : 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                              const suffix = !dep.enabled
+                              const suffix = !binding.enabled
                                 ? 'Paused'
-                                : dep.mode === 'auto'
+                                : binding.mode === 'auto'
                                   ? 'Auto'
-                                  : 'Running'
+                                  : 'Signal Only'
                               return (
-                                <span
-                                  key={dep.id}
-                                  className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border whitespace-nowrap ${badgeStyle}`}
+                                <Link
+                                  key={`${binding.broker_account_id}-${binding.strategy_id}`}
+                                  to={`/accounts/${binding.broker_account_id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border whitespace-nowrap hover:opacity-85 transition-opacity ${badgeStyle}`}
                                 >
                                   {accLabel} · {suffix}
-                                </span>
+                                </Link>
                               )
                             })}
                           </div>
@@ -296,7 +297,7 @@ export function StrategiesView() {
                               e.stopPropagation()
                               if (
                                 window.confirm(
-                                  `Delete strategy "${strat.name}"? Any deployments bound to it will also be deleted.`,
+                                  `Delete strategy "${strat.name}"? It will be detached from all accounts, while historical signals, orders, and positions are preserved.`,
                                 )
                               ) {
                                 deleteStrategyMutation.mutate(strat.id)

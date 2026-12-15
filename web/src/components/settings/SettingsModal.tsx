@@ -84,7 +84,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
 
   const invalidateAccountQueries = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
-    queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+    queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
     queryClient.invalidateQueries({ queryKey: queryKeys.settings })
     queryClient.invalidateQueries({ queryKey: queryKeys.health })
     queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
@@ -332,7 +332,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                         onClick={() => {
                           if (
                             window.confirm(
-                              `Delete broker account "${acc.name}"? Any deployments bound to this account will also be deleted.`,
+                              `Delete broker account "${acc.name}"? Any strategies attached to this account will be detached.`,
                             )
                           ) {
                             deleteAccountMutation.mutate(acc.id)
@@ -526,7 +526,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
           <div>
             <h3 className="font-serif-editorial text-lg text-(--e-ink)">Market Data</h3>
             <p className="text-sm text-(--e-muted) mt-0.5">
-              Live quote source for signal-only deployments and historical sources for offline
+              Live quote source for scheduled strategy scans and historical sources for offline
               replay.
             </p>
           </div>
@@ -534,8 +534,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
           <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2">
             <label className="block text-sm">
               <span className="inline-flex items-center gap-1.5 text-(--e-ink) font-medium">
-                Live Quote Source Account (Signal-Only Deployments){' '}
-                <InfoTip term="market_data_account" />
+                Live Quote Source Account <InfoTip term="market_data_account" />
               </span>
               <select
                 value={marketDataAccountId}
@@ -551,8 +550,8 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
               </select>
             </label>
             <p className="text-xs text-(--e-muted)">
-              Used strictly as a read-only quote feed when running Signal Only deployments. Never
-              used to place orders.
+              Used strictly as a read-only quote feed for scheduled scans and exit supervision.
+              Never used to place orders.
             </p>
           </div>
 
