@@ -381,9 +381,22 @@ func syncTradeGroupOnFill(st store.ExecutionStore, lo store.TradeOrderRecord, pr
 
 func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, netFillCredit *float64, nowTS string, commissionPerContract float64) error {
 	isFilled := strings.EqualFold(newStatus, "filled")
+	isPartiallyFilled := strings.EqualFold(newStatus, "partially_filled") && filledQty > 0
 	isTerminalWithPartial := (strings.EqualFold(newStatus, "canceled") || strings.EqualFold(newStatus, "expired")) && filledQty > 0
-	if !isFilled && !isTerminalWithPartial {
-		return nil
+
+	intent := strings.ToLower(strings.TrimSpace(lo.OrderIntent))
+	if intent == "" {
+		intent = "open"
+	}
+
+	if intent == "open" {
+		if !isFilled && !isPartiallyFilled && !isTerminalWithPartial {
+			return nil
+		}
+	} else {
+		if !isFilled && !isTerminalWithPartial {
+			return nil
+		}
 	}
 
 	settledQty := filledQty
@@ -397,11 +410,6 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 		return nil
 	}
 
-	intent := strings.ToLower(strings.TrimSpace(lo.OrderIntent))
-	if intent == "" {
-		intent = "open"
-	}
-
 	isMarket := strings.EqualFold(strings.TrimSpace(lo.OrderType), "market")
 	fillPx := avgFill
 	if fillPx <= 0 {
@@ -412,12 +420,41 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 	}
 
 	if intent == "open" {
+		var entryCredit float64
+		if netFillCredit != nil {
+			entryCredit = *netFillCredit
+		} else {
+			entryCredit = fillPx
+			if isOpenOrderDebit(lo) {
+				entryCredit = -fillPx
+			}
+		}
+
 		existing, err := st.GetTradeGroupByOpenOrderID(lo.ID)
 		if err != nil {
 			return err
 		}
 		if existing != nil {
-			return nil
+			if settledQty <= existing.OpenQuantity {
+				return nil
+			}
+			deltaQty := settledQty - existing.OpenQuantity
+			existing.OpenQuantity = settledQty
+			existing.RemainingQuantity += deltaQty
+			if entryCredit != 0 || netFillCredit != nil {
+				existing.EntryCredit = entryCredit
+			}
+			if lo.Quantity > 0 && lo.Collateral > 0 {
+				existing.Collateral += lo.Collateral * (float64(deltaQty) / float64(lo.Quantity))
+			}
+			deltaComm := commissionPerContract * float64(contractsPerPackage(lo.Legs)*deltaQty)
+			existing.RealizedPL = roundMoney(existing.RealizedPL - deltaComm)
+			if existing.RemainingQuantity > 0 && !strings.EqualFold(existing.Status, "open") {
+				existing.Status = "open"
+				existing.ClosedAt = nil
+			}
+			_, err = st.UpdateTradeGroup(*existing)
+			return err
 		}
 
 		orderID := lo.ID
@@ -432,16 +469,6 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 		openedAt := strings.TrimSpace(lo.CreatedAt)
 		if openedAt == "" {
 			openedAt = nowTS
-		}
-
-		var entryCredit float64
-		if netFillCredit != nil {
-			entryCredit = *netFillCredit
-		} else {
-			entryCredit = fillPx
-			if isOpenOrderDebit(lo) {
-				entryCredit = -fillPx
-			}
 		}
 
 		openComm := commissionPerContract * float64(contractsPerPackage(lo.Legs)*settledQty)

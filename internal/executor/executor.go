@@ -85,6 +85,9 @@ type Executor struct {
 	acctLocks             map[int64]*sync.Mutex
 	peakProfitMu          sync.Mutex
 	peakProfit            map[int64]float64
+	lastOrderSyncMu       sync.Mutex
+	lastOrderSync         map[int64]time.Time
+	superviseSyncTTL      time.Duration
 	preemptSyncRetries    int
 	preemptSyncInterval   time.Duration
 }
@@ -101,6 +104,8 @@ func New(st store.Store, cfg *settings.Manager) *Executor {
 		nowFunc:             time.Now,
 		acctLocks:           make(map[int64]*sync.Mutex),
 		peakProfit:          make(map[int64]float64),
+		lastOrderSync:       make(map[int64]time.Time),
+		superviseSyncTTL:    3 * time.Second,
 		preemptSyncRetries:  3,
 		preemptSyncInterval: time.Second,
 	}
@@ -1238,5 +1243,41 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 		return updated, err
 	}
 	updated += expUpdated
+	e.recordOrderSync(brokerAccountID, nowTime)
 	return updated, nil
+}
+
+func (e *Executor) recordOrderSync(brokerAccountID *int64, syncedAt time.Time) {
+	if e.isReplay {
+		return
+	}
+	var key int64
+	if brokerAccountID != nil {
+		key = *brokerAccountID
+	}
+	e.lastOrderSyncMu.Lock()
+	if e.lastOrderSync == nil {
+		e.lastOrderSync = make(map[int64]time.Time)
+	}
+	e.lastOrderSync[key] = syncedAt
+	e.lastOrderSyncMu.Unlock()
+}
+
+func (e *Executor) syncOrdersWithBrokerTTL(ctx context.Context, client broker.TradingBroker, accountID string, brokerAccountID *int64, now time.Time, nowTS string) (int, error) {
+	if !e.isReplay && e.superviseSyncTTL > 0 {
+		var key int64
+		if brokerAccountID != nil {
+			key = *brokerAccountID
+		}
+		e.lastOrderSyncMu.Lock()
+		last, ok := e.lastOrderSync[key]
+		e.lastOrderSyncMu.Unlock()
+		if ok {
+			elapsed := now.Sub(last)
+			if elapsed >= 0 && elapsed < e.superviseSyncTTL {
+				return 0, nil
+			}
+		}
+	}
+	return e.syncOrdersWithBroker(ctx, client, accountID, brokerAccountID, nowTS)
 }

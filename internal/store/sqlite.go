@@ -2403,7 +2403,9 @@ func (s *SQLiteStore) UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, er
 
 	whereExp, expArgs := s.expWhere("experiment_id")
 	args := []any{
+		g.OpenQuantity,
 		g.RemainingQuantity,
+		g.EntryCredit,
 		g.Collateral,
 		g.RealizedPL,
 		g.PeakProfitFrac,
@@ -2421,7 +2423,7 @@ func (s *SQLiteStore) UpdateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, er
 
 	res, err := s.db.Exec(
 		`UPDATE trade_groups
-		 SET remaining_quantity = ?, collateral = ?, realized_pl = ?, peak_profit_frac = ?, status = ?, close_reason = ?, notes = ?,
+		 SET open_quantity = ?, remaining_quantity = ?, entry_credit = ?, collateral = ?, realized_pl = ?, peak_profit_frac = ?, status = ?, close_reason = ?, notes = ?,
 		     exit_snapshot_json = ?, legs_json = ?, contract_key = ?, closed_at = ?, updated_at = ?
 		 WHERE id = ? AND `+whereExp,
 		args...,

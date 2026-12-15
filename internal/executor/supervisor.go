@@ -153,17 +153,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 }
 
 func isUSRegularMarketHours(t time.Time) bool {
-	loc, err := time.LoadLocation("America/New_York")
-	if err != nil {
-		loc = time.FixedZone("ET", -5*3600)
-	}
-	et := t.In(loc)
-	wd := et.Weekday()
-	if wd == time.Saturday || wd == time.Sunday {
-		return false
-	}
-	mins := et.Hour()*60 + et.Minute()
-	return mins >= 9*60+30 && mins < 16*60
+	return scheduler.IsRegularMarketHours(t)
 }
 
 func computeLivePackageCredit(ord store.TradeOrderRecord, chain []broker.OptionContract) (liveMid, liveNatural float64, ok bool) {
@@ -918,7 +908,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		return res, true, nil
 	}
 
-	if _, err := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); err != nil {
+	if _, err := e.syncOrdersWithBrokerTTL(ctx, client, creds.AccountID, accIDPtr, now, nowTS); err != nil {
 		res.Errors++
 		log.Printf("supervisor: trade group #%d pre-check order sync failed: %v", groupID, err)
 		return res, true, err

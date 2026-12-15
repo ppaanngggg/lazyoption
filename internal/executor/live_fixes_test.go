@@ -427,3 +427,121 @@ func TestSuperviseTradeGroup_PreCloseSafetyValveBlocksOnDrift(t *testing.T) {
 		t.Fatalf("expected 0 close orders placed when broker position drifted, got %d", len(orders))
 	}
 }
+
+func TestPartialFillOpeningOrder_CreatesAndGrowsTradeGroup(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	acc, _ := st.CreateBrokerAccount(store.BrokerAccountRecord{Name: "Paper", Provider: "alpaca", Env: "sandbox", AccountID: "PA-1", Token: "tok"})
+	strat, _ := st.CreateStrategy(store.StrategyRecord{Name: "Partial CSP", Structure: "csp", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}})
+	openOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &acc.ID, BrokerAccountName: acc.Name, StrategyID: &strat.ID, StrategyName: strat.Name,
+		BrokerOrderID: "PART-1", Mode: "sandbox", Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19",
+		ContractKey: "sell:SPY260619P00500000", Quantity: 10, LimitPrice: 2.00, Collateral: 10000, Status: "open", OrderIntent: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260619P00500000", Strike: 500, Expiration: "2026-06-19", Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder: %v", err)
+	}
+
+	nowTS := time.Now().UTC().Format(time.RFC3339)
+
+	// 1) Partial fill: 5/10 filled @ $2.00 -> immediately creates open TradeGroup with OpenQuantity=5, RemainingQuantity=5, Collateral=5000.
+	c1 := 2.00
+	if err := syncTradeGroupOnFillSigned(st, openOrd, "open", "partially_filled", 5, 2.00, &c1, nowTS, 0); err != nil {
+		t.Fatalf("partial fill 5/10: %v", err)
+	}
+	tg, err := st.GetTradeGroupByOpenOrderID(openOrd.ID)
+	if err != nil || tg == nil {
+		t.Fatalf("expected TradeGroup created on partially_filled, got (%+v, %v)", tg, err)
+	}
+	if tg.Status != "open" || tg.OpenQuantity != 5 || tg.RemainingQuantity != 5 || math.Abs(tg.Collateral-5000) > 1e-6 || math.Abs(tg.EntryCredit-2.00) > 1e-6 {
+		t.Fatalf("after 5/10 partial fill: got %+v", tg)
+	}
+
+	// 2) User/exit closes 2 contracts while remaining 5 of opening order are still working -> RemainingQuantity=3, Collateral=3000.
+	closeOrd := store.TradeOrderRecord{ID: 999, TradeGroupID: &tg.ID, OrderIntent: "close", OrderType: "limit", Quantity: 2}
+	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 2, 1.00, nowTS, 0); err != nil {
+		t.Fatalf("partial close 2: %v", err)
+	}
+	tgMid, _ := st.GetTradeGroup(tg.ID)
+	if tgMid.RemainingQuantity != 3 || math.Abs(tgMid.Collateral-3000) > 1e-6 {
+		t.Fatalf("after partial close 2: got %+v", tgMid)
+	}
+
+	// 3) Remaining 5 contracts of opening order fill (10/10 cumulative avg $2.10) -> OpenQuantity=10, RemainingQuantity=3+5=8, Collateral=3000+5000=8000, EntryCredit=2.10.
+	c2 := 2.10
+	if err := syncTradeGroupOnFillSigned(st, openOrd, "partially_filled", "filled", 10, 2.10, &c2, nowTS, 0); err != nil {
+		t.Fatalf("final fill 10/10: %v", err)
+	}
+	tgFinal, _ := st.GetTradeGroup(tg.ID)
+	if tgFinal.Status != "open" || tgFinal.OpenQuantity != 10 || tgFinal.RemainingQuantity != 8 || math.Abs(tgFinal.Collateral-8000) > 1e-6 || math.Abs(tgFinal.EntryCredit-2.10) > 1e-6 {
+		t.Fatalf("after 10/10 fill: got %+v", tgFinal)
+	}
+}
+
+type countingOrdersBroker struct {
+	supervisorMockBroker
+	getOrdersCalls int
+}
+
+func (b *countingOrdersBroker) GetOrders(ctx context.Context, accountID string) ([]broker.BrokerOrder, error) {
+	b.getOrdersCalls++
+	return b.supervisorMockBroker.GetOrders(ctx, accountID)
+}
+
+func TestSuperviseTradeGroup_DeduplicatesOrderSyncWithinTTL(t *testing.T) {
+	ctx := context.Background()
+	st, exec, _, nowPtr := setupSupervisorTest(t, false)
+	t0 := time.Date(2026, 5, 1, 15, 50, 0, 0, time.FixedZone("EDT", -4*3600))
+	*nowPtr = t0
+
+	cb := &countingOrdersBroker{supervisorMockBroker: *newSupervisorMockBroker(false)}
+	exec.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return cb, "sandbox", nil
+	})
+
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name: "EOD Dedup", Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits:   []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.9}, OrderType: "limit"}},
+		},
+	})
+	tg1, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-15", OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 2.00, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260515P00500000", Strike: 500, Expiration: "2026-05-15", Quantity: 1}},
+	})
+	tg2, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-15", OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 2.00, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260515P00495000", Strike: 495, Expiration: "2026-05-15", Quantity: 1}},
+	})
+
+	// Two trade groups supervised 1s apart on the same account -> only 1 GetOrders call!
+	if _, _, err := exec.SuperviseTradeGroup(ctx, tg1.ID); err != nil {
+		t.Fatalf("SuperviseTradeGroup tg1: %v", err)
+	}
+	*nowPtr = t0.Add(1 * time.Second)
+	if _, _, err := exec.SuperviseTradeGroup(ctx, tg2.ID); err != nil {
+		t.Fatalf("SuperviseTradeGroup tg2: %v", err)
+	}
+	if cb.getOrdersCalls != 1 {
+		t.Fatalf("expected 1 GetOrders call within 3s TTL, got %d", cb.getOrdersCalls)
+	}
+
+	// After 4s (> 3s TTL) -> triggers a fresh GetOrders call.
+	*nowPtr = t0.Add(4 * time.Second)
+	if _, _, err := exec.SuperviseTradeGroup(ctx, tg2.ID); err != nil {
+		t.Fatalf("SuperviseTradeGroup tg2 after TTL: %v", err)
+	}
+	if cb.getOrdersCalls != 2 {
+		t.Fatalf("expected 2 GetOrders calls after TTL expired, got %d", cb.getOrdersCalls)
+	}
+}
