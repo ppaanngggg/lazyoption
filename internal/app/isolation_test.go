@@ -93,7 +93,7 @@ func TestIsolation_SplitMarketDataAndTradingBroker(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      stratRec.ID,
+		StrategyIDs:     []int64{stratRec.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc.ID,
 	}); err != nil {
@@ -191,7 +191,7 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 		t.Fatalf("CreateStrategy s1: %v", err)
 	}
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      s1Rec.ID,
+		StrategyIDs:     []int64{s1Rec.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc1.ID,
 	}); err != nil {
@@ -205,7 +205,7 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 		t.Fatalf("CreateStrategy s2: %v", err)
 	}
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      s2Rec.ID,
+		StrategyIDs:     []int64{s2Rec.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc2.ID,
 	}); err != nil {

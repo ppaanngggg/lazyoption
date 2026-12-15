@@ -1209,15 +1209,41 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                       </thead>
                       <tbody>
                         {accountDeployments.map((dep) => {
-                          const active = selectedStrategyId === dep.strategy_id
-                          const st = strategyById.get(dep.strategy_id)
-                          const p = perfByStrategyId.get(dep.strategy_id)
-                          const struct = dep.strategy_structure ?? st?.structure ?? 'custom'
-                          const meta = STRATEGY_META[struct]
+                          const firstStrategyId = dep.strategy_ids[0] ?? null
+                          const active =
+                            firstStrategyId != null && selectedStrategyId === firstStrategyId
+                          const firstStrat =
+                            firstStrategyId != null ? strategyById.get(firstStrategyId) : undefined
+                          const agg = dep.strategy_ids.reduce(
+                            (acc, sid) => {
+                              const p = perfByStrategyId.get(sid)
+                              if (p) {
+                                acc.total += p.total_orders
+                                acc.filled += p.filled_orders
+                                acc.open += p.open_orders
+                                acc.credit += p.credit_collected
+                              }
+                              return acc
+                            },
+                            { total: 0, filled: 0, open: 0, credit: 0 },
+                          )
+                          const structLabel =
+                            dep.strategies.length > 1
+                              ? `${dep.strategies.length} strategies`
+                              : (() => {
+                                  const struct =
+                                    dep.strategies[0]?.structure ??
+                                    firstStrat?.structure ??
+                                    'custom'
+                                  return STRATEGY_META[struct]?.shortLabel ?? struct
+                                })()
                           return (
                             <tr
                               key={dep.id}
-                              onClick={() => setSelectedStrategyId(active ? null : dep.strategy_id)}
+                              onClick={() =>
+                                firstStrategyId != null &&
+                                setSelectedStrategyId(active ? null : firstStrategyId)
+                              }
                               className={`cursor-pointer border-b last:border-b-0 border-(--e-hairline) transition-colors ${
                                 active
                                   ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
@@ -1225,19 +1251,37 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                               }`}
                             >
                               <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink)">
-                                <Link
-                                  to={`/strategies/${dep.strategy_id}`}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="hover:underline"
-                                >
-                                  {dep.strategy_name ?? st?.name ?? `Strategy #${dep.strategy_id}`}
-                                </Link>
+                                {dep.strategies.length === 1 && firstStrategyId != null ? (
+                                  <Link
+                                    to={`/strategies/${firstStrategyId}`}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="hover:underline"
+                                  >
+                                    {dep.name || dep.strategies[0].name}
+                                  </Link>
+                                ) : (
+                                  <div>
+                                    <div>{dep.name || `Deployment #${dep.id}`}</div>
+                                    <div className="flex flex-wrap gap-1 mt-0.5 text-xs font-normal text-(--e-muted)">
+                                      {dep.strategies.map((sRef) => (
+                                        <Link
+                                          key={sRef.id}
+                                          to={`/strategies/${sRef.id}`}
+                                          onClick={(e) => e.stopPropagation()}
+                                          className="hover:text-(--e-ink) hover:underline"
+                                        >
+                                          {sRef.name}
+                                        </Link>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
                               </td>
                               <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
-                                {meta ? meta.shortLabel : struct}
+                                {structLabel}
                               </td>
                               <td className="px-3 py-2.5 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-                                {st ? formatSpecSchedule(st.spec) : '—'}
+                                {firstStrat ? formatSpecSchedule(firstStrat.spec) : '—'}
                               </td>
                               <td className="px-3 py-2.5 whitespace-nowrap">
                                 <button
@@ -1257,16 +1301,16 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                                 </button>
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
-                                {p?.total_orders ?? 0}
+                                {agg.total}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                                {p?.filled_orders ?? 0}
+                                {agg.filled}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-caution)">
-                                {p?.open_orders ?? 0}
+                                {agg.open}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                                {formatCurrency(p?.credit_collected ?? 0)}
+                                {formatCurrency(agg.credit)}
                               </td>
                               <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
                                 <button
@@ -1276,7 +1320,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                                     e.stopPropagation()
                                     if (
                                       window.confirm(
-                                        `Remove "${dep.strategy_name ?? st?.name ?? `#${dep.strategy_id}`}" deployment from ${selectedAccount.name}?`,
+                                        `Remove "${dep.name || `#${dep.id}`}" deployment from ${selectedAccount.name}?`,
                                       )
                                     ) {
                                       deleteDeploymentMutation.mutate(dep.id)

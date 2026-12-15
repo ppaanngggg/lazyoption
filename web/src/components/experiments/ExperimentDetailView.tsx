@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Loader2, Trash2 } from 'lucide-react'
+import { Copy, Loader2, Rocket, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '../../lib/api'
@@ -7,6 +7,7 @@ import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import type { GlossaryKey } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
+import { DeploymentModal } from '../signals/DeploymentModal'
 import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
 import { EquityDrawdownChart } from './EquityDrawdownChart'
@@ -32,6 +33,7 @@ export function ExperimentDetailView() {
   const [searchParams, setSearchParams] = useSearchParams()
   const detailTab = parseEnumParam<DetailTab>(searchParams.get('tab'), DETAIL_TABS, 'timeline')
   const [cloneOpen, setCloneOpen] = useState(false)
+  const [deployOpen, setDeployOpen] = useState(false)
   const [focusedTradeGroupId, setFocusedTradeGroupId] = useState<number | null>(null)
 
   // Backend filter/sort/pagination state per tab (50 rows/page)
@@ -191,6 +193,17 @@ export function ExperimentDetailView() {
         currentLabel={`#${experiment.id}`}
         actions={
           <>
+            {(experiment.strategies_snapshot?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setDeployOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) hover:opacity-90 text-sm font-medium transition-opacity"
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                <span>Deploy</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setCloneOpen(true)}
@@ -595,6 +608,14 @@ export function ExperimentDetailView() {
           initialExperiment={experiment}
           onCreated={(created) => navigate(`/experiments/${created.id}`)}
           onClose={() => setCloneOpen(false)}
+        />
+      )}
+
+      {deployOpen && (
+        <DeploymentModal
+          sourceExperiment={experiment}
+          onCreated={() => navigate('/deployments')}
+          onClose={() => setDeployOpen(false)}
         />
       )}
     </div>

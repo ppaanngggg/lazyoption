@@ -1,7 +1,6 @@
 package store
 
 import (
-	"errors"
 	"testing"
 
 	"lazyoption/internal/engine"
@@ -65,22 +64,14 @@ func TestBrokerAccountsCRUDAndCascadeDeletes(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 	dep, err := st.CreateDeployment(DeploymentRecord{
-		StrategyID:      strat.ID,
+		Name:            "Test CSP Auto",
+		StrategyIDs:     []int64{strat.ID},
 		Mode:            DeploymentModeAuto,
 		BrokerAccountID: &acc2.ID,
 		Enabled:         true,
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment: %v", err)
-	}
-	// Duplicate deployment must fail with ErrConflict.
-	if _, err := st.CreateDeployment(DeploymentRecord{
-		StrategyID:      strat.ID,
-		Mode:            DeploymentModeAuto,
-		BrokerAccountID: &acc2.ID,
-		Enabled:         true,
-	}); !errors.Is(err, ErrConflict) {
-		t.Fatalf("duplicate auto deployment err = %v, want ErrConflict", err)
 	}
 	if err := st.SetSetting(KeyMarketDataAccountID, "2"); err != nil {
 		t.Fatalf("SetSetting: %v", err)

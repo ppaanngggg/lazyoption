@@ -40,7 +40,7 @@ func TestGuardrails_ProductionAutoExecutionViaDeployment(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      stratRec.ID,
+		StrategyIDs:     []int64{stratRec.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &prodAcc.ID,
 	}); err != nil {
@@ -80,8 +80,8 @@ func TestGuardrails_UnconfiguredBrokerScanGraceful(t *testing.T) {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID: stratRec.ID,
-		Mode:       store.DeploymentModeSignalOnly,
+		StrategyIDs: []int64{stratRec.ID},
+		Mode:        store.DeploymentModeSignalOnly,
 	}); err != nil {
 		t.Fatalf("CreateDeployment(signal_only): %v", err)
 	}
@@ -127,15 +127,15 @@ func TestGuardrails_ExplicitBrokerAccountRequiredForAutoDeployment(t *testing.T)
 
 	// 1. Creating an "auto" deployment without broker_account_id must be rejected.
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID: stratRec.ID,
-		Mode:       store.DeploymentModeAuto,
+		StrategyIDs: []int64{stratRec.ID},
+		Mode:        store.DeploymentModeAuto,
 	}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("CreateDeployment(auto without account) err=%v, want ErrInvalidInput", err)
 	}
 
 	// 2. Creating a "signal_only" deployment with broker_account_id must be rejected.
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      stratRec.ID,
+		StrategyIDs:     []int64{stratRec.ID},
 		Mode:            store.DeploymentModeSignalOnly,
 		BrokerAccountID: &acc.ID,
 	}); !errors.Is(err, app.ErrInvalidInput) {
@@ -144,8 +144,8 @@ func TestGuardrails_ExplicitBrokerAccountRequiredForAutoDeployment(t *testing.T)
 
 	// 3. Valid "signal_only" deployment succeeds and emits signals with ZERO orders.
 	sigDep, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID: stratRec.ID,
-		Mode:       store.DeploymentModeSignalOnly,
+		StrategyIDs: []int64{stratRec.ID},
+		Mode:        store.DeploymentModeSignalOnly,
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment(signal_only): %v", err)
@@ -170,7 +170,7 @@ func TestGuardrails_ExplicitBrokerAccountRequiredForAutoDeployment(t *testing.T)
 
 	// 5. Deleting a broker account cascade-deletes bound auto deployments AND clears market_data_account_id.
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      stratRec.ID,
+		StrategyIDs:     []int64{stratRec.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc.ID,
 	}); err != nil {

@@ -4,9 +4,13 @@ import { useState } from 'react'
 import {
   api,
   type CreateDeploymentPayload,
+  type DeployExperimentPayload,
   type Deployment,
   type DeploymentMode,
+  type Experiment,
+  type PortfolioRiskSpec,
 } from '../../lib/api'
+import { getStrategyMeta } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { InfoTip } from '../ui/InfoTip'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
@@ -14,6 +18,7 @@ import { INPUT_CLASS, Modal } from '../ui/Modal'
 interface DeploymentModalProps {
   initialStrategyId?: number | null
   initialBrokerAccountId?: number | null
+  sourceExperiment?: Experiment | null
   onCreated?: (deployment: Deployment) => void
   onClose: () => void
 }
@@ -21,16 +26,18 @@ interface DeploymentModalProps {
 export function DeploymentModal({
   initialStrategyId = null,
   initialBrokerAccountId = null,
+  sourceExperiment = null,
   onCreated,
   onClose,
 }: DeploymentModalProps) {
   const queryClient = useQueryClient()
-  const lockStrategy = initialStrategyId != null
   const lockAccount = initialBrokerAccountId != null
+  const isExperimentDeploy = sourceExperiment != null
 
   const strategiesQuery = useQuery({
     queryKey: queryKeys.strategies,
     queryFn: api.getStrategies,
+    enabled: !isExperimentDeploy,
   })
 
   const accountsQuery = useQuery({
@@ -41,23 +48,38 @@ export function DeploymentModal({
   const strategies = strategiesQuery.data ?? []
   const accounts = accountsQuery.data ?? []
 
-  const [strategyId, setStrategyId] = useState<string>(
-    initialStrategyId != null ? String(initialStrategyId) : '',
+  const [name, setName] = useState<string>(sourceExperiment?.name ?? '')
+  const [selectedStrategyIds, setSelectedStrategyIds] = useState<number[]>(
+    initialStrategyId != null ? [initialStrategyId] : [],
   )
   const [mode, setMode] = useState<DeploymentMode>(lockAccount ? 'auto' : 'signal_only')
   const [brokerAccountId, setBrokerAccountId] = useState<string>(
     initialBrokerAccountId != null ? String(initialBrokerAccountId) : '',
   )
+  const [maxOpenPositions, setMaxOpenPositions] = useState<string>(
+    sourceExperiment?.risk_policy?.max_open_positions
+      ? String(sourceExperiment.risk_policy.max_open_positions)
+      : '',
+  )
+  const [maxTradesPerDay, setMaxTradesPerDay] = useState<string>(
+    sourceExperiment?.risk_policy?.max_trades_per_day
+      ? String(sourceExperiment.risk_policy.max_trades_per_day)
+      : '',
+  )
   const [enabled, setEnabled] = useState(true)
   const [formError, setFormError] = useState<string | null>(null)
+
+  const invalidateAll = () => {
+    queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+    queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+    queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
+    queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
+  }
 
   const createMutation = useMutation({
     mutationFn: (payload: CreateDeploymentPayload) => api.createDeployment(payload),
     onSuccess: (created) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-      queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
+      invalidateAll()
       onCreated?.(created)
       onClose()
     },
@@ -66,19 +88,64 @@ export function DeploymentModal({
     },
   })
 
-  const effectiveStrategyId = strategyId || (strategies.length > 0 ? String(strategies[0].id) : '')
+  const deployExpMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: number; payload: DeployExperimentPayload }) =>
+      api.deployExperiment(id, payload),
+    onSuccess: (result) => {
+      invalidateAll()
+      onCreated?.(result.deployment)
+      onClose()
+    },
+    onError: (err) => {
+      setFormError((err as Error).message || 'Failed to deploy experiment.')
+    },
+  })
+
+  const isPending = createMutation.isPending || deployExpMutation.isPending
+
+  const effectiveStrategyIds =
+    selectedStrategyIds.length > 0
+      ? selectedStrategyIds
+      : strategies.length > 0
+        ? [strategies[0].id]
+        : []
+
   const effectiveAccountId =
     brokerAccountId || (mode === 'auto' && accounts.length > 0 ? String(accounts[0].id) : '')
+
+  const toggleStrategy = (id: number) => {
+    setSelectedStrategyIds((prev) => {
+      const base = prev.length > 0 ? prev : effectiveStrategyIds
+      if (base.includes(id)) {
+        return base.filter((x) => x !== id)
+      }
+      return [...base, id]
+    })
+  }
+
+  const parseRiskPolicy = (): PortfolioRiskSpec | undefined => {
+    const maxOpen = maxOpenPositions.trim() === '' ? 0 : Number(maxOpenPositions)
+    const maxDaily = maxTradesPerDay.trim() === '' ? 0 : Number(maxTradesPerDay)
+    if (!Number.isInteger(maxOpen) || maxOpen < 0) {
+      setFormError('Bundle Max Open Positions must be a non-negative integer.')
+      return undefined
+    }
+    if (!Number.isInteger(maxDaily) || maxDaily < 0) {
+      setFormError('Bundle Max Trades / Day must be a non-negative integer.')
+      return undefined
+    }
+    return {
+      max_open_positions: maxOpen,
+      max_trades_per_day: maxDaily,
+    }
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     setFormError(null)
 
-    const parsedStrategyId = Number(effectiveStrategyId)
-    if (!Number.isInteger(parsedStrategyId) || parsedStrategyId <= 0) {
-      setFormError('Please select a strategy.')
-      return
-    }
+    const riskPolicy = parseRiskPolicy()
+    if (!riskPolicy) return
 
     let parsedAccountId: number | null = null
     if (mode === 'auto') {
@@ -90,18 +157,51 @@ export function DeploymentModal({
       parsedAccountId = id
     }
 
+    if (sourceExperiment != null) {
+      deployExpMutation.mutate({
+        id: sourceExperiment.id,
+        payload: {
+          name: name.trim() || undefined,
+          mode,
+          broker_account_id: parsedAccountId,
+          risk_policy: riskPolicy,
+          enabled,
+        },
+      })
+      return
+    }
+
+    if (effectiveStrategyIds.length === 0) {
+      setFormError('Please select at least one strategy.')
+      return
+    }
+
     createMutation.mutate({
-      strategy_id: parsedStrategyId,
+      name: name.trim() || undefined,
+      strategy_ids: effectiveStrategyIds,
       mode,
       broker_account_id: parsedAccountId,
+      risk_policy: riskPolicy,
       enabled,
     })
   }
 
+  const snapshotStrategies = sourceExperiment?.strategies_snapshot ?? []
+
   return (
     <Modal
-      title={lockAccount ? 'Deploy Strategy to Account' : 'Create Deployment'}
-      subtitle="Attach a strategy template to run on schedule in Signal Only or Auto mode."
+      title={
+        isExperimentDeploy
+          ? `Deploy Experiment #${sourceExperiment.id}`
+          : lockAccount
+            ? 'Deploy Strategies to Account'
+            : 'Create Deployment'
+      }
+      subtitle={
+        isExperimentDeploy
+          ? 'Promote all frozen strategies from this backtest into a single scheduled Deployment bundle.'
+          : 'Attach one or more strategy templates to run together on schedule in Signal Only or Auto mode.'
+      }
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="p-6 space-y-5">
@@ -112,24 +212,97 @@ export function DeploymentModal({
         )}
 
         <label className="block text-sm">
-          <span className="text-(--e-secondary) font-medium">Strategy</span>
-          <select
-            value={effectiveStrategyId}
-            disabled={lockStrategy || strategies.length === 0}
-            onChange={(e) => setStrategyId(e.target.value)}
+          <span className="text-(--e-secondary) font-medium">Deployment Name</span>
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Optional — auto-derived from selected strategies"
             className={INPUT_CLASS}
-          >
-            {strategies.length === 0 ? (
-              <option value="">No strategies available</option>
-            ) : (
-              strategies.map((st) => (
-                <option key={st.id} value={String(st.id)}>
-                  {st.name}
-                </option>
-              ))
-            )}
-          </select>
+          />
         </label>
+
+        {isExperimentDeploy ? (
+          <div className="space-y-1.5">
+            <span className="text-sm text-(--e-secondary) font-medium">
+              Included Strategies ({snapshotStrategies.length})
+            </span>
+            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline) max-h-44 overflow-y-auto">
+              {snapshotStrategies.map((st) => {
+                const meta = getStrategyMeta(st.structure)
+                const isBacktestOnly = !st.id || st.id <= 0
+                return (
+                  <div
+                    key={`${st.id}-${st.name}-${st.structure}`}
+                    className="px-3 py-2 flex items-center justify-between gap-2 text-sm"
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span className="text-(--e-ink) font-medium truncate">{st.name}</span>
+                      <span
+                        className={`inline-flex px-1.5 py-0.5 rounded-(--r-sm) text-xs border ${meta.badgeClass}`}
+                      >
+                        {meta.shortLabel}
+                      </span>
+                    </div>
+                    <span className="text-xs text-(--e-muted) whitespace-nowrap">
+                      {isBacktestOnly ? 'Auto-save as Strategy' : `Strategy #${st.id}`}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+            <p className="text-xs text-(--e-muted)">
+              Backtest-only or modified snapshots are automatically saved to your Strategies library
+              before creating the deployment.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-sm text-(--e-secondary) font-medium">
+                Strategies ({effectiveStrategyIds.length} selected)
+              </span>
+              {strategies.length > 1 && (
+                <span className="text-xs text-(--e-muted)">
+                  Select one or more to run as a bundle
+                </span>
+              )}
+            </div>
+            {strategies.length === 0 ? (
+              <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) px-3.5 py-2.5 text-sm text-(--e-muted)">
+                No strategies available
+              </div>
+            ) : (
+              <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline) max-h-44 overflow-y-auto">
+                {strategies.map((st) => {
+                  const checked = effectiveStrategyIds.includes(st.id)
+                  const meta = getStrategyMeta(st.structure)
+                  return (
+                    <label
+                      key={st.id}
+                      className="px-3 py-2 flex items-center justify-between gap-2 text-sm cursor-pointer hover:bg-(--e-row-active)"
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleStrategy(st.id)}
+                          className="accent-(--e-ink)"
+                        />
+                        <span className="text-(--e-ink) font-medium truncate">{st.name}</span>
+                      </span>
+                      <span
+                        className={`inline-flex px-1.5 py-0.5 rounded-(--r-sm) text-xs border whitespace-nowrap ${meta.badgeClass}`}
+                      >
+                        {meta.shortLabel}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="space-y-1.5">
           <span className="inline-flex items-center gap-1.5 text-sm text-(--e-secondary) font-medium">
@@ -202,6 +375,34 @@ export function DeploymentModal({
           </div>
         )}
 
+        {/* Bundle Risk Policy */}
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block text-sm">
+            <span className="text-(--e-secondary) font-medium">Bundle Max Open</span>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              value={maxOpenPositions}
+              onChange={(e) => setMaxOpenPositions(e.target.value)}
+              placeholder="0 = unlimited"
+              className={INPUT_CLASS}
+            />
+          </label>
+          <label className="block text-sm">
+            <span className="text-(--e-secondary) font-medium">Bundle Max Trades / Day</span>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              value={maxTradesPerDay}
+              onChange={(e) => setMaxTradesPerDay(e.target.value)}
+              placeholder="0 = unlimited"
+              className={INPUT_CLASS}
+            />
+          </label>
+        </div>
+
         <label className="inline-flex items-center gap-2 text-sm text-(--e-ink) cursor-pointer">
           <input
             type="checkbox"
@@ -223,14 +424,15 @@ export function DeploymentModal({
           <button
             type="submit"
             disabled={
-              createMutation.isPending ||
-              strategies.length === 0 ||
+              isPending ||
+              (!isExperimentDeploy && strategies.length === 0) ||
+              (isExperimentDeploy && snapshotStrategies.length === 0) ||
               (mode === 'auto' && accounts.length === 0)
             }
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
-            {createMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
-            Create Deployment
+            {isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+            {isExperimentDeploy ? 'Deploy Experiment' : 'Create Deployment'}
           </button>
         </div>
       </form>

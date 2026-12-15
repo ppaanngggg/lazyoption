@@ -95,7 +95,7 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 	}
 
 	// Creating a deployment with invalid broker_account_id returns 400.
-	badDep := `{"strategy_id":1,"mode":"auto","broker_account_id":9999}`
+	badDep := `{"strategy_ids":[1],"mode":"auto","broker_account_id":9999}`
 	req = httptest.NewRequest(http.MethodPost, "/api/deployments", bytes.NewBufferString(badDep))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -103,19 +103,13 @@ func TestBrokerAccountsEndpointsAndHealth(t *testing.T) {
 		t.Fatalf("expected 400 for invalid broker_account_id in deployment, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Creating a valid auto deployment returns 201; duplicate returns 409 Conflict.
-	goodDep := `{"strategy_id":1,"mode":"auto","broker_account_id":1}`
+	// Creating a valid auto deployment returns 201.
+	goodDep := `{"strategy_ids":[1],"mode":"auto","broker_account_id":1}`
 	req = httptest.NewRequest(http.MethodPost, "/api/deployments", bytes.NewBufferString(goodDep))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for valid deployment, got %d body=%s", rec.Code, rec.Body.String())
-	}
-	req = httptest.NewRequest(http.MethodPost, "/api/deployments", bytes.NewBufferString(goodDep))
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 for duplicate deployment, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
 	// Saving market_data_account_id and Databento API Key in settings succeeds.

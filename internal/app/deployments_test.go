@@ -2,12 +2,12 @@ package app_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -66,14 +66,14 @@ func TestDeployments_SingleScanFanOutMultiAccountIsolation(t *testing.T) {
 
 	// Attach 1 signal_only + 2 auto deployments to the same Strategy.
 	depSig, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID: strat.ID,
-		Mode:       store.DeploymentModeSignalOnly,
+		StrategyIDs: []int64{strat.ID},
+		Mode:        store.DeploymentModeSignalOnly,
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment(signal_only): %v", err)
 	}
 	depA, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      strat.ID,
+		StrategyIDs:     []int64{strat.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &accA.ID,
 	})
@@ -81,21 +81,12 @@ func TestDeployments_SingleScanFanOutMultiAccountIsolation(t *testing.T) {
 		t.Fatalf("CreateDeployment(auto A): %v", err)
 	}
 	depB, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      strat.ID,
+		StrategyIDs:     []int64{strat.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &accB.ID,
 	})
 	if err != nil {
 		t.Fatalf("CreateDeployment(auto B): %v", err)
-	}
-
-	// Duplicate deployment must return ErrConflict.
-	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      strat.ID,
-		Mode:            store.DeploymentModeAuto,
-		BrokerAccountID: &accA.ID,
-	}); !errors.Is(err, app.ErrConflict) {
-		t.Fatalf("duplicate CreateDeployment err=%v, want ErrConflict", err)
 	}
 
 	// 1. Run scheduled tick -> scans market data ONCE, persists 1 ScanRun + signals, places 1 order on A and 1 order on B.
@@ -185,7 +176,7 @@ func TestDeployments_CascadeDeleteAndEvents(t *testing.T) {
 	}
 
 	dep, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      strat.ID,
+		StrategyIDs:     []int64{strat.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc.ID,
 	})
@@ -217,5 +208,142 @@ func TestDeployments_CascadeDeleteAndEvents(t *testing.T) {
 	}
 	if len(deps) != 0 {
 		t.Fatalf("expected 0 deployments after DeleteStrategy, got %+v", deps)
+	}
+}
+
+func TestDeployments_MultiStrategyBundleRiskPolicy(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+	ctx := context.Background()
+
+	fb := newFakeBroker("bundle-trade")
+	svc.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return fb, "sandbox", nil
+	})
+
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "Bundle Paper", Provider: "alpaca", Env: "sandbox", AccountID: "ACC-BND", Token: "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	s1Cfg := validCSPStrategy("SPY CSP Leg1", nil)
+	s1Cfg.Spec.Symbols = []string{"SPY"}
+	s1Cfg.Spec.MaxOpenPositions = 2
+	s1, err := svc.CreateStrategy(s1Cfg)
+	if err != nil {
+		t.Fatalf("CreateStrategy(s1): %v", err)
+	}
+
+	s2Cfg := validCSPStrategy("AAPL CSP Leg2", nil)
+	s2Cfg.Spec.Symbols = []string{"AAPL"}
+	s2Cfg.Spec.MaxOpenPositions = 2
+	s2, err := svc.CreateStrategy(s2Cfg)
+	if err != nil {
+		t.Fatalf("CreateStrategy(s2): %v", err)
+	}
+
+	// Single multi-strategy deployment with bundle-level cap: MaxOpenPositions=1 across BOTH strategies.
+	dep, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		Name:            "Dual Bundle",
+		StrategyIDs:     []int64{s1.ID, s2.ID},
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &acc.ID,
+		RiskPolicy:      &engine.PortfolioRiskSpec{MaxOpenPositions: 1},
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(bundle): %v", err)
+	}
+	if len(dep.StrategyIDs) != 2 || dep.Name != "Dual Bundle" {
+		t.Fatalf("unexpected bundle deployment: %+v", dep)
+	}
+
+	// Strategy 1 places 1 order -> succeeds.
+	run1, err := svc.RunScheduledStrategyForTest(ctx, s1.ID)
+	if err != nil || run1.OrderCount != 1 {
+		t.Fatalf("expected s1 to place 1 order, got run=%+v err=%v", run1, err)
+	}
+
+	// Strategy 2 runs in the same bundle -> blocked by bundle MaxOpenPositions=1 even though s2 itself has 0 open orders.
+	run2, err := svc.RunScheduledStrategyForTest(ctx, s2.ID)
+	if err != nil {
+		t.Fatalf("RunScheduledStrategyForTest(s2): %v", err)
+	}
+	if run2.OrderCount != 0 {
+		t.Fatalf("expected s2 blocked by deployment RiskPolicy.MaxOpenPositions=1, got %d orders", run2.OrderCount)
+	}
+
+	// Raise bundle cap to 2 -> s2 can now place its order.
+	if _, err := svc.UpdateDeployment(dep.ID, app.UpdateDeploymentInput{
+		RiskPolicy: &engine.PortfolioRiskSpec{MaxOpenPositions: 2},
+	}); err != nil {
+		t.Fatalf("UpdateDeployment(raise cap): %v", err)
+	}
+	run3, err := svc.RunScheduledStrategyForTest(ctx, s2.ID)
+	if err != nil || run3.OrderCount != 1 {
+		t.Fatalf("expected s2 to place 1 order after raising bundle cap, got run=%+v err=%v", run3, err)
+	}
+}
+
+func TestDeployments_DeployFromExperiment(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "Exp Paper", Provider: "alpaca", Env: "sandbox", AccountID: "ACC-EXP", Token: "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	// Strategy 1 already exists in strategies table.
+	existingStrat, err := svc.CreateStrategy(validCSPStrategy("Saved SPY CSP", nil))
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	// Strategy 2 is Backtest-only (ID == 0 in experiment snapshot).
+	ephemeralSnap := validCSPStrategy("ORB45 BCS 2x", nil)
+	ephemeralSnap.ID = 0
+
+	exp, err := env.store.CreateExperiment(store.ExperimentRecord{
+		Name:        "CE-13 ORB45 Dual",
+		Status:      "completed",
+		FromDate:    "2025-01-01",
+		ToDate:      "2025-11-30",
+		InitialCash: 100000,
+		StrategyIDs: []int64{existingStrat.ID},
+		StrategiesSnapshot: []store.StrategyRecord{
+			existingStrat,
+			ephemeralSnap,
+		},
+		RiskPolicy: engine.PortfolioRiskSpec{MaxOpenPositions: 2, MaxTradesPerDay: 2},
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+
+	res, err := svc.DeployExperiment(exp.ID, app.DeployExperimentInput{
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &acc.ID,
+	})
+	if err != nil {
+		t.Fatalf("DeployExperiment: %v", err)
+	}
+	if len(res.ReusedStrategyIDs) != 1 || res.ReusedStrategyIDs[0] != existingStrat.ID {
+		t.Fatalf("expected existing strategy %d reused, got %+v", existingStrat.ID, res.ReusedStrategyIDs)
+	}
+	if len(res.CreatedStrategies) != 1 || res.CreatedStrategies[0].Name != "ORB45 BCS 2x" {
+		t.Fatalf("expected 1 newly saved strategy 'ORB45 BCS 2x', got %+v", res.CreatedStrategies)
+	}
+	if res.Deployment.Name != "CE-13 ORB45 Dual" || len(res.Deployment.StrategyIDs) != 2 {
+		t.Fatalf("unexpected deployment from experiment: %+v", res.Deployment)
+	}
+	if res.Deployment.SourceExperimentID == nil || *res.Deployment.SourceExperimentID != exp.ID {
+		t.Fatalf("expected SourceExperimentID=%d, got %v", exp.ID, res.Deployment.SourceExperimentID)
+	}
+	if res.Deployment.RiskPolicy.MaxOpenPositions != 2 || res.Deployment.RiskPolicy.MaxTradesPerDay != 2 {
+		t.Fatalf("expected inherited RiskPolicy {2,2}, got %+v", res.Deployment.RiskPolicy)
 	}
 }

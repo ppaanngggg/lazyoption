@@ -31,27 +31,37 @@ const (
 	DeploymentModeAuto       = "auto"
 )
 
-// DeploymentRecord binds a Strategy template to a runtime mode ("signal_only" or account-bound "auto").
+// DeploymentStrategyRef is a lightweight summary of a Strategy attached to a Deployment.
+type DeploymentStrategyRef struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Structure string `json:"structure"`
+}
+
+// DeploymentRecord binds one or more Strategy templates to a runtime mode ("signal_only" or account-bound "auto").
 type DeploymentRecord struct {
-	ID                int64  `json:"id"`
-	StrategyID        int64  `json:"strategy_id"`
-	StrategyName      string `json:"strategy_name,omitempty"`
-	StrategyStructure string `json:"strategy_structure,omitempty"`
-	Mode              string `json:"mode"` // "signal_only" | "auto"
-	BrokerAccountID   *int64 `json:"broker_account_id"`
-	BrokerAccountName string `json:"broker_account_name,omitempty"`
-	BrokerAccountEnv  string `json:"broker_account_env,omitempty"`
-	Enabled           bool   `json:"enabled"`
-	CreatedAt         string `json:"created_at"`
-	UpdatedAt         string `json:"updated_at"`
+	ID                 int64                    `json:"id"`
+	Name               string                   `json:"name"`
+	StrategyIDs        []int64                  `json:"strategy_ids"`
+	Strategies         []DeploymentStrategyRef  `json:"strategies"`
+	Mode               string                   `json:"mode"` // "signal_only" | "auto"
+	BrokerAccountID    *int64                   `json:"broker_account_id"`
+	BrokerAccountName  string                   `json:"broker_account_name,omitempty"`
+	BrokerAccountEnv   string                   `json:"broker_account_env,omitempty"`
+	RiskPolicy         engine.PortfolioRiskSpec `json:"risk_policy"`
+	SourceExperimentID *int64                   `json:"source_experiment_id,omitempty"`
+	Enabled            bool                     `json:"enabled"`
+	CreatedAt          string                   `json:"created_at"`
+	UpdatedAt          string                   `json:"updated_at"`
 }
 
 // DeploymentFilter filters strategy deployments when querying.
 type DeploymentFilter struct {
-	StrategyID      *int64
-	BrokerAccountID *int64
-	Mode            string
-	Enabled         *bool
+	StrategyID         *int64
+	BrokerAccountID    *int64
+	SourceExperimentID *int64
+	Mode               string
+	Enabled            *bool
 }
 
 // ScanRunRecord represents a single scan execution batch.

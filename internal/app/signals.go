@@ -215,6 +215,7 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 			OptionBP:        st.optionBP,
 			HasAccountBP:    st.hasBP,
 			AccountEquity:   st.bal.TotalEquity,
+			DeploymentRisk:  dep.RiskPolicy,
 			PortfolioRisk:   st.acc.RiskPolicy,
 			StrategyAccounts: map[int64]executor.AccountContext{
 				strat.ID: {

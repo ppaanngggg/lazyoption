@@ -102,9 +102,10 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 		t.Fatalf("create interval strategy: %v", err)
 	}
 	depInterval, err := st.CreateDeployment(store.DeploymentRecord{
-		StrategyID: sInterval.ID,
-		Mode:       store.DeploymentModeSignalOnly,
-		Enabled:    true,
+		Name:        "Interval Signal",
+		StrategyIDs: []int64{sInterval.ID},
+		Mode:        store.DeploymentModeSignalOnly,
+		Enabled:     true,
 	})
 	if err != nil {
 		t.Fatalf("create interval deployment: %v", err)
@@ -121,9 +122,10 @@ func TestRuntimeSpawnsPerStrategyAndPerTradeGroupWorkers(t *testing.T) {
 		t.Fatalf("create manual strategy: %v", err)
 	}
 	if _, err := st.CreateDeployment(store.DeploymentRecord{
-		StrategyID: sManual.ID,
-		Mode:       store.DeploymentModeSignalOnly,
-		Enabled:    true,
+		Name:        "Manual Signal",
+		StrategyIDs: []int64{sManual.ID},
+		Mode:        store.DeploymentModeSignalOnly,
+		Enabled:     true,
 	}); err != nil {
 		t.Fatalf("create manual deployment: %v", err)
 	}
@@ -225,7 +227,7 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create empty fixed strategy: %v", err)
 	}
-	_, _ = st.CreateDeployment(store.DeploymentRecord{StrategyID: sEmpty.ID, Mode: store.DeploymentModeSignalOnly, Enabled: true})
+	_, _ = st.CreateDeployment(store.DeploymentRecord{Name: "Empty Fixed", StrategyIDs: []int64{sEmpty.ID}, Mode: store.DeploymentModeSignalOnly, Enabled: true})
 
 	sFixed, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "Fixed 10:00",
@@ -239,7 +241,8 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 		t.Fatalf("create fixed strategy: %v", err)
 	}
 	if _, err := st.CreateDeployment(store.DeploymentRecord{
-		StrategyID:      sFixed.ID,
+		Name:            "Fixed 10:00",
+		StrategyIDs:     []int64{sFixed.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc.ID,
 		Enabled:         true,
@@ -320,7 +323,8 @@ func TestRuntimeIntervalGatingAndClockAdvance(t *testing.T) {
 		t.Fatalf("create strategy: %v", err)
 	}
 	if _, err := st.CreateDeployment(store.DeploymentRecord{
-		StrategyID:      strat.ID,
+		Name:            "Default Interval",
+		StrategyIDs:     []int64{strat.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc.ID,
 		Enabled:         true,
@@ -409,7 +413,8 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 		t.Fatalf("create exit-time strategy: %v", err)
 	}
 	if _, err := st.CreateDeployment(store.DeploymentRecord{
-		StrategyID:      stratExitTime.ID,
+		Name:            "0DTE ExitTime",
+		StrategyIDs:     []int64{stratExitTime.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc.ID,
 		Enabled:         true,
@@ -522,5 +527,32 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 	rt.Reconcile()
 	if sw, pw := rt.Stats(); sw != 1 || pw != 0 {
 		t.Fatalf("after disabling ExitEnabled expected (1, 0), got (%d, %d)", sw, pw)
+	}
+}
+
+func TestRuntime_NextPositionTick_AcceleratesNearClose(t *testing.T) {
+	loc := NYLocation()
+	rt := NewRuntime(RuntimeConfig{
+		PositionTickInterval:    time.Minute,
+		EODPositionTickInterval: 10 * time.Second,
+	})
+
+	cases := []struct {
+		name string
+		now  time.Time
+		want time.Duration
+	}{
+		{"midday regular session", time.Date(2026, 7, 7, 11, 0, 0, 0, loc), time.Minute},
+		{"just before EOD window caps to boundary", time.Date(2026, 7, 7, 15, 44, 30, 0, loc), 30 * time.Second},
+		{"within last 10m regular close", time.Date(2026, 7, 7, 15, 50, 0, 0, loc), 10 * time.Second},
+		{"within last 2m regular close", time.Date(2026, 7, 7, 15, 58, 30, 0, loc), 10 * time.Second},
+		{"within last 10m early close (day after Thanksgiving)", time.Date(2026, 11, 27, 12, 50, 0, 0, loc), 10 * time.Second},
+		{"after market close", time.Date(2026, 7, 7, 16, 5, 0, 0, loc), time.Minute},
+	}
+
+	for _, tc := range cases {
+		if got := rt.nextPositionTick(tc.now); got != tc.want {
+			t.Errorf("%s (%s): nextPositionTick = %v, want %v", tc.name, tc.now.Format(time.RFC3339), got, tc.want)
+		}
 	}
 }

@@ -118,13 +118,19 @@ export function DeploymentsView() {
           return false
         }
       }
-      if (strategyFilter !== 'all' && String(dep.strategy_id) !== strategyFilter) return false
+      if (strategyFilter !== 'all') {
+        const targetId = Number(strategyFilter)
+        if (!dep.strategy_ids.includes(targetId)) return false
+      }
       if (q) {
-        const st = strategyById.get(dep.strategy_id)
+        const attached = dep.strategy_ids
+          .map((sid) => strategyById.get(sid))
+          .filter((s): s is NonNullable<typeof s> => s != null)
         const acc = dep.broker_account_id != null ? accountById.get(dep.broker_account_id) : null
         const haystack = [
-          dep.strategy_name ?? st?.name ?? '',
-          st?.spec?.symbols?.join(' ') ?? '',
+          dep.name ?? '',
+          ...dep.strategies.map((s) => s.name),
+          ...attached.flatMap((s) => s.spec?.symbols ?? []),
           dep.broker_account_name ?? acc?.name ?? '',
           dep.mode,
         ]
@@ -296,11 +302,11 @@ export function DeploymentsView() {
           <table className="w-full text-sm border-collapse">
             <thead>
               <tr className="border-b border-(--e-hairline) text-xs font-medium text-(--e-muted) text-left">
-                <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
-                <th className="px-3 py-2.5 font-medium">Structure</th>
+                <th className="pl-4 pr-3 py-2.5 font-medium">Deployment</th>
+                <th className="px-3 py-2.5 font-medium">Strategies</th>
                 <th className="px-3 py-2.5 font-medium">Mode</th>
                 <th className="px-3 py-2.5 font-medium">Account</th>
-                <th className="px-3 py-2.5 font-medium">Schedule</th>
+                <th className="px-3 py-2.5 font-medium">Risk Limits</th>
                 <th className="px-3 py-2.5 font-medium">Status</th>
                 <th className="px-3 py-2.5 font-medium text-right">Open</th>
                 <th className="px-3 py-2.5 font-medium text-right">Filled</th>
@@ -310,12 +316,29 @@ export function DeploymentsView() {
             </thead>
             <tbody>
               {filtered.map((dep) => {
-                const st = strategyById.get(dep.strategy_id)
                 const acc =
                   dep.broker_account_id != null ? accountById.get(dep.broker_account_id) : null
-                const structure = dep.strategy_structure ?? st?.structure ?? 'custom'
-                const meta = getStrategyMeta(structure)
+                const firstStrat =
+                  dep.strategy_ids.length > 0 ? strategyById.get(dep.strategy_ids[0]) : undefined
+                const allSymbols = Array.from(
+                  new Set(
+                    dep.strategy_ids.flatMap((sid) => strategyById.get(sid)?.spec?.symbols ?? []),
+                  ),
+                )
                 const m = metricsByDeploymentId.get(dep.id) ?? { open: 0, filled: 0, credit: 0 }
+                const maxOpen = dep.risk_policy?.max_open_positions ?? 0
+                const maxDaily = dep.risk_policy?.max_trades_per_day ?? 0
+                const riskSummary =
+                  maxOpen > 0 || maxDaily > 0
+                    ? [
+                        maxOpen > 0 ? `Max ${maxOpen} open` : null,
+                        maxDaily > 0 ? `${maxDaily}/day` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : firstStrat
+                      ? formatSpecSchedule(firstStrat.spec)
+                      : '—'
 
                 return (
                   <tr
@@ -325,25 +348,42 @@ export function DeploymentsView() {
                     }`}
                   >
                     <td className="pl-4 pr-3 py-3 align-middle">
-                      <Link
-                        to={`/strategies/${dep.strategy_id}`}
-                        className="font-medium text-(--e-ink) hover:underline block"
-                      >
-                        {dep.strategy_name ?? st?.name ?? `Strategy #${dep.strategy_id}`}
-                      </Link>
-                      {st?.spec?.symbols && st.spec.symbols.length > 0 && (
-                        <span className="text-xs font-mono-num text-(--e-muted) block mt-0.5 truncate max-w-[200px]">
-                          {st.spec.symbols.join(', ')}
-                        </span>
-                      )}
+                      <div className="font-medium text-(--e-ink)">
+                        {dep.name || `Deployment #${dep.id}`}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-xs font-mono-num text-(--e-muted)">
+                        {allSymbols.length > 0 && (
+                          <span className="truncate max-w-[180px]">{allSymbols.join(', ')}</span>
+                        )}
+                        {dep.source_experiment_id != null && (
+                          <Link
+                            to={`/experiments/${dep.source_experiment_id}`}
+                            className="text-(--e-secondary) hover:text-(--e-ink) hover:underline"
+                          >
+                            Exp #{dep.source_experiment_id}
+                          </Link>
+                        )}
+                      </div>
                     </td>
 
-                    <td className="px-3 py-3 align-middle whitespace-nowrap">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${meta.badgeClass}`}
-                      >
-                        {meta.shortLabel}
-                      </span>
+                    <td className="px-3 py-3 align-middle">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {dep.strategies.map((sRef) => {
+                          const meta = getStrategyMeta(sRef.structure)
+                          return (
+                            <Link
+                              key={sRef.id}
+                              to={`/strategies/${sRef.id}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs text-(--e-ink)"
+                            >
+                              <span className="truncate max-w-[140px]">{sRef.name}</span>
+                              <span className="text-(--e-muted) font-mono-num">
+                                {meta.shortLabel}
+                              </span>
+                            </Link>
+                          )
+                        })}
+                      </div>
                     </td>
 
                     <td className="px-3 py-3 align-middle whitespace-nowrap">
@@ -374,7 +414,7 @@ export function DeploymentsView() {
                     </td>
 
                     <td className="px-3 py-3 align-middle font-mono-num text-xs text-(--e-secondary) whitespace-nowrap">
-                      {st ? formatSpecSchedule(st.spec) : '—'}
+                      {riskSummary}
                     </td>
 
                     <td className="px-3 py-3 align-middle whitespace-nowrap">
@@ -412,7 +452,7 @@ export function DeploymentsView() {
                         onClick={() => {
                           if (
                             window.confirm(
-                              `Delete ${dep.mode === 'auto' ? 'Auto' : 'Signal Only'} deployment for "${dep.strategy_name ?? st?.name ?? `#${dep.strategy_id}`}"?`,
+                              `Delete ${dep.mode === 'auto' ? 'Auto' : 'Signal Only'} deployment "${dep.name || `#${dep.id}`}"?`,
                             )
                           ) {
                             deleteMutation.mutate(dep.id)

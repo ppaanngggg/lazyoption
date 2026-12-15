@@ -29,6 +29,14 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 		}
 		filter.BrokerAccountID = &parsed
 	}
+	if rawExp := strings.TrimSpace(q.Get("source_experiment_id")); rawExp != "" {
+		parsed, err := strconv.ParseInt(rawExp, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid source_experiment_id")
+			return
+		}
+		filter.SourceExperimentID = &parsed
+	}
 	if rawMode := strings.TrimSpace(q.Get("mode")); rawMode != "" {
 		filter.Mode = rawMode
 	}
@@ -93,4 +101,23 @@ func (s *Server) handleDeleteDeployment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDeployExperiment(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid experiment id")
+		return
+	}
+	var body app.DeployExperimentInput
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	result, err := s.svc.DeployExperiment(id, body)
+	if err != nil {
+		writeAppError(w, err, "experiment not found")
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
 }

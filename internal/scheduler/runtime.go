@@ -17,9 +17,10 @@ type RuntimeConfig struct {
 	OnStrategyScan       func(ctx context.Context, strategyID int64)
 	OnMonitorTradeGroup  func(ctx context.Context, groupID int64) (stillOpen bool)
 	Clock                func() time.Time
-	StrategyTickInterval time.Duration
-	PositionTickInterval time.Duration
-	ReconcileInterval    time.Duration
+	StrategyTickInterval    time.Duration
+	PositionTickInterval    time.Duration
+	EODPositionTickInterval time.Duration
+	ReconcileInterval       time.Duration
 	// DisableMarketHoursCheck bypasses US market hours checks (intended for unit tests).
 	DisableMarketHoursCheck bool
 }
@@ -55,6 +56,9 @@ func NewRuntime(cfg RuntimeConfig) *Runtime {
 	}
 	if cfg.PositionTickInterval <= 0 {
 		cfg.PositionTickInterval = time.Minute
+	}
+	if cfg.EODPositionTickInterval <= 0 {
+		cfg.EODPositionTickInterval = 10 * time.Second
 	}
 	if cfg.ReconcileInterval <= 0 {
 		cfg.ReconcileInterval = 30 * time.Second
@@ -171,7 +175,9 @@ func (r *Runtime) Reconcile() {
 	}
 	deployedStrategyIDs := make(map[int64]bool, len(deployments))
 	for _, dep := range deployments {
-		deployedStrategyIDs[dep.StrategyID] = true
+		for _, sid := range dep.StrategyIDs {
+			deployedStrategyIDs[sid] = true
+		}
 	}
 
 	r.reconcileStrategies(rootCtx, strategies, deployedStrategyIDs)
@@ -406,6 +412,29 @@ func (r *Runtime) runStrategyWorker(
 	}
 }
 
+const eodFastPollWindow = 15 * time.Minute
+
+func (r *Runtime) nextPositionTick(now time.Time) time.Duration {
+	base := r.cfg.PositionTickInterval
+	eod := r.cfg.EODPositionTickInterval
+	if eod <= 0 || eod >= base {
+		return base
+	}
+	openT, closeT, isTrading := SessionBounds(now)
+	if !isTrading || now.Before(openT) || !now.Before(closeT) {
+		return base
+	}
+	rem := closeT.Sub(now)
+	if rem <= eodFastPollWindow {
+		return eod
+	}
+	untilWindow := rem - eodFastPollWindow
+	if untilWindow < base {
+		return untilWindow
+	}
+	return base
+}
+
 func (r *Runtime) runPositionWorker(
 	ctx context.Context,
 	done chan struct{},
@@ -439,17 +468,18 @@ func (r *Runtime) runPositionWorker(
 		return
 	}
 
-	ticker := time.NewTicker(r.cfg.PositionTickInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(r.nextPositionTick(r.cfg.Clock()))
+	defer timer.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			if !evaluate() {
 				return
 			}
+			timer.Reset(r.nextPositionTick(r.cfg.Clock()))
 		}
 	}
 }

@@ -600,6 +600,24 @@ func (r *ReplayStore) CountActiveOrdersForDeployment(deploymentID int64, today s
 	return count, nil
 }
 
+func (r *ReplayStore) CountActiveOrdersForDeploymentStrategy(deploymentID, strategyID int64, today string) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	count := 0
+	for _, o := range r.orders {
+		if o.DeploymentID == nil || *o.DeploymentID != deploymentID {
+			continue
+		}
+		if o.StrategyID == nil || *o.StrategyID != strategyID {
+			continue
+		}
+		if r.isActiveOpeningOrderLocked(o, today) {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (r *ReplayStore) CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -621,6 +639,29 @@ func (r *ReplayStore) CountOpeningOrdersBetween(brokerAccountID *int64, startUTC
 	count := 0
 	for _, o := range r.orders {
 		if brokerAccountID != nil && (o.BrokerAccountID == nil || *o.BrokerAccountID != *brokerAccountID) {
+			continue
+		}
+		intent := strings.ToLower(strings.TrimSpace(o.OrderIntent))
+		if intent == "close" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(o.Status)) {
+		case "rejected", "canceled", "cancelled", "error":
+			continue
+		}
+		if o.CreatedAt >= startUTC && o.CreatedAt < endUTC {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (r *ReplayStore) CountOpeningOrdersForDeploymentBetween(deploymentID int64, startUTC, endUTC string) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	count := 0
+	for _, o := range r.orders {
+		if o.DeploymentID == nil || *o.DeploymentID != deploymentID {
 			continue
 		}
 		intent := strings.ToLower(strings.TrimSpace(o.OrderIntent))

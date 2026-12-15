@@ -76,9 +76,11 @@ export function StrategiesView() {
   const deploymentsByStrategyId = useMemo(() => {
     const map = new Map<number, Deployment[]>()
     for (const dep of deploymentsQuery.data ?? []) {
-      const list = map.get(dep.strategy_id) ?? []
-      list.push(dep)
-      map.set(dep.strategy_id, list)
+      for (const sid of dep.strategy_ids) {
+        const list = map.get(sid) ?? []
+        list.push(dep)
+        map.set(sid, list)
+      }
     }
     return map
   }, [deploymentsQuery.data])

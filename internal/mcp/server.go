@@ -17,8 +17,9 @@ const serverInstructions = `LazyOption is an options scanning, Alpaca sandbox/li
 All IV and Greeks are computed locally via Black-Scholes. Both sandbox (paper) and production (live) Alpaca accounts support order execution — always verify broker_account_portfolio env before enabling auto deployments or closing positions.
 
 DOMAIN MODEL & TOOL BOUNDARIES:
-- Core flow: Strategy (pure static rule definition) -> Deployment (signal_only | auto -> BrokerAccount) -> scheduled ScanRun -> Signal -> Order -> TradeGroup.
-- One Strategy can be deployed to multiple accounts simultaneously (e.g. one signal_only deployment and multiple auto deployments); each scheduled tick scans market data ONCE and fans out execution only to enabled auto deployments.
+- Core flow: Strategy (pure static rule definition) -> Deployment (1..N Strategies + bundle risk_policy + signal_only | auto -> BrokerAccount) -> scheduled ScanRun -> Signal -> Order -> TradeGroup.
+- Multi-strategy Experiments can be promoted directly via experiment_deploy (auto-saving any backtest-only snapshot strategies and inheriting the Experiment's risk_policy).
+- One Strategy can appear in multiple Deployments simultaneously; each scheduled tick scans market data ONCE and fans out execution only to enabled auto deployments.
 - signal_only deployments require settings.market_data_account_id (configured via settings_update) when no auto deployment is active on the same strategy.
 - trade_group_close submits a REAL closing order at the broker.
 - trade_group_mark updates local bookkeeping ONLY (no broker order is sent).
@@ -115,7 +116,9 @@ func wrapToolError(toolName string, err error) error {
 		case "strategy_create", "strategy_update":
 			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
 		case "deployment_create", "deployment_update":
-			hint = "check strategy_id (from strategy_list), mode (signal_only|auto), and broker_account_id (required for auto, must be omitted for signal_only)"
+			hint = "check strategy_ids (non-empty list from strategy_list), mode (signal_only|auto), risk_policy (>=0), and broker_account_id (required for auto, must be omitted for signal_only)"
+		case "experiment_deploy":
+			hint = "check experiment_id (from experiment_list), mode (signal_only|auto), and broker_account_id (required for auto, must be omitted for signal_only)"
 		case "experiment_create":
 			hint = "check from_date/to_date (YYYY-MM-DD) and strategy_ids (from strategy_list)"
 		default:

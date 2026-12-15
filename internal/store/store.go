@@ -57,8 +57,10 @@ type ExecutionStore interface {
 	UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error
 	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)
 	CountActiveOrdersForDeployment(deploymentID int64, today string) (int, error)
+	CountActiveOrdersForDeploymentStrategy(deploymentID, strategyID int64, today string) (int, error)
 	CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error)
 	CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error)
+	CountOpeningOrdersForDeploymentBetween(deploymentID int64, startUTC, endUTC string) (int, error)
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
 	HasActiveOrderForDeploymentContracts(deploymentID int64, contractKey string, today string) (bool, error)
 	GetStrategyPerformance() ([]StrategyPerformance, error)

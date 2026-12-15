@@ -100,7 +100,7 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("UpdateBrokerAccount missing err = %v, want ErrNotFound", err)
 		}
 
-		// Deployments CRUD + uniqueness (including NULL broker_account_id for signal_only) + cascade deletes.
+		// Deployments CRUD (multi-strategy via deployment_strategies) + cascade deletes.
 		strat, err := st.CreateStrategy(StrategyRecord{
 			Name:      "Pure CSP",
 			Structure: "csp",
@@ -109,29 +109,35 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
 		}
-		sigDep, err := st.CreateDeployment(DeploymentRecord{
-			StrategyID: strat.ID,
-			Mode:       DeploymentModeSignalOnly,
-			Enabled:    true,
+		strat2, err := st.CreateStrategy(StrategyRecord{
+			Name:      "Pure BCS",
+			Structure: "bear_call_spread",
+			Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 		})
-		if err != nil || sigDep.Mode != DeploymentModeSignalOnly || sigDep.BrokerAccountID != nil || !sigDep.Enabled {
+		if err != nil {
+			t.Fatalf("CreateStrategy strat2: %v", err)
+		}
+		sigDep, err := st.CreateDeployment(DeploymentRecord{
+			Name:        "Signal Bundle",
+			StrategyIDs: []int64{strat.ID, strat2.ID},
+			Mode:        DeploymentModeSignalOnly,
+			Enabled:     true,
+		})
+		if err != nil || sigDep.Mode != DeploymentModeSignalOnly || sigDep.BrokerAccountID != nil || !sigDep.Enabled || len(sigDep.StrategyIDs) != 2 || len(sigDep.Strategies) != 2 {
 			t.Fatalf("CreateDeployment(signal_only) = (%+v, %v)", sigDep, err)
 		}
-		if _, err := st.CreateDeployment(DeploymentRecord{
-			StrategyID: strat.ID,
-			Mode:       DeploymentModeSignalOnly,
-			Enabled:    true,
-		}); !errors.Is(err, ErrConflict) {
-			t.Fatalf("duplicate signal_only deployment err = %v, want ErrConflict", err)
-		}
 
+		srcExpID := int64(42)
 		autoDep, err := st.CreateDeployment(DeploymentRecord{
-			StrategyID:      strat.ID,
-			Mode:            DeploymentModeAuto,
-			BrokerAccountID: &acc2.ID,
-			Enabled:         true,
+			Name:               "ORB Dual",
+			StrategyIDs:        []int64{strat.ID, strat2.ID},
+			Mode:               DeploymentModeAuto,
+			BrokerAccountID:    &acc2.ID,
+			RiskPolicy:         engine.PortfolioRiskSpec{MaxOpenPositions: 2, MaxTradesPerDay: 1},
+			SourceExperimentID: &srcExpID,
+			Enabled:            true,
 		})
-		if err != nil || autoDep.BrokerAccountName != "Alpaca Updated" {
+		if err != nil || autoDep.BrokerAccountName != "Alpaca Updated" || autoDep.RiskPolicy.MaxTradesPerDay != 1 || autoDep.SourceExperimentID == nil || *autoDep.SourceExperimentID != 42 {
 			t.Fatalf("CreateDeployment(auto) = (%+v, %v)", autoDep, err)
 		}
 
@@ -140,11 +146,17 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(deps) != 2 {
 			t.Fatalf("ListDeployments = (%+v, %v), want 2", deps, err)
 		}
+		expDeps, err := st.ListDeployments(DeploymentFilter{SourceExperimentID: &srcExpID})
+		if err != nil || len(expDeps) != 1 || expDeps[0].ID != autoDep.ID {
+			t.Fatalf("ListDeployments(SourceExperimentID) = (%+v, %v), want 1", expDeps, err)
+		}
 
 		autoDep.Enabled = false
+		autoDep.Name = "ORB Dual Updated"
+		autoDep.StrategyIDs = []int64{strat2.ID}
 		updDep, err := st.UpdateDeployment(autoDep)
-		if err != nil || updDep.Enabled {
-			t.Fatalf("UpdateDeployment = (%+v, %v), want Enabled=false", updDep, err)
+		if err != nil || updDep.Enabled || updDep.Name != "ORB Dual Updated" || len(updDep.StrategyIDs) != 1 || updDep.StrategyIDs[0] != strat2.ID {
+			t.Fatalf("UpdateDeployment = (%+v, %v)", updDep, err)
 		}
 		if _, err := st.UpdateDeployment(DeploymentRecord{ID: 9999, Mode: DeploymentModeSignalOnly}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("UpdateDeployment missing err = %v, want ErrNotFound", err)
@@ -167,20 +179,29 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("DeleteDeployment missing err = %v, want ErrNotFound", err)
 		}
 
-		// Recreate signal_only deployment and verify DeleteStrategy cascade-deletes it.
+		// Multi-strategy deployment: deleting one strategy keeps the deployment with remaining strategy;
+		// deleting the last strategy cascade-deletes the now-empty deployment.
 		sigDep2, err := st.CreateDeployment(DeploymentRecord{
-			StrategyID: strat.ID,
-			Mode:       DeploymentModeSignalOnly,
-			Enabled:    true,
+			Name:        "Pair Signal",
+			StrategyIDs: []int64{strat.ID, strat2.ID},
+			Mode:        DeploymentModeSignalOnly,
+			Enabled:     true,
 		})
 		if err != nil {
 			t.Fatalf("CreateDeployment(sigDep2): %v", err)
 		}
 		if err := st.DeleteStrategy(strat.ID); err != nil {
-			t.Fatalf("DeleteStrategy: %v", err)
+			t.Fatalf("DeleteStrategy(strat): %v", err)
+		}
+		gotHalf, err := st.GetDeployment(sigDep2.ID)
+		if err != nil || gotHalf == nil || len(gotHalf.StrategyIDs) != 1 || gotHalf.StrategyIDs[0] != strat2.ID {
+			t.Fatalf("expected sigDep2 to retain strat2 after deleting strat, got (%+v, %v)", gotHalf, err)
+		}
+		if err := st.DeleteStrategy(strat2.ID); err != nil {
+			t.Fatalf("DeleteStrategy(strat2): %v", err)
 		}
 		if got, err := st.GetDeployment(sigDep2.ID); err != nil || got != nil {
-			t.Fatalf("expected sigDep2 cascade-deleted with strategy, got (%+v, %v)", got, err)
+			t.Fatalf("expected sigDep2 cascade-deleted when last strategy removed, got (%+v, %v)", got, err)
 		}
 	})
 
@@ -410,7 +431,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("CreateStrategy: %v", err)
 		}
 		dep, err := st.CreateDeployment(DeploymentRecord{
-			StrategyID:      strat.ID,
+			Name:            "Auto CSP",
+			StrategyIDs:     []int64{strat.ID},
 			Mode:            DeploymentModeAuto,
 			BrokerAccountID: &acc.ID,
 			Enabled:         true,
@@ -537,6 +559,15 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		}
 		if cnt, err := st.CountActiveOrdersForDeployment(dep.ID, "2026-12-08"); err != nil || cnt != 1 {
 			t.Fatalf("CountActiveOrdersForDeployment = (%d, %v), want (1, nil)", cnt, err)
+		}
+		if cnt, err := st.CountActiveOrdersForDeploymentStrategy(dep.ID, strat.ID, "2026-12-08"); err != nil || cnt != 1 {
+			t.Fatalf("CountActiveOrdersForDeploymentStrategy = (%d, %v), want (1, nil)", cnt, err)
+		}
+		if cnt, err := st.CountActiveOrdersForDeploymentStrategy(dep.ID, strat.ID+999, "2026-12-08"); err != nil || cnt != 0 {
+			t.Fatalf("CountActiveOrdersForDeploymentStrategy(other) = (%d, %v), want (0, nil)", cnt, err)
+		}
+		if cnt, err := st.CountOpeningOrdersForDeploymentBetween(dep.ID, "2000-01-01 00:00:00", "2099-01-01 00:00:00"); err != nil || cnt != 1 {
+			t.Fatalf("CountOpeningOrdersForDeploymentBetween = (%d, %v), want (1, nil)", cnt, err)
 		}
 		if dup, err := st.HasActiveOrderForDeploymentContracts(dep.ID, "sell:AAPL261218P00220000", "2026-12-08"); err != nil || !dup {
 			t.Fatalf("HasActiveOrderForDeploymentContracts = (%v, %v), want (true, nil)", dup, err)

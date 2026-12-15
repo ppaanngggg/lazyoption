@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/server"
@@ -568,8 +569,8 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 
 	// 1. Create signal_only & auto deployments via REST.
 	rec := doJSON(t, h, http.MethodPost, "/api/deployments", map[string]any{
-		"strategy_id": strat.ID,
-		"mode":        "signal_only",
+		"strategy_ids": []int64{strat.ID},
+		"mode":         "signal_only",
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/deployments (signal_only) status=%d body=%s", rec.Code, rec.Body.String())
@@ -578,16 +579,17 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &depSig)
 
 	rec = doJSON(t, h, http.MethodPost, "/api/deployments", map[string]any{
-		"strategy_id":       strat.ID,
+		"strategy_ids":      []int64{strat.ID},
 		"mode":              "auto",
 		"broker_account_id": acc.ID,
+		"risk_policy":       map[string]any{"max_open_positions": 2, "max_trades_per_day": 1},
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /api/deployments (auto) status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var depAuto store.DeploymentRecord
 	_ = json.Unmarshal(rec.Body.Bytes(), &depAuto)
-	if depAuto.ID == 0 || !depAuto.Enabled || depAuto.StrategyName != strat.Name || depAuto.BrokerAccountName != acc.Name {
+	if depAuto.ID == 0 || !depAuto.Enabled || depAuto.Name != strat.Name || len(depAuto.Strategies) != 1 || depAuto.BrokerAccountName != acc.Name || depAuto.RiskPolicy.MaxTradesPerDay != 1 {
 		t.Fatalf("unexpected created deployment: %+v", depAuto)
 	}
 
@@ -657,6 +659,36 @@ func TestDeploymentsCRUDAndOrderFiltering(t *testing.T) {
 	rec = doJSON(t, h, http.MethodDelete, fmt.Sprintf("/api/deployments/%d", depSig.ID), nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /api/deployments/%d status=%d body=%s", depSig.ID, rec.Code, rec.Body.String())
+	}
+
+	// One-click deploy from Experiment via POST /api/experiments/{id}/deploy.
+	ephem := strat
+	ephem.ID = 0
+	ephem.Name = "Ephemeral Leg"
+	expRec, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:               "Dual Exp",
+		Status:             "completed",
+		FromDate:           "2025-01-01",
+		ToDate:             "2025-01-31",
+		InitialCash:        100000,
+		StrategyIDs:        []int64{strat.ID},
+		StrategiesSnapshot: []store.StrategyRecord{strat, ephem},
+		RiskPolicy:         engine.PortfolioRiskSpec{MaxOpenPositions: 2},
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/experiments/%d/deploy", expRec.ID), map[string]any{
+		"mode":              "auto",
+		"broker_account_id": acc.ID,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/experiments/%d/deploy status=%d body=%s", expRec.ID, rec.Code, rec.Body.String())
+	}
+	var deployRes app.DeployExperimentResult
+	_ = json.Unmarshal(rec.Body.Bytes(), &deployRes)
+	if len(deployRes.Deployment.StrategyIDs) != 2 || len(deployRes.CreatedStrategies) != 1 || len(deployRes.ReusedStrategyIDs) != 1 {
+		t.Fatalf("unexpected deploy experiment result: %+v", deployRes)
 	}
 }
 

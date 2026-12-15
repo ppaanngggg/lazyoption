@@ -56,6 +56,7 @@ type AutoExecuteInput struct {
 	OptionBP         float64
 	HasAccountBP     bool
 	AccountEquity    float64
+	DeploymentRisk   engine.PortfolioRiskSpec
 	PortfolioRisk    engine.PortfolioRiskSpec
 	StrategyAccounts map[int64]AccountContext
 }
@@ -86,20 +87,24 @@ type Executor struct {
 	acctLocks             map[int64]*sync.Mutex
 	peakProfitMu          sync.Mutex
 	peakProfit            map[int64]float64
+	preemptSyncRetries    int
+	preemptSyncInterval   time.Duration
 }
 
 // New constructs an Executor backed by the given live store and settings manager.
 func New(st store.Store, cfg *settings.Manager) *Executor {
 	return &Executor{
-		store:             st,
-		liveStore:         st,
-		settings:          cfg,
-		tradingFactory:    selectTradingBroker,
-		marketDataFactory: selectMarketData,
-		marketHoursOnly:   true,
-		nowFunc:           time.Now,
-		acctLocks:         make(map[int64]*sync.Mutex),
-		peakProfit:        make(map[int64]float64),
+		store:               st,
+		liveStore:           st,
+		settings:            cfg,
+		tradingFactory:      selectTradingBroker,
+		marketDataFactory:   selectMarketData,
+		marketHoursOnly:     true,
+		nowFunc:             time.Now,
+		acctLocks:           make(map[int64]*sync.Mutex),
+		peakProfit:          make(map[int64]float64),
+		preemptSyncRetries:  3,
+		preemptSyncInterval: time.Second,
 	}
 }
 
@@ -454,12 +459,12 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				return
 			}
 
-			// Single-strategy / per-deployment max_open_positions check.
+			// 1) Single-strategy max_open_positions check (scoped to deployment+strategy in live, strategy in replay).
 			if strat.Spec.MaxOpenPositions > 0 {
 				var activeCount int
 				var err error
 				if in.DeploymentID != nil {
-					activeCount, err = e.store.CountActiveOrdersForDeployment(*in.DeploymentID, today)
+					activeCount, err = e.store.CountActiveOrdersForDeploymentStrategy(*in.DeploymentID, strat.ID, today)
 				} else {
 					activeCount, err = e.store.CountActiveOrdersForStrategy(strat.ID, today)
 				}
@@ -472,7 +477,35 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				}
 			}
 
-			// Portfolio-level risk policy (BrokerAccount in live/paper, Experiment in replay).
+			// 2) Deployment-level bundle risk policy (across all strategies inside this Deployment).
+			if in.DeploymentID != nil {
+				if in.DeploymentRisk.MaxOpenPositions > 0 {
+					depActive, err := e.store.CountActiveOrdersForDeployment(*in.DeploymentID, today)
+					if err != nil {
+						warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count deployment active orders: %v", strat.ID, strat.Name, err))
+						return
+					}
+					if depActive >= in.DeploymentRisk.MaxOpenPositions {
+						return
+					}
+				}
+				if in.DeploymentRisk.MaxTradesPerDay > 0 {
+					loc := nyLocation()
+					etNow := e.now().In(loc)
+					dayStartUTC := time.Date(etNow.Year(), etNow.Month(), etNow.Day(), 0, 0, 0, 0, loc).UTC().Format("2006-01-02 15:04:05")
+					dayEndUTC := time.Date(etNow.Year(), etNow.Month(), etNow.Day()+1, 0, 0, 0, 0, loc).UTC().Format("2006-01-02 15:04:05")
+					depTodayTrades, err := e.store.CountOpeningOrdersForDeploymentBetween(*in.DeploymentID, dayStartUTC, dayEndUTC)
+					if err != nil {
+						warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count deployment daily trades: %v", strat.ID, strat.Name, err))
+						return
+					}
+					if depTodayTrades >= in.DeploymentRisk.MaxTradesPerDay {
+						return
+					}
+				}
+			}
+
+			// 3) Portfolio-level risk policy (BrokerAccount in live/paper, Experiment in replay).
 			riskPolicy := in.PortfolioRisk
 			if !e.isReplay && e.liveStore != nil && riskPolicy.MaxOpenPositions == 0 && riskPolicy.MaxTradesPerDay == 0 && targetAccID != nil {
 				if accRec, aErr := e.liveStore.GetBrokerAccount(*targetAccID); aErr == nil && accRec != nil {

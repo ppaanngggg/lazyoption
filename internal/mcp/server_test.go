@@ -105,8 +105,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		"market_data_status", "market_data_inventory", "market_data_job_list",
 		"market_data_job_create", "market_data_job_cancel", "market_data_delete",
 		"market_data_download", "market_data_clear",
-		// Experiments (10)
-		"experiment_list", "experiment_create", "experiment_get",
+		// Experiments (11)
+		"experiment_list", "experiment_create", "experiment_get", "experiment_deploy",
 		"experiment_orders", "experiment_signals", "experiment_ledger",
 		"experiment_timeline", "experiment_trade_group_track", "experiment_compare", "experiment_delete",
 	}
@@ -238,11 +238,13 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 
 	// Deployment CRUD via MCP
 	dep := callToolJSON[store.DeploymentRecord](t, session, "deployment_create", map[string]any{
-		"strategy_id":       strat.ID,
+		"name":              "AAPL CSP Bundle",
+		"strategy_ids":      []int64{strat.ID},
 		"mode":              "auto",
 		"broker_account_id": acc.ID,
+		"risk_policy":       map[string]any{"max_open_positions": 2, "max_trades_per_day": 1},
 	})
-	if dep.ID <= 0 || !dep.Enabled || dep.Mode != "auto" || dep.BrokerAccountID == nil || *dep.BrokerAccountID != acc.ID {
+	if dep.ID <= 0 || !dep.Enabled || dep.Mode != "auto" || dep.BrokerAccountID == nil || *dep.BrokerAccountID != acc.ID || len(dep.StrategyIDs) != 1 || dep.RiskPolicy.MaxTradesPerDay != 1 {
 		t.Fatalf("unexpected created deployment: %+v", dep)
 	}
 	pausedDep := callToolJSON[store.DeploymentRecord](t, session, "deployment_update", map[string]any{

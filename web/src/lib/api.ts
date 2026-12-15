@@ -282,31 +282,59 @@ export type StrategyPayload = {
 
 export type DeploymentMode = 'signal_only' | 'auto'
 
+export interface DeploymentStrategyRef {
+  id: number
+  name: string
+  structure: StrategyType
+}
+
 export interface Deployment {
   id: number
-  strategy_id: number
-  strategy_name?: string
-  strategy_structure?: StrategyType
+  name: string
+  strategy_ids: number[]
+  strategies: DeploymentStrategyRef[]
   mode: DeploymentMode
   broker_account_id: number | null
   broker_account_name?: string
   broker_account_env?: 'sandbox' | 'production' | string
+  risk_policy?: PortfolioRiskSpec
+  source_experiment_id?: number | null
   enabled: boolean
   created_at: string
   updated_at: string
 }
 
 export interface CreateDeploymentPayload {
-  strategy_id: number
+  name?: string
+  strategy_ids: number[]
   mode: DeploymentMode
   broker_account_id?: number | null
+  risk_policy?: PortfolioRiskSpec
+  source_experiment_id?: number | null
   enabled?: boolean
 }
 
 export interface UpdateDeploymentPayload {
+  name?: string
+  strategy_ids?: number[]
   enabled?: boolean
   mode?: DeploymentMode
   broker_account_id?: number | null
+  risk_policy?: PortfolioRiskSpec
+}
+
+export interface DeployExperimentPayload {
+  name?: string
+  mode: DeploymentMode
+  broker_account_id?: number | null
+  risk_policy?: PortfolioRiskSpec
+  enabled?: boolean
+}
+
+export interface DeployExperimentResult {
+  deployment: Deployment
+  created_strategies: Strategy[]
+  reused_strategy_ids: number[]
 }
 
 export interface ScanRun {
@@ -1075,6 +1103,7 @@ export const api = {
     params: {
       strategy_id?: number | null
       broker_account_id?: number | null
+      source_experiment_id?: number | null
       mode?: DeploymentMode | ''
       enabled?: boolean
     } = {},
@@ -1083,6 +1112,9 @@ export const api = {
     if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
     if (params.broker_account_id != null) {
       query.set('broker_account_id', String(params.broker_account_id))
+    }
+    if (params.source_experiment_id != null) {
+      query.set('source_experiment_id', String(params.source_experiment_id))
     }
     if (params.mode) query.set('mode', params.mode)
     if (params.enabled != null) query.set('enabled', String(params.enabled))
@@ -1102,6 +1134,11 @@ export const api = {
   deleteDeployment: (id: number) =>
     request<void>(`/api/deployments/${id}`, {
       method: 'DELETE',
+    }),
+  deployExperiment: (experimentId: number, payload: DeployExperimentPayload) =>
+    request<DeployExperimentResult>(`/api/experiments/${experimentId}/deploy`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   // Scans & Signals

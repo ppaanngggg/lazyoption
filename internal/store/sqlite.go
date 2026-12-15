@@ -140,18 +140,28 @@ CREATE TABLE IF NOT EXISTS strategies (
 
 CREATE TABLE IF NOT EXISTS strategy_deployments (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	strategy_id INTEGER NOT NULL,
+	name TEXT NOT NULL DEFAULT '',
 	mode TEXT NOT NULL CHECK (mode IN ('signal_only', 'auto')),
 	broker_account_id INTEGER,
+	risk_policy_json TEXT NOT NULL DEFAULT '{}',
+	source_experiment_id INTEGER,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	CHECK ((mode = 'signal_only' AND broker_account_id IS NULL) OR (mode = 'auto' AND broker_account_id IS NOT NULL))
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_deployments_unique ON strategy_deployments(strategy_id, mode, COALESCE(broker_account_id, 0));
-CREATE INDEX IF NOT EXISTS idx_deployments_strategy ON strategy_deployments(strategy_id);
 CREATE INDEX IF NOT EXISTS idx_deployments_account ON strategy_deployments(broker_account_id);
+CREATE INDEX IF NOT EXISTS idx_deployments_source_exp ON strategy_deployments(source_experiment_id);
+
+CREATE TABLE IF NOT EXISTS deployment_strategies (
+	deployment_id INTEGER NOT NULL,
+	strategy_id INTEGER NOT NULL,
+	position INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (deployment_id, strategy_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_deployment_strategies_strategy ON deployment_strategies(strategy_id);
 
 CREATE TABLE IF NOT EXISTS scan_runs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -599,6 +609,9 @@ func (s *SQLiteStore) DeleteBrokerAccount(id int64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.Exec(`DELETE FROM deployment_strategies WHERE deployment_id IN (SELECT id FROM strategy_deployments WHERE broker_account_id = ?)`, id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM strategy_deployments WHERE broker_account_id = ?`, id); err != nil {
 		return err
 	}
@@ -614,24 +627,23 @@ func (s *SQLiteStore) DeleteBrokerAccount(id int64) error {
 // --- Deployments CRUD ---
 
 const deploymentSelectSQL = `SELECT
-	d.id, d.strategy_id, COALESCE(st.name, ''), COALESCE(st.structure, ''),
-	d.mode, d.broker_account_id, COALESCE(ba.name, ''), COALESCE(ba.env, ''),
-	d.enabled, d.created_at, d.updated_at
+	d.id, d.name, d.mode, d.broker_account_id, COALESCE(ba.name, ''), COALESCE(ba.env, ''),
+	d.risk_policy_json, d.source_experiment_id, d.enabled, d.created_at, d.updated_at
 FROM strategy_deployments d
-LEFT JOIN strategies st ON st.id = d.strategy_id
 LEFT JOIN broker_accounts ba ON ba.id = d.broker_account_id`
 
 func scanDeployment(sc rowScanner) (DeploymentRecord, error) {
 	var (
-		rec             DeploymentRecord
-		brokerAccountID sql.NullInt64
-		enabled         int
-		updatedAt       sql.NullString
+		rec                DeploymentRecord
+		brokerAccountID    sql.NullInt64
+		riskPolicyJSON     string
+		sourceExperimentID sql.NullInt64
+		enabled            int
+		updatedAt          sql.NullString
 	)
 	err := sc.Scan(
-		&rec.ID, &rec.StrategyID, &rec.StrategyName, &rec.StrategyStructure,
-		&rec.Mode, &brokerAccountID, &rec.BrokerAccountName, &rec.BrokerAccountEnv,
-		&enabled, &rec.CreatedAt, &updatedAt,
+		&rec.ID, &rec.Name, &rec.Mode, &brokerAccountID, &rec.BrokerAccountName, &rec.BrokerAccountEnv,
+		&riskPolicyJSON, &sourceExperimentID, &enabled, &rec.CreatedAt, &updatedAt,
 	)
 	if err != nil {
 		return DeploymentRecord{}, err
@@ -640,6 +652,15 @@ func scanDeployment(sc rowScanner) (DeploymentRecord, error) {
 		v := brokerAccountID.Int64
 		rec.BrokerAccountID = &v
 	}
+	if sourceExperimentID.Valid {
+		v := sourceExperimentID.Int64
+		rec.SourceExperimentID = &v
+	}
+	if strings.TrimSpace(riskPolicyJSON) != "" {
+		_ = json.Unmarshal([]byte(riskPolicyJSON), &rec.RiskPolicy)
+	}
+	rec.StrategyIDs = []int64{}
+	rec.Strategies = []DeploymentStrategyRef{}
 	rec.Enabled = enabled != 0
 	rec.CreatedAt = normalizeTimestampRFC3339(rec.CreatedAt)
 	if updatedAt.Valid {
@@ -650,6 +671,49 @@ func scanDeployment(sc rowScanner) (DeploymentRecord, error) {
 	return rec, nil
 }
 
+func (s *SQLiteStore) attachDeploymentStrategies(deployments []DeploymentRecord) error {
+	if len(deployments) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(deployments))
+	args := make([]any, len(deployments))
+	indexByID := make(map[int64]int, len(deployments))
+	for i, d := range deployments {
+		placeholders[i] = "?"
+		args[i] = d.ID
+		indexByID[d.ID] = i
+	}
+	rows, err := s.db.Query(
+		`SELECT ds.deployment_id, ds.strategy_id, COALESCE(st.name, ''), COALESCE(st.structure, '')
+		 FROM deployment_strategies ds
+		 LEFT JOIN strategies st ON st.id = ds.strategy_id
+		 WHERE ds.deployment_id IN (`+strings.Join(placeholders, ",")+`)
+		 ORDER BY ds.deployment_id ASC, ds.position ASC, ds.strategy_id ASC`,
+		args...,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var depID, stratID int64
+		var name, structure string
+		if err := rows.Scan(&depID, &stratID, &name, &structure); err != nil {
+			return err
+		}
+		if idx, ok := indexByID[depID]; ok {
+			deployments[idx].StrategyIDs = append(deployments[idx].StrategyIDs, stratID)
+			deployments[idx].Strategies = append(deployments[idx].Strategies, DeploymentStrategyRef{
+				ID:        stratID,
+				Name:      name,
+				Structure: structure,
+			})
+		}
+	}
+	return rows.Err()
+}
+
 // ListDeployments returns strategy deployments matching the filter, ordered by ID ascending.
 func (s *SQLiteStore) ListDeployments(f DeploymentFilter) ([]DeploymentRecord, error) {
 	if s.experimentID != nil {
@@ -658,12 +722,16 @@ func (s *SQLiteStore) ListDeployments(f DeploymentFilter) ([]DeploymentRecord, e
 	var clauses []string
 	var args []any
 	if f.StrategyID != nil {
-		clauses = append(clauses, "d.strategy_id = ?")
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM deployment_strategies ds WHERE ds.deployment_id = d.id AND ds.strategy_id = ?)")
 		args = append(args, *f.StrategyID)
 	}
 	if f.BrokerAccountID != nil {
 		clauses = append(clauses, "d.broker_account_id = ?")
 		args = append(args, *f.BrokerAccountID)
+	}
+	if f.SourceExperimentID != nil {
+		clauses = append(clauses, "d.source_experiment_id = ?")
+		args = append(args, *f.SourceExperimentID)
 	}
 	if mode := strings.ToLower(strings.TrimSpace(f.Mode)); mode != "" {
 		clauses = append(clauses, "LOWER(d.mode) = ?")
@@ -693,7 +761,13 @@ func (s *SQLiteStore) ListDeployments(f DeploymentFilter) ([]DeploymentRecord, e
 		}
 		out = append(out, rec)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachDeploymentStrategies(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // GetDeployment returns a deployment by ID, or nil if not found.
@@ -709,32 +783,67 @@ func (s *SQLiteStore) GetDeployment(id int64) (*DeploymentRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &rec, nil
+	slice := []DeploymentRecord{rec}
+	if err := s.attachDeploymentStrategies(slice); err != nil {
+		return nil, err
+	}
+	return &slice[0], nil
 }
 
-// CreateDeployment inserts a new strategy deployment, enforcing uniqueness on (strategy_id, mode, COALESCE(broker_account_id, 0)).
+// CreateDeployment inserts a new strategy deployment and its attached strategy IDs.
 func (s *SQLiteStore) CreateDeployment(d DeploymentRecord) (DeploymentRecord, error) {
 	mode := strings.ToLower(strings.TrimSpace(d.Mode))
 	var accArg any
 	if d.BrokerAccountID != nil {
 		accArg = *d.BrokerAccountID
 	}
+	var srcExpArg any
+	if d.SourceExperimentID != nil {
+		srcExpArg = *d.SourceExperimentID
+	}
+	riskBytes, err := json.Marshal(d.RiskPolicy)
+	if err != nil {
+		return DeploymentRecord{}, err
+	}
 	nowTS := s.nowUTC()
-	res, err := s.db.Exec(
-		`INSERT INTO strategy_deployments (strategy_id, mode, broker_account_id, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		d.StrategyID, mode, accArg, boolToInt(d.Enabled), nowTS, nowTS,
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return DeploymentRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(
+		`INSERT INTO strategy_deployments (name, mode, broker_account_id, risk_policy_json, source_experiment_id, enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		strings.TrimSpace(d.Name), mode, accArg, string(riskBytes), srcExpArg, boolToInt(d.Enabled), nowTS, nowTS,
 	)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") {
-			return DeploymentRecord{}, fmt.Errorf("%w: deployment already exists for this strategy/mode/account", ErrConflict)
-		}
 		return DeploymentRecord{}, err
 	}
 	id, err := res.LastInsertId()
 	if err != nil {
 		return DeploymentRecord{}, err
 	}
+	seen := make(map[int64]bool, len(d.StrategyIDs))
+	pos := 0
+	for _, sid := range d.StrategyIDs {
+		if sid <= 0 || seen[sid] {
+			continue
+		}
+		seen[sid] = true
+		if _, err := tx.Exec(
+			`INSERT INTO deployment_strategies (deployment_id, strategy_id, position) VALUES (?, ?, ?)`,
+			id, sid, pos,
+		); err != nil {
+			return DeploymentRecord{}, err
+		}
+		pos++
+	}
+	if err := tx.Commit(); err != nil {
+		return DeploymentRecord{}, err
+	}
+
 	created, err := s.GetDeployment(id)
 	if err != nil {
 		return DeploymentRecord{}, err
@@ -745,21 +854,35 @@ func (s *SQLiteStore) CreateDeployment(d DeploymentRecord) (DeploymentRecord, er
 	return *created, nil
 }
 
-// UpdateDeployment updates an existing deployment's mode, broker_account_id, and enabled state.
+// UpdateDeployment updates an existing deployment's metadata, attached strategies, mode, broker_account_id, risk_policy, and enabled state.
 func (s *SQLiteStore) UpdateDeployment(d DeploymentRecord) (DeploymentRecord, error) {
 	mode := strings.ToLower(strings.TrimSpace(d.Mode))
 	var accArg any
 	if d.BrokerAccountID != nil {
 		accArg = *d.BrokerAccountID
 	}
-	res, err := s.db.Exec(
-		`UPDATE strategy_deployments SET mode = ?, broker_account_id = ?, enabled = ?, updated_at = ? WHERE id = ?`,
-		mode, accArg, boolToInt(d.Enabled), s.nowUTC(), d.ID,
+	var srcExpArg any
+	if d.SourceExperimentID != nil {
+		srcExpArg = *d.SourceExperimentID
+	}
+	riskBytes, err := json.Marshal(d.RiskPolicy)
+	if err != nil {
+		return DeploymentRecord{}, err
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return DeploymentRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(
+		`UPDATE strategy_deployments
+		 SET name = ?, mode = ?, broker_account_id = ?, risk_policy_json = ?, source_experiment_id = ?, enabled = ?, updated_at = ?
+		 WHERE id = ?`,
+		strings.TrimSpace(d.Name), mode, accArg, string(riskBytes), srcExpArg, boolToInt(d.Enabled), s.nowUTC(), d.ID,
 	)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") {
-			return DeploymentRecord{}, fmt.Errorf("%w: deployment already exists for this strategy/mode/account", ErrConflict)
-		}
 		return DeploymentRecord{}, err
 	}
 	n, err := res.RowsAffected()
@@ -769,6 +892,30 @@ func (s *SQLiteStore) UpdateDeployment(d DeploymentRecord) (DeploymentRecord, er
 	if n == 0 {
 		return DeploymentRecord{}, ErrNotFound
 	}
+	if d.StrategyIDs != nil {
+		if _, err := tx.Exec(`DELETE FROM deployment_strategies WHERE deployment_id = ?`, d.ID); err != nil {
+			return DeploymentRecord{}, err
+		}
+		seen := make(map[int64]bool, len(d.StrategyIDs))
+		pos := 0
+		for _, sid := range d.StrategyIDs {
+			if sid <= 0 || seen[sid] {
+				continue
+			}
+			seen[sid] = true
+			if _, err := tx.Exec(
+				`INSERT INTO deployment_strategies (deployment_id, strategy_id, position) VALUES (?, ?, ?)`,
+				d.ID, sid, pos,
+			); err != nil {
+				return DeploymentRecord{}, err
+			}
+			pos++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return DeploymentRecord{}, err
+	}
+
 	updated, err := s.GetDeployment(d.ID)
 	if err != nil {
 		return DeploymentRecord{}, err
@@ -779,9 +926,18 @@ func (s *SQLiteStore) UpdateDeployment(d DeploymentRecord) (DeploymentRecord, er
 	return *updated, nil
 }
 
-// DeleteDeployment deletes a strategy deployment by ID.
+// DeleteDeployment deletes a strategy deployment and its strategy links by ID.
 func (s *SQLiteStore) DeleteDeployment(id int64) error {
-	res, err := s.db.Exec(`DELETE FROM strategy_deployments WHERE id = ?`, id)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM deployment_strategies WHERE deployment_id = ?`, id); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`DELETE FROM strategy_deployments WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -792,7 +948,7 @@ func (s *SQLiteStore) DeleteDeployment(id int64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // --- Strategies CRUD ---
@@ -1095,7 +1251,8 @@ func (s *SQLiteStore) UpdateStrategy(r StrategyRecord) (StrategyRecord, error) {
 	return *updated, nil
 }
 
-// DeleteStrategy deletes a strategy and cascade-deletes all of its deployments.
+// DeleteStrategy deletes a strategy, removes its links from deployment_strategies,
+// and cascade-deletes any deployments that no longer have any attached strategies.
 func (s *SQLiteStore) DeleteStrategy(id int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1103,7 +1260,10 @@ func (s *SQLiteStore) DeleteStrategy(id int64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(`DELETE FROM strategy_deployments WHERE strategy_id = ?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM deployment_strategies WHERE strategy_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM strategy_deployments WHERE NOT EXISTS (SELECT 1 FROM deployment_strategies ds WHERE ds.deployment_id = strategy_deployments.id)`); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM strategies WHERE id = ?`, id); err != nil {
@@ -1850,6 +2010,41 @@ func (s *SQLiteStore) CountActiveOrdersForDeployment(deploymentID int64, today s
 	return count, err
 }
 
+// CountActiveOrdersForDeploymentStrategy counts active opening orders or still-open TradeGroups
+// for a specific strategy within a specific deployment.
+func (s *SQLiteStore) CountActiveOrdersForDeploymentStrategy(deploymentID, strategyID int64, today string) (int, error) {
+	whereExp, expArgs := s.expWhere("o.experiment_id")
+	args := append(expArgs, deploymentID, strategyID, today, today, today)
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM trade_orders o
+		 WHERE `+whereExp+`
+		   AND o.deployment_id = ?
+		   AND o.strategy_id = ?
+		   AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
+		   AND (
+		     (LOWER(o.status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel')
+		       AND (o.expiration = '' OR o.expiration >= ?))
+		     OR
+		     (LOWER(o.status) = 'filled' AND (
+		       EXISTS (
+		         SELECT 1 FROM trade_groups tg
+		         WHERE tg.open_order_id = o.id
+		           AND LOWER(tg.status) = 'open'
+		           AND tg.remaining_quantity > 0
+		           AND (tg.expiration = '' OR tg.expiration >= ?)
+		       )
+		       OR (
+		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)
+		         AND (o.expiration = '' OR o.expiration >= ?)
+		       )
+		     ))
+		   )`,
+		args...,
+	).Scan(&count)
+	return count, err
+}
+
 // CountActiveOrdersForAccount counts active opening orders or still-open TradeGroups across all strategies
 // belonging to the given brokerAccountID (or all strategies in the scoped experiment if brokerAccountID == nil).
 func (s *SQLiteStore) CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error) {
@@ -1901,6 +2096,24 @@ func (s *SQLiteStore) CountOpeningOrdersBetween(brokerAccountID *int64, startUTC
 	err := s.db.QueryRow(
 		`SELECT COUNT(*) FROM trade_orders
 		 WHERE `+whereExp+accClause+`
+		   AND LOWER(COALESCE(NULLIF(order_intent, ''), 'open')) != 'close'
+		   AND LOWER(status) NOT IN ('rejected', 'canceled', 'cancelled', 'error')
+		   AND created_at >= ? AND created_at < ?`,
+		args...,
+	).Scan(&count)
+	return count, err
+}
+
+// CountOpeningOrdersForDeploymentBetween counts non-rejected, non-canceled opening orders
+// placed by a specific deployment within [startUTC, endUTC).
+func (s *SQLiteStore) CountOpeningOrdersForDeploymentBetween(deploymentID int64, startUTC, endUTC string) (int, error) {
+	whereExp, expArgs := s.expWhere("experiment_id")
+	args := append(expArgs, deploymentID, startUTC, endUTC)
+	var count int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM trade_orders
+		 WHERE `+whereExp+`
+		   AND deployment_id = ?
 		   AND LOWER(COALESCE(NULLIF(order_intent, ''), 'open')) != 'close'
 		   AND LOWER(status) NOT IN ('rejected', 'canceled', 'cancelled', 'error')
 		   AND created_at >= ? AND created_at < ?`,

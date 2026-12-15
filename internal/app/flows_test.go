@@ -74,13 +74,13 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 
 	// 1. Deploy BPS as signal_only and CSP as auto, then run scheduled ticks.
 	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID: bpsStrat.ID,
-		Mode:       store.DeploymentModeSignalOnly,
+		StrategyIDs: []int64{bpsStrat.ID},
+		Mode:        store.DeploymentModeSignalOnly,
 	}); err != nil {
 		t.Fatalf("CreateDeployment(bps signal_only): %v", err)
 	}
 	cspDep, err := svc.CreateDeployment(app.CreateDeploymentInput{
-		StrategyID:      cspStrat.ID,
+		StrategyIDs:     []int64{cspStrat.ID},
 		Mode:            store.DeploymentModeAuto,
 		BrokerAccountID: &acc.ID,
 	})
