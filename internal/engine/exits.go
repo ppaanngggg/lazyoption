@@ -44,7 +44,28 @@ func (s ExitState) ProfitFraction() (float64, bool) {
 	return (s.EntryNetCredit - s.CloseCost) / basis, true
 }
 
-// EvaluateExitRules evaluates rules in declared order and returns the first triggered rule.
+// exitRulePriority returns the urgency rank of an exit trigger type.
+// Higher values take precedence when multiple exit rules trigger on the same tick.
+func exitRulePriority(triggerType string) int {
+	switch triggerType {
+	case "time_before_close", "dte_lte":
+		return 4
+	case "loss_pct", "underlying_breach", "short_delta_gte":
+		return 3
+	case "trailing_stop", "breakeven":
+		return 2
+	case "profit_pct":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// EvaluateExitRules evaluates all rules and returns the highest-urgency triggered rule.
+// Priority order: time_before_close / dte_lte > loss_pct / underlying_breach / short_delta_gte >
+// trailing_stop / breakeven > profit_pct. Within the same priority, market orders beat limit orders,
+// tighter deadlines (smaller value for time_before_close/dte_lte) beat looser ones, and earlier
+// declared rules break remaining ties.
 func EvaluateExitRules(rules []ExitRuleSpec, state ExitState) ExitDecision {
 	plFrac, hasPL := state.ProfitFraction()
 	peak := state.PeakProfitFrac
@@ -52,81 +73,125 @@ func EvaluateExitRules(rules []ExitRuleSpec, state ExitState) ExitDecision {
 		peak = plFrac
 	}
 
+	type candidate struct {
+		dec      ExitDecision
+		priority int
+		isMarket bool
+		value    float64
+	}
+
+	var best *candidate
+	consider := func(rule ExitRuleSpec, dec ExitDecision) {
+		cand := candidate{
+			dec:      dec,
+			priority: exitRulePriority(rule.Trigger.Type),
+			isMarket: rule.OrderType == "market",
+			value:    rule.Trigger.Value,
+		}
+		if best == nil {
+			best = &cand
+			return
+		}
+		if cand.priority != best.priority {
+			if cand.priority > best.priority {
+				best = &cand
+			}
+			return
+		}
+		if cand.isMarket != best.isMarket {
+			if cand.isMarket {
+				best = &cand
+			}
+			return
+		}
+		if cand.dec.TriggerType == best.dec.TriggerType &&
+			(cand.dec.TriggerType == "time_before_close" || cand.dec.TriggerType == "dte_lte") &&
+			cand.value < best.value-1e-9 {
+			best = &cand
+		}
+	}
+
 	for _, rule := range rules {
 		t := rule.Trigger
 		switch t.Type {
 		case "profit_pct":
 			if hasPL && plFrac >= t.Value-1e-9 {
-				return ExitDecision{
+				consider(rule, ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,
 					TriggerType: t.Type,
 					OrderType:   rule.OrderType,
 					CloseReason: "auto_tp",
 					Detail:      fmt.Sprintf("profit %.1f%% >= target %.1f%%", plFrac*100, t.Value*100),
-				}
+				})
 			}
 
 		case "loss_pct":
 			if hasPL && plFrac <= -t.Value+1e-9 {
-				return ExitDecision{
+				consider(rule, ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,
 					TriggerType: t.Type,
 					OrderType:   rule.OrderType,
 					CloseReason: "auto_sl",
 					Detail:      fmt.Sprintf("loss %.1f%% <= -%.1f%%", plFrac*100, t.Value*100),
-				}
+				})
 			}
 
 		case "trailing_stop":
 			armed := (t.ArmAt > 0 && peak >= t.ArmAt-1e-9) || (t.ArmAt <= 0 && peak > 1e-9)
 			if hasPL && armed && (peak-plFrac) >= t.Value-1e-9 {
-				return ExitDecision{
+				consider(rule, ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,
 					TriggerType: t.Type,
 					OrderType:   rule.OrderType,
 					CloseReason: "auto_trailing",
 					Detail:      fmt.Sprintf("profit %.1f%% pulled back %.1f%% from peak %.1f%%", plFrac*100, (peak-plFrac)*100, peak*100),
-				}
+				})
 			}
 
 		case "breakeven":
 			if hasPL && peak >= t.ArmAt-1e-9 && plFrac <= t.Value+1e-9 {
-				return ExitDecision{
+				consider(rule, ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,
 					TriggerType: t.Type,
 					OrderType:   rule.OrderType,
 					CloseReason: "auto_breakeven",
 					Detail:      fmt.Sprintf("profit %.1f%% hit breakeven floor %.1f%% after peak %.1f%%", plFrac*100, t.Value*100, peak*100),
-				}
+				})
 			}
 
 		case "underlying_breach":
 			if state.UnderlyingSpot > 0 {
+				matched := false
 				for _, k := range state.ShortPutStrikes {
 					if state.UnderlyingSpot <= k+t.Buffer+1e-9 {
-						return ExitDecision{
+						consider(rule, ExitDecision{
 							Triggered:   true,
 							RuleName:    rule.Name,
 							TriggerType: t.Type,
 							OrderType:   rule.OrderType,
 							CloseReason: "auto_breach",
 							Detail:      fmt.Sprintf("spot %.2f <= short put %.2f + %.2f", state.UnderlyingSpot, k, t.Buffer),
-						}
+						})
+						matched = true
+						break
 					}
 				}
-				for _, k := range state.ShortCallStrikes {
-					if state.UnderlyingSpot >= k-t.Buffer-1e-9 {
-						return ExitDecision{
-							Triggered:   true,
-							RuleName:    rule.Name,
-							TriggerType: t.Type,
-							OrderType:   rule.OrderType,
-							CloseReason: "auto_breach",
-							Detail:      fmt.Sprintf("spot %.2f >= short call %.2f - %.2f", state.UnderlyingSpot, k, t.Buffer),
+				if !matched {
+					for _, k := range state.ShortCallStrikes {
+						if state.UnderlyingSpot >= k-t.Buffer-1e-9 {
+							consider(rule, ExitDecision{
+								Triggered:   true,
+								RuleName:    rule.Name,
+								TriggerType: t.Type,
+								OrderType:   rule.OrderType,
+								CloseReason: "auto_breach",
+								Detail:      fmt.Sprintf("spot %.2f >= short call %.2f - %.2f", state.UnderlyingSpot, k, t.Buffer),
+							})
+							break
 						}
 					}
 				}
@@ -134,41 +199,44 @@ func EvaluateExitRules(rules []ExitRuleSpec, state ExitState) ExitDecision {
 
 		case "short_delta_gte":
 			if state.MaxShortAbsDelta >= t.Value-1e-9 {
-				return ExitDecision{
+				consider(rule, ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,
 					TriggerType: t.Type,
 					OrderType:   rule.OrderType,
 					CloseReason: "auto_delta",
 					Detail:      fmt.Sprintf("short |delta| %.3f >= %.3f", state.MaxShortAbsDelta, t.Value),
-				}
+				})
 			}
 
 		case "dte_lte":
 			if float64(state.RemainingDTE) <= t.Value+1e-9 {
-				return ExitDecision{
+				consider(rule, ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,
 					TriggerType: t.Type,
 					OrderType:   rule.OrderType,
 					CloseReason: "auto_dte",
 					Detail:      fmt.Sprintf("DTE %d <= %.0f", state.RemainingDTE, t.Value),
-				}
+				})
 			}
 
 		case "time_before_close":
 			if state.HasTimeToClose && state.MinutesToClose <= t.Value+1e-9 {
-				return ExitDecision{
+				consider(rule, ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,
 					TriggerType: t.Type,
 					OrderType:   rule.OrderType,
 					CloseReason: "auto_time",
 					Detail:      fmt.Sprintf("%.1fm to close <= %.0fm", state.MinutesToClose, t.Value),
-				}
+				})
 			}
 		}
 	}
 
+	if best != nil {
+		return best.dec
+	}
 	return ExitDecision{}
 }

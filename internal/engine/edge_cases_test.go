@@ -182,3 +182,49 @@ func TestComputeGenericPOP_UsesSideSpecificShortIV(t *testing.T) {
 		t.Fatalf("computeGenericPOP(BPS) = %.6f, want %.6f (matching short put IV)", gotBPS, wantBPS)
 	}
 }
+
+func TestEvaluateExitRules_UrgencyPriorityAndChainedTimeBeforeClose(t *testing.T) {
+	// 1. Chained time_before_close: [5m limit, 1m market].
+	chained := []ExitRuleSpec{
+		{Name: "EOD Limit", Trigger: ExitTrigger{Type: "time_before_close", Value: 5}, OrderType: "limit"},
+		{Name: "EOD Market Backstop", Trigger: ExitTrigger{Type: "time_before_close", Value: 1}, OrderType: "market"},
+	}
+
+	// At 15:55 ET (4m to close): only 5m limit triggers.
+	dec1555 := EvaluateExitRules(chained, ExitState{HasTimeToClose: true, MinutesToClose: 4.0})
+	if !dec1555.Triggered || dec1555.OrderType != "limit" || dec1555.RuleName != "EOD Limit" {
+		t.Fatalf("at 4m to close: got %+v, want EOD Limit (limit)", dec1555)
+	}
+
+	// At 15:59 ET (1m to close): BOTH trigger -> 1m market backstop MUST win (not shadowed by 5m limit).
+	dec1559 := EvaluateExitRules(chained, ExitState{HasTimeToClose: true, MinutesToClose: 1.0})
+	if !dec1559.Triggered || dec1559.OrderType != "market" || dec1559.RuleName != "EOD Market Backstop" {
+		t.Fatalf("at 1m to close: got %+v, want EOD Market Backstop (market)", dec1559)
+	}
+
+	// 2. Urgency priority: profit_pct listed first must NOT shadow time_before_close or loss_pct.
+	mixed := []ExitRuleSpec{
+		{Name: "TP", Trigger: ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+		{Name: "Trail", Trigger: ExitTrigger{Type: "trailing_stop", ArmAt: 0.20, Value: 0.10}, OrderType: "limit"},
+		{Name: "SL", Trigger: ExitTrigger{Type: "loss_pct", Value: 1.00}, OrderType: "market"},
+		{Name: "EOD", Trigger: ExitTrigger{Type: "time_before_close", Value: 2}, OrderType: "market"},
+	}
+
+	// Both TP (+60%) and EOD (1.5m) trigger -> EOD (auto_time) must win.
+	decEOD := EvaluateExitRules(mixed, ExitState{
+		EntryNetCredit: 1.00, CloseCost: 0.40, HasCloseQuote: true,
+		HasTimeToClose: true, MinutesToClose: 1.5,
+	})
+	if !decEOD.Triggered || decEOD.CloseReason != "auto_time" || decEOD.OrderType != "market" {
+		t.Fatalf("TP+EOD simultaneous: got %+v, want auto_time/market", decEOD)
+	}
+
+	// Both Trail (peak 0.30, now -1.20) and SL (-1.20) trigger -> SL (auto_sl) must win over Trail.
+	decSL := EvaluateExitRules(mixed, ExitState{
+		EntryNetCredit: 1.00, CloseCost: 2.20, HasCloseQuote: true,
+		PeakProfitFrac: 0.30,
+	})
+	if !decSL.Triggered || decSL.CloseReason != "auto_sl" || decSL.OrderType != "market" {
+		t.Fatalf("Trail+SL simultaneous: got %+v, want auto_sl/market", decSL)
+	}
+}
