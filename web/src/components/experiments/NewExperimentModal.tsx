@@ -16,6 +16,7 @@ import { INPUT_CLASS, Modal } from '../ui/Modal'
 
 interface NewExperimentModalProps {
   initialExperiment?: Experiment | null
+  initialStrategy?: Strategy | null
   onCreated: (exp: Experiment) => void
   onClose: () => void
 }
@@ -24,10 +25,7 @@ function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strate
   return {
     id,
     name: payload.name,
-    broker_account_id: null,
     structure: payload.structure ?? 'custom',
-    enabled: true,
-    auto_execute: payload.auto_execute,
     auto_cc_positions: Boolean(payload.auto_cc_positions),
     spec: payload.spec,
     created_at: '',
@@ -37,6 +35,7 @@ function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strate
 
 export function NewExperimentModal({
   initialExperiment,
+  initialStrategy,
   onCreated,
   onClose,
 }: NewExperimentModalProps) {
@@ -54,7 +53,13 @@ export function NewExperimentModal({
     return id
   }
 
-  const [name, setName] = useState(initialExperiment ? `${initialExperiment.name} (Copy)` : '')
+  const [name, setName] = useState(
+    initialExperiment
+      ? `${initialExperiment.name} (Copy)`
+      : initialStrategy
+        ? `${initialStrategy.name} Backtest`
+        : '',
+  )
   const [fromDate, setFromDate] = useState(initialExperiment?.from_date || '2026-11-02')
   const [toDate, setToDate] = useState(initialExperiment?.to_date || '2026-11-30')
   const [initialCash, setInitialCash] = useState(String(initialExperiment?.initial_cash ?? 100000))
@@ -70,13 +75,14 @@ export function NewExperimentModal({
     String(initialExperiment?.risk_policy?.max_trades_per_day ?? 0),
   )
   const [snapshotStrategies, setSnapshotStrategies] = useState<Strategy[]>(() => {
-    const init = initialExperiment?.strategies_snapshot ?? []
+    const init =
+      initialExperiment?.strategies_snapshot ?? (initialStrategy ? [initialStrategy] : [])
     let minNeg = 0
     for (const st of init) {
       if (st.id < minNeg) minNeg = st.id
     }
     nextLocalIdRef.current = minNeg - 1
-    return init.map((st) => ({ ...st, enabled: true }))
+    return init.map((st) => ({ ...st }))
   })
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
@@ -87,7 +93,7 @@ export function NewExperimentModal({
       if (idx >= 0) {
         return prev.filter((_, i) => i !== idx)
       }
-      return [...prev, { ...st, enabled: true }]
+      return [...prev, { ...st }]
     })
   }
 
@@ -99,7 +105,6 @@ export function NewExperimentModal({
         ...src,
         id: allocLocalId(),
         name: `${src.name} (Copy)`,
-        enabled: true,
       }
       return [...prev.slice(0, idx + 1), copy, ...prev.slice(idx + 1)]
     })
@@ -253,12 +258,6 @@ export function NewExperimentModal({
                         <span>{(st.spec?.symbols ?? []).join(', ') || 'Auto CC'}</span>
                         <span>·</span>
                         <span>{formatSpecSchedule(st.spec)}</span>
-                        <span>·</span>
-                        <span
-                          className={st.auto_execute ? 'text-(--e-profit)' : 'text-(--e-caution)'}
-                        >
-                          {st.auto_execute ? 'Auto-Exec' : 'Scan-only'}
-                        </span>
                       </div>
                     </div>
 

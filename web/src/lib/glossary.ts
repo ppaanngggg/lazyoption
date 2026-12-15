@@ -208,10 +208,25 @@ export const GLOSSARY = {
   },
 
   // Execution & Guardrails
-  auto_execute: {
-    title: 'Auto Execute',
+  deployment: {
+    title: 'Strategy Deployment',
     description:
-      'When enabled, qualifying top signals automatically submit orders to the explicitly assigned Broker Account (restricted to paper/sandbox or replay by default). Strategies without an assigned Broker Account are signal-only.',
+      'A live runtime binding that schedules a pure Strategy template either in Signal Only mode (record signals without trading) or Auto mode (automatically submit orders to a specific Broker Account).',
+  },
+  deployment_mode: {
+    title: 'Deployment Mode',
+    description:
+      'Signal Only evaluates the strategy on schedule and records signals without placing orders. Auto evaluates and automatically submits qualifying orders to the bound Broker Account.',
+  },
+  market_data_account: {
+    title: 'Live Quote Source Account',
+    description:
+      'Read-only broker account credentials used to fetch live option quotes for Signal Only deployments. Never used to place orders.',
+  },
+  auto_execute: {
+    title: 'Auto Deployment',
+    description:
+      'Automatically submits qualifying top signals to the bound Broker Account on schedule (restricted to paper/sandbox or replay by default).',
   },
   order_quantity: {
     title: 'Order Quantity',

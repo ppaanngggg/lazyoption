@@ -22,10 +22,7 @@ export function strategyToPayload(
 ): StrategyPayload {
   return {
     name: strat.name,
-    broker_account_id: strat.broker_account_id ?? null,
     structure: strat.structure,
-    enabled: strat.enabled,
-    auto_execute: strat.auto_execute,
     auto_cc_positions: strat.auto_cc_positions,
     spec: strat.spec,
     ...overrides,

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, RefreshCw, Settings, XCircle } from 'lucide-react'
+import { Loader2, Plus, RefreshCw, Settings, Trash2, XCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
@@ -7,6 +7,7 @@ import {
   type BrokerAccount,
   type ClaimPositionPayload,
   type CloseTradeGroupPayload,
+  type Deployment,
   type MarkTradeGroupPayload,
   type TradeGroup,
   type TradeOrder,
@@ -14,13 +15,14 @@ import {
 import {
   formatCurrency,
   formatLegsSummary,
-  formatPct,
   STRATEGY_META,
   statusBadgeClass,
 } from '../../lib/format'
 import { formatTriggerSourceLabel } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
+import { DeploymentModal } from '../signals/DeploymentModal'
+import { formatSpecSchedule } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
 import { ClaimPositionModal, CloseTradeGroupModal, MarkTradeGroupModal } from './TradeGroupModals'
 
@@ -306,6 +308,31 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     },
   })
 
+  const [deployModalOpen, setDeployModalOpen] = useState(false)
+
+  const deploymentsQuery = useQuery({
+    queryKey: queryKeys.deployments(),
+    queryFn: () => api.getDeployments(),
+  })
+
+  const toggleDeploymentMutation = useMutation({
+    mutationFn: (dep: Deployment) => api.updateDeployment(dep.id, { enabled: !dep.enabled }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+    },
+  })
+
+  const deleteDeploymentMutation = useMutation({
+    mutationFn: (id: number) => api.deleteDeployment(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+      queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
+    },
+  })
+
+  const allDeployments = deploymentsQuery.data ?? []
   const perfList = perfQuery.data ?? []
   const orders = ordersQuery.data ?? []
 
@@ -313,8 +340,8 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   const accountOverviewRows = useMemo(() => {
     const allOrders = allOrdersForOverviewQuery.data ?? []
     return accounts.map((acc) => {
-      const boundStrategies = perfList.filter((p) => p.broker_account_id === acc.id)
-      const autoCount = boundStrategies.filter((p) => p.auto_execute).length
+      const accDeps = allDeployments.filter((d) => d.broker_account_id === acc.id)
+      const runningCount = accDeps.filter((d) => d.enabled).length
       const accOrders = allOrders.filter((o) => o.broker_account_id === acc.id)
 
       let filled = 0
@@ -336,8 +363,8 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
 
       return {
         account: acc,
-        strategyCount: boundStrategies.length,
-        autoCount,
+        deploymentCount: accDeps.length,
+        runningCount,
         totalOrders: accOrders.length,
         filledOrders: filled,
         openOrders: open,
@@ -345,13 +372,21 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
         collateralDeployed: collateral,
       }
     })
-  }, [accounts, perfList, allOrdersForOverviewQuery.data])
+  }, [accounts, allDeployments, allOrdersForOverviewQuery.data])
 
-  // Strategies effective for the selected single account.
-  const accountStrategies = useMemo(() => {
+  // Deployments bound to the selected single account.
+  const accountDeployments = useMemo(() => {
     if (!selectedAccount) return []
-    return perfList.filter((p) => p.broker_account_id === selectedAccount.id)
-  }, [perfList, selectedAccount])
+    return allDeployments.filter((d) => d.broker_account_id === selectedAccount.id)
+  }, [allDeployments, selectedAccount])
+
+  const strategyById = useMemo(() => {
+    return new Map((strategiesQuery.data ?? []).map((s) => [s.id, s]))
+  }, [strategiesQuery.data])
+
+  const perfByStrategyId = useMemo(() => {
+    return new Map(perfList.map((p) => [p.strategy_id, p]))
+  }, [perfList])
 
   const handleSelectAccountTab = (id: number) => {
     navigate(`/accounts/${id}`)
@@ -470,11 +505,6 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                     >
                       {acc.env === 'production' ? 'Live' : 'Sandbox'}
                     </span>
-                    {acc.is_default && (
-                      <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-secondary)">
-                        Default
-                      </span>
-                    )}
                   </Link>
                 )
               })}
@@ -492,8 +522,8 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                       Accounts Overview
                     </h3>
                     <p className="text-sm text-(--e-muted) mt-0.5">
-                      Select an account to inspect live balances, open positions, and bound
-                      strategies.
+                      Select an account to inspect live balances, open positions, and active
+                      deployments.
                     </p>
                   </div>
                 </div>
@@ -505,7 +535,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                         <th className="pl-4 pr-3 py-2.5 font-medium">Account</th>
                         <th className="px-3 py-2.5 font-medium">Provider / Env</th>
                         <th className="px-3 py-2.5 font-medium">Account ID</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Strategies</th>
+                        <th className="px-3 py-2.5 font-medium text-right">Deployments</th>
                         <th className="px-3 py-2.5 font-medium text-right">
                           Filled / Open / Total
                         </th>
@@ -525,14 +555,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                           className="cursor-pointer border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
                         >
                           <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink) whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
-                              <span>{row.account.name}</span>
-                              {row.account.is_default && (
-                                <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-canvas) text-xs font-normal text-(--e-secondary)">
-                                  Default
-                                </span>
-                              )}
-                            </div>
+                            <span>{row.account.name}</span>
                           </td>
                           <td className="px-3 py-2.5 whitespace-nowrap">
                             <span
@@ -550,9 +573,11 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                             {row.account.account_id}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                            {row.strategyCount}
-                            {row.autoCount > 0 && (
-                              <span className="text-(--e-muted) ml-1">({row.autoCount} auto)</span>
+                            {row.deploymentCount}
+                            {row.runningCount > 0 && (
+                              <span className="text-(--e-profit) ml-1">
+                                ({row.runningCount} running)
+                              </span>
                             )}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
@@ -609,11 +634,6 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                   <span className="font-mono-num text-xs text-(--e-muted)">
                     ID: {selectedAccount.account_id}
                   </span>
-                  {selectedAccount.is_default && (
-                    <span className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-canvas) text-xs text-(--e-secondary)">
-                      Default
-                    </span>
-                  )}
                 </div>
 
                 <div className="font-mono-num text-xs text-(--e-muted)">
@@ -1129,37 +1149,47 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                 )}
               </div>
 
-              {/* 3. Bound Strategies & Performance */}
+              {/* 3. Deployments on this Account */}
               <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-                <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between">
+                <div className="px-4 py-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-serif-editorial text-lg text-(--e-ink)">
-                      Bound Strategies
+                    <h3 className="font-serif-editorial text-lg text-(--e-ink) inline-flex items-center gap-1.5">
+                      Deployments <InfoTip term="deployment" />
                     </h3>
                     <p className="text-sm text-(--e-muted) mt-0.5">
-                      Strategies executing on {selectedAccount.name}. Click a row to filter order
+                      Strategies deployed to {selectedAccount.name}. Click a row to filter order
                       history below.
                     </p>
                   </div>
-                  {selectedStrategyId !== null && (
+                  <div className="flex items-center gap-2">
+                    {selectedStrategyId !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedStrategyId(null)}
+                        className="text-sm text-(--e-secondary) hover:text-(--e-ink) underline"
+                      >
+                        Show All Strategies
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setSelectedStrategyId(null)}
-                      className="text-sm text-(--e-secondary) hover:text-(--e-ink) underline"
+                      onClick={() => setDeployModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
                     >
-                      Show All Strategies
+                      <Plus className="w-3.5 h-3.5" />
+                      Deploy Strategy
                     </button>
-                  )}
+                  </div>
                 </div>
 
-                {perfQuery.isLoading ? (
+                {deploymentsQuery.isLoading ? (
                   <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Loading strategies...
+                    Loading deployments...
                   </div>
-                ) : accountStrategies.length === 0 ? (
+                ) : accountDeployments.length === 0 ? (
                   <div className="p-8 text-center text-sm text-(--e-muted)">
-                    No strategies are bound to this account yet.
+                    No strategies are deployed to this account yet.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -1168,31 +1198,26 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                         <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                           <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
                           <th className="px-3 py-2.5 font-medium">Structure</th>
-                          <th className="px-3 py-2.5 font-medium">Auto</th>
+                          <th className="px-3 py-2.5 font-medium">Schedule</th>
+                          <th className="px-3 py-2.5 font-medium">Status</th>
                           <th className="px-3 py-2.5 font-medium text-right">Orders</th>
                           <th className="px-3 py-2.5 font-medium text-right">Filled</th>
                           <th className="px-3 py-2.5 font-medium text-right">Open</th>
                           <th className="px-3 py-2.5 font-medium text-right">Credit</th>
-                          <th className="px-3 py-2.5 font-medium text-right">
-                            <span className="inline-flex items-center gap-1">
-                              Collateral <InfoTip term="collateral" />
-                            </span>
-                          </th>
-                          <th className="pl-3 pr-4 py-2.5 font-medium text-right">
-                            <span className="inline-flex items-center gap-1">
-                              Est. ROC <InfoTip term="est_roc" />
-                            </span>
-                          </th>
+                          <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {accountStrategies.map((p) => {
-                          const active = selectedStrategyId === p.strategy_id
-                          const meta = STRATEGY_META[p.structure]
+                        {accountDeployments.map((dep) => {
+                          const active = selectedStrategyId === dep.strategy_id
+                          const st = strategyById.get(dep.strategy_id)
+                          const p = perfByStrategyId.get(dep.strategy_id)
+                          const struct = dep.strategy_structure ?? st?.structure ?? 'custom'
+                          const meta = STRATEGY_META[struct]
                           return (
                             <tr
-                              key={p.strategy_id}
-                              onClick={() => setSelectedStrategyId(active ? null : p.strategy_id)}
+                              key={dep.id}
+                              onClick={() => setSelectedStrategyId(active ? null : dep.strategy_id)}
                               className={`cursor-pointer border-b last:border-b-0 border-(--e-hairline) transition-colors ${
                                 active
                                   ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
@@ -1200,35 +1225,68 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                               }`}
                             >
                               <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink)">
-                                <span>{p.strategy_name}</span>
+                                <Link
+                                  to={`/strategies/${dep.strategy_id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="hover:underline"
+                                >
+                                  {dep.strategy_name ?? st?.name ?? `Strategy #${dep.strategy_id}`}
+                                </Link>
                               </td>
-                              <td className="px-3 py-2.5 text-(--e-secondary)">
-                                {meta ? meta.shortLabel : p.structure}
+                              <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
+                                {meta ? meta.shortLabel : struct}
                               </td>
-                              <td className="px-3 py-2.5 font-mono-num">
-                                {p.auto_execute ? (
-                                  <span className="text-(--e-profit)">ON</span>
-                                ) : (
-                                  <span className="text-(--e-muted)">OFF</span>
-                                )}
+                              <td className="px-3 py-2.5 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
+                                {st ? formatSpecSchedule(st.spec) : '—'}
+                              </td>
+                              <td className="px-3 py-2.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={toggleDeploymentMutation.isPending}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    toggleDeploymentMutation.mutate(dep)
+                                  }}
+                                  className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
+                                    dep.enabled
+                                      ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+                                      : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
+                                  }`}
+                                >
+                                  {dep.enabled ? 'Running' : 'Paused'}
+                                </button>
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
-                                {p.total_orders}
+                                {p?.total_orders ?? 0}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                                {p.filled_orders}
+                                {p?.filled_orders ?? 0}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-caution)">
-                                {p.open_orders}
+                                {p?.open_orders ?? 0}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                                {formatCurrency(p.credit_collected)}
+                                {formatCurrency(p?.credit_collected ?? 0)}
                               </td>
-                              <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary)">
-                                {formatCurrency(p.collateral_deployed, 0)}
-                              </td>
-                              <td className="pl-3 pr-4 py-2.5 text-right font-mono-num text-(--e-ink)">
-                                {formatPct(p.estimated_roc)}
+                              <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={deleteDeploymentMutation.isPending}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    if (
+                                      window.confirm(
+                                        `Remove "${dep.strategy_name ?? st?.name ?? `#${dep.strategy_id}`}" deployment from ${selectedAccount.name}?`,
+                                      )
+                                    ) {
+                                      deleteDeploymentMutation.mutate(dep.id)
+                                    }
+                                  }}
+                                  className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                                  title="Unbind deployment"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
                               </td>
                             </tr>
                           )
@@ -1288,6 +1346,13 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
           onSubmit={(payload) =>
             claimPositionMutation.mutate({ accountId: selectedAccount.id, payload })
           }
+        />
+      )}
+
+      {deployModalOpen && selectedAccount && (
+        <DeploymentModal
+          initialBrokerAccountId={selectedAccount.id}
+          onClose={() => setDeployModalOpen(false)}
         />
       )}
     </div>

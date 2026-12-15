@@ -1,10 +1,21 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, Loader2, Pencil, Play, Trash2, XCircle } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronRight,
+  FlaskConical,
+  Layers,
+  Loader2,
+  Pencil,
+  Plus,
+  Trash2,
+  XCircle,
+} from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
   api,
   type CloseTradeGroupPayload,
+  type Deployment,
   type MarkTradeGroupPayload,
   type ScanRun,
   type Signal,
@@ -21,8 +32,10 @@ import {
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
 import { CloseTradeGroupModal, MarkTradeGroupModal } from '../accounts/TradeGroupModals'
+import { NewExperimentModal } from '../experiments/NewExperimentModal'
 import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
+import { DeploymentModal } from './DeploymentModal'
 import { SignalDetailPanel } from './SignalDetailPanel'
 import { StrategyDrawer } from './StrategyDrawer'
 import {
@@ -36,7 +49,6 @@ import {
   formatSpecShortDelta,
   formatSpecSizing,
   isCancelableOrderStatus,
-  strategyToPayload,
 } from './strategyUtils'
 
 const DETAIL_TABS = ['signals', 'positions', 'orders'] as const
@@ -128,6 +140,8 @@ export function StrategyDetailView() {
   // Local UI state
   const [configExpanded, setConfigExpanded] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [deploymentModalOpen, setDeploymentModalOpen] = useState(false)
+  const [backtestModalOpen, setBacktestModalOpen] = useState(false)
   const [closingGroup, setClosingGroup] = useState<TradeGroup | null>(null)
   const [markingGroup, setMarkingGroup] = useState<TradeGroup | null>(null)
   const [cancelingOrderId, setCancelingOrderId] = useState<number | null>(null)
@@ -137,6 +151,12 @@ export function StrategyDetailView() {
   const strategiesQuery = useQuery({
     queryKey: queryKeys.strategies,
     queryFn: api.getStrategies,
+  })
+
+  const deploymentsQuery = useQuery({
+    queryKey: queryKeys.deployments(strategyId, null),
+    queryFn: () => api.getDeployments({ strategy_id: strategyId }),
+    enabled: strategyId !== null,
   })
 
   const accountsQuery = useQuery({
@@ -195,10 +215,6 @@ export function StrategyDetailView() {
   }, [strategyIdParam, strategyId, strategiesQuery.isLoading, strategy, navigate])
 
   const accounts = accountsQuery.data ?? []
-  const boundAccount = useMemo(() => {
-    if (!strategy || strategy.broker_account_id == null) return null
-    return accounts.find((a) => a.id === strategy.broker_account_id) ?? null
-  }, [accounts, strategy])
 
   const perf = useMemo(
     () => (perfQuery.data ?? []).find((p) => p.strategy_id === strategyId) ?? null,
@@ -321,19 +337,22 @@ export function StrategyDetailView() {
     },
   })
 
-  const toggleStrategyMutation = useMutation({
-    mutationFn: () => {
-      if (!strategy) {
-        return Promise.reject(new Error('Strategy not loaded'))
-      }
-      return api.updateStrategy(
-        strategy.id,
-        strategyToPayload(strategy, { enabled: !strategy.enabled }),
-      )
-    },
+  const strategyDeployments = deploymentsQuery.data ?? []
+
+  const toggleDeploymentMutation = useMutation({
+    mutationFn: (dep: Deployment) => api.updateDeployment(dep.id, { enabled: !dep.enabled }),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
+    },
+  })
+
+  const deleteDeploymentMutation = useMutation({
+    mutationFn: (id: number) => api.deleteDeployment(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+      queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
     },
   })
 
@@ -341,40 +360,9 @@ export function StrategyDetailView() {
     mutationFn: (id: number) => api.deleteStrategy(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+      queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
       navigate('/strategies', { replace: true })
-    },
-  })
-
-  const scanMutation = useMutation({
-    mutationFn: () => {
-      setBanner(null)
-      return api.runScan(strategyId)
-    },
-    onSuccess: (run) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.scanRuns })
-      queryClient.invalidateQueries({ queryKey: queryKeys.signalsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-      if (run.status === 'failed' && run.error_msg) {
-        setBanner({ type: 'err', text: `Scan finished with error: ${run.error_msg}` })
-      } else {
-        const orderSuffix =
-          run.order_count > 0
-            ? ` · ${run.order_count} auto-order${run.order_count === 1 ? '' : 's'} placed`
-            : ''
-        const warnSuffix = run.error_msg ? ` (${run.error_msg})` : ''
-        setBanner({
-          type: 'ok',
-          text: `Scan #${run.id} completed (${run.mode}): ${run.signal_count} signal${
-            run.signal_count === 1 ? '' : 's'
-          } found${orderSuffix}${warnSuffix}.`,
-        })
-      }
-    },
-    onError: (err) => {
-      setBanner({ type: 'err', text: (err as Error).message || 'Scan failed.' })
     },
   })
 
@@ -448,7 +436,11 @@ export function StrategyDetailView() {
   }
 
   const meta = getStrategyMeta(strategy.structure)
-  const isProductionAccount = boundAccount?.env === 'production'
+  const closingGroupAccount =
+    closingGroup?.broker_account_id != null
+      ? (accounts.find((a) => a.id === closingGroup.broker_account_id) ?? null)
+      : null
+  const isProductionAccount = closingGroupAccount?.env === 'production'
 
   return (
     <div className="space-y-6">
@@ -461,16 +453,19 @@ export function StrategyDetailView() {
           <>
             <button
               type="button"
-              onClick={() => scanMutation.mutate()}
-              disabled={scanMutation.isPending}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+              onClick={() => setBacktestModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-sm font-medium text-(--e-ink) transition-colors"
             >
-              {scanMutation.isPending ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Play className="w-3.5 h-3.5" />
-              )}
-              Scan
+              <FlaskConical className="w-3.5 h-3.5" />
+              Create Backtest
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeploymentModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Create Deployment
             </button>
             <button
               type="button"
@@ -486,7 +481,11 @@ export function StrategyDetailView() {
             <button
               type="button"
               onClick={() => {
-                if (window.confirm(`Delete strategy "${strategy.name}"?`)) {
+                if (
+                  window.confirm(
+                    `Delete strategy "${strategy.name}"? Any deployments bound to it will also be deleted.`,
+                  )
+                ) {
                   deleteStrategyMutation.mutate(strategy.id)
                 }
               }}
@@ -511,27 +510,10 @@ export function StrategyDetailView() {
           >
             {meta.shortLabel}
           </span>
-          {strategy.auto_execute && (
-            <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
-              Auto · {formatSpecSizing(strategy.spec)}
-              {strategy.spec?.max_open_positions
-                ? ` · Max ${strategy.spec.max_open_positions}`
-                : ''}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => toggleStrategyMutation.mutate()}
-            disabled={toggleStrategyMutation.isPending}
-            className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
-              strategy.enabled
-                ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
-            }`}
-            title="Toggle strategy enabled"
-          >
-            {strategy.enabled ? 'Enabled' : 'Paused'}
-          </button>
+          <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)">
+            {strategyDeployments.filter((d) => d.enabled).length} running /{' '}
+            {strategyDeployments.length} deployed
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-(--e-secondary)">
@@ -543,22 +525,12 @@ export function StrategyDetailView() {
                 : 'No symbols'}
           </span>
           <span className="text-(--e-muted)">·</span>
-          <span>
-            Account:{' '}
-            {strategy.broker_account_id != null ? (
-              <Link
-                to={`/accounts/${strategy.broker_account_id}`}
-                className="text-(--e-ink) hover:underline"
-              >
-                {boundAccount?.name ?? `Account #${strategy.broker_account_id}`}
-              </Link>
-            ) : (
-              <span className="text-(--e-muted)">Signal Only (No Account)</span>
-            )}
+          <span className="font-mono-num text-(--e-muted)">
+            Schedule: <span className="text-(--e-ink)">{formatSpecSchedule(strategy.spec)}</span>
           </span>
           <span className="text-(--e-muted)">·</span>
           <span className="font-mono-num text-(--e-muted)">
-            Schedule: <span className="text-(--e-ink)">{formatSpecSchedule(strategy.spec)}</span>
+            Sizing: <span className="text-(--e-ink)">{formatSpecSizing(strategy.spec)}</span>
           </span>
         </div>
       </div>
@@ -694,13 +666,131 @@ export function StrategyDetailView() {
               </p>
             </div>
             <div>
-              <p className="text-xs text-(--e-muted)">Execution &amp; Sizing</p>
+              <p className="text-xs text-(--e-muted)">Entry &amp; Sizing</p>
               <p className="font-mono-num text-(--e-ink) mt-0.5">
-                {strategy.auto_execute
-                  ? `Auto ${formatSpecSizing(strategy.spec)} · ${strategy.spec?.entry?.order_type ?? 'limit'}${strategy.spec?.max_open_positions ? ` · Max ${strategy.spec.max_open_positions} open` : ''}`
-                  : 'Manual Execution'}
+                {`${formatSpecSizing(strategy.spec)} · ${strategy.spec?.entry?.pricing_mode ?? 'mid'}/${strategy.spec?.entry?.order_type ?? 'limit'}${strategy.spec?.max_open_positions ? ` · Max ${strategy.spec.max_open_positions} open` : ''}`}
               </p>
             </div>
+          </div>
+        )}
+      </div>
+
+      {/* Deployments Management Section */}
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
+        <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5">
+            <h3 className="font-serif-editorial text-base text-(--e-ink)">Deployments</h3>
+            <InfoTip term="deployment" />
+            <span className="text-xs font-mono-num text-(--e-muted) ml-1">
+              ({strategyDeployments.length})
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDeploymentModalOpen(true)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add Deployment
+          </button>
+        </div>
+
+        {deploymentsQuery.isLoading ? (
+          <div className="p-6 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Loading deployments...
+          </div>
+        ) : strategyDeployments.length === 0 ? (
+          <div className="px-4 py-6 text-center text-sm text-(--e-muted)">
+            Not deployed — create a <span className="text-(--e-ink)">Signal Only</span> or{' '}
+            <span className="text-(--e-ink)">Auto</span> deployment to run this strategy on
+            schedule.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm border-collapse text-left">
+              <thead>
+                <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
+                  <th className="pl-4 pr-3 py-2 font-medium">Mode</th>
+                  <th className="px-3 py-2 font-medium">Account</th>
+                  <th className="px-3 py-2 font-medium">Status</th>
+                  <th className="px-3 py-2 font-medium">Created</th>
+                  <th className="pl-3 pr-4 py-2 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {strategyDeployments.map((dep) => {
+                  const accName =
+                    dep.broker_account_id != null
+                      ? (dep.broker_account_name ??
+                        accounts.find((a) => a.id === dep.broker_account_id)?.name ??
+                        `Account #${dep.broker_account_id}`)
+                      : null
+                  return (
+                    <tr
+                      key={dep.id}
+                      className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active)"
+                    >
+                      <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
+                        {dep.mode === 'auto' ? (
+                          <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
+                            Auto
+                          </span>
+                        ) : (
+                          <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)">
+                            Signal Only
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {dep.broker_account_id != null ? (
+                          <Link
+                            to={`/accounts/${dep.broker_account_id}`}
+                            className="text-(--e-ink) hover:underline"
+                          >
+                            {accName}
+                          </Link>
+                        ) : (
+                          <span className="text-(--e-muted)">Market Data Only</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={toggleDeploymentMutation.isPending}
+                          onClick={() => toggleDeploymentMutation.mutate(dep)}
+                          className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
+                            dep.enabled
+                              ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
+                          }`}
+                        >
+                          {dep.enabled ? 'Running' : 'Paused'}
+                        </button>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
+                        {formatShortDateTime(dep.created_at)}
+                      </td>
+                      <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={deleteDeploymentMutation.isPending}
+                          onClick={() => {
+                            if (window.confirm('Delete this deployment?')) {
+                              deleteDeploymentMutation.mutate(dep.id)
+                            }
+                          }}
+                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                          title="Delete deployment"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </div>
@@ -1004,7 +1094,6 @@ export function StrategyDetailView() {
               <div className="xl:col-span-5 border-t xl:border-t-0 xl:border-l border-(--e-hairline) min-w-0">
                 <SignalDetailPanel
                   signal={selectedSignal}
-                  hasExecutionAccount={strategy.broker_account_id != null}
                   executionLink={signalExecMap.get(selectedSignal.id)}
                   onCloseGroup={(tg) => {
                     closeGroupMutation.reset()
@@ -1348,6 +1437,24 @@ export function StrategyDetailView() {
           error={markGroupMutation.isError ? (markGroupMutation.error as Error).message : null}
           onClose={() => setMarkingGroup(null)}
           onSubmit={(payload) => markGroupMutation.mutate({ id: markingGroup.id, payload })}
+        />
+      )}
+
+      {deploymentModalOpen && (
+        <DeploymentModal
+          initialStrategyId={strategy.id}
+          onClose={() => setDeploymentModalOpen(false)}
+        />
+      )}
+
+      {backtestModalOpen && (
+        <NewExperimentModal
+          initialStrategy={strategy}
+          onCreated={(exp) => {
+            setBacktestModalOpen(false)
+            navigate(`/experiments/${exp.id}`)
+          }}
+          onClose={() => setBacktestModalOpen(false)}
         />
       )}
     </div>

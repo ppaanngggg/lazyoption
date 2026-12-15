@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
   Database,
   FlaskConical,
+  Layers,
   PanelLeftClose,
   PanelLeftOpen,
   ScanSearch,
@@ -16,6 +17,7 @@ import { ExperimentDetailView } from './components/experiments/ExperimentDetailV
 import { ExperimentsView } from './components/experiments/ExperimentsView'
 import { MarketDataView } from './components/marketdata/MarketDataView'
 import { SettingsModal } from './components/settings/SettingsModal'
+import { DeploymentsView } from './components/signals/DeploymentsView'
 import { StrategiesView } from './components/signals/StrategiesView'
 import { StrategyDetailView } from './components/signals/StrategyDetailView'
 import { api } from './lib/api'
@@ -32,6 +34,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'strategies', to: '/strategies', label: 'Strategies', icon: ScanSearch },
+  { id: 'deployments', to: '/deployments', label: 'Deployments', icon: Layers },
   { id: 'accounts', to: '/accounts', label: 'Accounts', icon: Wallet },
   { id: 'experiments', to: '/experiments', label: 'Experiments', icon: FlaskConical },
   { id: 'market-data', to: '/market-data', label: 'Market Data', icon: Database },
@@ -235,6 +238,7 @@ function AppShell() {
             <Route path="/" element={<Navigate to="/strategies" replace />} />
             <Route path="/strategies" element={<StrategiesView />} />
             <Route path="/strategies/:strategyId" element={<StrategyDetailView />} />
+            <Route path="/deployments" element={<DeploymentsView />} />
             <Route path="/signals" element={<Navigate to="/strategies" replace />} />
             <Route
               path="/accounts"

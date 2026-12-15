@@ -397,11 +397,8 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
     mutationFn: async ({ key, st }: { key: string; st: Strategy }) => {
       await api.createStrategy({
         name: st.name,
-        broker_account_id: null,
         structure: st.structure,
         auto_cc_positions: st.auto_cc_positions,
-        enabled: false,
-        auto_execute: false,
         spec: st.spec,
       })
       return key

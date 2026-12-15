@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, Moon, Pencil, Plus, RefreshCw, Star, Sun, Trash2 } from 'lucide-react'
+import { CheckCircle2, Moon, Pencil, Plus, RefreshCw, Sun, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import {
   api,
@@ -25,10 +25,9 @@ interface AccountFormState {
   token: string
   maxOpenPositions: string
   maxTradesPerDay: string
-  isDefault: boolean
 }
 
-function emptyAccountForm(makeDefault: boolean): AccountFormState {
+function emptyAccountForm(): AccountFormState {
   return {
     name: '',
     provider: 'alpaca',
@@ -37,7 +36,6 @@ function emptyAccountForm(makeDefault: boolean): AccountFormState {
     token: '',
     maxOpenPositions: '0',
     maxTradesPerDay: '0',
-    isDefault: makeDefault,
   }
 }
 
@@ -58,13 +56,14 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
   // Broker account inline form state
   const [formMode, setFormMode] = useState<'closed' | 'create' | 'edit'>('closed')
   const [editingAccount, setEditingAccount] = useState<BrokerAccount | null>(null)
-  const [accForm, setAccForm] = useState<AccountFormState>(() => emptyAccountForm(true))
+  const [accForm, setAccForm] = useState<AccountFormState>(() => emptyAccountForm())
   const [resettingAccountToken, setResettingAccountToken] = useState(false)
   const [accError, setAccError] = useState<string | null>(null)
 
-  // Global settings state (Market Data sources, Risk-Free Rate)
+  // Global settings state (Market Data sources, Live Quote Account, Risk-Free Rate)
   const [editingSource, setEditingSource] = useState<string | null>(null)
   const [sourceApiKey, setSourceApiKey] = useState('')
+  const [marketDataAccountId, setMarketDataAccountId] = useState<string>('')
   const [riskFreeRateMode, setRiskFreeRateMode] = useState<'auto' | 'manual'>('auto')
   const [riskFreeRatePct, setRiskFreeRatePct] = useState('4.50')
   const [savedNotice, setSavedNotice] = useState(false)
@@ -74,12 +73,19 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
     setRiskFreeRateMode(settingsQuery.data.risk_free_rate_mode || 'auto')
     const pct = ((settingsQuery.data.risk_free_rate_manual ?? 0.045) * 100).toFixed(2)
     setRiskFreeRatePct(pct)
+    setMarketDataAccountId(
+      settingsQuery.data.market_data_account_id != null
+        ? String(settingsQuery.data.market_data_account_id)
+        : '',
+    )
   }, [settingsQuery.data])
 
   const accounts = accountsQuery.data ?? []
 
   const invalidateAccountQueries = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
+    queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+    queryClient.invalidateQueries({ queryKey: queryKeys.settings })
     queryClient.invalidateQueries({ queryKey: queryKeys.health })
     queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
   }
@@ -102,11 +108,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
 
   const deleteAccountMutation = useMutation({
     mutationFn: (id: number) => api.deleteBrokerAccount(id),
-    onSuccess: invalidateAccountQueries,
-  })
-
-  const setDefaultMutation = useMutation({
-    mutationFn: (id: number) => api.setDefaultBrokerAccount(id),
     onSuccess: invalidateAccountQueries,
   })
 
@@ -141,7 +142,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
 
   const openAddAccount = () => {
     setEditingAccount(null)
-    setAccForm(emptyAccountForm(accounts.length === 0))
+    setAccForm(emptyAccountForm())
     setResettingAccountToken(false)
     setAccError(null)
     setFormMode('create')
@@ -157,7 +158,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
       token: '',
       maxOpenPositions: String(acc.risk_policy?.max_open_positions ?? 0),
       maxTradesPerDay: String(acc.risk_policy?.max_trades_per_day ?? 0),
-      isDefault: acc.is_default,
     })
     setResettingAccountToken(false)
     setAccError(null)
@@ -186,7 +186,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
       env: accForm.env,
       account_id: accForm.accountId.trim(),
       token: accForm.token.trim() || undefined,
-      is_default: accForm.isDefault,
       risk_policy: {
         max_open_positions: maxOpen,
         max_trades_per_day: maxDaily,
@@ -201,9 +200,13 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
     const manualDecimal = Number.isFinite(parsedPct)
       ? Math.max(0, Math.min(50, parsedPct)) / 100
       : 0.045
+    const parsedMdAcc = marketDataAccountId.trim() ? Number(marketDataAccountId) : null
     return {
       risk_free_rate_mode: riskFreeRateMode,
       risk_free_rate_manual: manualDecimal,
+      ...(parsedMdAcc != null && Number.isInteger(parsedMdAcc) && parsedMdAcc > 0
+        ? { market_data_account_id: parsedMdAcc }
+        : { clear_market_data_account_id: true }),
       ...overrides,
     }
   }
@@ -309,11 +312,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                         >
                           {acc.provider} · {acc.env === 'production' ? 'Live' : 'Sandbox'}
                         </span>
-                        {acc.is_default && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) text-xs font-medium text-(--e-ink)">
-                            Default
-                          </span>
-                        )}
                       </div>
                       <div className="font-mono-num text-xs text-(--e-muted) mt-1">
                         ID: {acc.account_id}
@@ -321,17 +319,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {!acc.is_default && (
-                        <button
-                          type="button"
-                          onClick={() => setDefaultMutation.mutate(acc.id)}
-                          disabled={setDefaultMutation.isPending}
-                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
-                          title="Set as default account"
-                        >
-                          <Star className="w-4 h-4" />
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => openEditAccount(acc)}
@@ -345,7 +332,7 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                         onClick={() => {
                           if (
                             window.confirm(
-                              `Delete broker account "${acc.name}"? Strategies bound to it will fall back to the default account.`,
+                              `Delete broker account "${acc.name}"? Any deployments bound to this account will also be deleted.`,
                             )
                           ) {
                             deleteAccountMutation.mutate(acc.id)
@@ -512,16 +499,6 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
                 )}
               </div>
 
-              <label className="flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={accForm.isDefault}
-                  onChange={(e) => setAccForm((f) => ({ ...f, isDefault: e.target.checked }))}
-                  className="accent-(--e-ink)"
-                />
-                <span>Set as default account</span>
-              </label>
-
               {accError && <p className="text-sm text-(--e-loss)">{accError}</p>}
 
               <div className="flex justify-end gap-2 pt-1">
@@ -549,7 +526,33 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
           <div>
             <h3 className="font-serif-editorial text-lg text-(--e-ink)">Market Data</h3>
             <p className="text-sm text-(--e-muted) mt-0.5">
-              Historical market data sources for offline replay and Parquet cache downloads.
+              Live quote source for signal-only deployments and historical sources for offline
+              replay.
+            </p>
+          </div>
+
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3.5 space-y-2">
+            <label className="block text-sm">
+              <span className="inline-flex items-center gap-1.5 text-(--e-ink) font-medium">
+                Live Quote Source Account (Signal-Only Deployments){' '}
+                <InfoTip term="market_data_account" />
+              </span>
+              <select
+                value={marketDataAccountId}
+                onChange={(e) => setMarketDataAccountId(e.target.value)}
+                className={inputClass}
+              >
+                <option value="">None (Disabled)</option>
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={String(acc.id)}>
+                    {acc.name} ({acc.provider} · {acc.env === 'production' ? 'Live' : 'Sandbox'})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="text-xs text-(--e-muted)">
+              Used strictly as a read-only quote feed when running Signal Only deployments. Never
+              used to place orders.
             </p>
           </div>
 

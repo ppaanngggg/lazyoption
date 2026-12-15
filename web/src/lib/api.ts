@@ -11,7 +11,6 @@ export interface HealthResponse {
   broker_configured: boolean
   mode: 'unconfigured' | 'live' | 'sandbox'
   broker_accounts_count?: number
-  default_broker_account?: BrokerAccountSummary | null
   databento_configured?: boolean
 }
 
@@ -27,7 +26,6 @@ export interface BrokerAccount {
   env: 'sandbox' | 'production'
   account_id: string
   token_set: boolean
-  is_default: boolean
   risk_policy?: PortfolioRiskSpec
   created_at: string
   updated_at: string
@@ -39,7 +37,6 @@ export interface BrokerAccountPayload {
   env: 'sandbox' | 'production'
   account_id: string
   token?: string
-  is_default?: boolean
   risk_policy?: PortfolioRiskSpec
 }
 
@@ -110,12 +107,15 @@ export interface SettingsResponse {
   risk_free_rate_manual: number
   treasury_curve: YieldCurve | null
   market_data: MarketDataSettings
+  market_data_account_id: number | null
 }
 
 export interface UpdateSettingsPayload {
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
   market_data?: MarketDataSettingsUpdate
+  market_data_account_id?: number | null
+  clear_market_data_account_id?: boolean
 }
 
 export type StrategyType =
@@ -268,10 +268,7 @@ export interface StrategyPreset {
 export interface Strategy {
   id: number
   name: string
-  broker_account_id: number | null
   structure: StrategyType
-  enabled: boolean
-  auto_execute: boolean
   auto_cc_positions: boolean
   spec: StrategySpec
   created_at: string
@@ -280,12 +277,38 @@ export interface Strategy {
 
 export type StrategyPayload = {
   name: string
-  broker_account_id?: number | null
   structure?: StrategyType
-  enabled: boolean
-  auto_execute: boolean
   auto_cc_positions?: boolean
   spec: StrategySpec
+}
+
+export type DeploymentMode = 'signal_only' | 'auto'
+
+export interface Deployment {
+  id: number
+  strategy_id: number
+  strategy_name?: string
+  strategy_structure?: StrategyType
+  mode: DeploymentMode
+  broker_account_id: number | null
+  broker_account_name?: string
+  broker_account_env?: 'sandbox' | 'production' | string
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateDeploymentPayload {
+  strategy_id: number
+  mode: DeploymentMode
+  broker_account_id?: number | null
+  enabled?: boolean
+}
+
+export interface UpdateDeploymentPayload {
+  enabled?: boolean
+  mode?: DeploymentMode
+  broker_account_id?: number | null
 }
 
 export interface ScanRun {
@@ -378,6 +401,7 @@ export interface TradeOrder {
   id: number
   strategy_id: number | null
   strategy_name: string
+  deployment_id?: number | null
   broker_account_id: number | null
   broker_account_name: string
   signal_id: number | null
@@ -412,6 +436,7 @@ export interface TradeGroup {
   id: number
   broker_account_id: number | null
   broker_account_name: string
+  deployment_id?: number | null
   strategy_id: number | null
   strategy_name: string
   open_order_id: number | null
@@ -489,10 +514,7 @@ export interface ClaimPositionPayload {
 export interface StrategyPerformance {
   strategy_id: number
   strategy_name: string
-  broker_account_id: number | null
   structure: StrategyType
-  enabled: boolean
-  auto_execute: boolean
   total_orders: number
   filled_orders: number
   open_orders: number
@@ -501,12 +523,6 @@ export interface StrategyPerformance {
   credit_collected: number
   collateral_deployed: number
   estimated_roc: number
-}
-
-export interface ExecuteSignalPayload {
-  quantity?: number
-  order_type?: OrderType
-  duration?: OrderDuration
 }
 
 export interface MarketDataStatus {
@@ -956,10 +972,6 @@ export const api = {
     request<void>(`/api/broker-accounts/${id}`, {
       method: 'DELETE',
     }),
-  setDefaultBrokerAccount: (id: number) =>
-    request<BrokerAccount[]>(`/api/broker-accounts/${id}/default`, {
-      method: 'POST',
-    }),
   getAccountPortfolio: (id: number) =>
     request<AccountPortfolio>(`/api/broker-accounts/${id}/portfolio`),
 
@@ -982,12 +994,41 @@ export const api = {
     }),
   getStrategyPerformance: () => request<StrategyPerformance[]>('/api/strategies/performance'),
 
-  // Scans & Signals
-  runScan: (strategyId?: number | null) =>
-    request<ScanRun>('/api/scans/run', {
+  // Deployments
+  getDeployments: (
+    params: {
+      strategy_id?: number | null
+      broker_account_id?: number | null
+      mode?: DeploymentMode | ''
+      enabled?: boolean
+    } = {},
+  ) => {
+    const query = new URLSearchParams()
+    if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
+    if (params.broker_account_id != null) {
+      query.set('broker_account_id', String(params.broker_account_id))
+    }
+    if (params.mode) query.set('mode', params.mode)
+    if (params.enabled != null) query.set('enabled', String(params.enabled))
+    const qs = query.toString()
+    return request<Deployment[]>(`/api/deployments${qs ? `?${qs}` : ''}`)
+  },
+  createDeployment: (payload: CreateDeploymentPayload) =>
+    request<Deployment>('/api/deployments', {
       method: 'POST',
-      body: JSON.stringify(strategyId != null ? { strategy_id: strategyId } : {}),
+      body: JSON.stringify(payload),
     }),
+  updateDeployment: (id: number, payload: UpdateDeploymentPayload) =>
+    request<Deployment>(`/api/deployments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteDeployment: (id: number) =>
+    request<void>(`/api/deployments/${id}`, {
+      method: 'DELETE',
+    }),
+
+  // Scans & Signals
   getScanRuns: () => request<ScanRun[]>('/api/scans/runs'),
   getSignals: (params: GetSignalsParams = {}) => {
     const query = new URLSearchParams()
@@ -1010,17 +1051,13 @@ export const api = {
     return request<SignalsResponse>(`/api/signals?${query.toString()}`)
   },
   getSignalPayoff: (id: number) => request<SignalPayoffResponse>(`/api/signals/${id}/payoff`),
-  executeSignal: (id: number, payload: ExecuteSignalPayload = {}) =>
-    request<TradeOrder>(`/api/signals/${id}/execute`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
 
   // Orders
   getOrders: (
     params: {
       broker_account_id?: number | null
       strategy_id?: number | null
+      deployment_id?: number | null
       status?: string
     } = {},
   ) => {
@@ -1029,6 +1066,7 @@ export const api = {
       query.set('broker_account_id', String(params.broker_account_id))
     }
     if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
+    if (params.deployment_id != null) query.set('deployment_id', String(params.deployment_id))
     if (params.status) query.set('status', params.status)
     const qs = query.toString()
     return request<TradeOrder[]>(`/api/orders${qs ? `?${qs}` : ''}`)
@@ -1050,6 +1088,7 @@ export const api = {
     params: {
       broker_account_id?: number | null
       strategy_id?: number | null
+      deployment_id?: number | null
       status?: string
     } = {},
   ) => {
@@ -1058,6 +1097,7 @@ export const api = {
       query.set('broker_account_id', String(params.broker_account_id))
     }
     if (params.strategy_id != null) query.set('strategy_id', String(params.strategy_id))
+    if (params.deployment_id != null) query.set('deployment_id', String(params.deployment_id))
     if (params.status) query.set('status', params.status)
     const qs = query.toString()
     return request<TradeGroup[]>(`/api/trade-groups${qs ? `?${qs}` : ''}`)

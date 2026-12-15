@@ -1,7 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
-import { Loader2, Send, X, XCircle } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { Loader2, X, XCircle } from 'lucide-react'
+import { useMemo } from 'react'
 import { api, type Signal, type TradeGroup } from '../../lib/api'
 import { formatCurrency, formatPct, STRATEGY_META, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
@@ -16,7 +16,6 @@ import {
 
 interface SignalDetailPanelProps {
   signal: Signal
-  hasExecutionAccount?: boolean
   executionLink?: SignalExecutionLink
   onCloseGroup?: (group: TradeGroup) => void
   onMarkGroup?: (group: TradeGroup) => void
@@ -27,7 +26,6 @@ interface SignalDetailPanelProps {
 
 export function SignalDetailPanel({
   signal,
-  hasExecutionAccount = true,
   executionLink,
   onCloseGroup,
   onMarkGroup,
@@ -35,33 +33,12 @@ export function SignalDetailPanel({
   cancelingOrderId,
   onClose,
 }: SignalDetailPanelProps) {
-  const queryClient = useQueryClient()
   const { theme } = useTheme()
   const palette = useMemo(() => getChartPalette(theme), [theme])
-  const [execNotice, setExecNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   const payoffQuery = useQuery({
     queryKey: queryKeys.signalPayoff(signal.id),
     queryFn: () => api.getSignalPayoff(signal.id),
-  })
-
-  const executeMutation = useMutation({
-    mutationFn: () => api.executeSignal(signal.id, { quantity: 1 }),
-    onSuccess: (order) => {
-      setExecNotice({
-        type: 'ok',
-        text: `Submitted Sandbox order #${order.broker_order_id} (${order.status}).`,
-      })
-      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-    },
-    onError: (err) => {
-      setExecNotice({
-        type: 'err',
-        text: (err as Error).message || 'Failed to execute order.',
-      })
-    },
   })
 
   const strategyMeta = STRATEGY_META[signal.structure]
@@ -204,28 +181,6 @@ export function SignalDetailPanel({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              setExecNotice(null)
-              executeMutation.mutate()
-            }}
-            disabled={executeMutation.isPending || !hasExecutionAccount}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
-            title={
-              hasExecutionAccount
-                ? 'Submit 1x limit order to broker'
-                : 'Assign a Broker Account to this strategy before executing'
-            }
-          >
-            {executeMutation.isPending ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Send className="w-3.5 h-3.5" />
-            )}
-            Execute
-          </button>
-
-          <button
-            type="button"
             onClick={onClose}
             className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
             title="Close detail panel"
@@ -236,17 +191,6 @@ export function SignalDetailPanel({
       </div>
 
       <div className="p-5 space-y-5">
-        {execNotice && (
-          <div
-            className={`rounded-(--r-sm) border px-3 py-2 text-sm ${
-              execNotice.type === 'ok'
-                ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                : 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
-            }`}
-          >
-            {execNotice.text}
-          </div>
-        )}
         {/* Compact 2x3 Key-Value Ledger */}
         <div className="grid grid-cols-2 border border-(--e-hairline) rounded-(--r-sm)">
           <div className="p-3 border-b border-r border-(--e-hairline)">

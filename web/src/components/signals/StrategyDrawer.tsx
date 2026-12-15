@@ -111,9 +111,6 @@ export function StrategyDrawer({
   const isBacktest = mode === 'backtest'
 
   const [name, setName] = useState('')
-  const [brokerAccountId, setBrokerAccountId] = useState('')
-  const [enabled, setEnabled] = useState(true)
-  const [autoExecute, setAutoExecute] = useState(isBacktest)
   const [autoCcPositions, setAutoCcPositions] = useState(false)
   const [spec, setSpec] = useState<StrategySpec>(() => createDefaultStrategySpec())
   const [symbolsText, setSymbolsText] = useState('SPY')
@@ -123,18 +120,12 @@ export function StrategyDrawer({
   const [jsonText, setJsonText] = useState('')
   const [localError, setLocalError] = useState<string | null>(null)
 
-  const accountsQuery = useQuery({
-    queryKey: queryKeys.brokerAccounts,
-    queryFn: api.getBrokerAccounts,
-    enabled: open && !isBacktest,
-  })
   const presetsQuery = useQuery({
     queryKey: queryKeys.strategyPresets,
     queryFn: api.getStrategyPresets,
     enabled: open && !readOnly,
   })
 
-  const accounts = accountsQuery.data ?? []
   const presets = presetsQuery.data ?? []
 
   useEffect(() => {
@@ -144,11 +135,6 @@ export function StrategyDrawer({
     if (strategy) {
       const nextSpec = cloneSpec(strategy.spec ?? createDefaultStrategySpec())
       setName(strategy.name)
-      setBrokerAccountId(
-        strategy.broker_account_id != null ? String(strategy.broker_account_id) : '',
-      )
-      setEnabled(strategy.enabled)
-      setAutoExecute(strategy.auto_execute)
       setAutoCcPositions(Boolean(strategy.auto_cc_positions))
       setSpec(nextSpec)
       setSymbolsText((nextSpec.symbols ?? []).join(', '))
@@ -157,13 +143,7 @@ export function StrategyDrawer({
       setJsonText(JSON.stringify(nextSpec, null, 2))
     } else {
       const nextSpec = createDefaultStrategySpec()
-      if (!isBacktest) {
-        nextSpec.schedule = { mode: 'manual' }
-      }
       setName('')
-      setBrokerAccountId('')
-      setEnabled(true)
-      setAutoExecute(isBacktest)
       setAutoCcPositions(false)
       setSpec(nextSpec)
       setSymbolsText((nextSpec.symbols ?? []).join(', '))
@@ -171,7 +151,7 @@ export function StrategyDrawer({
       setSelectedPreset('bull_put_spread')
       setJsonText(JSON.stringify(nextSpec, null, 2))
     }
-  }, [open, strategy, isBacktest])
+  }, [open, strategy])
 
   if (!open) return null
 
@@ -350,14 +330,8 @@ export function StrategyDrawer({
       return
     }
 
-    const parsedAccountId =
-      !isBacktest && brokerAccountId.trim() !== '' ? Number.parseInt(brokerAccountId, 10) : null
-
     onSave({
       name: trimmedName,
-      broker_account_id: parsedAccountId,
-      enabled,
-      auto_execute: autoExecute,
       auto_cc_positions: autoCcPositions,
       spec: finalSpec,
     })
@@ -480,66 +454,9 @@ export function StrategyDrawer({
                     required
                   />
                 </div>
-                {!isBacktest && (
-                  <div>
-                    <span className="block text-sm font-medium text-(--e-ink) mb-1">
-                      Broker Account
-                    </span>
-                    <select
-                      value={brokerAccountId}
-                      disabled={readOnly}
-                      onChange={(e) => {
-                        const next = e.target.value
-                        setBrokerAccountId(next)
-                        if (next === '') {
-                          setAutoExecute(false)
-                        }
-                      }}
-                      className={INPUT_CLASS}
-                    >
-                      <option value="">None (Signal Only)</option>
-                      {accounts.map((acc) => (
-                        <option key={acc.id} value={String(acc.id)}>
-                          {acc.name} ({acc.env})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-5 pt-1 text-sm">
-                <label className="inline-flex items-center gap-2 text-(--e-ink) cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={enabled}
-                    disabled={readOnly}
-                    onChange={(e) => setEnabled(e.target.checked)}
-                    className="accent-(--e-ink)"
-                  />
-                  Enabled
-                </label>
-                <label
-                  className={`inline-flex items-center gap-2 ${
-                    !isBacktest && brokerAccountId === ''
-                      ? 'text-(--e-muted) cursor-not-allowed'
-                      : 'text-(--e-ink) cursor-pointer'
-                  }`}
-                  title={
-                    !isBacktest && brokerAccountId === ''
-                      ? 'Assign a Broker Account above to enable Auto Execute'
-                      : undefined
-                  }
-                >
-                  <input
-                    type="checkbox"
-                    checked={autoExecute}
-                    disabled={readOnly || (!isBacktest && brokerAccountId === '')}
-                    onChange={(e) => setAutoExecute(e.target.checked)}
-                    className="accent-(--e-ink)"
-                  />
-                  Auto Execute <InfoTip term="auto_execute" />
-                </label>
                 <label className="inline-flex items-center gap-2 text-(--e-ink) cursor-pointer">
                   <input
                     type="checkbox"

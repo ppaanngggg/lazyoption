@@ -86,7 +86,14 @@ export function useRealtimeSync() {
       switch (evt.topic) {
         case 'strategies':
           queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+          queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
+          break
+        case 'deployments':
+          queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
+          queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+          queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
+          queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
           break
         case 'signals':
           queryClient.invalidateQueries({ queryKey: queryKeys.scanRuns })
@@ -106,6 +113,7 @@ export function useRealtimeSync() {
           break
         case 'broker_accounts':
           queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
+          queryClient.invalidateQueries({ queryKey: queryKeys.deploymentsAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.health })
           break
         case 'experiments':
