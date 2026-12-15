@@ -400,6 +400,7 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 			}
 		}
 		_, err = st.CreateTradeGroup(store.TradeGroupRecord{
+			DeploymentID:      lo.DeploymentID,
 			BrokerAccountID:   lo.BrokerAccountID,
 			BrokerAccountName: lo.BrokerAccountName,
 			StrategyID:        lo.StrategyID,
@@ -635,6 +636,7 @@ func (e *Executor) submitCloseTradeGroupLocked(
 	}
 
 	orderRec := store.TradeOrderRecord{
+		DeploymentID:      tg.DeploymentID,
 		StrategyID:        tg.StrategyID,
 		StrategyName:      tg.StrategyName,
 		BrokerAccountID:   accIDPtr,

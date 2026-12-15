@@ -11,6 +11,9 @@ import (
 
 // ListTradeGroups returns persisted trade groups matching the filter.
 func (s *Service) ListTradeGroups(filter store.TradeGroupFilter) ([]store.TradeGroupRecord, error) {
+	if filter.DeploymentID != nil && *filter.DeploymentID <= 0 {
+		return nil, invalidInput("invalid deployment_id")
+	}
 	if filter.BrokerAccountID != nil && *filter.BrokerAccountID <= 0 {
 		return nil, invalidInput("invalid broker_account_id")
 	}
@@ -23,6 +26,9 @@ func (s *Service) ListTradeGroups(filter store.TradeGroupFilter) ([]store.TradeG
 
 // ListTradeGroupsPage returns paginated trade groups matching the filter along with the total SQL count.
 func (s *Service) ListTradeGroupsPage(filter store.TradeGroupFilter) ([]store.TradeGroupRecord, int, error) {
+	if filter.DeploymentID != nil && *filter.DeploymentID <= 0 {
+		return nil, 0, invalidInput("invalid deployment_id")
+	}
 	if filter.BrokerAccountID != nil && *filter.BrokerAccountID <= 0 {
 		return nil, 0, invalidInput("invalid broker_account_id")
 	}

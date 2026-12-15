@@ -7,12 +7,11 @@ import (
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
-	"lazyoption/internal/executor"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
-func TestGuardrails_ProductionAutoAndManualExecutionBlocked(t *testing.T) {
+func TestGuardrails_ProductionAutoExecutionViaDeployment(t *testing.T) {
 	env := setupTestService(t)
 	svc := env.svc
 	ctx := context.Background()
@@ -31,22 +30,27 @@ func TestGuardrails_ProductionAutoAndManualExecutionBlocked(t *testing.T) {
 		Env:       "production",
 		AccountID: "LIVE-999",
 		Token:     "live-tok",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount(prod): %v", err)
 	}
 
-	strat := validCSPStrategy("Live CSP", &prodAcc.ID)
-	strat.AutoExecute = true
-	if _, err := svc.CreateStrategy(strat); err != nil {
+	stratRec, err := svc.CreateStrategy(validCSPStrategy("Live CSP", nil))
+	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID:      stratRec.ID,
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &prodAcc.ID,
+	}); err != nil {
+		t.Fatalf("CreateDeployment(prod auto): %v", err)
+	}
 
-	// Auto-execute is now enabled in production mode when a production account is configured.
-	run, err := svc.RunScan(ctx, nil)
+	// Auto-execute is enabled in production mode when an explicit auto deployment binds a production account.
+	run, err := svc.RunScheduledStrategyForTest(ctx, stratRec.ID)
 	if err != nil {
-		t.Fatalf("RunScan(prod): %v", err)
+		t.Fatalf("RunScheduledStrategyForTest(prod): %v", err)
 	}
 	if run.SignalCount == 0 {
 		t.Fatalf("expected scan signals to be generated in production mode, got %+v", run)
@@ -60,22 +64,9 @@ func TestGuardrails_ProductionAutoAndManualExecutionBlocked(t *testing.T) {
 		t.Fatalf("expected broker PlaceOrder calls in production auto-execute, got %d", orderCalls)
 	}
 
-	// Manual ExecuteSignal in production mode also succeeds.
-	sigs, err := svc.ListSignals(app.ListSignalsInput{RunID: &run.ID})
-	if err != nil || len(sigs.Signals) == 0 {
-		t.Fatalf("ListSignals: got %+v err=%v", sigs, err)
-	}
-	if _, err := svc.ExecuteSignal(ctx, sigs.Signals[0].ID, executor.ExecuteOptions{
-		Quantity:  1,
-		OrderType: "limit",
-		Duration:  "day",
-	}); err != nil {
-		t.Fatalf("expected manual ExecuteSignal to succeed in production mode, got %v", err)
-	}
-
 	orders, err := svc.ListOrders(store.TradeOrderFilter{})
-	if err != nil || len(orders) < 2 {
-		t.Fatalf("expected >=2 persisted orders after production auto+manual execution, got %+v err=%v", orders, err)
+	if err != nil || len(orders) < 1 {
+		t.Fatalf("expected >=1 persisted orders after production auto execution, got %+v err=%v", orders, err)
 	}
 }
 
@@ -84,12 +75,19 @@ func TestGuardrails_UnconfiguredBrokerScanGraceful(t *testing.T) {
 	svc := env.svc
 	ctx := context.Background()
 
-	if _, err := svc.CreateStrategy(validCSPStrategy("Unconfigured CSP", nil)); err != nil {
+	stratRec, err := svc.CreateStrategy(validCSPStrategy("Unconfigured CSP", nil))
+	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID: stratRec.ID,
+		Mode:       store.DeploymentModeSignalOnly,
+	}); err != nil {
+		t.Fatalf("CreateDeployment(signal_only): %v", err)
+	}
 
-	// No broker accounts and no legacy Tradier credentials configured -> graceful error, no panic.
-	run, err := svc.RunScan(ctx, nil)
+	// No market_data_account_id and no broker accounts configured -> graceful error, no panic.
+	run, err := svc.RunScheduledStrategyForTest(ctx, stratRec.ID)
 	if err == nil && run.Status == "completed" && run.SignalCount > 0 {
 		t.Fatalf("expected scan without configured broker to fail or produce no signals, got %+v", run)
 	}
@@ -98,7 +96,7 @@ func TestGuardrails_UnconfiguredBrokerScanGraceful(t *testing.T) {
 	}
 }
 
-func TestGuardrails_ExplicitBrokerAccountRequiredForExecution(t *testing.T) {
+func TestGuardrails_ExplicitBrokerAccountRequiredForAutoDeployment(t *testing.T) {
 	env := setupTestService(t)
 	svc := env.svc
 	ctx := context.Background()
@@ -108,79 +106,88 @@ func TestGuardrails_ExplicitBrokerAccountRequiredForExecution(t *testing.T) {
 		return fb, "sandbox", nil
 	})
 
-	// 1. Configure a default broker account.
-	defAcc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
-		Name:      "Default Paper",
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name:      "Paper Account",
 		Provider:  "alpaca",
 		Env:       "sandbox",
 		AccountID: "PK-DEFAULT",
 		Token:     "tok",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
-
-	// 2. Creating a strategy with auto_execute=true and no broker_account_id must be rejected.
-	badStrat := validCSPStrategy("Unbound Auto CSP", nil)
-	badStrat.AutoExecute = true
-	if _, err := svc.CreateStrategy(badStrat); !errors.Is(err, app.ErrInvalidInput) {
-		t.Fatalf("CreateStrategy(auto_execute without broker_account_id) err=%v, want ErrInvalidInput", err)
+	if _, err := svc.UpdateSettings(settings.UpdateInput{MarketDataAccountID: &acc.ID}); err != nil {
+		t.Fatalf("UpdateSettings(market_data_account_id): %v", err)
 	}
 
-	// 3. Creating a signal-only strategy (broker_account_id=nil, auto_execute=false) succeeds.
-	sigOnly := validCSPStrategy("Signal Only CSP", nil)
-	sigOnly.AutoExecute = false
-	sigOnlyRec, err := svc.CreateStrategy(sigOnly)
+	stratRec, err := svc.CreateStrategy(validCSPStrategy("Guardrail CSP", nil))
 	if err != nil {
-		t.Fatalf("CreateStrategy(signal-only): %v", err)
+		t.Fatalf("CreateStrategy: %v", err)
 	}
 
-	// 4. Patching auto_execute=true without assigning a broker account must fail.
-	trueVal := true
-	if _, err := svc.PatchStrategy(sigOnlyRec.ID, app.StrategyPatch{AutoExecute: &trueVal}); !errors.Is(err, app.ErrInvalidInput) {
-		t.Fatalf("PatchStrategy(auto_execute=true without account) err=%v, want ErrInvalidInput", err)
+	// 1. Creating an "auto" deployment without broker_account_id must be rejected.
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID: stratRec.ID,
+		Mode:       store.DeploymentModeAuto,
+	}); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("CreateDeployment(auto without account) err=%v, want ErrInvalidInput", err)
 	}
 
-	// 5. Scanning the signal-only strategy emits signals (mode=signal_only) and places ZERO orders.
-	run, err := svc.RunScan(ctx, &sigOnlyRec.ID)
+	// 2. Creating a "signal_only" deployment with broker_account_id must be rejected.
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID:      stratRec.ID,
+		Mode:            store.DeploymentModeSignalOnly,
+		BrokerAccountID: &acc.ID,
+	}); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("CreateDeployment(signal_only with account) err=%v, want ErrInvalidInput", err)
+	}
+
+	// 3. Valid "signal_only" deployment succeeds and emits signals with ZERO orders.
+	sigDep, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID: stratRec.ID,
+		Mode:       store.DeploymentModeSignalOnly,
+	})
 	if err != nil {
-		t.Fatalf("RunScan(signal-only): %v", err)
+		t.Fatalf("CreateDeployment(signal_only): %v", err)
+	}
+	run, err := svc.RunScheduledStrategyForTest(ctx, stratRec.ID)
+	if err != nil {
+		t.Fatalf("RunScheduledStrategyForTest(signal-only): %v", err)
 	}
 	if run.Mode != "signal_only" || run.SignalCount == 0 || run.OrderCount != 0 {
 		t.Fatalf("unexpected signal-only scan run: %+v", run)
 	}
 	_, orderCalls := fb.counts()
 	if orderCalls != 0 {
-		t.Fatalf("expected 0 broker orders for signal-only strategy, got %d", orderCalls)
+		t.Fatalf("expected 0 broker orders for signal-only deployment, got %d", orderCalls)
 	}
 
-	// 6. Manual ExecuteSignal on a signal from an unassigned strategy must fail with ErrNoBrokerAccount
-	// and never fall back to the default account.
-	sigs, err := svc.ListSignals(app.ListSignalsInput{RunID: &run.ID})
-	if err != nil || len(sigs.Signals) == 0 {
-		t.Fatalf("ListSignals: got %+v err=%v", sigs, err)
-	}
-	if _, err := svc.ExecuteSignal(ctx, sigs.Signals[0].ID, executor.ExecuteOptions{Quantity: 1}); !errors.Is(err, executor.ErrNoBrokerAccount) {
-		t.Fatalf("ExecuteSignal(unassigned strategy) err=%v, want ErrNoBrokerAccount", err)
+	// 4. Switching signal_only -> auto without broker_account_id must fail.
+	autoMode := store.DeploymentModeAuto
+	if _, err := svc.UpdateDeployment(sigDep.ID, app.UpdateDeploymentInput{Mode: &autoMode}); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("UpdateDeployment(auto without account) err=%v, want ErrInvalidInput", err)
 	}
 
-	// 7. Deleting a broker account unbinds strategies AND disables auto_execute.
-	bound := validCSPStrategy("Bound Auto CSP", &defAcc.ID)
-	bound.AutoExecute = true
-	boundRec, err := svc.CreateStrategy(bound)
-	if err != nil {
-		t.Fatalf("CreateStrategy(bound): %v", err)
+	// 5. Deleting a broker account cascade-deletes bound auto deployments AND clears market_data_account_id.
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID:      stratRec.ID,
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &acc.ID,
+	}); err != nil {
+		t.Fatalf("CreateDeployment(auto): %v", err)
 	}
-	if err := svc.DeleteBrokerAccount(defAcc.ID); err != nil {
+	if err := svc.DeleteBrokerAccount(acc.ID); err != nil {
 		t.Fatalf("DeleteBrokerAccount: %v", err)
 	}
-	afterDel, err := svc.GetStrategy(boundRec.ID)
+	remainingDeps, err := svc.ListDeployments(store.DeploymentFilter{StrategyID: &stratRec.ID})
 	if err != nil {
-		t.Fatalf("GetStrategy after account delete: %v", err)
+		t.Fatalf("ListDeployments after account delete: %v", err)
 	}
-	if afterDel.BrokerAccountID != nil || afterDel.AutoExecute {
-		t.Fatalf("expected BrokerAccountID=nil and AutoExecute=false after account delete, got %+v", afterDel)
+	if len(remainingDeps) != 1 || remainingDeps[0].Mode != store.DeploymentModeSignalOnly {
+		t.Fatalf("expected only signal_only deployment remaining after account delete, got %+v", remainingDeps)
+	}
+	if cfg := svc.GetSettings(); cfg.MarketDataAccountID != nil {
+		t.Fatalf("expected market_data_account_id cleared after account delete, got %v", *cfg.MarketDataAccountID)
 	}
 }
 

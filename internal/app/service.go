@@ -30,6 +30,8 @@ var (
 	ErrInvalidInput = errors.New("invalid input")
 	// ErrNotFound aliases store.ErrNotFound for uniform domain error handling.
 	ErrNotFound = store.ErrNotFound
+	// ErrConflict aliases store.ErrConflict for duplicate resource errors.
+	ErrConflict = store.ErrConflict
 	// ErrUpstream is returned when an external service (e.g., Treasury XML feed) fails.
 	ErrUpstream = errors.New("upstream error")
 )
@@ -83,8 +85,7 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 	svc.runtime = scheduler.NewRuntime(scheduler.RuntimeConfig{
 		Store: st,
 		OnStrategyScan: func(ctx context.Context, strategyID int64) {
-			idCopy := strategyID
-			if _, err := svc.runScanAndExecute(ctx, "scheduled", &idCopy); err != nil {
+			if _, err := svc.runScheduledStrategy(ctx, strategyID); err != nil {
 				log.Printf("scheduled strategy #%d scan failed: %v", strategyID, err)
 			}
 			svc.ReconcileRuntime()

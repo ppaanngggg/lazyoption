@@ -19,7 +19,6 @@ type BrokerAccountInput struct {
 	Env        string                   `json:"env"`
 	AccountID  string                   `json:"account_id"`
 	Token      string                   `json:"token"`
-	IsDefault  bool                     `json:"is_default"`
 	RiskPolicy engine.PortfolioRiskSpec `json:"risk_policy"`
 }
 
@@ -30,7 +29,6 @@ type BrokerAccountPatch struct {
 	Env        *string                   `json:"env,omitempty"`
 	AccountID  *string                   `json:"account_id,omitempty"`
 	Token      *string                   `json:"token,omitempty"`
-	IsDefault  *bool                     `json:"is_default,omitempty"`
 	RiskPolicy *engine.PortfolioRiskSpec `json:"risk_policy,omitempty"`
 }
 
@@ -99,7 +97,6 @@ func (s *Service) CreateBrokerAccount(input BrokerAccountInput) (store.BrokerAcc
 		Env:        input.Env,
 		AccountID:  input.AccountID,
 		Token:      input.Token,
-		IsDefault:  input.IsDefault,
 		RiskPolicy: input.RiskPolicy,
 	})
 	if err != nil {
@@ -125,7 +122,6 @@ func (s *Service) UpdateBrokerAccount(id int64, input BrokerAccountInput) (store
 		Env:        input.Env,
 		AccountID:  input.AccountID,
 		Token:      input.Token,
-		IsDefault:  input.IsDefault,
 		RiskPolicy: input.RiskPolicy,
 	})
 	if err != nil {
@@ -155,7 +151,6 @@ func (s *Service) PatchBrokerAccount(id int64, patch BrokerAccountPatch) (store.
 		Env:        existing.Env,
 		AccountID:  existing.AccountID,
 		Token:      "",
-		IsDefault:  existing.IsDefault,
 		RiskPolicy: existing.RiskPolicy,
 	}
 	if patch.Name != nil {
@@ -173,9 +168,6 @@ func (s *Service) PatchBrokerAccount(id int64, patch BrokerAccountPatch) (store.
 	if patch.Token != nil {
 		input.Token = *patch.Token
 	}
-	if patch.IsDefault != nil {
-		input.IsDefault = *patch.IsDefault
-	}
 	if patch.RiskPolicy != nil {
 		input.RiskPolicy = *patch.RiskPolicy
 	}
@@ -183,7 +175,7 @@ func (s *Service) PatchBrokerAccount(id int64, patch BrokerAccountPatch) (store.
 	return s.UpdateBrokerAccount(id, input)
 }
 
-// DeleteBrokerAccount removes a broker account by ID.
+// DeleteBrokerAccount removes a broker account by ID, cascade-deletes bound deployments, and clears market_data_account_id if matched.
 func (s *Service) DeleteBrokerAccount(id int64) error {
 	if id <= 0 {
 		return invalidInput("invalid broker account id")
@@ -191,21 +183,12 @@ func (s *Service) DeleteBrokerAccount(id int64) error {
 	if err := s.store.DeleteBrokerAccount(id); err != nil {
 		return err
 	}
+	s.settings.ClearMarketDataAccountIfMatches(id)
 	s.ReconcileRuntime()
+	s.publish(TopicDeployments, "deleted", id, fmt.Sprintf("Cascade-deleted deployments for broker account #%d", id))
+	s.publish(TopicSettings, "updated", id, "Cleared market data account if matched")
 	s.publish(TopicBrokerAccounts, "deleted", id, fmt.Sprintf("Deleted broker account #%d", id))
 	return nil
-}
-
-// SetDefaultBrokerAccount marks the given broker account as default and returns the updated list.
-func (s *Service) SetDefaultBrokerAccount(id int64) ([]store.BrokerAccountRecord, error) {
-	if id <= 0 {
-		return nil, invalidInput("invalid broker account id")
-	}
-	if err := s.store.SetDefaultBrokerAccount(id); err != nil {
-		return nil, err
-	}
-	s.publish(TopicBrokerAccounts, "default_changed", id, fmt.Sprintf("Set default broker account #%d", id))
-	return s.store.ListBrokerAccounts()
 }
 
 // GetBrokerAccountPortfolio fetches live balances and positions for a broker account

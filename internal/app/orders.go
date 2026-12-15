@@ -5,26 +5,14 @@ import (
 	"fmt"
 	"strings"
 
-	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
 
-// ExecuteSignal places an order for a persisted signal.
-func (s *Service) ExecuteSignal(ctx context.Context, signalID int64, opts executor.ExecuteOptions) (store.TradeOrderRecord, error) {
-	if signalID <= 0 {
-		return store.TradeOrderRecord{}, invalidInput("invalid signal id")
-	}
-	ord, err := s.executor.ExecuteSignal(ctx, signalID, opts)
-	if err != nil {
-		return store.TradeOrderRecord{}, err
-	}
-	s.publish(TopicOrders, "created", ord.ID, fmt.Sprintf("Placed order #%d (%s)", ord.ID, ord.Symbol))
-	s.publish(TopicTradeGroups, "updated", ord.ID, "")
-	return ord, nil
-}
-
 // ListOrders returns persisted trade orders matching the filter.
 func (s *Service) ListOrders(filter store.TradeOrderFilter) ([]store.TradeOrderRecord, error) {
+	if filter.DeploymentID != nil && *filter.DeploymentID <= 0 {
+		return nil, invalidInput("invalid deployment_id")
+	}
 	if filter.BrokerAccountID != nil && *filter.BrokerAccountID <= 0 {
 		return nil, invalidInput("invalid broker_account_id")
 	}
@@ -37,6 +25,9 @@ func (s *Service) ListOrders(filter store.TradeOrderFilter) ([]store.TradeOrderR
 
 // ListOrdersPage returns paginated trade orders matching the filter along with the total SQL count.
 func (s *Service) ListOrdersPage(filter store.TradeOrderFilter) ([]store.TradeOrderRecord, int, error) {
+	if filter.DeploymentID != nil && *filter.DeploymentID <= 0 {
+		return nil, 0, invalidInput("invalid deployment_id")
+	}
 	if filter.BrokerAccountID != nil && *filter.BrokerAccountID <= 0 {
 		return nil, 0, invalidInput("invalid broker_account_id")
 	}

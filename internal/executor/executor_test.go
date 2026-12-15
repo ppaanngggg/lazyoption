@@ -55,18 +55,14 @@ func TestExecuteAuto_MaxPositionsPerSymbolAndRankOrder(t *testing.T) {
 		Env:       "sandbox",
 		AccountID: "VA-TEST",
 		Token:     "tok",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Multi-Symbol CSP",
-		BrokerAccountID: &acc.ID,
-		Structure:       "csp",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "Multi-Symbol CSP",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY", "QQQ"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -117,11 +113,12 @@ func TestExecuteAuto_MaxPositionsPerSymbolAndRankOrder(t *testing.T) {
 	})
 
 	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
-		RunID:      run.ID,
-		Mode:       "sandbox",
-		AccountID:  "VA-TEST",
-		Strategies: []store.StrategyRecord{strat},
-		OptionBP:   50000,
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: &acc.ID,
+		AccountID:       "VA-TEST",
+		Strategies:      []store.StrategyRecord{strat},
+		OptionBP:        50000,
 	})
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
@@ -171,7 +168,6 @@ func mustCreateSandboxAccount(t *testing.T, st store.Store) *int64 {
 		Env:       "sandbox",
 		AccountID: "VA-TEST",
 		Token:     "tok",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
@@ -185,11 +181,8 @@ func TestExecuteAuto_SameDirectionSharedLegAllowed(t *testing.T) {
 	accID := mustCreateSandboxAccount(t, st)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Bull Put Spread",
-		BrokerAccountID: accID,
-		Structure:       "bull_put_spread",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "Bull Put Spread",
+		Structure: "bull_put_spread",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -221,11 +214,12 @@ func TestExecuteAuto_SameDirectionSharedLegAllowed(t *testing.T) {
 	}
 
 	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
-		RunID:      run.ID,
-		Mode:       "sandbox",
-		AccountID:  "VA-TEST",
-		Strategies: []store.StrategyRecord{strat},
-		OptionBP:   50000,
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: accID,
+		AccountID:       "VA-TEST",
+		Strategies:      []store.StrategyRecord{strat},
+		OptionBP:        50000,
 		Positions: []broker.Position{
 			{Symbol: "SPY270115P00490000", Quantity: 1},  // same-direction long wing
 			{Symbol: "SPY270115P00500000", Quantity: -1}, // unrelated short leg
@@ -244,11 +238,8 @@ func TestExecuteAuto_OppositeDirectionBlockedAndZeroQtyIgnored(t *testing.T) {
 	accID := mustCreateSandboxAccount(t, st)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Bull Put Spread",
-		BrokerAccountID: accID,
-		Structure:       "bull_put_spread",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "Bull Put Spread",
+		Structure: "bull_put_spread",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -290,11 +281,12 @@ func TestExecuteAuto_OppositeDirectionBlockedAndZeroQtyIgnored(t *testing.T) {
 	}
 
 	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
-		RunID:      run.ID,
-		Mode:       "sandbox",
-		AccountID:  "VA-TEST",
-		Strategies: []store.StrategyRecord{strat},
-		OptionBP:   50000,
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: accID,
+		AccountID:       "VA-TEST",
+		Strategies:      []store.StrategyRecord{strat},
+		OptionBP:        50000,
 		Positions: []broker.Position{
 			{Symbol: "SPY270115P00500000", Quantity: -1},
 			{Symbol: "SPY270115P00480000", Quantity: 0},
@@ -316,11 +308,8 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 	accID := mustCreateSandboxAccount(t, st)
 
 	stratA, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "CSP Strategy A",
-		BrokerAccountID: accID,
-		Structure:       "csp",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "CSP Strategy A",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -332,11 +321,8 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 		t.Fatalf("CreateStrategy A: %v", err)
 	}
 	stratB, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "CSP Strategy B",
-		BrokerAccountID: accID,
-		Structure:       "csp",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "CSP Strategy B",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -389,11 +375,12 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 	}
 
 	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
-		RunID:      run.ID,
-		Mode:       "sandbox",
-		AccountID:  "VA-TEST",
-		Strategies: []store.StrategyRecord{stratA, stratB},
-		OptionBP:   50000,
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: accID,
+		AccountID:       "VA-TEST",
+		Strategies:      []store.StrategyRecord{stratA, stratB},
+		OptionBP:        50000,
 		Positions: []broker.Position{
 			{Symbol: "SPY270115P00500000", Quantity: -1},
 		},
@@ -414,11 +401,8 @@ func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 	accID := mustCreateSandboxAccount(t, st)
 
 	stratA, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Short Put",
-		BrokerAccountID: accID,
-		Structure:       "csp",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "Short Put",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -430,11 +414,8 @@ func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 		t.Fatalf("CreateStrategy A: %v", err)
 	}
 	stratB, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Bull Put Spread",
-		BrokerAccountID: accID,
-		Structure:       "bull_put_spread",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "Bull Put Spread",
+		Structure: "bull_put_spread",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -475,11 +456,12 @@ func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 	}
 
 	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
-		RunID:      run.ID,
-		Mode:       "sandbox",
-		AccountID:  "VA-TEST",
-		Strategies: []store.StrategyRecord{stratA, stratB},
-		OptionBP:   50000,
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: accID,
+		AccountID:       "VA-TEST",
+		Strategies:      []store.StrategyRecord{stratA, stratB},
+		OptionBP:        50000,
 	})
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
@@ -522,11 +504,8 @@ func TestExecuteAuto_MaxPositionsPerSymbol_AllowsReEntryAfterIntradayClose(t *te
 	accID := mustCreateSandboxAccount(t, st)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "SPY 0DTE Re-entry",
-		BrokerAccountID: accID,
-		Structure:       "csp",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "SPY 0DTE Re-entry",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -590,11 +569,12 @@ func TestExecuteAuto_MaxPositionsPerSymbol_AllowsReEntryAfterIntradayClose(t *te
 	}
 
 	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
-		RunID:      run.ID,
-		Mode:       "sandbox",
-		AccountID:  "VA-TEST",
-		Strategies: []store.StrategyRecord{strat},
-		OptionBP:   50000,
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: accID,
+		AccountID:       "VA-TEST",
+		Strategies:      []store.StrategyRecord{strat},
+		OptionBP:        50000,
 	})
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
@@ -609,11 +589,8 @@ func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
 	accID := mustCreateSandboxAccount(t, st)
 
 	stratA, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "RiskPct BPS A",
-		BrokerAccountID: accID,
-		Structure:       "bull_put_spread",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "RiskPct BPS A",
+		Structure: "bull_put_spread",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "risk_pct", RiskPct: 0.02, MinQty: 1, MaxQty: 10},
@@ -625,11 +602,8 @@ func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
 		t.Fatalf("CreateStrategy A: %v", err)
 	}
 	stratB, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "RiskPct BCS B",
-		BrokerAccountID: accID,
-		Structure:       "bear_call_spread",
-		Enabled:         true,
-		AutoExecute:     true,
+		Name:      "RiskPct BCS B",
+		Structure: "bear_call_spread",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
@@ -670,14 +644,15 @@ func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
 	// Equity $100k * 2% = $2,000 / $400 max loss -> 5 contracts for stratA.
 	// PortfolioRisk.MaxTradesPerDay = 1 -> stratB must be blocked after stratA places!
 	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
-		RunID:         run.ID,
-		Mode:          "sandbox",
-		AccountID:     "VA-TEST",
-		Strategies:    []store.StrategyRecord{stratA, stratB},
-		OptionBP:      50000,
-		HasAccountBP:  true,
-		AccountEquity: 100000,
-		PortfolioRisk: engine.PortfolioRiskSpec{MaxOpenPositions: 5, MaxTradesPerDay: 1},
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: accID,
+		AccountID:       "VA-TEST",
+		Strategies:      []store.StrategyRecord{stratA, stratB},
+		OptionBP:        50000,
+		HasAccountBP:    true,
+		AccountEquity:   100000,
+		PortfolioRisk:   engine.PortfolioRiskSpec{MaxOpenPositions: 5, MaxTradesPerDay: 1},
 	})
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)

@@ -23,7 +23,6 @@ func TestBrokerAccountEquitySnapshots_RecordedOnPortfolio(t *testing.T) {
 		Env:       "sandbox",
 		AccountID: "PK-EQ-1",
 		Token:     "sec-1",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)

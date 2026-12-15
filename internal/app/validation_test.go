@@ -55,7 +55,6 @@ func TestValidation_Strategies(t *testing.T) {
 			}},
 			{"invalid schedule.mode", func(s *store.StrategyRecord) { s.Spec.Schedule.Mode = "cron_magic" }},
 			{"invalid schedule.fixed_times", func(s *store.StrategyRecord) { s.Spec.Schedule.FixedTimes = []string{"10:00", "99:00"} }},
-			{"nonexistent broker_account_id", func(s *store.StrategyRecord) { s.BrokerAccountID = int64Ptr(4242) }},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -68,18 +67,8 @@ func TestValidation_Strategies(t *testing.T) {
 		}
 	})
 
-	t.Run("patch merges fields and clears broker account", func(t *testing.T) {
-		acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
-			Name:      "Paper Acc",
-			Provider:  "alpaca",
-			Env:       "sandbox",
-			AccountID: "VA001",
-			Token:     "tok-1",
-		})
-		if err != nil {
-			t.Fatalf("CreateBrokerAccount: %v", err)
-		}
-		created, err := svc.CreateStrategy(validCSPStrategy("Original", &acc.ID))
+	t.Run("patch merges fields cleanly", func(t *testing.T) {
+		created, err := svc.CreateStrategy(validCSPStrategy("Original", nil))
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
 		}
@@ -91,27 +80,18 @@ func TestValidation_Strategies(t *testing.T) {
 		newSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00", "14:30"}}
 
 		patched, err := svc.PatchStrategy(created.ID, app.StrategyPatch{
-			Name:               strPtr("Patched"),
-			ClearBrokerAccount: true,
-			Enabled:            boolPtr(false),
-			Spec:               &newSpec,
+			Name: strPtr("Patched"),
+			Spec: &newSpec,
 		})
 		if err != nil {
 			t.Fatalf("PatchStrategy: %v", err)
 		}
-		if patched.Name != "Patched" || patched.BrokerAccountID != nil || patched.Spec.Legs[0].DTE.Min != 7 || patched.Spec.Legs[0].DTE.Max != 30 {
+		if patched.Name != "Patched" || patched.Spec.Legs[0].DTE.Min != 7 || patched.Spec.Legs[0].DTE.Max != 30 {
 			t.Fatalf("unexpected patched strategy: %+v", patched)
 		}
 		eod := patched.Spec.ExitMinutesBeforeClose()
-		if len(patched.Spec.Filters) != 1 || patched.Spec.Filters[0].Mode != "breakout_up" || len(eod) != 1 || eod[0] != 15 || patched.Enabled {
+		if len(patched.Spec.Filters) != 1 || patched.Spec.Filters[0].Mode != "breakout_up" || len(eod) != 1 || eod[0] != 15 {
 			t.Fatalf("unexpected patched fields: %+v", patched)
-		}
-
-		// Invalid patch fails validation cleanly.
-		if _, err := svc.PatchStrategy(created.ID, app.StrategyPatch{
-			BrokerAccountID: int64Ptr(99999),
-		}); !errors.Is(err, app.ErrInvalidInput) {
-			t.Fatalf("PatchStrategy(bad broker_account_id) err=%v, want ErrInvalidInput", err)
 		}
 	})
 }
@@ -152,9 +132,6 @@ func TestValidation_BrokerAccounts(t *testing.T) {
 		}
 		if err := svc.DeleteBrokerAccount(0); !errors.Is(err, app.ErrInvalidInput) {
 			t.Fatalf("DeleteBrokerAccount(0) err=%v, want ErrInvalidInput", err)
-		}
-		if _, err := svc.SetDefaultBrokerAccount(0); !errors.Is(err, app.ErrInvalidInput) {
-			t.Fatalf("SetDefaultBrokerAccount(0) err=%v, want ErrInvalidInput", err)
 		}
 		if _, err := svc.GetBrokerAccountPortfolio(context.Background(), 0); !errors.Is(err, app.ErrInvalidInput) {
 			t.Fatalf("GetBrokerAccountPortfolio(0) err=%v, want ErrInvalidInput", err)
@@ -214,11 +191,11 @@ func TestValidation_SignalsOrdersTradeGroups(t *testing.T) {
 	}
 
 	// Orders
-	if _, err := svc.ExecuteSignal(ctx, 0, executor.ExecuteOptions{}); !errors.Is(err, app.ErrInvalidInput) {
-		t.Fatalf("ExecuteSignal(0) err=%v, want ErrInvalidInput", err)
-	}
 	if _, err := svc.ListOrders(store.TradeOrderFilter{BrokerAccountID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListOrders(broker_account_id=0) err=%v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.ListOrders(store.TradeOrderFilter{DeploymentID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("ListOrders(deployment_id=0) err=%v, want ErrInvalidInput", err)
 	}
 	if _, err := svc.ListOrders(store.TradeOrderFilter{StrategyID: int64Ptr(-2)}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListOrders(strategy_id=-2) err=%v, want ErrInvalidInput", err)
@@ -233,6 +210,9 @@ func TestValidation_SignalsOrdersTradeGroups(t *testing.T) {
 	// Trade groups
 	if _, err := svc.ListTradeGroups(store.TradeGroupFilter{BrokerAccountID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListTradeGroups(broker_account_id=0) err=%v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.ListTradeGroups(store.TradeGroupFilter{DeploymentID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("ListTradeGroups(deployment_id=0) err=%v, want ErrInvalidInput", err)
 	}
 	if _, err := svc.ListTradeGroups(store.TradeGroupFilter{StrategyID: int64Ptr(0)}); !errors.Is(err, app.ErrInvalidInput) {
 		t.Fatalf("ListTradeGroups(strategy_id=0) err=%v, want ErrInvalidInput", err)

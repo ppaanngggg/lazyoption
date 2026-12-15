@@ -169,15 +169,13 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 		return fb, "sandbox", nil
 	})
 
-	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+	if _, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
 		Name:      "Scan Sandbox",
 		Provider:  "tradier",
 		Env:       "sandbox",
 		AccountID: "VA-SCAN",
 		Token:     "tok",
-		IsDefault: true,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
 
@@ -185,10 +183,8 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 	cspSpec.Constraints.MinAnnualReturn = 0.01
 	cspSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
 	cspStrat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Affordable CSP",
-		BrokerAccountID: &acc.ID,
-		Enabled:         true,
-		Spec:            cspSpec,
+		Name: "Affordable CSP",
+		Spec: cspSpec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy(csp): %v", err)
@@ -200,9 +196,7 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 	ccSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
 	ccStrat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:            "Auto CC",
-		BrokerAccountID: &acc.ID,
 		AutoCCPositions: true,
-		Enabled:         true,
 		Spec:            ccSpec,
 	})
 	if err != nil {
@@ -299,7 +293,7 @@ func TestScanner_Scan_ORBFilterIntegration(t *testing.T) {
 		return fb, "replay", nil
 	})
 	if _, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name: "ORB Paper", Provider: "tradier", Env: "sandbox", AccountID: "VA-ORB", Token: "tok", IsDefault: true,
+		Name: "ORB Paper", Provider: "tradier", Env: "sandbox", AccountID: "VA-ORB", Token: "tok",
 	}); err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
@@ -308,9 +302,8 @@ func TestScanner_Scan_ORBFilterIntegration(t *testing.T) {
 	orbSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
 	orbSpec.Filters = []engine.FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_up"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:    "ORB Breakout CSP",
-		Enabled: true,
-		Spec:    orbSpec,
+		Name: "ORB Breakout CSP",
+		Spec: orbSpec,
 	}); err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
@@ -420,15 +413,13 @@ func TestScanner_GapFilter_UsesPriorTradingDayClose(t *testing.T) {
 	now := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
 	sc.SetClock(func() time.Time { return now })
 
-	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+	if _, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
 		Name:      "Gap Sandbox",
 		Provider:  "tradier",
 		Env:       "sandbox",
 		AccountID: "VA-GAP",
 		Token:     "tok",
-		IsDefault: true,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
 
@@ -448,10 +439,8 @@ func TestScanner_GapFilter_UsesPriorTradingDayClose(t *testing.T) {
 	}
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "spy-gap-test",
-		BrokerAccountID: &acc.ID,
-		Enabled:         true,
-		Spec:            spec,
+		Name: "spy-gap-test",
+		Spec: spec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)

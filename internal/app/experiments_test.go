@@ -84,7 +84,7 @@ func TestCreateExperiment_ValidationErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	stratRec, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "SPY CSP", Structure: "csp", Enabled: true, Spec: cspSpec,
+		Name: "SPY CSP", Structure: "csp", Spec: cspSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -287,16 +287,14 @@ func TestCreateExperiment_BacktestOnlyStrategiesSnapshot(t *testing.T) {
 		ToDate:   "2026-05-04",
 		StrategiesSnapshot: []store.StrategyRecord{
 			{
-				Name:        "Backtest CSP A",
-				Structure:   "csp",
-				AutoExecute: true,
-				Spec:        specA,
+				Name:      "Backtest CSP A",
+				Structure: "csp",
+				Spec:      specA,
 			},
 			{
-				Name:        "Backtest CSP B",
-				Structure:   "csp",
-				AutoExecute: true,
-				Spec:        specB,
+				Name:      "Backtest CSP B",
+				Structure: "csp",
+				Spec:      specB,
 			},
 		},
 	})
@@ -399,10 +397,9 @@ func TestCreateExperiment_ConcurrencyLimitAndQueue(t *testing.T) {
 			ToDate:   "2026-05-04",
 			StrategiesSnapshot: []store.StrategyRecord{
 				{
-					Name:        "Queued Test CSP",
-					Structure:   "csp",
-					AutoExecute: true,
-					Spec:        queuedSpec,
+					Name:      "Queued Test CSP",
+					Structure: "csp",
+					Spec:      queuedSpec,
 				},
 			},
 		}
@@ -537,10 +534,9 @@ func TestCreateExperiment_SlippageValidationAndPersistence(t *testing.T) {
 	slipSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	baseSnap := []store.StrategyRecord{
 		{
-			Name:        "Slippage Test CSP",
-			Structure:   "csp",
-			AutoExecute: true,
-			Spec:        slipSpec,
+			Name:      "Slippage Test CSP",
+			Structure: "csp",
+			Spec:      slipSpec,
 		},
 	}
 
@@ -655,13 +651,12 @@ func TestCreateExperiment_ZeroSQLiteWritesDuringRunAndIsolatedFromLiveAccounts(t
 	seedMinimalLake(t, dir)
 
 	// Seed a live broker account + live settings while replays run concurrently.
-	liveAcc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+	_, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
 		Name:      "Live Alpaca Paper",
 		Provider:  "alpaca",
 		Env:       "sandbox",
 		AccountID: "PA-LIVE",
 		Token:     "secret",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
@@ -685,19 +680,16 @@ func TestCreateExperiment_ZeroSQLiteWritesDuringRunAndIsolatedFromLiveAccounts(t
 	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	spec.Entry.OrderType = "market"
 
-	// Strategy snapshot has BrokerAccountID=nil and AutoExecute=true (live guardrail would reject,
-	// replay must accept and run purely in-memory without touching live broker_accounts).
+	// Strategy snapshot is purely static and replay must run purely in-memory without touching live broker_accounts.
 	created, err := svc.CreateExperiment(CreateExperimentInput{
 		Name:     "Pure In-Memory Replay",
 		FromDate: "2026-05-04",
 		ToDate:   "2026-05-04",
 		StrategiesSnapshot: []store.StrategyRecord{
 			{
-				Name:            "Replay CSP",
-				Structure:       "csp",
-				BrokerAccountID: &liveAcc.ID, // even if set on snapshot, ReplayStore clears it
-				AutoExecute:     true,
-				Spec:            spec,
+				Name:      "Replay CSP",
+				Structure: "csp",
+				Spec:      spec,
 			},
 		},
 	})

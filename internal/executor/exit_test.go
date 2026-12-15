@@ -25,10 +25,8 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 		accID := accs[0].ID
 
 		stratCfg.Name = name
-		stratCfg.BrokerAccountID = &accID
 		stratCfg.Structure = "csp"
 		stratCfg.Spec.Symbols = []string{"SPY"}
-		stratCfg.Enabled = true
 		strat, err := st.CreateStrategy(stratCfg)
 		if err != nil {
 			t.Fatalf("%s: CreateStrategy: %v", name, err)
@@ -160,7 +158,6 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 		strat, err := st.CreateStrategy(store.StrategyRecord{
 			Name:      "0DTE Time Exit",
 			Structure: "csp",
-			Enabled:   true,
 			Spec: engine.StrategySpec{
 				Symbols: []string{"SPY"},
 				Exits:   []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}},
@@ -260,10 +257,8 @@ func TestSuperviseExitRules_ProductionBlocked(t *testing.T) {
 	})
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Prod Exit Strat",
-		BrokerAccountID: &prodAcc.ID,
-		Structure:       "csp",
-		Enabled:         true,
+		Name:      "Prod Exit Strat",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols: []string{"SPY"},
 			Exits:   []engine.ExitRuleSpec{{Name: "DTE", Trigger: engine.ExitTrigger{Type: "dte_lte", Value: 30}, OrderType: "market"}},
@@ -336,10 +331,8 @@ func TestSuperviseExitRules_SkipsExpiredTradeGroup(t *testing.T) {
 	accID := accs[0].ID
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "0DTE Exit Guard",
-		BrokerAccountID: &accID,
-		Structure:       "csp",
-		Enabled:         true,
+		Name:      "0DTE Exit Guard",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols: []string{"SPY"},
 			Exits: []engine.ExitRuleSpec{
@@ -670,10 +663,8 @@ func TestSuperviseExitRules_UrgentExitSupersedesRestingLimitClose(t *testing.T) 
 	}
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "TP+SL Preempt",
-		BrokerAccountID: &accID,
-		Structure:       "csp",
-		Enabled:         true,
+		Name:      "TP+SL Preempt",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols: []string{"SPY"},
 			Exits: []engine.ExitRuleSpec{
@@ -776,10 +767,8 @@ func TestSuperviseExitRules_ShortDeltaOverwritesStaleGreeksAndMatchesSellToOpen(
 	}
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Delta Exit",
-		BrokerAccountID: &accID,
-		Structure:       "csp",
-		Enabled:         true,
+		Name:      "Delta Exit",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols: []string{"SPY"},
 			Exits: []engine.ExitRuleSpec{
@@ -840,10 +829,8 @@ func TestSuperviseTradeGroup_UrgentExitSupersedesRestingLimitClose(t *testing.T)
 	}
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Live TP+SL Preempt",
-		BrokerAccountID: &accID,
-		Structure:       "csp",
-		Enabled:         true,
+		Name:      "Live TP+SL Preempt",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols: []string{"SPY"},
 			Exits: []engine.ExitRuleSpec{
@@ -918,11 +905,9 @@ func TestNewReplay_ExecutesAndSupervisesWithoutLiveStoreOrSettings(t *testing.T)
 	stratID := int64(-1)
 	rs := store.NewReplayStore([]store.StrategyRecord{
 		{
-			ID:          stratID,
-			Name:        "Replay Delta Exit",
-			Structure:   "csp",
-			Enabled:     true,
-			AutoExecute: true,
+			ID:        stratID,
+			Name:      "Replay Delta Exit",
+			Structure: "csp",
 			Spec: engine.StrategySpec{
 				Symbols: []string{"SPY"},
 				Exits: []engine.ExitRuleSpec{

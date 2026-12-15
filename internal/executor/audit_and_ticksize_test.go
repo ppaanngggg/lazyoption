@@ -40,7 +40,7 @@ func TestPeakProfitPersistenceAcrossRestart(t *testing.T) {
 		{Name: "Trail", Trigger: engine.ExitTrigger{Type: "trailing_stop", Value: 0.20, ArmAt: 0.40}, OrderType: "market"},
 	}
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "Trail CSP", BrokerAccountID: &acc.ID, Structure: "csp", Enabled: true, Spec: spec,
+		Name: "Trail CSP", Structure: "csp", Spec: spec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -91,33 +91,55 @@ func TestPeakProfitPersistenceAcrossRestart(t *testing.T) {
 	}
 }
 
-func TestTickSizeAlignmentInExecuteSignal(t *testing.T) {
+func TestTickSizeAlignmentInExecuteAuto(t *testing.T) {
 	st, exec, mock, _ := setupSupervisorTest(t, false)
 	accs, _ := st.ListBrokerAccounts()
 	acc := accs[0]
 
-	run, _ := st.CreateScanRun("manual", nil, "sandbox")
-	_ = st.SaveScanSignals(run.ID, []store.SignalRecord{
-		{
-			Symbol: "XYZ", ContractSymbol: "XYZ260626P00100000", Structure: "csp", Strike: 100, Expiration: "2026-06-26",
-			NetCredit: 4.13,
-			Legs:      []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 100, ContractSymbol: "XYZ260626P00100000", Quantity: 1}},
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "XYZ CSP",
+		Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"XYZ"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
 		},
 	})
-	sigs, _ := st.ListSignals(store.SignalFilter{RunID: &run.ID})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	run, _ := st.CreateScanRun("scheduled", &strat.ID, "sandbox")
+	_ = st.SaveScanSignals(run.ID, []store.SignalRecord{
+		{
+			StrategyID: &strat.ID, Symbol: "XYZ", ContractSymbol: "XYZ260626P00100000", Structure: "csp", Strike: 100, Expiration: "2026-06-26",
+			NetCredit: 4.13, SufficientBP: true,
+			Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 100, ContractSymbol: "XYZ260626P00100000", Quantity: 1}},
+		},
+	})
 
 	fb := &pennyFakeBroker{Broker: mock, pennyBySym: map[string]bool{"XYZ": false}}
 	exec.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) { return fb, "sandbox", nil })
 
-	ord, err := exec.ExecuteSignal(context.Background(), sigs[0].ID, ExecuteOptions{
-		BrokerAccountID: &acc.ID, Quantity: 1, OrderType: "limit", Duration: "day",
+	placed, warnings := exec.ExecuteAuto(context.Background(), AutoExecuteInput{
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: &acc.ID,
+		AccountID:       acc.AccountID,
+		Strategies:      []store.StrategyRecord{strat},
+		OptionBP:        50000,
 	})
-	if err != nil {
-		t.Fatalf("ExecuteSignal: %v", err)
+	if placed != 1 || len(warnings) != 0 {
+		t.Fatalf("ExecuteAuto: placed=%d warnings=%v", placed, warnings)
+	}
+	orders, err := st.ListTradeOrders(store.TradeOrderFilter{StrategyID: &strat.ID})
+	if err != nil || len(orders) != 1 {
+		t.Fatalf("ListTradeOrders: %+v err=%v", orders, err)
 	}
 	// Non-penny single-leg >= $3.00 must align $4.13 -> $4.10 ($0.10 tick).
-	if math.Abs(ord.LimitPrice-4.10) > 1e-6 {
-		t.Fatalf("expected non-penny tick-aligned limit_price=4.10, got %.2f", ord.LimitPrice)
+	if math.Abs(orders[0].LimitPrice-4.10) > 1e-6 {
+		t.Fatalf("expected non-penny tick-aligned limit_price=4.10, got %.2f", orders[0].LimitPrice)
 	}
 }
 
@@ -129,7 +151,7 @@ func TestStrategySpecFrozenOnTradeGroupFill(t *testing.T) {
 	defer st.Close()
 
 	spec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}})
-	strat, _ := st.CreateStrategy(store.StrategyRecord{Name: "Frozen Spec CSP", Structure: "csp", Enabled: true, Spec: spec})
+	strat, _ := st.CreateStrategy(store.StrategyRecord{Name: "Frozen Spec CSP", Structure: "csp", Spec: spec})
 	ord, _ := st.CreateTradeOrder(store.TradeOrderRecord{
 		StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp", Expiration: "2026-06-26",
 		Legs:        []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 590, ContractSymbol: "SPY260626P00590000", Quantity: 1}},

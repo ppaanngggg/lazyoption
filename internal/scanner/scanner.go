@@ -188,47 +188,100 @@ func (sc *Scanner) SetTreasuryBaseURL(url string) {
 	sc.treasuryBaseURL = url
 }
 
-func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccountID *int64) (*store.BrokerAccountRecord, broker.Credentials, error) {
-	if brokerAccountID == nil {
-		return nil, broker.Credentials{}, nil
+// ScanStrategy evaluates a single strategy once using explicit market-data credentials,
+// persists one ScanRun and one set of SignalRecords, and returns the outcome for downstream
+// fan-out to enabled auto deployments.
+func (sc *Scanner) ScanStrategy(
+	ctx context.Context,
+	triggerType string,
+	strat store.StrategyRecord,
+	mdCreds broker.Credentials,
+	mode string,
+	heldPositions []broker.Position,
+	optionBP float64,
+	hasAccountBP bool,
+) (*ScanOutcome, error) {
+	if triggerType == "" {
+		triggerType = "scheduled"
 	}
-	acc, err := st.GetBrokerAccount(*brokerAccountID)
+	var cfg settings.Config
+	if sc.settings != nil {
+		cfg = sc.settings.Get()
+	}
+
+	mdFactory := sc.marketDataFactory
+	if mdFactory == nil {
+		mdFactory = selectMarketData
+	}
+	mdClient, err := mdFactory(mdCreds)
 	if err != nil {
-		return nil, broker.Credentials{}, fmt.Errorf("get broker account %d: %w", *brokerAccountID, err)
+		return nil, err
 	}
-	if acc == nil {
-		return nil, broker.Credentials{}, fmt.Errorf("broker account %d: %w", *brokerAccountID, store.ErrNotFound)
+
+	runMode := strings.TrimSpace(mode)
+	if runMode == "" {
+		runMode = "signal_only"
 	}
-	return acc, broker.Credentials{
-		Provider:  acc.Provider,
-		Env:       acc.Env,
-		AccountID: acc.AccountID,
-		Token:     acc.Token,
+	stratID := strat.ID
+	run, err := sc.store.CreateScanRun(triggerType, &stratID, runMode)
+	if err != nil {
+		return nil, fmt.Errorf("create scan run: %w", err)
+	}
+
+	now := sc.now()
+	rateForDTE := sc.resolveRateForDTEFunc(ctx, cfg, now)
+	diag := ScanDiagnostics{
+		EvaluatedAt: now.UTC().Format(time.RFC3339),
+	}
+
+	stratSignals, stratDiags, evalErr := sc.evaluateStrategy(ctx, mdClient, strat, heldPositions, optionBP, hasAccountBP, now, run.ID, rateForDTE)
+	diag.Symbols = append(diag.Symbols, stratDiags...)
+	var scanErrors []string
+	if evalErr != nil {
+		scanErrors = append(scanErrors, fmt.Sprintf("strategy %d (%s): %v", strat.ID, strat.Name, evalErr))
+	}
+
+	if err := sc.store.SaveScanSignals(run.ID, stratSignals); err != nil {
+		_ = sc.store.FinishScanRun(run.ID, "failed", 0, 0, err.Error())
+		return nil, fmt.Errorf("save scan signals: %w", err)
+	}
+
+	if len(scanErrors) > 0 {
+		diag.Warnings = append(diag.Warnings, scanErrors...)
+	}
+	if diagBytes, mErr := json.Marshal(diag); mErr == nil {
+		_ = sc.store.SaveScanRunDiagnostics(run.ID, string(diagBytes))
+	}
+
+	status := "completed"
+	errMsg := strings.Join(scanErrors, "; ")
+	if err := sc.store.FinishScanRun(run.ID, status, len(stratSignals), 0, errMsg); err != nil {
+		return nil, fmt.Errorf("finish scan run: %w", err)
+	}
+	if updated, gErr := sc.store.GetScanRun(run.ID); gErr == nil && updated != nil {
+		run = *updated
+	} else {
+		run.Status = status
+		run.SignalCount = len(stratSignals)
+		run.ErrorMsg = errMsg
+	}
+
+	return &ScanOutcome{
+		Run:          run,
+		Strategies:   []store.StrategyRecord{strat},
+		Positions:    heldPositions,
+		OptionBP:     optionBP,
+		HasAccountBP: hasAccountBP,
+		Mode:         runMode,
+		ScanErrors:   scanErrors,
+		Diagnostics:  diag,
 	}, nil
 }
 
-// resolveMarketDataCredentials returns read-only market data credentials for signal-only
-// strategies (which have no explicit execution account). It NEVER authorizes trading.
-func resolveMarketDataCredentials(st store.Store) (broker.Credentials, error) {
-	acc, err := st.GetDefaultBrokerAccount()
-	if err != nil {
-		return broker.Credentials{}, fmt.Errorf("get default broker account for market data: %w", err)
-	}
-	if acc == nil {
-		return broker.Credentials{}, nil
-	}
-	return broker.Credentials{
-		Provider:  acc.Provider,
-		Env:       acc.Env,
-		AccountID: acc.AccountID,
-		Token:     acc.Token,
-	}, nil
-}
-
-// Scan executes option screening for a single strategy (when strategyID != nil) or all enabled strategies.
+// Scan executes option screening across all strategies in the store (used by offline replay).
 func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int64) (*ScanOutcome, error) {
 	if triggerType == "" {
-		triggerType = "manual"
+		triggerType = "replay"
 	}
 
 	var cfg settings.Config
@@ -260,159 +313,39 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		if err != nil {
 			return nil, fmt.Errorf("list strategies: %w", err)
 		}
-		for _, st := range allStrategies {
-			if st.Enabled {
-				strategies = append(strategies, st)
-			}
-		}
+		strategies = allStrategies
 	}
 
-	type resolvedGroup struct {
-		ctx      AccountContext
-		mdClient broker.MarketDataProvider
+	tradingClient, mode, err := trFactory(broker.Credentials{})
+	if err != nil {
+		return nil, err
 	}
-
-	resolveGroup := func(brokerAccountID *int64) (int64, *resolvedGroup, error) {
-		if sc.isReplay {
-			tradingClient, mode, err := trFactory(broker.Credentials{})
-			if err != nil {
-				return 0, nil, err
-			}
-			mdClient, err := mdFactory(broker.Credentials{})
-			if err != nil {
-				return 0, nil, err
-			}
-			bal, bErr := tradingClient.GetBalances(ctx, "")
-			pos, pErr := tradingClient.GetPositions(ctx, "")
-			if bErr != nil || pErr != nil {
-				return 0, nil, fmt.Errorf("fetch replay broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
-			}
-			optionBP := bal.OptionBP
-			if optionBP == 0 {
-				optionBP = bal.TotalCash
-			}
-			return 0, &resolvedGroup{
-				ctx: AccountContext{
-					Mode:         mode,
-					Positions:    pos,
-					Balance:      bal,
-					OptionBP:     optionBP,
-					HasAccountBP: optionBP > 0,
-				},
-				mdClient: mdClient,
-			}, nil
-		}
-
-		if brokerAccountID == nil {
-			mdCreds, err := resolveMarketDataCredentials(sc.liveStore)
-			if err != nil {
-				return 0, nil, err
-			}
-			mdClient, err := mdFactory(mdCreds)
-			if err != nil {
-				return 0, nil, err
-			}
-			return 0, &resolvedGroup{
-				ctx: AccountContext{
-					Mode: "signal_only",
-				},
-				mdClient: mdClient,
-			}, nil
-		}
-
-		acc, creds, err := resolveAccountCredentials(sc.liveStore, cfg, brokerAccountID)
-		if err != nil {
-			return 0, nil, err
-		}
-		var key int64
-		var accIDPtr *int64
-		var accName string
-		if acc != nil {
-			key = acc.ID
-			idCopy := acc.ID
-			accIDPtr = &idCopy
-			accName = acc.Name
-		}
-
-		tradingClient, mode, err := trFactory(creds)
-		if err != nil {
-			return 0, nil, err
-		}
-		mdClient, err := mdFactory(creds)
-		if err != nil {
-			return 0, nil, err
-		}
-
-		accountID := creds.AccountID
-		bal, bErr := tradingClient.GetBalances(ctx, accountID)
-		pos, pErr := tradingClient.GetPositions(ctx, accountID)
-		if bErr != nil || pErr != nil {
-			return 0, nil, fmt.Errorf("fetch broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
-		}
-		optionBP := bal.OptionBP
-		if optionBP == 0 {
-			optionBP = bal.TotalCash
-		}
-		hasAccountBP := optionBP > 0
-
-		return key, &resolvedGroup{
-			ctx: AccountContext{
-				BrokerAccountID:   accIDPtr,
-				BrokerAccountName: accName,
-				AccountID:         accountID,
-				Mode:              mode,
-				Credentials:       creds,
-				Positions:         pos,
-				Balance:           bal,
-				OptionBP:          optionBP,
-				HasAccountBP:      hasAccountBP,
-			},
-			mdClient: mdClient,
-		}, nil
+	mdClient, err := mdFactory(broker.Credentials{})
+	if err != nil {
+		return nil, err
 	}
-
-	groupsByKey := make(map[int64]*resolvedGroup)
+	bal, bErr := tradingClient.GetBalances(ctx, "")
+	pos, pErr := tradingClient.GetPositions(ctx, "")
+	if bErr != nil || pErr != nil {
+		return nil, fmt.Errorf("fetch replay broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
+	}
+	optionBP := bal.OptionBP
+	if optionBP == 0 {
+		optionBP = bal.TotalCash
+	}
+	accCtx := AccountContext{
+		Mode:         mode,
+		Positions:    pos,
+		Balance:      bal,
+		OptionBP:     optionBP,
+		HasAccountBP: optionBP > 0,
+	}
 	strategyAccounts := make(map[int64]AccountContext, len(strategies))
-	var firstGroup *resolvedGroup
-
-	if len(strategies) == 0 {
-		key, grp, err := resolveGroup(nil)
-		if err != nil {
-			return nil, err
-		}
-		groupsByKey[key] = grp
-		firstGroup = grp
-	} else {
-		for _, strat := range strategies {
-			var key int64
-			if strat.BrokerAccountID != nil {
-				key = *strat.BrokerAccountID
-			}
-			grp, ok := groupsByKey[key]
-			if !ok {
-				var err error
-				_, grp, err = resolveGroup(strat.BrokerAccountID)
-				if err != nil {
-					return nil, err
-				}
-				groupsByKey[key] = grp
-				if firstGroup == nil {
-					firstGroup = grp
-				}
-			}
-			strategyAccounts[strat.ID] = grp.ctx
-		}
+	for _, strat := range strategies {
+		strategyAccounts[strat.ID] = accCtx
 	}
 
-	runMode := firstGroup.ctx.Mode
-	for _, grp := range groupsByKey {
-		if grp.ctx.Mode != runMode {
-			runMode = "multi"
-			break
-		}
-	}
-
-	run, err := sc.store.CreateScanRun(triggerType, strategyID, runMode)
+	run, err := sc.store.CreateScanRun(triggerType, strategyID, mode)
 	if err != nil {
 		return nil, fmt.Errorf("create scan run: %w", err)
 	}
@@ -426,13 +359,7 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	}
 
 	for _, strat := range strategies {
-		acc, _ := strategyAccounts[strat.ID]
-		var key int64
-		if acc.BrokerAccountID != nil {
-			key = *acc.BrokerAccountID
-		}
-		grp := groupsByKey[key]
-		stratSignals, stratDiags, err := sc.evaluateStrategy(ctx, grp.mdClient, strat, grp.ctx.Positions, grp.ctx.OptionBP, grp.ctx.HasAccountBP, now, run.ID, rateForDTE)
+		stratSignals, stratDiags, err := sc.evaluateStrategy(ctx, mdClient, strat, accCtx.Positions, accCtx.OptionBP, accCtx.HasAccountBP, now, run.ID, rateForDTE)
 		diag.Symbols = append(diag.Symbols, stratDiags...)
 		if err != nil {
 			scanErrors = append(scanErrors, fmt.Sprintf("strategy %d (%s): %v", strat.ID, strat.Name, err))
@@ -472,11 +399,11 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	return &ScanOutcome{
 		Run:              run,
 		Strategies:       strategies,
-		Positions:        firstGroup.ctx.Positions,
-		OptionBP:         firstGroup.ctx.OptionBP,
-		HasAccountBP:     firstGroup.ctx.HasAccountBP,
-		Mode:             runMode,
-		AccountID:        firstGroup.ctx.AccountID,
+		Positions:        accCtx.Positions,
+		OptionBP:         accCtx.OptionBP,
+		HasAccountBP:     accCtx.HasAccountBP,
+		Mode:             mode,
+		AccountID:        accCtx.AccountID,
 		StrategyAccounts: strategyAccounts,
 		ScanErrors:       scanErrors,
 		Diagnostics:      diag,

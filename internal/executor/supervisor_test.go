@@ -157,7 +157,6 @@ func setupSupervisorTest(t *testing.T, replaceIDs bool) (store.Store, *Executor,
 		Env:       "sandbox",
 		AccountID: "PA-1",
 		Token:     "TOK-1",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
@@ -182,10 +181,9 @@ func TestSuperviseOpenOrders_DoubleFillGuard(t *testing.T) {
 	st, exec, mock, now := setupSupervisorTest(t, false)
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "AAPL CSP",
-		Structure:   "csp",
-		Enabled:     true,
-		Spec:        engine.StrategySpec{Symbols: []string{"AAPL"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 1}},
+		Name:      "AAPL CSP",
+		Structure: "csp",
+		Spec:      engine.StrategySpec{Symbols: []string{"AAPL"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 1}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -248,7 +246,6 @@ func TestSuperviseOpenOrders_TTLCancel(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "QQQ CSP",
 		Structure: "csp",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"QQQ"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 15}},
 	})
 	if err != nil {
@@ -306,7 +303,6 @@ func TestSuperviseOpenOrders_ReclaimSubmittingByTag(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "SPY CSP",
 		Structure: "csp",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 	})
 	if err != nil {
@@ -401,7 +397,6 @@ func TestSuperviseOpenOrders_FollowsReplacedByChain(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "AAPL CSP",
 		Structure: "csp",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"AAPL"}},
 	})
 	if err != nil {
@@ -460,7 +455,6 @@ func TestSuperviseOpenOrders_TracksPartiallyFilled(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "NVDA CSP",
 		Structure: "csp",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"NVDA"}},
 	})
 	if err != nil {
@@ -526,7 +520,6 @@ func TestSuperviseOpenOrders_PartiallyFilledTTLCancelCreatesTradeGroup(t *testin
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "SPY Partial TTL",
 		Structure: "csp",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 15}},
 	})
 	if err != nil {
@@ -594,7 +587,6 @@ func TestSuperviseOpenOrders_PendingCancelReconcilesLateFill(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "SPY Cancel Race",
 		Structure: "csp",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 10}},
 	})
 	if err != nil {

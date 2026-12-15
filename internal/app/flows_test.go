@@ -11,6 +11,7 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
+	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
 
@@ -33,14 +34,16 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 		Env:       "sandbox",
 		AccountID: "VA-E2E",
 		Token:     "tok-e2e",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
+	if _, err := svc.UpdateSettings(settings.UpdateInput{MarketDataAccountID: &acc.ID}); err != nil {
+		t.Fatalf("UpdateSettings(market_data_account_id): %v", err)
+	}
 
-	// Create two strategies: a CSP (manual initially) and a Bull Put Spread.
-	cspStrat, err := svc.CreateStrategy(validCSPStrategy("SPY CSP E2E", &acc.ID))
+	// Create two pure static strategies: a CSP and a Bull Put Spread.
+	cspStrat, err := svc.CreateStrategy(validCSPStrategy("SPY CSP E2E", nil))
 	if err != nil {
 		t.Fatalf("CreateStrategy(csp): %v", err)
 	}
@@ -60,34 +63,54 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 	bpsSpec.Constraints.MinAnnualReturn = 0.01
 	bpsSpec.Entry.PricingMode = engine.PricingMid
 	bpsInput := store.StrategyRecord{
-		Name:            "SPY BPS E2E",
-		BrokerAccountID: &acc.ID,
-		Structure:       "bull_put_spread",
-		Enabled:         true,
-		Spec:            bpsSpec,
+		Name:      "SPY BPS E2E",
+		Structure: "bull_put_spread",
+		Spec:      bpsSpec,
 	}
 	bpsStrat, err := svc.CreateStrategy(bpsInput)
 	if err != nil {
 		t.Fatalf("CreateStrategy(bps): %v", err)
 	}
 
-	// 1. Run manual scan across all enabled strategies.
-	run, err := svc.RunScan(ctx, nil)
-	if err != nil {
-		t.Fatalf("RunScan: %v", err)
+	// 1. Deploy BPS as signal_only and CSP as auto, then run scheduled ticks.
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID: bpsStrat.ID,
+		Mode:       store.DeploymentModeSignalOnly,
+	}); err != nil {
+		t.Fatalf("CreateDeployment(bps signal_only): %v", err)
 	}
-	if run.Status != "completed" || run.SignalCount < 2 {
-		t.Fatalf("expected completed scan with >=2 signals, got %+v", run)
+	cspDep, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID:      cspStrat.ID,
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &acc.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateDeployment(csp auto): %v", err)
+	}
+
+	bpsRun, err := svc.RunScheduledStrategyForTest(ctx, bpsStrat.ID)
+	if err != nil {
+		t.Fatalf("RunScheduledStrategyForTest(bps): %v", err)
+	}
+	if bpsRun.Status != "completed" || bpsRun.SignalCount == 0 || bpsRun.OrderCount != 0 {
+		t.Fatalf("expected completed signal_only BPS scan with signals and 0 orders, got %+v", bpsRun)
+	}
+	run, err := svc.RunScheduledStrategyForTest(ctx, cspStrat.ID)
+	if err != nil {
+		t.Fatalf("RunScheduledStrategyForTest(csp): %v", err)
+	}
+	if run.Status != "completed" || run.SignalCount == 0 || run.OrderCount != 1 {
+		t.Fatalf("expected completed auto CSP scan with signals and 1 order, got %+v", run)
 	}
 
 	runs, err := svc.ListScanRuns(10)
-	if err != nil || len(runs) != 1 || runs[0].ID != run.ID {
+	if err != nil || len(runs) != 2 {
 		t.Fatalf("ListScanRuns: got %+v err=%v", runs, err)
 	}
 
 	// 2. Query signals with filters and compute payoff curves.
 	allSigs, err := svc.ListSignals(app.ListSignalsInput{})
-	if err != nil || allSigs.Run == nil || len(allSigs.Signals) < 2 {
+	if err != nil || allSigs.Run == nil || len(allSigs.Signals) == 0 {
 		t.Fatalf("ListSignals(all): got %+v err=%v", allSigs, err)
 	}
 	cspSigs, err := svc.ListSignals(app.ListSignalsInput{
@@ -100,7 +123,7 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 		t.Fatalf("ListSignals(csp filtered): got %+v err=%v", cspSigs, err)
 	}
 	bpsSigs, err := svc.ListSignals(app.ListSignalsInput{
-		RunID:     &run.ID,
+		RunID:     &bpsRun.ID,
 		Structure: "bull_put_spread",
 	})
 	if err != nil || len(bpsSigs.Signals) == 0 {
@@ -128,44 +151,10 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 		t.Fatalf("GetSignalPayoff(bps): got %+v err=%v", bpsPayoff, err)
 	}
 
-	// 3. Manual execution -> cancel order.
-	manualOrd, err := svc.ExecuteSignal(ctx, bpsSigs.Signals[0].ID, executor.ExecuteOptions{
-		Quantity:  1,
-		OrderType: "limit",
-		Duration:  "day",
-	})
-	if err != nil {
-		t.Fatalf("ExecuteSignal(manual): %v", err)
-	}
-	if manualOrd.Status != "open" || manualOrd.StrategyID == nil || *manualOrd.StrategyID != bpsStrat.ID {
-		t.Fatalf("unexpected manual order: %+v", manualOrd)
-	}
-
-	canceledOrd, err := svc.CancelOrder(ctx, manualOrd.ID)
-	if err != nil {
-		t.Fatalf("CancelOrder: %v", err)
-	}
-	if canceledOrd == nil || canceledOrd.Status != "canceled" {
-		t.Fatalf("expected canceled order, got %+v", canceledOrd)
-	}
-
-	// 4. Enable AutoExecute on CSP strategy and run strategy-scoped scan.
-	if _, err := svc.PatchStrategy(cspStrat.ID, app.StrategyPatch{
-		AutoExecute: boolPtr(true),
-	}); err != nil {
-		t.Fatalf("PatchStrategy(auto_execute): %v", err)
-	}
-	autoRun, err := svc.RunScan(ctx, &cspStrat.ID)
-	if err != nil {
-		t.Fatalf("RunScan(strategy-scoped): %v", err)
-	}
-	if autoRun.OrderCount != 1 {
-		t.Fatalf("expected 1 auto order from scoped scan, got %+v", autoRun)
-	}
-
+	// 3. Verify open CSP order is stamped with cspDep.ID.
 	openOrders, err := svc.ListOrders(store.TradeOrderFilter{
-		StrategyID: &cspStrat.ID,
-		Status:     "open",
+		DeploymentID: &cspDep.ID,
+		Status:       "open",
 	})
 	if err != nil || len(openOrders) != 1 {
 		t.Fatalf("expected 1 open CSP order, got %+v err=%v", openOrders, err)
@@ -332,20 +321,8 @@ func TestFlow_BacktestExperimentLifecycle_AndMarketData(t *testing.T) {
 		t.Fatalf("unexpected seeded market lake stats: %+v", st1)
 	}
 
-	// 3. Create a disabled strategy and run an experiment explicitly selecting it via StrategyIDs.
-	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
-		Name:      "Replay Test Account",
-		Provider:  "alpaca",
-		Env:       "sandbox",
-		AccountID: "PK-REPLAY",
-		Token:     "tok",
-	})
-	if err != nil {
-		t.Fatalf("CreateBrokerAccount: %v", err)
-	}
-	strat := validCSPStrategy("Disabled CSP For Replay", &acc.ID)
-	strat.Enabled = false
-	strat.AutoExecute = true
+	// 3. Create a static strategy (no deployments needed) and run an experiment explicitly selecting it via StrategyIDs.
+	strat := validCSPStrategy("Static CSP For Replay", nil)
 	strat.Spec.Entry.OrderType = "market"
 	stratRec, err := svc.CreateStrategy(strat)
 	if err != nil {

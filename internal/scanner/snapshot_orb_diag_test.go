@@ -75,7 +75,7 @@ func TestScanner_SnapshotGapVWAP_ORBProvider_AndDiagnosticsPersistence(t *testin
 		return fb, "sandbox", nil
 	})
 	if _, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name: "Alpaca Paper", Provider: "alpaca", Env: "sandbox", AccountID: "PK-DIAG", Token: "sec", IsDefault: true,
+		Name: "Alpaca Paper", Provider: "alpaca", Env: "sandbox", AccountID: "PK-DIAG", Token: "sec",
 	}); err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestScanner_SnapshotGapVWAP_ORBProvider_AndDiagnosticsPersistence(t *testin
 		{Type: "trend", Indicator: "vwap", Relation: "above"},
 		{Type: "orb", WindowMin: 30, Mode: "breakout_up"},
 	}
-	if _, err := st.CreateStrategy(store.StrategyRecord{Name: "Snapshot Filters", Enabled: true, Spec: spec}); err != nil {
+	if _, err := st.CreateStrategy(store.StrategyRecord{Name: "Snapshot Filters", Spec: spec}); err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
 

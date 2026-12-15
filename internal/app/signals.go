@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/scheduler"
@@ -50,41 +51,187 @@ type ListSignalsInput struct {
 	Offset         int
 }
 
-// RunScan executes a manual scan (optionally scoped to a single strategy) and runs auto-execution.
-func (s *Service) RunScan(ctx context.Context, strategyID *int64) (store.ScanRunRecord, error) {
-	return s.runScanAndExecute(ctx, "manual", strategyID)
-}
+// runScheduledStrategy executes one scheduled tick for strategyID:
+// 1. Loads all enabled Deployments for strategyID (exits early if none).
+// 2. Resolves ONE market-data credential (explicit settings.MarketDataAccountID, or first auto deployment's account).
+// 3. Fetches live balances/positions for each enabled "auto" deployment account (recording daily equity snapshots).
+// 4. Scans market data ONCE and persists 1 ScanRun + 1 set of SignalRecords.
+// 5. Fans out execution ONLY to enabled "auto" deployments, each isolated by deployment_id & broker_account_id.
+func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (store.ScanRunRecord, error) {
+	strat, err := s.store.GetStrategy(strategyID)
+	if err != nil {
+		return store.ScanRunRecord{}, fmt.Errorf("get strategy %d: %w", strategyID, err)
+	}
+	if strat == nil {
+		return store.ScanRunRecord{}, ErrNotFound
+	}
 
-func (s *Service) runScanAndExecute(ctx context.Context, triggerType string, strategyID *int64) (store.ScanRunRecord, error) {
-	outcome, err := s.scanner.Scan(ctx, triggerType, strategyID)
+	enabledTrue := true
+	deployments, err := s.store.ListDeployments(store.DeploymentFilter{
+		StrategyID: &strategyID,
+		Enabled:    &enabledTrue,
+	})
+	if err != nil {
+		return store.ScanRunRecord{}, fmt.Errorf("list enabled deployments for strategy %d: %w", strategyID, err)
+	}
+	if len(deployments) == 0 {
+		return store.ScanRunRecord{}, nil
+	}
+
+	var autoDeployments []store.DeploymentRecord
+	for _, dep := range deployments {
+		if strings.EqualFold(dep.Mode, store.DeploymentModeAuto) && dep.BrokerAccountID != nil {
+			autoDeployments = append(autoDeployments, dep)
+		}
+	}
+
+	// Resolve ONE market-data credential: prefer explicit settings.MarketDataAccountID;
+	// fallback to first auto deployment's account when auto deployments exist.
+	var mdAccount *store.BrokerAccountRecord
+	cfg := s.settings.Get()
+	if cfg.MarketDataAccountID != nil {
+		acc, aErr := s.store.GetBrokerAccount(*cfg.MarketDataAccountID)
+		if aErr != nil {
+			return store.ScanRunRecord{}, fmt.Errorf("get market data account %d: %w", *cfg.MarketDataAccountID, aErr)
+		}
+		mdAccount = acc
+	}
+	if mdAccount == nil && len(autoDeployments) > 0 {
+		acc, aErr := s.store.GetBrokerAccount(*autoDeployments[0].BrokerAccountID)
+		if aErr != nil {
+			return store.ScanRunRecord{}, fmt.Errorf("get auto deployment account %d: %w", *autoDeployments[0].BrokerAccountID, aErr)
+		}
+		mdAccount = acc
+	}
+	if mdAccount == nil {
+		return store.ScanRunRecord{}, fmt.Errorf("strategy %d (%s): no market data source account configured for signal_only deployment; set market_data_account_id in Settings", strat.ID, strat.Name)
+	}
+
+	mdCreds := broker.Credentials{
+		Provider:  mdAccount.Provider,
+		Env:       mdAccount.Env,
+		AccountID: mdAccount.AccountID,
+		Token:     mdAccount.Token,
+	}
+
+	// Pre-fetch balances & positions for each unique auto deployment account (once per account).
+	type autoAccountState struct {
+		acc      store.BrokerAccountRecord
+		creds    broker.Credentials
+		mode     string
+		bal      broker.Balance
+		pos      []broker.Position
+		optionBP float64
+		hasBP    bool
+		err      error
+	}
+	accountStates := make(map[int64]*autoAccountState, len(autoDeployments))
+	var unionPositions []broker.Position
+	var firstOptionBP float64
+	var firstHasBP bool
+	runMode := "signal_only"
+
+	for _, dep := range autoDeployments {
+		accID := *dep.BrokerAccountID
+		if _, seen := accountStates[accID]; seen {
+			continue
+		}
+		acc, aErr := s.store.GetBrokerAccount(accID)
+		if aErr != nil || acc == nil {
+			accountStates[accID] = &autoAccountState{err: fmt.Errorf("broker account %d not found", accID)}
+			continue
+		}
+		creds := broker.Credentials{
+			Provider:  acc.Provider,
+			Env:       acc.Env,
+			AccountID: acc.AccountID,
+			Token:     acc.Token,
+		}
+		client, mode, rErr := s.executor.ResolveTradingBroker(creds)
+		if rErr != nil {
+			accountStates[accID] = &autoAccountState{acc: *acc, creds: creds, err: rErr}
+			continue
+		}
+		bal, bErr := client.GetBalances(ctx, creds.AccountID)
+		pos, pErr := client.GetPositions(ctx, creds.AccountID)
+		if bErr != nil || pErr != nil {
+			accountStates[accID] = &autoAccountState{acc: *acc, creds: creds, mode: mode, err: fmt.Errorf("fetch broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)}
+			continue
+		}
+		optBP := bal.OptionBP
+		if optBP == 0 {
+			optBP = bal.TotalCash
+		}
+		hasBP := optBP > 0
+		if !firstHasBP && hasBP {
+			firstOptionBP = optBP
+			firstHasBP = true
+		}
+		if runMode == "signal_only" {
+			runMode = mode
+		} else if runMode != mode {
+			runMode = "multi"
+		}
+		unionPositions = append(unionPositions, pos...)
+		accountStates[accID] = &autoAccountState{
+			acc:      *acc,
+			creds:    creds,
+			mode:     mode,
+			bal:      bal,
+			pos:      pos,
+			optionBP: optBP,
+			hasBP:    hasBP,
+		}
+	}
+
+	// Scan market data ONCE and persist 1 ScanRun + 1 set of signals.
+	outcome, err := s.scanner.ScanStrategy(ctx, "scheduled", *strat, mdCreds, runMode, unionPositions, firstOptionBP, firstHasBP)
 	if err != nil {
 		return store.ScanRunRecord{}, err
 	}
 
-	execAccounts := make(map[int64]executor.AccountContext, len(outcome.StrategyAccounts))
-	for stratID, acc := range outcome.StrategyAccounts {
-		execAccounts[stratID] = executor.AccountContext{
-			BrokerAccountID:   acc.BrokerAccountID,
-			BrokerAccountName: acc.BrokerAccountName,
-			AccountID:         acc.AccountID,
-			Mode:              acc.Mode,
-			Credentials:       acc.Credentials,
-			Positions:         acc.Positions,
-			OptionBP:          acc.OptionBP,
-			HasAccountBP:      acc.HasAccountBP,
+	// Fan out execution ONLY to enabled "auto" deployments.
+	totalOrders := 0
+	var execWarnings []string
+	for _, dep := range autoDeployments {
+		accID := *dep.BrokerAccountID
+		st := accountStates[accID]
+		if st == nil || st.err != nil {
+			if st != nil && st.err != nil {
+				execWarnings = append(execWarnings, fmt.Sprintf("deployment #%d (account %d): %v", dep.ID, accID, st.err))
+			}
+			continue
 		}
+		depID := dep.ID
+		accIDCopy := accID
+		placed, warns := s.executor.ExecuteAuto(ctx, executor.AutoExecuteInput{
+			RunID:           outcome.Run.ID,
+			DeploymentID:    &depID,
+			BrokerAccountID: &accIDCopy,
+			Mode:            st.mode,
+			AccountID:       st.creds.AccountID,
+			Strategies:      []store.StrategyRecord{*strat},
+			Positions:       st.pos,
+			OptionBP:        st.optionBP,
+			HasAccountBP:    st.hasBP,
+			AccountEquity:   st.bal.TotalEquity,
+			PortfolioRisk:   st.acc.RiskPolicy,
+			StrategyAccounts: map[int64]executor.AccountContext{
+				strat.ID: {
+					BrokerAccountID:   &accIDCopy,
+					BrokerAccountName: st.acc.Name,
+					AccountID:         st.creds.AccountID,
+					Mode:              st.mode,
+					Credentials:       st.creds,
+					Positions:         st.pos,
+					OptionBP:          st.optionBP,
+					HasAccountBP:      st.hasBP,
+				},
+			},
+		})
+		totalOrders += placed
+		execWarnings = append(execWarnings, warns...)
 	}
-
-	orderCount, execWarnings := s.executor.ExecuteAuto(ctx, executor.AutoExecuteInput{
-		RunID:            outcome.Run.ID,
-		Mode:             outcome.Mode,
-		AccountID:        outcome.AccountID,
-		Strategies:       outcome.Strategies,
-		Positions:        outcome.Positions,
-		OptionBP:         outcome.OptionBP,
-		HasAccountBP:     outcome.HasAccountBP,
-		StrategyAccounts: execAccounts,
-	})
 
 	finalRun := outcome.Run
 	if len(execWarnings) > 0 {
@@ -94,53 +241,45 @@ func (s *Service) runScanAndExecute(ctx context.Context, triggerType string, str
 			_ = s.store.SaveScanRunDiagnostics(outcome.Run.ID, string(diagBytes))
 		}
 	}
-	if orderCount > 0 || len(execWarnings) > 0 {
+	if totalOrders > 0 || len(execWarnings) > 0 {
 		allErrors := append(append([]string{}, outcome.ScanErrors...), execWarnings...)
 		errMsg := strings.Join(allErrors, "; ")
-		if err := s.store.FinishScanRun(outcome.Run.ID, outcome.Run.Status, outcome.Run.SignalCount, orderCount, errMsg); err != nil {
+		if err := s.store.FinishScanRun(outcome.Run.ID, outcome.Run.Status, outcome.Run.SignalCount, totalOrders, errMsg); err != nil {
 			return store.ScanRunRecord{}, err
 		}
 		if updated, gErr := s.store.GetScanRun(outcome.Run.ID); gErr == nil && updated != nil {
 			finalRun = *updated
 		} else {
-			finalRun.OrderCount = orderCount
+			finalRun.OrderCount = totalOrders
 			finalRun.ErrorMsg = errMsg
 		}
 	}
 
-	// Persist daily equity snapshots for scanned live/sandbox accounts (zero extra API calls).
-	if outcome.Mode != "replay" {
-		now := time.Now()
-		tradingDate := now.In(scheduler.NYLocation()).Format("2006-01-02")
-		tsUTC := now.UTC().Format(time.RFC3339)
-		recorded := make(map[int64]struct{})
-		for _, acc := range outcome.StrategyAccounts {
-			if acc.BrokerAccountID == nil || acc.Mode == "replay" {
-				continue
-			}
-			id := *acc.BrokerAccountID
-			if _, seen := recorded[id]; seen {
-				continue
-			}
-			recorded[id] = struct{}{}
-			if acc.Balance.TotalEquity > 0 || acc.Balance.TotalCash > 0 {
-				_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
-					BrokerAccountID: id,
-					TradingDate:     tradingDate,
-					Timestamp:       tsUTC,
-					TotalEquity:     acc.Balance.TotalEquity,
-					TotalCash:       acc.Balance.TotalCash,
-					OptionBP:        acc.Balance.OptionBP,
-					UnrealizedPL:    acc.Balance.UnrealizedPL,
-				})
-			}
+	// Persist daily equity snapshots for live/sandbox auto accounts (zero extra API calls).
+	now := time.Now()
+	tradingDate := now.In(scheduler.NYLocation()).Format("2006-01-02")
+	tsUTC := now.UTC().Format(time.RFC3339)
+	for accID, st := range accountStates {
+		if st == nil || st.err != nil || st.mode == "replay" {
+			continue
+		}
+		if st.bal.TotalEquity > 0 || st.bal.TotalCash > 0 {
+			_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
+				BrokerAccountID: accID,
+				TradingDate:     tradingDate,
+				Timestamp:       tsUTC,
+				TotalEquity:     st.bal.TotalEquity,
+				TotalCash:       st.bal.TotalCash,
+				OptionBP:        st.bal.OptionBP,
+				UnrealizedPL:    st.bal.UnrealizedPL,
+			})
 		}
 	}
 
 	s.publish(TopicSignals, "scan_completed", finalRun.ID, fmt.Sprintf("Scan completed (%d signals)", finalRun.SignalCount))
-	if orderCount > 0 {
-		s.publish(TopicOrders, "created", finalRun.ID, fmt.Sprintf("Placed %d auto-executed order(s)", orderCount))
-		s.publish(TopicTradeGroups, "updated", finalRun.ID, "Updated trade groups from scan execution")
+	if totalOrders > 0 {
+		s.publish(TopicOrders, "created", finalRun.ID, fmt.Sprintf("Placed %d auto-executed order(s)", totalOrders))
+		s.publish(TopicTradeGroups, "updated", finalRun.ID, "Updated trade groups from deployment execution")
 	}
 
 	return finalRun, nil
@@ -301,4 +440,12 @@ func (s *Service) GetSignalPayoff(signalID int64) (SignalPayoff, error) {
 		Breakevens:      breakevens,
 		Series:          series,
 	}, nil
+}
+
+func usEasternLocation() *time.Location {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		return time.FixedZone("EST", -5*3600)
+	}
+	return loc
 }

@@ -11,23 +11,14 @@ import (
 	"lazyoption/internal/settings"
 )
 
-// BrokerAccountSummary is a compact public summary of the default broker account.
-type BrokerAccountSummary struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
-	Env      string `json:"env"`
-}
-
 // HealthStatus describes system health and active configuration mode.
 type HealthStatus struct {
-	Status               string                `json:"status"`
-	Version              string                `json:"version"`
-	BrokerConfigured     bool                  `json:"broker_configured"`
-	Mode                 string                `json:"mode"`
-	BrokerAccountsCount  int                   `json:"broker_accounts_count"`
-	DefaultBrokerAccount *BrokerAccountSummary `json:"default_broker_account"`
-	DatabentoConfigured  bool                  `json:"databento_configured"`
+	Status              string `json:"status"`
+	Version             string `json:"version"`
+	BrokerConfigured    bool   `json:"broker_configured"`
+	Mode                string `json:"mode"`
+	BrokerAccountsCount int    `json:"broker_accounts_count"`
+	DatabentoConfigured bool   `json:"databento_configured"`
 }
 
 // Health returns the current system health and broker configuration summary.
@@ -35,40 +26,30 @@ func (s *Service) Health() HealthStatus {
 	cfg := s.settings.Get()
 	accounts, _ := s.store.ListBrokerAccounts()
 
-	var defaultSummary *BrokerAccountSummary
-	brokerConfigured := false
+	brokerConfigured := len(accounts) > 0
 	mode := "unconfigured"
-
-	if len(accounts) > 0 {
-		def := accounts[0]
+	if brokerConfigured {
+		hasProd := false
 		for _, a := range accounts {
-			if a.IsDefault {
-				def = a
+			if strings.EqualFold(a.Env, "production") {
+				hasProd = true
 				break
 			}
 		}
-		brokerConfigured = true
-		if strings.EqualFold(def.Env, "production") {
+		if hasProd {
 			mode = "live"
 		} else {
 			mode = "sandbox"
 		}
-		defaultSummary = &BrokerAccountSummary{
-			ID:       def.ID,
-			Name:     def.Name,
-			Provider: def.Provider,
-			Env:      def.Env,
-		}
 	}
 
 	return HealthStatus{
-		Status:               "ok",
-		Version:              Version,
-		BrokerConfigured:     brokerConfigured,
-		Mode:                 mode,
-		BrokerAccountsCount:  len(accounts),
-		DefaultBrokerAccount: defaultSummary,
-		DatabentoConfigured:  cfg.ResolveDatabentoAPIKey("") != "",
+		Status:              "ok",
+		Version:             Version,
+		BrokerConfigured:    brokerConfigured,
+		Mode:                mode,
+		BrokerAccountsCount: len(accounts),
+		DatabentoConfigured: cfg.ResolveDatabentoAPIKey("") != "",
 	}
 }
 
@@ -79,6 +60,18 @@ func (s *Service) GetSettings() settings.PublicConfig {
 
 // UpdateSettings updates persisted runtime settings and returns the updated public config.
 func (s *Service) UpdateSettings(input settings.UpdateInput) (settings.PublicConfig, error) {
+	if !input.ClearMarketDataAccountID && input.MarketDataAccountID != nil {
+		if *input.MarketDataAccountID <= 0 {
+			return settings.PublicConfig{}, invalidInput("market_data_account_id must be a positive broker account id")
+		}
+		acc, err := s.store.GetBrokerAccount(*input.MarketDataAccountID)
+		if err != nil {
+			return settings.PublicConfig{}, err
+		}
+		if acc == nil {
+			return settings.PublicConfig{}, invalidInput("selected market_data_account_id broker account not found")
+		}
+	}
 	updated, err := s.settings.Update(input)
 	if err != nil {
 		if errors.Is(err, settings.ErrInvalidInput) {

@@ -136,7 +136,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	maxExitOffset := 0
 	var activeStrategies []store.StrategyRecord
 	registerStrategy := func(st *store.StrategyRecord) {
-		if st == nil || !st.Enabled {
+		if st == nil {
 			return
 		}
 		activeStrategies = append(activeStrategies, *st)
@@ -590,21 +590,15 @@ func CopySelectedStrategies(src, dst store.Store, ids []int64) ([]store.Strategy
 
 	var snapshots []store.StrategyRecord
 	for _, st := range all {
-		if len(ids) > 0 {
-			if !selected[st.ID] {
-				continue
-			}
-		} else if !st.Enabled {
+		if len(ids) > 0 && !selected[st.ID] {
 			continue
 		}
 		orig := st
 		st.ID = 0
-		st.Enabled = true
 		created, err := dst.CreateStrategy(st)
 		if err != nil {
 			return snapshots, fmt.Errorf("copy strategy %q: %w", st.Name, err)
 		}
-		orig.Enabled = true
 		_ = created
 		snapshots = append(snapshots, orig)
 	}

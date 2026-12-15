@@ -403,7 +403,6 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 			if usedIDs[st.ID] {
 				continue
 			}
-			st.Enabled = true
 			snapshots = append(snapshots, st)
 			resolvedIDs = append(resolvedIDs, st.ID)
 			usedIDs[st.ID] = true
@@ -415,8 +414,6 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 			return ExperimentDetail{}, invalidInput(fmt.Sprintf("strategies_snapshot[%d]: %s", i, msg))
 		}
 		st = store.NormalizeStrategyRecord(st)
-		st.Enabled = true
-		st.BrokerAccountID = nil
 		if st.ID <= 0 || usedIDs[st.ID] {
 			for usedIDs[nextSyntheticID] {
 				nextSyntheticID--

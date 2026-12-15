@@ -92,7 +92,6 @@ func TestService_StrategyMutationsPublishEvents(t *testing.T) {
 	created, err := svc.CreateStrategy(store.StrategyRecord{
 		Name:      "SPY 0DTE IC",
 		Structure: "iron_condor",
-		Enabled:   true,
 		Spec:      icSpec,
 	})
 	if err != nil {

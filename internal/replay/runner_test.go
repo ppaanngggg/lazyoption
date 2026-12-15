@@ -143,8 +143,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	cspSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
 	_, err = st.CreateStrategy(store.StrategyRecord{
 		Name:        "SPY Weekly CSP",
-		Enabled:     true,
-		AutoExecute: true,
 		Spec:        cspSpec,
 	})
 	if err != nil {
@@ -160,8 +158,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	_, err = st.CreateStrategy(store.StrategyRecord{
 		Name:            "SPY Auto CC",
 		AutoCCPositions: true,
-		Enabled:         true,
-		AutoExecute:     true,
 		Spec:            ccSpec,
 	})
 	if err != nil {
@@ -297,8 +293,6 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 	orbSpec.Exits = []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
 		Name:        "0DTE ORB Bull Put",
-		Enabled:     true,
-		AutoExecute: true,
 		Spec:        orbSpec,
 	})
 	if err != nil {
@@ -374,20 +368,20 @@ func TestCopyStrategiesAndCopySelectedStrategies(t *testing.T) {
 
 	s1Spec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 7, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.3})
 	s1, err := src.CreateStrategy(store.StrategyRecord{
-		Name: "Enabled CSP", Enabled: true, Spec: s1Spec,
+		Name: "CSP One", Spec: s1Spec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s2Spec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 7, MaxDTE: 21, MinDelta: 0.1, MaxDelta: 0.3})
 	s2, err := src.CreateStrategy(store.StrategyRecord{
-		Name: "Disabled CC", Enabled: false, Spec: s2Spec,
+		Name: "CC Two", Spec: s2Spec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 1. CopyStrategies copies all regardless of Enabled.
+	// 1. CopyStrategies copies all.
 	dstAll, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -402,30 +396,30 @@ func TestCopyStrategiesAndCopySelectedStrategies(t *testing.T) {
 		t.Fatalf("expected 2 copied strategies, got %d", len(allCopied))
 	}
 
-	// 2. CopySelectedStrategies with nil ids copies only enabled strategies.
+	// 2. CopySelectedStrategies with nil ids copies all strategies.
 	dstEnabled, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dstEnabled.Close()
 	snaps, err := CopySelectedStrategies(src, dstEnabled, nil)
-	if err != nil || len(snaps) != 1 || snaps[0].ID != s1.ID {
+	if err != nil || len(snaps) != 2 || snaps[0].ID != s1.ID {
 		t.Fatalf("CopySelectedStrategies(nil): snaps=%+v err=%v", snaps, err)
 	}
 
-	// 3. CopySelectedStrategies with explicit disabled ID copies and enables it.
+	// 3. CopySelectedStrategies with explicit ID copies only that strategy.
 	dstSelected, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dstSelected.Close()
 	snaps2, err := CopySelectedStrategies(src, dstSelected, []int64{s2.ID})
-	if err != nil || len(snaps2) != 1 || snaps2[0].ID != s2.ID || !snaps2[0].Enabled {
+	if err != nil || len(snaps2) != 1 || snaps2[0].ID != s2.ID {
 		t.Fatalf("CopySelectedStrategies([s2]): snaps=%+v err=%v", snaps2, err)
 	}
 	dstList, _ := dstSelected.ListStrategies()
-	if len(dstList) != 1 || !dstList[0].Enabled || dstList[0].Name != "Disabled CC" {
-		t.Fatalf("expected enabled copy of s2, got %+v", dstList)
+	if len(dstList) != 1 || dstList[0].Name != "CC Two" {
+		t.Fatalf("expected copy of s2, got %+v", dstList)
 	}
 }
 
@@ -504,8 +498,6 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	tpSpec.Exits = []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "market"}}
 	s1, err := st.CreateStrategy(store.StrategyRecord{
 		Name:        "Target CSP TP",
-		Enabled:     true,
-		AutoExecute: true,
 		Spec:        tpSpec,
 	})
 	if err != nil {
@@ -518,8 +510,6 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	ignSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
 		Name:        "Ignored CSP",
-		Enabled:     true,
-		AutoExecute: true,
 		Spec:        ignSpec,
 	}); err != nil {
 		t.Fatal(err)
@@ -602,7 +592,7 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 	fixedSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
 	fixedSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"09:45", "14:30"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "Fixed Times CSP", Enabled: true, AutoExecute: false, Spec: fixedSpec,
+		Name: "Fixed Times CSP", Spec: fixedSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +600,7 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 	intSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
 	intSpec.Schedule = engine.ScheduleSpec{Mode: "interval", IntervalMin: 120}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "Interval CSP", Enabled: true, AutoExecute: false, Spec: intSpec,
+		Name: "Interval CSP", Spec: intSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +608,7 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 	manSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
 	manSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name: "Manual CSP", Enabled: true, AutoExecute: false, Spec: manSpec,
+		Name: "Manual CSP", Spec: manSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -675,8 +665,6 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 			ID:          1,
 			Name:        "TTL Cancel CSP",
 			Structure:   "csp",
-			Enabled:     true,
-			AutoExecute: true,
 			Spec:        ttlSpec,
 		},
 	}, clock.Now)
@@ -772,8 +760,6 @@ func TestRunner_0DTE_HoldToExpiration_ClosesTradeGroupsAndReusesSlots(t *testing
 	holdSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
 		Name:        "SPY 0DTE CSP Hold",
-		Enabled:     true,
-		AutoExecute: true,
 		Spec:        holdSpec,
 	})
 	if err != nil {
@@ -889,8 +875,6 @@ func TestRunner_IntervalSchedule_NoScanAtOrAfterExitMinutesBeforeClose(t *testin
 	intExitSpec.Exits = []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
 		Name:        "SPY 0DTE Interval",
-		Enabled:     true,
-		AutoExecute: true,
 		Spec:        intExitSpec,
 	})
 	if err != nil {
@@ -952,8 +936,6 @@ func TestRunner_OnProgress_ReportsStartAndCompletion(t *testing.T) {
 	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
 		Name:        "Progress Test",
-		Enabled:     true,
-		AutoExecute: true,
 		Spec:        spec,
 	}); err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -1014,8 +996,6 @@ func TestRunner_EarlyCloseSkipsExactCloseTrigger(t *testing.T) {
 	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"13:00"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
 		Name:        "13:00 Fixed",
-		Enabled:     true,
-		AutoExecute: true,
 		Spec:        spec,
 	}); err != nil {
 		t.Fatal(err)

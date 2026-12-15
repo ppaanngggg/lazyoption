@@ -44,9 +44,11 @@ type AccountContext struct {
 	HasAccountBP      bool
 }
 
-// AutoExecuteInput holds the scan outcome context needed to auto-execute enabled strategies.
+// AutoExecuteInput holds the scan outcome context needed to auto-execute enabled deployments (live) or strategies (replay).
 type AutoExecuteInput struct {
 	RunID            int64
+	DeploymentID     *int64
+	BrokerAccountID  *int64
 	Mode             string
 	AccountID        string
 	Strategies       []store.StrategyRecord
@@ -56,14 +58,6 @@ type AutoExecuteInput struct {
 	AccountEquity    float64
 	PortfolioRisk    engine.PortfolioRiskSpec
 	StrategyAccounts map[int64]AccountContext
-}
-
-// ExecuteOptions specifies parameters for manual single-signal execution.
-type ExecuteOptions struct {
-	Quantity        int
-	OrderType       string
-	Duration        string
-	BrokerAccountID *int64
 }
 
 // ReplayEnv injects deterministic, self-contained dependencies for offline backtest execution
@@ -324,16 +318,11 @@ func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccoun
 	}, nil
 }
 
-// ExecuteAuto evaluates auto-execute strategies for a completed scan run and places orders on Sandbox.
+// ExecuteAuto evaluates strategies for a completed scan run and places orders via the configured broker.
+// In live mode, callers invoke ExecuteAuto per enabled "auto" deployment (passing DeploymentID + StrategyAccounts);
+// in replay mode, all strategies in Strategies execute against the isolated sim.Broker.
 func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, []string) {
-	hasAuto := false
-	for _, strat := range in.Strategies {
-		if strat.Enabled && strat.AutoExecute {
-			hasAuto = true
-			break
-		}
-	}
-	if !hasAuto {
+	if len(in.Strategies) == 0 {
 		return 0, nil
 	}
 
@@ -363,11 +352,11 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 	}
 	runtimes := make(map[int64]*accountRuntime)
 
-	getRuntime := func(strat store.StrategyRecord) (*accountRuntime, bool) {
+	getRuntime := func(strat store.StrategyRecord, targetAccID *int64) (*accountRuntime, bool) {
 		var key int64
 		acct, hasCtx := in.StrategyAccounts[strat.ID]
 		if !hasCtx {
-			acc, creds, err := e.resolveAccount(strat.BrokerAccountID)
+			acc, creds, err := e.resolveAccount(targetAccID)
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): resolve account: %v", strat.ID, strat.Name, err))
 				return nil, false
@@ -447,26 +436,33 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 	}
 
 	for _, strat := range in.Strategies {
-		if !strat.Enabled || !strat.AutoExecute {
-			continue
+		targetAccID := in.BrokerAccountID
+		if acctCtx, ok := in.StrategyAccounts[strat.ID]; ok && acctCtx.BrokerAccountID != nil {
+			targetAccID = acctCtx.BrokerAccountID
 		}
-		if !e.isReplay && strat.BrokerAccountID == nil {
-			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): skipped auto-execution (no broker_account_id assigned; signal-only)", strat.ID, strat.Name))
+		if !e.isReplay && targetAccID == nil {
+			warnings = append(warnings, fmt.Sprintf("strategy %d (%s): skipped auto-execution (no broker_account_id assigned)", strat.ID, strat.Name))
 			continue
 		}
 
 		func() {
-			unlock := e.lockAccount(strat.BrokerAccountID)
+			unlock := e.lockAccount(targetAccID)
 			defer unlock()
 
-			rt, ok := getRuntime(strat)
+			rt, ok := getRuntime(strat, targetAccID)
 			if !ok {
 				return
 			}
 
-			// Single-strategy max_open_positions check.
+			// Single-strategy / per-deployment max_open_positions check.
 			if strat.Spec.MaxOpenPositions > 0 {
-				activeCount, err := e.store.CountActiveOrdersForStrategy(strat.ID, today)
+				var activeCount int
+				var err error
+				if in.DeploymentID != nil {
+					activeCount, err = e.store.CountActiveOrdersForDeployment(*in.DeploymentID, today)
+				} else {
+					activeCount, err = e.store.CountActiveOrdersForStrategy(strat.ID, today)
+				}
 				if err != nil {
 					warnings = append(warnings, fmt.Sprintf("strategy %d (%s): count active orders: %v", strat.ID, strat.Name, err))
 					return
@@ -478,8 +474,8 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 
 			// Portfolio-level risk policy (BrokerAccount in live/paper, Experiment in replay).
 			riskPolicy := in.PortfolioRisk
-			if !e.isReplay && e.liveStore != nil && riskPolicy.MaxOpenPositions == 0 && riskPolicy.MaxTradesPerDay == 0 && strat.BrokerAccountID != nil {
-				if accRec, aErr := e.liveStore.GetBrokerAccount(*strat.BrokerAccountID); aErr == nil && accRec != nil {
+			if !e.isReplay && e.liveStore != nil && riskPolicy.MaxOpenPositions == 0 && riskPolicy.MaxTradesPerDay == 0 && targetAccID != nil {
+				if accRec, aErr := e.liveStore.GetBrokerAccount(*targetAccID); aErr == nil && accRec != nil {
 					riskPolicy = accRec.RiskPolicy
 				}
 			}
@@ -508,11 +504,15 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				}
 			}
 
-			allGroups, tgErr := e.store.ListTradeGroups(store.TradeGroupFilter{
+			tgFilter := store.TradeGroupFilter{
 				StrategyID: &strat.ID,
 				Status:     "open",
 				Limit:      500,
-			})
+			}
+			if in.DeploymentID != nil {
+				tgFilter.DeploymentID = in.DeploymentID
+			}
+			allGroups, tgErr := e.store.ListTradeGroups(tgFilter)
 			if tgErr != nil {
 				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): list trade groups: %v", strat.ID, strat.Name, tgErr))
 				return
@@ -553,7 +553,13 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				}
 
 			sigKey := contractSignature(sig.Legs)
-			dup, err := e.store.HasActiveOrderForContracts(strat.ID, sigKey, today)
+			var dup bool
+			var err error
+			if in.DeploymentID != nil {
+				dup, err = e.store.HasActiveOrderForDeploymentContracts(*in.DeploymentID, sigKey, today)
+			} else {
+				dup, err = e.store.HasActiveOrderForContracts(strat.ID, sigKey, today)
+			}
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): dedupe check: %v", strat.ID, strat.Name, err))
 				continue
@@ -595,6 +601,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			stratID := strat.ID
 
 			orderRec := store.TradeOrderRecord{
+				DeploymentID:      in.DeploymentID,
 				StrategyID:        &stratID,
 				StrategyName:      strat.Name,
 				BrokerAccountID:   rt.acct.BrokerAccountID,
@@ -686,126 +693,6 @@ func computeOrderQuantity(sizing engine.SizingSpec, accountEquity float64, sig s
 		}
 		return sizing.Quantity
 	}
-}
-
-// ExecuteSignal manually submits a single signal as an order on Tradier Sandbox.
-func (e *Executor) ExecuteSignal(ctx context.Context, signalID int64, opts ExecuteOptions) (store.TradeOrderRecord, error) {
-	if opts.Quantity < 1 {
-		opts.Quantity = 1
-	}
-	if opts.OrderType == "" {
-		opts.OrderType = "limit"
-	}
-	if opts.Duration == "" {
-		opts.Duration = "day"
-	}
-
-	sig, err := e.store.GetSignalByID(signalID)
-	if err != nil {
-		return store.TradeOrderRecord{}, err
-	}
-	if sig == nil {
-		return store.TradeOrderRecord{}, store.ErrNotFound
-	}
-	if len(sig.Legs) == 0 {
-		return store.TradeOrderRecord{}, ErrNoLegs
-	}
-
-	var stratID int64
-	var stratName string
-	targetBrokerAccountID := opts.BrokerAccountID
-	if sig.StrategyID != nil {
-		stratID = *sig.StrategyID
-		if strat, sErr := e.store.GetStrategy(stratID); sErr == nil && strat != nil {
-			stratName = strat.Name
-			if targetBrokerAccountID == nil {
-				targetBrokerAccountID = strat.BrokerAccountID
-			}
-		}
-	}
-
-	if targetBrokerAccountID == nil {
-		return store.TradeOrderRecord{}, ErrNoBrokerAccount
-	}
-
-	acc, creds, err := e.resolveAccount(targetBrokerAccountID)
-	if err != nil {
-		return store.TradeOrderRecord{}, err
-	}
-	client, mode, err := e.ResolveTradingBroker(creds)
-	if err != nil {
-		return store.TradeOrderRecord{}, err
-	}
-
-	var accIDPtr *int64
-	var accName string
-	if acc != nil {
-		idCopy := acc.ID
-		accIDPtr = &idCopy
-		accName = acc.Name
-	}
-
-	unlock := e.lockAccount(accIDPtr)
-	defer unlock()
-
-	isPenny := true
-	if pp, ok := client.(broker.PennyProgramProvider); ok {
-		if v, known := pp.IsPennyProgram(sig.Symbol); known {
-			isPenny = v
-		}
-	}
-	req := buildOrderRequestWithTick(*sig, opts.Quantity, opts.OrderType, opts.Duration, stratID, isPenny)
-	clientTag := nextClientTag(e.now())
-	req.Tag = clientTag
-	sigIDCopy := sig.ID
-	runID := sig.RunID
-
-	orderRec := store.TradeOrderRecord{
-		StrategyID:        sig.StrategyID,
-		StrategyName:      stratName,
-		BrokerAccountID:   accIDPtr,
-		BrokerAccountName: accName,
-		SignalID:          &sigIDCopy,
-		RunID:             &runID,
-		ClientTag:         clientTag,
-		Mode:              mode,
-		Symbol:            sig.Symbol,
-		Structure:         sig.Structure,
-		Expiration:        sig.Expiration,
-		Legs:              sig.Legs,
-		ContractKey:       contractSignature(sig.Legs),
-		Quantity:          opts.Quantity,
-		OrderType:         req.OrderType,
-		Duration:          req.Duration,
-		LimitPrice:        req.Price,
-		InitialLimitPrice: req.Price,
-		Collateral:        sig.Collateral * float64(opts.Quantity),
-		MaxProfit:         sig.MaxProfit * float64(opts.Quantity),
-		MaxLoss:           sig.MaxLoss * float64(opts.Quantity),
-		Status:            "submitting",
-		TriggerSource:     "manual",
-	}
-
-	createdOrder, err := e.store.CreateTradeOrder(orderRec)
-	if err != nil {
-		return store.TradeOrderRecord{}, err
-	}
-
-	resp, placeErr := client.PlaceOrder(ctx, creds.AccountID, req)
-	if placeErr != nil {
-		_ = e.store.UpdateTradeOrderSubmission(createdOrder.ID, "", "rejected", placeErr.Error())
-		return store.TradeOrderRecord{}, fmt.Errorf("%w: %v", ErrBrokerRejected, placeErr)
-	}
-
-	if err := e.store.UpdateTradeOrderSubmission(createdOrder.ID, resp.ID, "open", ""); err != nil {
-		return store.TradeOrderRecord{}, err
-	}
-	if updated, gErr := e.store.GetTradeOrder(createdOrder.ID); gErr == nil && updated != nil {
-		return *updated, nil
-	}
-	createdOrder.BrokerOrderID = resp.ID
-	createdOrder.Status = "open"
-	return createdOrder, nil
 }
 
 // SyncOrders fetches latest order statuses from the trading broker, updates local records, and returns all orders.

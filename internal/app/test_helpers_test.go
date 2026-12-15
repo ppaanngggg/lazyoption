@@ -352,7 +352,7 @@ func (f *fakeBroker) counts() (quoteCalls, orderCalls int) {
 	return f.quoteCalls, f.orderCalls
 }
 
-func validCSPStrategy(name string, brokerAccountID *int64) store.StrategyRecord {
+func validCSPStrategy(name string, _ *int64) store.StrategyRecord {
 	spec, err := engine.BuildPreset("csp", engine.PresetOptions{
 		Symbols:  []string{"SPY"},
 		MinDTE:   1,
@@ -371,12 +371,9 @@ func validCSPStrategy(name string, brokerAccountID *int64) store.StrategyRecord 
 	spec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
 	spec.MaxOpenPositions = 5
 	return store.StrategyRecord{
-		Name:            name,
-		BrokerAccountID: brokerAccountID,
-		Structure:       "csp",
-		Enabled:         true,
-		AutoExecute:     false,
-		Spec:            spec,
+		Name:      name,
+		Structure: "csp",
+		Spec:      spec,
 	}
 }
 

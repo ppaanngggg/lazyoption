@@ -163,7 +163,18 @@ func (r *Runtime) Reconcile() {
 		stratByID[st.ID] = st
 	}
 
-	r.reconcileStrategies(rootCtx, strategies)
+	enabledTrue := true
+	deployments, err := r.cfg.Store.ListDeployments(store.DeploymentFilter{Enabled: &enabledTrue})
+	if err != nil {
+		log.Printf("runtime: list enabled deployments failed: %v", err)
+		return
+	}
+	deployedStrategyIDs := make(map[int64]bool, len(deployments))
+	for _, dep := range deployments {
+		deployedStrategyIDs[dep.StrategyID] = true
+	}
+
+	r.reconcileStrategies(rootCtx, strategies, deployedStrategyIDs)
 	r.reconcileTradeGroups(rootCtx, stratByID)
 }
 
@@ -184,13 +195,14 @@ func strategySpecHash(st store.StrategyRecord) string {
 func (r *Runtime) reconcileStrategies(
 	rootCtx context.Context,
 	strategies []store.StrategyRecord,
+	deployedStrategyIDs map[int64]bool,
 ) {
 	desired := make(map[int64]struct {
 		strat store.StrategyRecord
 		hash  string
 	})
 	for _, st := range strategies {
-		if !st.Enabled {
+		if !deployedStrategyIDs[st.ID] {
 			continue
 		}
 		if st.Spec.Schedule.Mode != "interval" && st.Spec.Schedule.Mode != "fixed_times" {

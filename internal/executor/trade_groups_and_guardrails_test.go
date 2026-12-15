@@ -115,7 +115,7 @@ func TestClassifyReconciliationStatus_AndReconcileAccount(t *testing.T) {
 	ctx := context.Background()
 
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name: "Recon Sandbox", Provider: "tradier", Env: "sandbox", AccountID: "VA-RECON", Token: "tok", IsDefault: true,
+		Name: "Recon Sandbox", Provider: "tradier", Env: "sandbox", AccountID: "VA-RECON", Token: "tok",
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
@@ -184,7 +184,7 @@ func TestTradeGroups_ClaimMarkClose_AndGuardrails(t *testing.T) {
 	ctx := context.Background()
 
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name: "Sandbox TG", Provider: "tradier", Env: "sandbox", AccountID: "VA-TG", Token: "tok", IsDefault: true,
+		Name: "Sandbox TG", Provider: "tradier", Env: "sandbox", AccountID: "VA-TG", Token: "tok",
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
@@ -289,7 +289,7 @@ func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 	exec.SetMarketHoursOnly(true)
 
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name: "Exit Sandbox", Provider: "alpaca", Env: "sandbox", AccountID: "PK-EXIT", Token: "tok", IsDefault: true,
+		Name: "Exit Sandbox", Provider: "alpaca", Env: "sandbox", AccountID: "PK-EXIT", Token: "tok",
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
@@ -306,10 +306,8 @@ func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 	})
 
 	strat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "TP/SL CSP",
-		BrokerAccountID: &acc.ID,
-		Structure:       "csp",
-		Enabled:         true,
+		Name:      "TP/SL CSP",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols: []string{"SPY"},
 			Exits: []engine.ExitRuleSpec{
@@ -370,17 +368,12 @@ func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 	}
 }
 
-func TestExecuteSignalAndCancelOrder_Guardrails(t *testing.T) {
+func TestExecuteAutoAndCancelOrder_Guardrails(t *testing.T) {
 	exec, st, _ := setupExecutorUnitTest(t)
 	ctx := context.Background()
 
-	// Missing signal -> ErrNotFound.
-	if _, err := exec.ExecuteSignal(ctx, 9999, ExecuteOptions{}); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("ExecuteSignal(missing) err=%v, want ErrNotFound", err)
-	}
-
 	prodAcc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
-		Name: "Prod", Provider: "tradier", Env: "production", AccountID: "LIVE-1", Token: "tok", IsDefault: true,
+		Name: "Prod", Provider: "tradier", Env: "production", AccountID: "LIVE-1", Token: "tok",
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount(prod): %v", err)
@@ -392,6 +385,20 @@ func TestExecuteSignalAndCancelOrder_Guardrails(t *testing.T) {
 		t.Fatalf("CreateBrokerAccount(sandbox): %v", err)
 	}
 
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "Guardrail CSP",
+		Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols:          []string{"SPY"},
+			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
+			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			MaxOpenPositions: 5,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
 	tb := &tgTestBroker{}
 	exec.SetBrokerFactory(func(creds broker.Credentials) (broker.Broker, string, error) {
 		if creds.Env == "production" {
@@ -400,44 +407,49 @@ func TestExecuteSignalAndCancelOrder_Guardrails(t *testing.T) {
 		return tb, "sandbox", nil
 	})
 
-	run, err := st.CreateScanRun("manual", nil, "sandbox")
+	run, err := st.CreateScanRun("scheduled", &strat.ID, "sandbox")
 	if err != nil {
 		t.Fatalf("CreateScanRun: %v", err)
 	}
 	if err := st.SaveScanSignals(run.ID, []store.SignalRecord{
-		{RunID: run.ID, Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19", NetCredit: 2.00, Legs: nil},
+		{RunID: run.ID, StrategyID: &strat.ID, Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19", NetCredit: 2.00, SufficientBP: true, Legs: nil},
 		{
-			RunID: run.ID, Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19", NetCredit: 2.50,
-			Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, Expiration: "2026-06-19", ContractSymbol: "SPY260619P00500000"}},
+			RunID: run.ID, StrategyID: &strat.ID, Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19", NetCredit: 2.50, SufficientBP: true,
+			Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, Expiration: "2026-06-19", ContractSymbol: "SPY260619P00500000", Quantity: 1}},
 		},
 	}); err != nil {
 		t.Fatalf("SaveScanSignals: %v", err)
 	}
-	sigs, _ := st.ListSignals(store.SignalFilter{RunID: &run.ID})
-	var leglessID, validSigID int64
-	for _, s := range sigs {
-		if len(s.Legs) == 0 {
-			leglessID = s.ID
-		} else {
-			validSigID = s.ID
-		}
+
+	// Production account execution is allowed (legless signal is skipped, valid signal is placed).
+	placedProd, warnings := exec.ExecuteAuto(ctx, AutoExecuteInput{
+		RunID:           run.ID,
+		Mode:            "live",
+		BrokerAccountID: &prodAcc.ID,
+		AccountID:       prodAcc.AccountID,
+		Strategies:      []store.StrategyRecord{strat},
+		OptionBP:        50000,
+	})
+	if placedProd != 1 || len(warnings) != 0 {
+		t.Fatalf("ExecuteAuto(prod) = (placed=%d, warnings=%v), want 1/none", placedProd, warnings)
+	}
+	prodOrders, _ := st.ListTradeOrders(store.TradeOrderFilter{BrokerAccountID: &prodAcc.ID})
+	if len(prodOrders) != 1 || (prodOrders[0].Mode != "production" && prodOrders[0].Mode != "live") {
+		t.Fatalf("expected 1 production/live order, got %+v", prodOrders)
 	}
 
-	// Legless signal -> ErrNoLegs.
-	if _, err := exec.ExecuteSignal(ctx, leglessID, ExecuteOptions{BrokerAccountID: &sandboxAcc.ID}); !errors.Is(err, ErrNoLegs) {
-		t.Fatalf("ExecuteSignal(legless) err=%v, want ErrNoLegs", err)
-	}
-
-	// Production account execution is allowed.
-	prodOrd, err := exec.ExecuteSignal(ctx, validSigID, ExecuteOptions{BrokerAccountID: &prodAcc.ID, Quantity: 1, OrderType: "limit"})
-	if err != nil || (prodOrd.Mode != "production" && prodOrd.Mode != "live") {
-		t.Fatalf("ExecuteSignal(prod) = (%+v, %v), want production/live order", prodOrd, err)
-	}
-
-	// Broker rejection persists rejected order in store and returns ErrBrokerRejected.
+	// Broker rejection persists rejected order in store and records warning.
 	tb.placeErr = errors.New("insufficient buying power")
-	if _, err := exec.ExecuteSignal(ctx, validSigID, ExecuteOptions{BrokerAccountID: &sandboxAcc.ID, Quantity: 1}); !errors.Is(err, ErrBrokerRejected) {
-		t.Fatalf("ExecuteSignal(broker reject) err=%v, want ErrBrokerRejected", err)
+	placedRej, rejWarnings := exec.ExecuteAuto(ctx, AutoExecuteInput{
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: &sandboxAcc.ID,
+		AccountID:       sandboxAcc.AccountID,
+		Strategies:      []store.StrategyRecord{strat},
+		OptionBP:        50000,
+	})
+	if placedRej != 0 || len(rejWarnings) == 0 {
+		t.Fatalf("ExecuteAuto(broker reject) = (placed=%d, warnings=%v), want 0 and warning", placedRej, rejWarnings)
 	}
 	persistedOrders, err := st.ListTradeOrders(store.TradeOrderFilter{BrokerAccountID: &sandboxAcc.ID})
 	if err != nil || len(persistedOrders) != 1 || persistedOrders[0].Status != "rejected" {
@@ -451,11 +463,29 @@ func TestExecuteSignalAndCancelOrder_Guardrails(t *testing.T) {
 
 	// Successful sandbox execution + cancel.
 	tb.placeErr = nil
-	okOrd, err := exec.ExecuteSignal(ctx, validSigID, ExecuteOptions{BrokerAccountID: &sandboxAcc.ID, Quantity: 1, OrderType: "limit"})
-	if err != nil {
-		t.Fatalf("ExecuteSignal(sandbox): %v", err)
+	placedOK, okWarnings := exec.ExecuteAuto(ctx, AutoExecuteInput{
+		RunID:           run.ID,
+		Mode:            "sandbox",
+		BrokerAccountID: &sandboxAcc.ID,
+		AccountID:       sandboxAcc.AccountID,
+		Strategies:      []store.StrategyRecord{strat},
+		OptionBP:        50000,
+	})
+	if placedOK != 1 || len(okWarnings) != 0 {
+		t.Fatalf("ExecuteAuto(sandbox) = (placed=%d, warnings=%v), want 1/none", placedOK, okWarnings)
 	}
-	canceled, err := exec.CancelOrder(ctx, okOrd.ID)
+	allSandbox, _ := st.ListTradeOrders(store.TradeOrderFilter{BrokerAccountID: &sandboxAcc.ID})
+	var openOrdID int64
+	for _, o := range allSandbox {
+		if o.Status == "open" {
+			openOrdID = o.ID
+			break
+		}
+	}
+	if openOrdID == 0 {
+		t.Fatalf("expected an open sandbox order, got %+v", allSandbox)
+	}
+	canceled, err := exec.CancelOrder(ctx, openOrdID)
 	if err != nil {
 		t.Fatalf("CancelOrder(open): %v", err)
 	}

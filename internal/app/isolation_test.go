@@ -7,20 +7,19 @@ import (
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
-	"lazyoption/internal/executor"
 	"lazyoption/internal/store"
 )
 
-func TestIsolation_BrokerAccountDefaultsAndHealth(t *testing.T) {
+func TestIsolation_BrokerAccountHealth(t *testing.T) {
 	env := setupTestService(t)
 	svc := env.svc
 
 	h0 := svc.Health()
-	if h0.Status != "ok" || h0.BrokerConfigured || h0.BrokerAccountsCount != 0 || h0.DefaultBrokerAccount != nil {
+	if h0.Status != "ok" || h0.BrokerConfigured || h0.BrokerAccountsCount != 0 {
 		t.Fatalf("unexpected initial health: %+v", h0)
 	}
 
-	acc1, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+	_, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
 		Name:      "Tradier Sandbox",
 		Provider:  "alpaca",
 		Env:       "sandbox",
@@ -42,33 +41,16 @@ func TestIsolation_BrokerAccountDefaultsAndHealth(t *testing.T) {
 	}
 
 	h1 := svc.Health()
-	if !h1.BrokerConfigured || h1.BrokerAccountsCount != 2 || h1.Mode != "sandbox" {
-		t.Fatalf("unexpected health with sandbox default: %+v", h1)
-	}
-	if h1.DefaultBrokerAccount == nil || h1.DefaultBrokerAccount.ID != acc1.ID {
-		t.Fatalf("expected acc1 as default, got %+v", h1.DefaultBrokerAccount)
+	if !h1.BrokerConfigured || h1.BrokerAccountsCount != 2 {
+		t.Fatalf("unexpected health with 2 accounts: %+v", h1)
 	}
 
-	// Promote acc2 (production) to default -> Health mode switches to "live".
-	accounts, err := svc.SetDefaultBrokerAccount(acc2.ID)
-	if err != nil {
-		t.Fatalf("SetDefaultBrokerAccount: %v", err)
-	}
-	if len(accounts) != 2 {
-		t.Fatalf("expected 2 accounts, got %d", len(accounts))
-	}
-	h2 := svc.Health()
-	if h2.Mode != "live" || h2.DefaultBrokerAccount == nil || h2.DefaultBrokerAccount.ID != acc2.ID {
-		t.Fatalf("expected live mode with acc2 default, got %+v", h2)
-	}
-
-	// Delete default acc2 -> acc1 is promoted back to default and mode returns to sandbox.
 	if err := svc.DeleteBrokerAccount(acc2.ID); err != nil {
 		t.Fatalf("DeleteBrokerAccount(acc2): %v", err)
 	}
 	h3 := svc.Health()
-	if h3.BrokerAccountsCount != 1 || h3.Mode != "sandbox" || h3.DefaultBrokerAccount == nil || h3.DefaultBrokerAccount.ID != acc1.ID {
-		t.Fatalf("expected fallback to acc1 sandbox default, got %+v", h3)
+	if h3.BrokerAccountsCount != 1 || !h3.BrokerConfigured {
+		t.Fatalf("expected 1 remaining broker account, got %+v", h3)
 	}
 }
 
@@ -106,15 +88,21 @@ func TestIsolation_SplitMarketDataAndTradingBroker(t *testing.T) {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
 
-	strat := validCSPStrategy("Split CSP", &acc.ID)
-	strat.AutoExecute = true
-	if _, err := svc.CreateStrategy(strat); err != nil {
+	stratRec, err := svc.CreateStrategy(validCSPStrategy("Split CSP", nil))
+	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID:      stratRec.ID,
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &acc.ID,
+	}); err != nil {
+		t.Fatalf("CreateDeployment: %v", err)
+	}
 
-	run, err := svc.RunScan(ctx, nil)
+	run, err := svc.RunScheduledStrategyForTest(ctx, stratRec.ID)
 	if err != nil {
-		t.Fatalf("RunScan: %v", err)
+		t.Fatalf("RunScheduledStrategyForTest: %v", err)
 	}
 	if run.SignalCount == 0 || run.OrderCount == 0 {
 		t.Fatalf("expected signals and auto-executed order, got %+v", run)
@@ -167,7 +155,7 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 	})
 
 	acc1, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
-		Name: "Account One", Provider: "alpaca", Env: "sandbox", AccountID: "ACC-1", Token: "tok-1", IsDefault: true,
+		Name: "Account One", Provider: "alpaca", Env: "sandbox", AccountID: "ACC-1", Token: "tok-1",
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount acc1: %v", err)
@@ -195,29 +183,42 @@ func TestIsolation_MultiAccountScopedPortfolioOrdersAndSync(t *testing.T) {
 		t.Fatalf("unexpected acc2 portfolio: %+v", p2)
 	}
 
-	// Create one strategy bound to acc1 (SPY) and one bound to acc2 (AAPL).
-	s1 := validCSPStrategy("Acc1 SPY CSP", &acc1.ID)
+	// Create two static strategies and deploy s1 -> acc1 (SPY) and s2 -> acc2 (AAPL).
+	s1 := validCSPStrategy("Acc1 SPY CSP", nil)
 	s1.Spec.Symbols = []string{"SPY"}
-	s1.AutoExecute = true
 	s1Rec, err := svc.CreateStrategy(s1)
 	if err != nil {
 		t.Fatalf("CreateStrategy s1: %v", err)
 	}
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID:      s1Rec.ID,
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &acc1.ID,
+	}); err != nil {
+		t.Fatalf("CreateDeployment s1: %v", err)
+	}
 
-	s2 := validCSPStrategy("Acc2 AAPL CSP", &acc2.ID)
+	s2 := validCSPStrategy("Acc2 AAPL CSP", nil)
 	s2.Spec.Symbols = []string{"AAPL"}
-	s2.AutoExecute = true
 	s2Rec, err := svc.CreateStrategy(s2)
 	if err != nil {
 		t.Fatalf("CreateStrategy s2: %v", err)
 	}
-
-	run, err := svc.RunScan(ctx, nil)
-	if err != nil {
-		t.Fatalf("RunScan: %v", err)
+	if _, err := svc.CreateDeployment(app.CreateDeploymentInput{
+		StrategyID:      s2Rec.ID,
+		Mode:            store.DeploymentModeAuto,
+		BrokerAccountID: &acc2.ID,
+	}); err != nil {
+		t.Fatalf("CreateDeployment s2: %v", err)
 	}
-	if run.OrderCount != 2 {
-		t.Fatalf("expected 2 auto orders (one per account), got %+v", run)
+
+	run1, err := svc.RunScheduledStrategyForTest(ctx, s1Rec.ID)
+	if err != nil || run1.OrderCount != 1 {
+		t.Fatalf("RunScheduledStrategyForTest(s1): run=%+v err=%v", run1, err)
+	}
+	run2, err := svc.RunScheduledStrategyForTest(ctx, s2Rec.ID)
+	if err != nil || run2.OrderCount != 1 {
+		t.Fatalf("RunScheduledStrategyForTest(s2): run=%+v err=%v", run2, err)
 	}
 
 	ordersAcc1, err := svc.ListOrders(store.TradeOrderFilter{BrokerAccountID: &acc1.ID})
@@ -266,18 +267,7 @@ func TestIsolation_ExperimentDoesNotPolluteLiveData(t *testing.T) {
 	svc := env.svc
 	seedMarketLake(t, env.dataDir)
 
-	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
-		Name:      "Replay Isolated Account",
-		Provider:  "alpaca",
-		Env:       "sandbox",
-		AccountID: "PK-ISO",
-		Token:     "tok",
-	})
-	if err != nil {
-		t.Fatalf("CreateBrokerAccount: %v", err)
-	}
-	strat := validCSPStrategy("Replay CSP", &acc.ID)
-	strat.AutoExecute = true
+	strat := validCSPStrategy("Replay CSP", nil)
 	strat.Spec.Entry.OrderType = "market"
 	stratRec, err := svc.CreateStrategy(strat)
 	if err != nil {
@@ -339,7 +329,4 @@ func TestIsolation_ExperimentDoesNotPolluteLiveData(t *testing.T) {
 	if _, err := svc.GetExperiment(done.ID); !errors.Is(err, app.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
 	}
-
-	// Sanity check unused import guard.
-	_ = executor.ExecuteOptions{}
 }
