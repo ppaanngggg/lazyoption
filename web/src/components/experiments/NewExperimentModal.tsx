@@ -26,7 +26,6 @@ function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strate
     id,
     name: payload.name,
     structure: payload.structure ?? 'custom',
-    auto_cc_positions: Boolean(payload.auto_cc_positions),
     spec: payload.spec,
     created_at: '',
     updated_at: '',
@@ -255,7 +254,7 @@ export function NewExperimentModal({
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-xs text-(--e-muted)">
-                        <span>{(st.spec?.symbols ?? []).join(', ') || 'Auto CC'}</span>
+                        <span>{(st.spec?.symbols ?? []).join(', ') || 'No symbols'}</span>
                         <span>·</span>
                         <span>{formatSpecSchedule(st.spec)}</span>
                       </div>
@@ -322,7 +321,7 @@ export function NewExperimentModal({
                           </span>
                         </span>
                         <span className="font-mono-num text-xs text-(--e-secondary) shrink-0">
-                          {(st.spec?.symbols ?? []).join(', ') || 'Auto CC'}
+                          {(st.spec?.symbols ?? []).join(', ') || 'No symbols'}
                         </span>
                       </label>
                     )

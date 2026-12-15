@@ -398,7 +398,6 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
       await api.createStrategy({
         name: st.name,
         structure: st.structure,
-        auto_cc_positions: st.auto_cc_positions,
         spec: st.spec,
       })
       return key
@@ -502,7 +501,7 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
                       {STRATEGY_META[st.structure]?.label ?? st.structure}
                     </span>
                     <span className="font-mono-num text-xs text-(--e-ink)">
-                      {(st.spec?.symbols ?? []).join(', ') || 'Auto CC'}
+                      {(st.spec?.symbols ?? []).join(', ') || 'No symbols'}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-num text-xs text-(--e-muted)">

@@ -173,7 +173,7 @@ export const GLOSSARY = {
   market_filters: {
     title: 'Market Regime Filters',
     description:
-      'Composable pre-scan gates evaluated on the underlying before option evaluation: Opening Range Breakout (ORB), Trend (VWAP / EMA), Overnight Gap %, and Volatility Regime (ATM IV / Expected Move %).',
+      'Composable pre-scan gates evaluated on the underlying before option evaluation: Opening Range Breakout (ORB), VWAP Trend, Overnight Gap %, and Volatility Regime (ATM IV / Expected Move %).',
   },
   exit_rules: {
     title: 'Exit Rules',
@@ -194,11 +194,6 @@ export const GLOSSARY = {
     title: 'Filter by Buying Power',
     description:
       'Excludes signals whose required collateral exceeds the account’s available option buying power.',
-  },
-  auto_cc_positions: {
-    title: 'Auto Covered Call Positions',
-    description:
-      'Automatically scans stocks currently held in 100-share lots in the account for covered call opportunities.',
   },
   pop: {
     title: 'POP · Probability of Profit',
@@ -229,7 +224,7 @@ export const GLOSSARY = {
   schedule_mode: {
     title: 'Schedule Mode',
     description:
-      'Controls when the strategy scans: Fixed Times (specific US Eastern HH:MM timestamps), Interval (every N minutes), or Manual.',
+      'Controls when the strategy scans: Fixed Times (specific US Eastern HH:MM timestamps) or Interval (every N minutes).',
   },
   orb_filter: {
     title: 'ORB · Opening Range Breakout Filter',
@@ -450,12 +445,10 @@ export function formatORBFilterLabel(raw: string): string {
 
 export function formatScheduleModeLabel(raw: string): string {
   switch (raw) {
-    case 'fixed_times':
-      return 'Fixed Times'
     case 'interval':
       return 'Interval'
     default:
-      return 'Manual'
+      return 'Fixed Times'
   }
 }
 

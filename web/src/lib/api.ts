@@ -137,7 +137,7 @@ export type PricingMode = 'mid' | 'natural'
 export type RankBy = 'risk_adjusted' | 'target_fit' | 'pop' | 'annual_return'
 export type OrderType = 'limit' | 'market'
 export type OrderDuration = 'day' | 'gtc'
-export type ScheduleMode = 'manual' | 'interval' | 'fixed_times'
+export type ScheduleMode = 'interval' | 'fixed_times'
 
 export interface TimeWindow {
   start: string
@@ -158,8 +158,7 @@ export interface FilterSpec {
   type: FilterType
   window_min?: number
   mode?: 'breakout_up' | 'breakout_down' | 'inside_range' | string
-  indicator?: 'vwap' | 'ema' | string
-  period?: number
+  indicator?: 'vwap' | string
   relation?: 'above' | 'below' | string
   metric?: 'atm_iv' | 'expected_move_pct' | string
   min?: number
@@ -270,7 +269,6 @@ export interface Strategy {
   id: number
   name: string
   structure: StrategyType
-  auto_cc_positions: boolean
   spec: StrategySpec
   created_at: string
   updated_at: string
@@ -279,7 +277,6 @@ export interface Strategy {
 export type StrategyPayload = {
   name: string
   structure?: StrategyType
-  auto_cc_positions?: boolean
   spec: StrategySpec
 }
 

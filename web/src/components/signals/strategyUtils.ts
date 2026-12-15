@@ -23,7 +23,6 @@ export function strategyToPayload(
   return {
     name: strat.name,
     structure: strat.structure,
-    auto_cc_positions: strat.auto_cc_positions,
     spec: strat.spec,
     ...overrides,
   }
@@ -74,8 +73,8 @@ const WEEKDAY_SHORT = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri']
 
 export function formatSpecSchedule(spec: StrategySpec | undefined): string {
   const sched = spec?.schedule
-  if (!sched) return 'Manual'
-  let base = 'Manual'
+  if (!sched) return 'Fixed Times'
+  let base = 'Fixed Times'
   if (sched.mode === 'interval') {
     base = `Every ${sched.interval_min || 15}m`
     if (sched.entry_window?.start || sched.entry_window?.end) {

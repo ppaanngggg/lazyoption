@@ -520,9 +520,7 @@ export function StrategyDetailView() {
           <span className="font-mono-num">
             {(strategy.spec?.symbols?.length ?? 0) > 0
               ? strategy.spec.symbols.join(', ')
-              : strategy.auto_cc_positions
-                ? 'Auto-detected Stock Positions'
-                : 'No symbols'}
+              : 'No symbols'}
           </span>
           <span className="text-(--e-muted)">·</span>
           <span className="font-mono-num text-(--e-muted)">

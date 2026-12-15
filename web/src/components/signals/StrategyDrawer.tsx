@@ -22,6 +22,7 @@ import { getStrategyMeta, RANK_BY_META, RANK_BY_OPTIONS } from '../../lib/format
 import { queryKeys } from '../../lib/queryKeys'
 import { InfoTip } from '../ui/InfoTip'
 import { INPUT_CLASS } from '../ui/Modal'
+import { type SelectOption, SelectWithHints } from '../ui/SelectWithHints'
 import { createDefaultStrategySpec } from './strategyUtils'
 
 interface StrategyDrawerProps {
@@ -44,29 +45,280 @@ const WEEKDAYS = [
   { id: 5, label: 'Fri' },
 ]
 
-const FILTER_TYPE_LABELS: Record<FilterType, string> = {
-  orb: 'Opening Range (ORB)',
-  trend: 'Trend (VWAP / EMA)',
-  gap: 'Overnight Gap %',
-  vol_regime: 'Volatility Regime',
-}
+const SCHEDULE_MODE_OPTIONS: readonly SelectOption<ScheduleMode>[] = [
+  {
+    value: 'fixed_times',
+    label: 'Fixed Times (ET)',
+    description:
+      'Scans at specific US Eastern HH:MM timestamps each allowed trading day (e.g. 09:45, 10:30).',
+  },
+  {
+    value: 'interval',
+    label: 'Interval (Minutes)',
+    description:
+      'Scans repeatedly every N minutes during regular market hours, optionally restricted by Window Start / End (ET).',
+  },
+]
 
-const EXIT_TRIGGER_LABELS: Record<ExitTriggerType, string> = {
-  profit_pct: 'Take Profit (% of Credit)',
-  loss_pct: 'Stop Loss (% of Credit)',
-  trailing_stop: 'Trailing Stop (Giveback %)',
-  breakeven: 'Breakeven Stop',
-  underlying_breach: 'Underlying Strike Breach',
-  short_delta_gte: 'Short Delta ≥',
-  time_before_close: 'Minutes Before Close',
-  dte_lte: 'DTE ≤',
-}
+const FILTER_TYPE_OPTIONS: readonly SelectOption<FilterType>[] = [
+  {
+    value: 'orb',
+    label: 'Opening Range (ORB)',
+    description:
+      'Compares spot price against the high/low established during the first N minutes after the 09:30 ET open.',
+  },
+  {
+    value: 'trend',
+    label: 'VWAP Trend',
+    description:
+      'Checks whether the underlying spot price is strictly above or below today’s cumulative intraday VWAP.',
+  },
+  {
+    value: 'gap',
+    label: 'Overnight Gap %',
+    description:
+      'Filters by the session opening gap percentage: (Session Open − Prior Close) / Prior Close.',
+  },
+  {
+    value: 'vol_regime',
+    label: 'Volatility Regime',
+    description:
+      'Filters by nearest-expiration ATM Implied Volatility or ATM Straddle Expected Move %.',
+  },
+]
 
-const LEG_SELECTOR_LABELS: Record<LegSelectorMode, string> = {
-  delta: 'Target Delta Range',
-  atm: 'At-The-Money (ATM)',
-  offset_from: 'Strike Offset From Leg',
-  delta_from: 'Delta Range From Leg',
+const ORB_MODE_OPTIONS: readonly SelectOption<'breakout_up' | 'breakout_down' | 'inside_range'>[] =
+  [
+    {
+      value: 'breakout_up',
+      label: 'Breakout Up',
+      description: 'Passes only when spot price is strictly above the Opening Range High.',
+    },
+    {
+      value: 'breakout_down',
+      label: 'Breakout Down',
+      description: 'Passes only when spot price is strictly below the Opening Range Low.',
+    },
+    {
+      value: 'inside_range',
+      label: 'Inside Range',
+      description: 'Passes only when spot price stays within [ORB Low, ORB High].',
+    },
+  ]
+
+const VWAP_RELATION_OPTIONS: readonly SelectOption<'above' | 'below'>[] = [
+  {
+    value: 'above',
+    label: 'Spot Above VWAP',
+    description:
+      'Passes only when underlying spot price is strictly above today’s cumulative VWAP (bullish intraday bias).',
+  },
+  {
+    value: 'below',
+    label: 'Spot Below VWAP',
+    description:
+      'Passes only when underlying spot price is strictly below today’s cumulative VWAP (bearish intraday bias).',
+  },
+]
+
+const VOL_METRIC_OPTIONS: readonly SelectOption<'atm_iv' | 'expected_move_pct'>[] = [
+  {
+    value: 'atm_iv',
+    label: 'ATM IV',
+    description:
+      'Nearest-expiration at-the-money implied volatility as a decimal (e.g. 0.20 = 20% IV).',
+  },
+  {
+    value: 'expected_move_pct',
+    label: 'Expected Move %',
+    description:
+      'Nearest-expiration ATM straddle mid-price divided by spot (e.g. 0.015 = 1.5% implied move).',
+  },
+]
+
+const LEG_SIDE_OPTIONS: readonly SelectOption<'sell' | 'buy'>[] = [
+  {
+    value: 'sell',
+    label: 'Sell',
+    description:
+      'Short option leg: collects premium upfront (credit) and carries assignment obligation.',
+  },
+  {
+    value: 'buy',
+    label: 'Buy',
+    description:
+      'Long option leg: pays premium upfront (debit) for directional exposure or defined-risk wing protection.',
+  },
+]
+
+const LEG_RIGHT_OPTIONS: readonly SelectOption<'put' | 'call'>[] = [
+  {
+    value: 'put',
+    label: 'Put',
+    description: 'Put option contract (gains value when the underlying falls below the strike).',
+  },
+  {
+    value: 'call',
+    label: 'Call',
+    description: 'Call option contract (gains value when the underlying rises above the strike).',
+  },
+]
+
+const LEG_SELECTOR_OPTIONS: readonly SelectOption<LegSelectorMode>[] = [
+  {
+    value: 'delta',
+    label: 'Target Delta Range',
+    description:
+      'Selects contracts whose absolute Black-Scholes |Delta| falls within [Min |Delta|, Max |Delta|].',
+  },
+  {
+    value: 'atm',
+    label: 'At-The-Money (ATM)',
+    description: 'Selects the strike closest to the current underlying spot price.',
+  },
+  {
+    value: 'offset_from',
+    label: 'Strike Offset From Leg',
+    description:
+      'Anchors this leg’s strike at Anchor Strike + Offset ($) within Max Tolerance (e.g. −$5 wing for a bull put spread).',
+  },
+  {
+    value: 'delta_from',
+    label: 'Delta Range From Leg',
+    description:
+      'Matches the anchor leg’s expiration and selects a strike within [Min |Delta|, Max |Delta|].',
+  },
+]
+
+const RANK_BY_SELECT_OPTIONS: readonly SelectOption<RankBy>[] = RANK_BY_OPTIONS.map((r) => ({
+  value: r,
+  label: RANK_BY_META[r].shortLabel,
+  description: `${RANK_BY_META[r].label}: ${RANK_BY_META[r].description}`,
+}))
+
+const ENTRY_ORDER_OPTIONS: readonly SelectOption<OrderType>[] = [
+  {
+    value: 'limit',
+    label: 'Limit',
+    description:
+      'Submits a limit order at the chosen Pricing Mode price (Mid or Natural); will not fill worse than the limit.',
+  },
+  {
+    value: 'market',
+    label: 'Market',
+    description: 'Submits a market order for immediate execution at prevailing market prices.',
+  },
+]
+
+const PRICING_MODE_OPTIONS: readonly SelectOption<PricingMode>[] = [
+  {
+    value: 'mid',
+    label: 'Mid',
+    description:
+      'Prices the signal and limit order at the bid/ask midpoint for better execution price.',
+  },
+  {
+    value: 'natural',
+    label: 'Natural',
+    description:
+      'Prices at the natural side of the quote (sell at bid, buy at ask) for higher fill probability.',
+  },
+]
+
+const SIZING_MODE_OPTIONS: readonly SelectOption<'fixed' | 'risk_pct'>[] = [
+  {
+    value: 'fixed',
+    label: 'Fixed Contracts',
+    description: 'Always trades a fixed number of option contracts per signal.',
+  },
+  {
+    value: 'risk_pct',
+    label: 'Risk % of Equity',
+    description:
+      'Computes contract count from account equity × Risk Fraction divided by max loss per contract, clamped to [Min Qty, Max Qty].',
+  },
+]
+
+const EXIT_TRIGGER_OPTIONS: readonly SelectOption<ExitTriggerType>[] = [
+  {
+    value: 'profit_pct',
+    label: 'Take Profit (% of Credit)',
+    description:
+      'Closes the group when unrealized profit reaches this fraction of entry credit (e.g. 0.50 = 50% of max profit).',
+  },
+  {
+    value: 'loss_pct',
+    label: 'Stop Loss (% of Credit)',
+    description:
+      'Closes the group when unrealized loss reaches this multiple of entry credit (e.g. 2.0 = 200% of credit).',
+  },
+  {
+    value: 'trailing_stop',
+    label: 'Trailing Stop (Giveback %)',
+    description:
+      'Arms once profit reaches Arm At, then closes if profit pulls back by this fraction from peak profit.',
+  },
+  {
+    value: 'breakeven',
+    label: 'Breakeven Stop',
+    description: 'Arms once profit reaches Arm At, then closes if unrealized P&L drops back to $0.',
+  },
+  {
+    value: 'underlying_breach',
+    label: 'Underlying Strike Breach',
+    description:
+      'Closes if the underlying crosses any short strike (adjusted by optional Strike Buffer in $).',
+  },
+  {
+    value: 'short_delta_gte',
+    label: 'Short Delta ≥',
+    description: 'Closes if any short leg’s live |Delta| rises to or above this threshold (0..1).',
+  },
+  {
+    value: 'time_before_close',
+    label: 'Minutes Before Close',
+    description:
+      'Unconditionally closes N minutes before NYSE session close on expiration day (1–389 min).',
+  },
+  {
+    value: 'dte_lte',
+    label: 'DTE ≤',
+    description:
+      'Closes once remaining calendar days to expiration drops to or below this threshold.',
+  },
+]
+
+const EXIT_ORDER_OPTIONS: readonly SelectOption<OrderType>[] = [
+  {
+    value: 'limit',
+    label: 'Limit Exit',
+    description: 'Submits a limit order to close the position at the current mid price.',
+  },
+  {
+    value: 'market',
+    label: 'Market Exit',
+    description:
+      'Submits a market order to guarantee immediate exit fill (recommended for stop-loss and EOD exits).',
+  },
+]
+
+function exitThresholdMeta(type: ExitTriggerType): { label: string; step: string } {
+  switch (type) {
+    case 'profit_pct':
+      return { label: 'Take Profit (0.50 = 50%)', step: '0.05' }
+    case 'loss_pct':
+      return { label: 'Stop Loss (2.0 = 200%)', step: '0.1' }
+    case 'trailing_stop':
+      return { label: 'Drawdown (0.20 = 20%)', step: '0.05' }
+    case 'short_delta_gte':
+      return { label: 'Max Short |Delta| (0..1)', step: '0.05' }
+    case 'time_before_close':
+      return { label: 'Minutes Before Close', step: '1' }
+    case 'dte_lte':
+      return { label: 'Max DTE (days)', step: '1' }
+    default:
+      return { label: 'Threshold Value', step: '0.05' }
+  }
 }
 
 function cloneSpec(spec: StrategySpec): StrategySpec {
@@ -111,7 +363,6 @@ export function StrategyDrawer({
   const isBacktest = mode === 'backtest'
 
   const [name, setName] = useState('')
-  const [autoCcPositions, setAutoCcPositions] = useState(false)
   const [spec, setSpec] = useState<StrategySpec>(() => createDefaultStrategySpec())
   const [symbolsText, setSymbolsText] = useState('SPY')
   const [fixedTimesText, setFixedTimesText] = useState('10:00')
@@ -134,8 +385,16 @@ export function StrategyDrawer({
     setEditorMode('visual')
     if (strategy) {
       const nextSpec = cloneSpec(strategy.spec ?? createDefaultStrategySpec())
+      if (nextSpec.schedule?.mode !== 'interval') {
+        nextSpec.schedule = {
+          ...nextSpec.schedule,
+          mode: 'fixed_times',
+          fixed_times: nextSpec.schedule?.fixed_times?.length
+            ? nextSpec.schedule.fixed_times
+            : ['10:00'],
+        }
+      }
       setName(strategy.name)
-      setAutoCcPositions(Boolean(strategy.auto_cc_positions))
       setSpec(nextSpec)
       setSymbolsText((nextSpec.symbols ?? []).join(', '))
       setFixedTimesText((nextSpec.schedule?.fixed_times ?? []).join(', '))
@@ -144,7 +403,6 @@ export function StrategyDrawer({
     } else {
       const nextSpec = createDefaultStrategySpec()
       setName('')
-      setAutoCcPositions(false)
       setSpec(nextSpec)
       setSymbolsText((nextSpec.symbols ?? []).join(', '))
       setFixedTimesText((nextSpec.schedule?.fixed_times ?? []).join(', '))
@@ -332,7 +590,6 @@ export function StrategyDrawer({
 
     onSave({
       name: trimmedName,
-      auto_cc_positions: autoCcPositions,
       spec: finalSpec,
     })
   }
@@ -437,8 +694,8 @@ export function StrategyDrawer({
               </section>
             )}
 
-            {/* Identity & Toggles */}
-            <section className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4 space-y-4">
+            {/* Identity */}
+            <section className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <span className="block text-sm font-medium text-(--e-ink) mb-1">
@@ -454,19 +711,6 @@ export function StrategyDrawer({
                     required
                   />
                 </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-5 pt-1 text-sm">
-                <label className="inline-flex items-center gap-2 text-(--e-ink) cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoCcPositions}
-                    disabled={readOnly}
-                    onChange={(e) => setAutoCcPositions(e.target.checked)}
-                    className="accent-(--e-ink)"
-                  />
-                  Auto CC Positions <InfoTip term="auto_cc_positions" />
-                </label>
               </div>
             </section>
 
@@ -507,28 +751,25 @@ export function StrategyDrawer({
                       <span className="block text-sm font-medium text-(--e-ink) mb-1">
                         Schedule Mode <InfoTip term="schedule_mode" />
                       </span>
-                      <select
+                      <SelectWithHints
                         value={spec.schedule.mode}
+                        options={SCHEDULE_MODE_OPTIONS}
                         disabled={readOnly}
-                        onChange={(e) =>
+                        ariaLabel="Schedule Mode"
+                        onChange={(nextMode) =>
                           setSpec((prev) => ({
                             ...prev,
                             schedule: {
                               ...prev.schedule,
-                              mode: e.target.value as ScheduleMode,
+                              mode: nextMode,
                               interval_min:
-                                e.target.value === 'interval'
+                                nextMode === 'interval'
                                   ? prev.schedule.interval_min || 15
                                   : prev.schedule.interval_min,
                             },
                           }))
                         }
-                        className={INPUT_CLASS}
-                      >
-                        <option value="fixed_times">Fixed Times (ET)</option>
-                        <option value="interval">Interval (Minutes)</option>
-                        <option value="manual">Manual Only</option>
-                      </select>
+                      />
                     </div>
                   </div>
 
@@ -682,11 +923,13 @@ export function StrategyDrawer({
                           className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-3 space-y-2.5"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <select
+                            <SelectWithHints
                               value={f.type}
+                              options={FILTER_TYPE_OPTIONS}
                               disabled={readOnly}
-                              onChange={(e) => {
-                                const nextType = e.target.value as FilterType
+                              ariaLabel="Filter Type"
+                              className="w-full max-w-xs"
+                              onChange={(nextType) => {
                                 if (nextType === 'orb') {
                                   updateFilter(idx, {
                                     type: 'orb',
@@ -718,14 +961,7 @@ export function StrategyDrawer({
                                   })
                                 }
                               }}
-                              className={`${INPUT_CLASS} max-w-xs`}
-                            >
-                              {(Object.keys(FILTER_TYPE_LABELS) as FilterType[]).map((ft) => (
-                                <option key={ft} value={ft}>
-                                  {FILTER_TYPE_LABELS[ft]}
-                                </option>
-                              ))}
-                            </select>
+                            />
                             {!readOnly && (
                               <button
                                 type="button"
@@ -760,58 +996,38 @@ export function StrategyDrawer({
                               </div>
                               <div>
                                 <span className="block text-xs text-(--e-muted) mb-1">Mode</span>
-                                <select
-                                  value={f.mode ?? 'breakout_up'}
-                                  disabled={readOnly}
-                                  onChange={(e) =>
-                                    updateFilter(idx, { ...f, mode: e.target.value })
+                                <SelectWithHints
+                                  value={
+                                    (f.mode as 'breakout_up' | 'breakout_down' | 'inside_range') ??
+                                    'breakout_up'
                                   }
-                                  className={INPUT_CLASS}
-                                >
-                                  <option value="breakout_up">Breakout Up</option>
-                                  <option value="breakout_down">Breakout Down</option>
-                                  <option value="inside_range">Inside Range</option>
-                                </select>
+                                  options={ORB_MODE_OPTIONS}
+                                  disabled={readOnly}
+                                  ariaLabel="ORB Mode"
+                                  onChange={(nextMode) =>
+                                    updateFilter(idx, { ...f, mode: nextMode })
+                                  }
+                                />
                               </div>
                             </div>
                           )}
 
                           {f.type === 'trend' && (
-                            <div className="grid grid-cols-2 gap-3">
-                              <div>
-                                <span className="block text-xs text-(--e-muted) mb-1">
-                                  Indicator
-                                </span>
-                                <select
-                                  value="vwap"
-                                  disabled={readOnly}
-                                  onChange={() =>
-                                    updateFilter(idx, {
-                                      ...f,
-                                      indicator: 'vwap',
-                                    })
-                                  }
-                                  className={INPUT_CLASS}
-                                >
-                                  <option value="vwap">VWAP</option>
-                                </select>
-                              </div>
-                              <div>
-                                <span className="block text-xs text-(--e-muted) mb-1">
-                                  Relation
-                                </span>
-                                <select
-                                  value={f.relation ?? 'above'}
-                                  disabled={readOnly}
-                                  onChange={(e) =>
-                                    updateFilter(idx, { ...f, relation: e.target.value })
-                                  }
-                                  className={INPUT_CLASS}
-                                >
-                                  <option value="above">Spot Above</option>
-                                  <option value="below">Spot Below</option>
-                                </select>
-                              </div>
+                            <div className="max-w-xs">
+                              <span className="block text-xs text-(--e-muted) mb-1">Condition</span>
+                              <SelectWithHints
+                                value={(f.relation as 'above' | 'below') ?? 'above'}
+                                options={VWAP_RELATION_OPTIONS}
+                                disabled={readOnly}
+                                ariaLabel="VWAP Condition"
+                                onChange={(nextRel) =>
+                                  updateFilter(idx, {
+                                    ...f,
+                                    indicator: 'vwap',
+                                    relation: nextRel,
+                                  })
+                                }
+                              />
                             </div>
                           )}
 
@@ -822,17 +1038,15 @@ export function StrategyDrawer({
                                   <span className="block text-xs text-(--e-muted) mb-1">
                                     Metric
                                   </span>
-                                  <select
-                                    value={f.metric ?? 'atm_iv'}
+                                  <SelectWithHints
+                                    value={(f.metric as 'atm_iv' | 'expected_move_pct') ?? 'atm_iv'}
+                                    options={VOL_METRIC_OPTIONS}
                                     disabled={readOnly}
-                                    onChange={(e) =>
-                                      updateFilter(idx, { ...f, metric: e.target.value })
+                                    ariaLabel="Volatility Metric"
+                                    onChange={(nextMetric) =>
+                                      updateFilter(idx, { ...f, metric: nextMetric })
                                     }
-                                    className={INPUT_CLASS}
-                                  >
-                                    <option value="atm_iv">ATM IV</option>
-                                    <option value="expected_move_pct">Expected Move %</option>
-                                  </select>
+                                  />
                                 </div>
                               )}
                               <div>
@@ -923,37 +1137,33 @@ export function StrategyDrawer({
                             </div>
                             <div>
                               <span className="block text-xs text-(--e-muted) mb-1">Side</span>
-                              <select
+                              <SelectWithHints
                                 value={leg.side}
+                                options={LEG_SIDE_OPTIONS}
                                 disabled={readOnly}
-                                onChange={(e) =>
+                                ariaLabel="Leg Side"
+                                onChange={(nextSide) =>
                                   updateLeg(idx, (l) => ({
                                     ...l,
-                                    side: e.target.value as 'sell' | 'buy',
+                                    side: nextSide,
                                   }))
                                 }
-                                className={INPUT_CLASS}
-                              >
-                                <option value="sell">Sell</option>
-                                <option value="buy">Buy</option>
-                              </select>
+                              />
                             </div>
                             <div>
                               <span className="block text-xs text-(--e-muted) mb-1">Right</span>
-                              <select
+                              <SelectWithHints
                                 value={leg.right}
+                                options={LEG_RIGHT_OPTIONS}
                                 disabled={readOnly}
-                                onChange={(e) =>
+                                ariaLabel="Leg Right"
+                                onChange={(nextRight) =>
                                   updateLeg(idx, (l) => ({
                                     ...l,
-                                    right: e.target.value as 'put' | 'call',
+                                    right: nextRight,
                                   }))
                                 }
-                                className={INPUT_CLASS}
-                              >
-                                <option value="put">Put</option>
-                                <option value="call">Call</option>
-                              </select>
+                              />
                             </div>
                             <div>
                               <span className="block text-xs text-(--e-muted) mb-1">Ratio</span>
@@ -1024,11 +1234,12 @@ export function StrategyDrawer({
                             <span className="block text-xs text-(--e-muted) mb-1">
                               Strike Selector
                             </span>
-                            <select
+                            <SelectWithHints
                               value={leg.selector.mode}
+                              options={LEG_SELECTOR_OPTIONS}
                               disabled={readOnly}
-                              onChange={(e) => {
-                                const m = e.target.value as LegSelectorMode
+                              ariaLabel="Strike Selector"
+                              onChange={(m) => {
                                 updateLeg(idx, (l) => ({
                                   ...l,
                                   selector:
@@ -1051,14 +1262,7 @@ export function StrategyDrawer({
                                             },
                                 }))
                               }}
-                              className={INPUT_CLASS}
-                            >
-                              {(Object.keys(LEG_SELECTOR_LABELS) as LegSelectorMode[]).map((sm) => (
-                                <option key={sm} value={sm}>
-                                  {LEG_SELECTOR_LABELS[sm]}
-                                </option>
-                              ))}
-                            </select>
+                            />
                           </div>
                         </div>
 
@@ -1279,23 +1483,18 @@ export function StrategyDrawer({
                       <span className="block text-xs text-(--e-muted) mb-1">
                         Rank By <InfoTip term="rank_by" />
                       </span>
-                      <select
+                      <SelectWithHints
                         value={spec.constraints.rank_by ?? 'risk_adjusted'}
+                        options={RANK_BY_SELECT_OPTIONS}
                         disabled={readOnly}
-                        onChange={(e) =>
+                        ariaLabel="Rank By"
+                        onChange={(nextRank) =>
                           setSpec((prev) => ({
                             ...prev,
-                            constraints: { ...prev.constraints, rank_by: e.target.value as RankBy },
+                            constraints: { ...prev.constraints, rank_by: nextRank },
                           }))
                         }
-                        className={INPUT_CLASS}
-                      >
-                        {RANK_BY_OPTIONS.map((r) => (
-                          <option key={r} value={r}>
-                            {RANK_BY_META[r].shortLabel}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </div>
                     <div>
                       <span className="block text-xs text-(--e-muted) mb-1">
@@ -1422,39 +1621,35 @@ export function StrategyDrawer({
                       <span className="block text-xs text-(--e-muted) mb-1">
                         Entry Order <InfoTip term="order_type" />
                       </span>
-                      <select
+                      <SelectWithHints
                         value={spec.entry.order_type}
+                        options={ENTRY_ORDER_OPTIONS}
                         disabled={readOnly}
-                        onChange={(e) =>
+                        ariaLabel="Entry Order"
+                        onChange={(nextOrderType) =>
                           setSpec((prev) => ({
                             ...prev,
-                            entry: { ...prev.entry, order_type: e.target.value as OrderType },
+                            entry: { ...prev.entry, order_type: nextOrderType },
                           }))
                         }
-                        className={INPUT_CLASS}
-                      >
-                        <option value="limit">Limit</option>
-                        <option value="market">Market</option>
-                      </select>
+                      />
                     </div>
                     <div>
                       <span className="block text-xs text-(--e-muted) mb-1">
                         Pricing Mode <InfoTip term="pricing_mode" />
                       </span>
-                      <select
+                      <SelectWithHints
                         value={spec.entry.pricing_mode}
+                        options={PRICING_MODE_OPTIONS}
                         disabled={readOnly}
-                        onChange={(e) =>
+                        ariaLabel="Pricing Mode"
+                        onChange={(nextPricing) =>
                           setSpec((prev) => ({
                             ...prev,
-                            entry: { ...prev.entry, pricing_mode: e.target.value as PricingMode },
+                            entry: { ...prev.entry, pricing_mode: nextPricing },
                           }))
                         }
-                        className={INPUT_CLASS}
-                      >
-                        <option value="mid">Mid</option>
-                        <option value="natural">Natural</option>
-                      </select>
+                      />
                     </div>
                     <div>
                       <span className="block text-xs text-(--e-muted) mb-1">
@@ -1499,11 +1694,12 @@ export function StrategyDrawer({
                       <span className="block text-xs text-(--e-muted) mb-1">
                         Sizing Mode <InfoTip term="sizing_mode" />
                       </span>
-                      <select
+                      <SelectWithHints
                         value={spec.sizing.mode}
+                        options={SIZING_MODE_OPTIONS}
                         disabled={readOnly}
-                        onChange={(e) => {
-                          const m = e.target.value as 'fixed' | 'risk_pct'
+                        ariaLabel="Sizing Mode"
+                        onChange={(m) => {
                           setSpec((prev) => ({
                             ...prev,
                             sizing:
@@ -1517,11 +1713,7 @@ export function StrategyDrawer({
                                   },
                           }))
                         }}
-                        className={INPUT_CLASS}
-                      >
-                        <option value="fixed">Fixed Contracts</option>
-                        <option value="risk_pct">Risk % of Equity</option>
-                      </select>
+                      />
                     </div>
                     {spec.sizing.mode === 'fixed' ? (
                       <div>
@@ -1640,11 +1832,12 @@ export function StrategyDrawer({
                                 }
                                 className={INPUT_CLASS}
                               />
-                              <select
+                              <SelectWithHints
                                 value={rule.trigger.type}
+                                options={EXIT_TRIGGER_OPTIONS}
                                 disabled={readOnly}
-                                onChange={(e) => {
-                                  const t = e.target.value as ExitTriggerType
+                                ariaLabel="Exit Trigger"
+                                onChange={(t) => {
                                   updateExitRule(idx, {
                                     ...rule,
                                     trigger: {
@@ -1673,30 +1866,19 @@ export function StrategyDrawer({
                                     },
                                   })
                                 }}
-                                className={INPUT_CLASS}
-                              >
-                                {(Object.keys(EXIT_TRIGGER_LABELS) as ExitTriggerType[]).map(
-                                  (et) => (
-                                    <option key={et} value={et}>
-                                      {EXIT_TRIGGER_LABELS[et]}
-                                    </option>
-                                  ),
-                                )}
-                              </select>
-                              <select
+                              />
+                              <SelectWithHints
                                 value={rule.order_type}
+                                options={EXIT_ORDER_OPTIONS}
                                 disabled={readOnly}
-                                onChange={(e) =>
+                                ariaLabel="Exit Order Type"
+                                onChange={(nextOrderType) =>
                                   updateExitRule(idx, {
                                     ...rule,
-                                    order_type: e.target.value as OrderType,
+                                    order_type: nextOrderType,
                                   })
                                 }
-                                className={INPUT_CLASS}
-                              >
-                                <option value="limit">Limit Exit</option>
-                                <option value="market">Market Exit</option>
-                              </select>
+                              />
                             </div>
                             {!readOnly && (
                               <button
@@ -1712,29 +1894,33 @@ export function StrategyDrawer({
 
                           <div className="grid grid-cols-3 gap-2.5">
                             {rule.trigger.type !== 'breakeven' &&
-                              rule.trigger.type !== 'underlying_breach' && (
-                                <div>
-                                  <span className="block text-xs text-(--e-muted) mb-1">
-                                    Threshold Value
-                                  </span>
-                                  <input
-                                    type="number"
-                                    step="0.05"
-                                    value={rule.trigger.value}
-                                    disabled={readOnly}
-                                    onChange={(e) =>
-                                      updateExitRule(idx, {
-                                        ...rule,
-                                        trigger: {
-                                          ...rule.trigger,
-                                          value: numOrZero(e.target.value),
-                                        },
-                                      })
-                                    }
-                                    className={`${INPUT_CLASS} font-mono-num`}
-                                  />
-                                </div>
-                              )}
+                              rule.trigger.type !== 'underlying_breach' &&
+                              (() => {
+                                const meta = exitThresholdMeta(rule.trigger.type)
+                                return (
+                                  <div>
+                                    <span className="block text-xs text-(--e-muted) mb-1">
+                                      {meta.label}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      step={meta.step}
+                                      value={rule.trigger.value}
+                                      disabled={readOnly}
+                                      onChange={(e) =>
+                                        updateExitRule(idx, {
+                                          ...rule,
+                                          trigger: {
+                                            ...rule.trigger,
+                                            value: numOrZero(e.target.value),
+                                          },
+                                        })
+                                      }
+                                      className={`${INPUT_CLASS} font-mono-num`}
+                                    />
+                                  </div>
+                                )
+                              })()}
                             {(rule.trigger.type === 'trailing_stop' ||
                               rule.trigger.type === 'breakeven') && (
                               <div>

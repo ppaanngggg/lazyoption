@@ -201,11 +201,7 @@ export function StrategiesView() {
                           {strat.name}
                         </Link>
                         <span className="text-xs font-mono-num text-(--e-muted) block mt-0.5 truncate max-w-[240px]">
-                          {symbols.length > 0
-                            ? symbols.join(', ')
-                            : strat.auto_cc_positions
-                              ? 'Auto-detected Stock Positions'
-                              : 'No symbols'}
+                          {symbols.length > 0 ? symbols.join(', ') : 'No symbols'}
                         </span>
                       </td>
 

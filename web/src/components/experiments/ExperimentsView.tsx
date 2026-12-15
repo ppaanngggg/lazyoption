@@ -37,7 +37,7 @@ function summarizeStrategies(exp: Experiment): { symbols: string; detail: string
       if (sym) symSet.add(sym)
     }
   }
-  const symbols = Array.from(symSet).join(', ') || 'Auto CC'
+  const symbols = Array.from(symSet).join(', ') || 'No symbols'
 
   if (snaps.length === 1) {
     const st = snaps[0]
