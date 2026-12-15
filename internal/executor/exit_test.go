@@ -863,6 +863,8 @@ func TestSuperviseTradeGroup_UrgentExitSupersedesRestingLimitClose(t *testing.T)
 		t.Fatalf("CreateTradeGroup: %v", err)
 	}
 
+	mock.positions = []broker.Position{{Symbol: putSym, Quantity: -1}}
+
 	// 1. Resting TP limit close order submitted.
 	res1, keep1, err := exec.SuperviseTradeGroup(ctx, tg.ID)
 	if err != nil || !keep1 || res1.ExitsTriggered != 1 {
@@ -1080,6 +1082,8 @@ func TestSuperviseTradeGroup_ExitSnapshotStableWhileResting_AndAsyncCancelRetrie
 	if err != nil {
 		t.Fatalf("CreateTradeGroup: %v", err)
 	}
+
+	mock.positions = []broker.Position{{Symbol: putSym, Quantity: -1}}
 
 	// 1. 15:50 ET -> triggers delta_0.25_10L (limit) and records initial ExitSnapshotJSON.
 	*nowPtr = time.Date(2026, 5, 1, 15, 50, 0, 0, loc)

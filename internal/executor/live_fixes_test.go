@@ -240,6 +240,7 @@ func TestSuperviseTradeGroup_FallsBackToStrategySpecJSONAfterStrategyDelete(t *t
 		t.Fatalf("DeleteStrategy: %v", err)
 	}
 
+	mock.positions = []broker.Position{{Symbol: "SPY260515P00500000", Quantity: -1}}
 	mock.chains["SPY|2026-05-15"] = []broker.OptionContract{
 		{Symbol: "SPY260515P00500000", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 0.50, Ask: 0.60},
 	}
@@ -353,6 +354,7 @@ func TestLimitExitCancelAndReprice_NeverEscalatesToMarket(t *testing.T) {
 	})
 
 	// Initial quote triggers SL at mid=2.20 -> places limit close order #1.
+	mock.positions = []broker.Position{{Symbol: "SPY260515P00500000", Quantity: -1}}
 	mock.chains["SPY|2026-05-15"] = []broker.OptionContract{
 		{Symbol: "SPY260515P00500000", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 2.10, Ask: 2.30},
 	}
@@ -387,5 +389,41 @@ func TestLimitExitCancelAndReprice_NeverEscalatesToMarket(t *testing.T) {
 	}
 	if orders[1].OrderType != "limit" || math.Abs(orders[1].LimitPrice-2.50) > 1e-6 {
 		t.Fatalf("expected 2nd close order limit @ 2.50 (never market), got type=%s limit=%v", orders[1].OrderType, orders[1].LimitPrice)
+	}
+}
+
+func TestSuperviseTradeGroup_PreCloseSafetyValveBlocksOnDrift(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	*nowPtr = time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name: "TP Guard", Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits:   []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.5}, OrderType: "market"}},
+		},
+	})
+	tg, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-15", OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 2.00, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260515P00500000", Strike: 500, Expiration: "2026-05-15", Quantity: 1}},
+	})
+	// Broker holds NO positions (user manually closed externally!) — safety valve MUST block auto-close!
+	mock.positions = []broker.Position{}
+	mock.chains["SPY|2026-05-15"] = []broker.OptionContract{
+		{Symbol: "SPY260515P00500000", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 0.40, Ask: 0.50},
+	}
+
+	res, stillOpen, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil {
+		t.Fatalf("SuperviseTradeGroup: %v", err)
+	}
+	if !stillOpen || res.ExitsTriggered != 0 || res.DriftBlocked != 1 {
+		t.Fatalf("expected safety valve to block auto-close (DriftBlocked=1, ExitsTriggered=0), got res=%+v stillOpen=%v", res, stillOpen)
+	}
+	orders, _ := st.ListTradeOrders(store.TradeOrderFilter{})
+	if len(orders) != 0 {
+		t.Fatalf("expected 0 close orders placed when broker position drifted, got %d", len(orders))
 	}
 }

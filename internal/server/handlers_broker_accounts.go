@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
+
 	"lazyoption/internal/app"
 )
 
@@ -104,4 +106,43 @@ func (s *Server) handleListBrokerAccountEquitySnapshots(w http.ResponseWriter, r
 		"snapshots": snaps,
 		"count":     len(snaps),
 	})
+}
+
+func (s *Server) handleListBrokerAccountOrders(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid broker account id")
+		return
+	}
+	orders, err := s.svc.ListBrokerAccountOrders(r.Context(), id)
+	if err != nil {
+		writeAppError(w, err, "broker account not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, orders)
+}
+
+func (s *Server) handleCancelBrokerAccountOrder(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid broker account id")
+		return
+	}
+	brokerOrderID := strings.TrimSpace(chi.URLParam(r, "brokerOrderId"))
+	if brokerOrderID == "" {
+		writeError(w, http.StatusBadRequest, "invalid broker_order_id")
+		return
+	}
+	if err := s.svc.CancelBrokerAccountOrder(r.Context(), id, brokerOrderID); err != nil {
+		writeAppError(w, err, "broker account not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":          "canceled",
+		"broker_order_id": brokerOrderID,
+	})
+}
+
+func (s *Server) handleGetReconciliationSummary(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.svc.GetReconciliationSummary())
 }

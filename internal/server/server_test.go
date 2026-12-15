@@ -1145,3 +1145,48 @@ func TestSPAFallbackRouting(t *testing.T) {
 		t.Fatalf("GET /api/does-not-exist status=%d, want 404", rec.Code)
 	}
 }
+
+func TestBrokerOrdersAndReconciliationSummaryRoutes(t *testing.T) {
+	srv, st := setupTestServer(t)
+	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name: "Paper Orders", Provider: "alpaca", Env: "sandbox", AccountID: "PK-ORD", Token: "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	sb := &stubBroker{
+		brokerOrders: []broker.BrokerOrder{
+			{ID: "ALP-100", Symbol: "SPY", Status: "open", Price: 1.25, Quantity: 1},
+		},
+	}
+	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return sb, "sandbox", nil
+	})
+	h := srv.Handler()
+
+	rec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/broker-accounts/%d/broker-orders", acc.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET broker-orders status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var orders []app.BrokerAccountOrder
+	if err := json.Unmarshal(rec.Body.Bytes(), &orders); err != nil || len(orders) != 1 || orders[0].ID != "ALP-100" {
+		t.Fatalf("unexpected broker-orders response: %+v err=%v", orders, err)
+	}
+
+	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/broker-accounts/%d/broker-orders/ALP-100/cancel", acc.ID), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST cancel broker order status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(sb.canceledIDs) != 1 || sb.canceledIDs[0] != "ALP-100" {
+		t.Fatalf("expected ALP-100 canceled at broker, got %+v", sb.canceledIDs)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, "/api/reconciliation/summary", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET reconciliation summary status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var sum app.ReconciliationSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &sum); err != nil || sum.TotalDriftCount != 0 {
+		t.Fatalf("unexpected reconciliation summary: %+v err=%v", sum, err)
+	}
+}

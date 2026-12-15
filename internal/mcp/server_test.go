@@ -85,13 +85,14 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	expectedAll := []string{
 		// System & Settings (4)
 		"system_health", "settings_get", "settings_update", "treasury_rates_sync",
-		// Broker Accounts (6)
+		// Broker Accounts (8)
 		"broker_account_list", "broker_account_create", "broker_account_update",
 		"broker_account_delete", "broker_account_portfolio",
-		"broker_account_equity_snapshots",
-		// Trade Groups & Reconciliation (6)
+		"broker_account_equity_snapshots", "broker_account_orders", "broker_account_order_cancel",
+		// Trade Groups & Reconciliation (7)
 		"trade_group_list", "trade_group_close", "trade_group_mark",
 		"trade_group_delete", "broker_account_reconcile", "broker_position_claim",
+		"reconciliation_summary",
 		// Strategies (6)
 		"strategy_presets", "strategy_list", "strategy_create", "strategy_update",
 		"strategy_delete", "strategy_performance",
@@ -153,8 +154,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools read-only: %v", err)
 	}
-	if len(roTools.Tools) != 25 {
-		t.Fatalf("expected 25 read-only tools, got %d", len(roTools.Tools))
+	if len(roTools.Tools) != 27 {
+		t.Fatalf("expected 27 read-only tools, got %d", len(roTools.Tools))
 	}
 	for _, tool := range roTools.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {

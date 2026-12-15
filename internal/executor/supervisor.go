@@ -23,6 +23,7 @@ type SuperviseResult struct {
 	Updated        int `json:"updated"`
 	Canceled       int `json:"canceled"`
 	ExitsTriggered int `json:"exits_triggered"`
+	DriftBlocked   int `json:"drift_blocked"`
 	Errors         int `json:"errors"`
 }
 
@@ -828,6 +829,44 @@ func (e *Executor) resolveStrategyForTradeGroup(tg *store.TradeGroupRecord) (*st
 	return nil, nil
 }
 
+// verifyBrokerHoldsTradeGroup checks that the live broker actually holds the option contracts
+// and sufficient quantities for every leg of tg before submitting an automated closing order.
+// This prevents opening a naked/opposite position if the user already closed the trade externally.
+func verifyBrokerHoldsTradeGroup(positions []broker.Position, tg *store.TradeGroupRecord) (bool, string) {
+	if tg == nil || len(tg.Legs) == 0 || tg.RemainingQuantity <= 0 {
+		return false, "empty trade group"
+	}
+	byContract := make(map[string]float64, len(positions))
+	for _, p := range positions {
+		sym := normalizeOCCContract(p.Symbol)
+		if sym != "" {
+			byContract[sym] += p.Quantity
+		}
+	}
+	for _, leg := range tg.Legs {
+		sym := normalizeOCCContract(leg.ContractSymbol)
+		if sym == "" {
+			continue
+		}
+		legQty := leg.Quantity
+		if legQty < 1 {
+			legQty = 1
+		}
+		reqAbs := float64(legQty * tg.RemainingQuantity)
+		held := byContract[sym]
+		if isShortOpeningLegAction(leg.Action) {
+			if held > -reqAbs+1e-6 {
+				return false, fmt.Sprintf("%s: expected <= %.0f, broker holds %.0f", sym, -reqAbs, held)
+			}
+		} else {
+			if held < reqAbs-1e-6 {
+				return false, fmt.Sprintf("%s: expected >= %.0f, broker holds %.0f", sym, reqAbs, held)
+			}
+		}
+	}
+	return true, ""
+}
+
 // SuperviseTradeGroup evaluates a single open TradeGroup against its strategy's exit rules.
 // It returns stillOpen=false when the trade group is no longer open or no longer requires exit monitoring.
 func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (SuperviseResult, bool, error) {
@@ -942,6 +981,22 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	}
 
 	limitPx := signedCloseLimitPrice(markCost)
+
+	// Pre-close safety valve: verify the broker actually holds the required contracts/quantities
+	// before submitting an automated closing order, preventing naked/opposite orders on external closes.
+	if !e.isReplay {
+		positions, pErr := client.GetPositions(ctx, creds.AccountID)
+		if pErr != nil {
+			res.Errors++
+			log.Printf("supervisor: pre-close position check for trade group #%d failed: %v", tg.ID, pErr)
+			return res, true, pErr
+		}
+		if ok, detail := verifyBrokerHoldsTradeGroup(positions, tg); !ok {
+			res.DriftBlocked++
+			log.Printf("supervisor: BLOCKED auto-close for trade group #%d (%s): broker position drift (%s)", tg.ID, dec.CloseReason, detail)
+			return res, true, nil
+		}
+	}
 
 	accName := tg.BrokerAccountName
 	if acc != nil {

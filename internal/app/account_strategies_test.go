@@ -185,3 +185,114 @@ func TestAccountStrategies_DeployExperimentToAccount(t *testing.T) {
 		t.Fatalf("expected account risk policy updated from experiment, got %+v err=%v", gotAcc, err)
 	}
 }
+
+func TestBrokerAccountLiveOrdersAndReconciliationDriftSummary(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+	ctx := context.Background()
+
+	fb := newFakeBroker("live-orders")
+	svc.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return fb, "sandbox", nil
+	})
+
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name:      "Live Orders Acc",
+		Provider:  "alpaca",
+		Env:       "sandbox",
+		AccountID: "LO-1",
+		Token:     "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	// Seed 1 local order linked to BRK-LOCAL + 1 external/manual order BRK-EXT at broker.
+	strat, _ := svc.CreateStrategy(validCSPStrategy("Linked CSP", nil))
+	localOrd, _ := env.store.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &acc.ID, BrokerAccountName: acc.Name, StrategyID: &strat.ID, StrategyName: strat.Name,
+		BrokerOrderID: "BRK-LOCAL", Mode: "sandbox", Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19",
+		Quantity: 1, LimitPrice: 2.00, Status: "open", OrderIntent: "open",
+	})
+	fb.mu.Lock()
+	fb.orders["BRK-LOCAL"] = broker.BrokerOrder{ID: "BRK-LOCAL", Symbol: "SPY", Status: "open", Price: 2.00, Quantity: 1}
+	fb.orders["BRK-EXT"] = broker.BrokerOrder{ID: "BRK-EXT", Symbol: "QQQ", Status: "open", Price: 1.50, Quantity: 1}
+	fb.mu.Unlock()
+
+	liveOrders, err := svc.ListBrokerAccountOrders(ctx, acc.ID)
+	if err != nil || len(liveOrders) != 2 {
+		t.Fatalf("ListBrokerAccountOrders = (%+v, %v), want 2", liveOrders, err)
+	}
+	foundLinked, foundExt := false, false
+	for _, o := range liveOrders {
+		if o.ID == "BRK-LOCAL" && o.LocalOrderID != nil && *o.LocalOrderID == localOrd.ID && o.LocalStrategyName == strat.Name {
+			foundLinked = true
+		}
+		if o.ID == "BRK-EXT" && o.LocalOrderID == nil {
+			foundExt = true
+		}
+	}
+	if !foundLinked || !foundExt {
+		t.Fatalf("expected 1 linked + 1 external broker order, got %+v", liveOrders)
+	}
+
+	// Cancel external broker order directly.
+	if err := svc.CancelBrokerAccountOrder(ctx, acc.ID, "BRK-EXT"); err != nil {
+		t.Fatalf("CancelBrokerAccountOrder: %v", err)
+	}
+	fb.mu.Lock()
+	extStatus := fb.orders["BRK-EXT"].Status
+	fb.mu.Unlock()
+	if extStatus != "canceled" {
+		t.Fatalf("expected BRK-EXT canceled at broker, got %q", extStatus)
+	}
+
+	// Subscribe to SSE and verify reconciliation drift -> synced events + cached summary.
+	ch, unsub := svc.SubscribeEvents()
+	defer unsub()
+
+	// Seed an open local TradeGroup with NO matching broker position -> drift_count == 1.
+	tg, _ := env.store.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &acc.ID, BrokerAccountName: acc.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-06-19", OpenQuantity: 1, RemainingQuantity: 1, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260619P00500000", Strike: 500, Quantity: 1}},
+	})
+	fb.setPositions([]broker.Position{})
+
+	rep, err := svc.ReconcileBrokerAccount(ctx, acc.ID)
+	if err != nil || rep.DriftCount != 1 {
+		t.Fatalf("ReconcileBrokerAccount(drift) = (%+v, %v), want DriftCount=1", rep, err)
+	}
+	sum := svc.GetReconciliationSummary()
+	if sum.TotalDriftCount != 1 || len(sum.Accounts) != 1 || sum.Accounts[0].BrokerAccountID != acc.ID {
+		t.Fatalf("GetReconciliationSummary(drift) = %+v, want TotalDriftCount=1", sum)
+	}
+	select {
+	case ev := <-ch:
+		if ev.Topic != app.TopicReconciliation || ev.Action != "drift" || ev.ResourceID != acc.ID {
+			t.Fatalf("unexpected drift SSE event: %+v", ev)
+		}
+	default:
+		t.Fatalf("expected TopicReconciliation drift SSE event")
+	}
+
+	// Resolve drift by matching broker position -> drift_count == 0 and SSE "synced".
+	fb.setPositions([]broker.Position{{Symbol: "SPY260619P00500000", Quantity: -1}})
+	_ = tg
+	rep2, err := svc.ReconcileBrokerAccount(ctx, acc.ID)
+	if err != nil || rep2.DriftCount != 0 {
+		t.Fatalf("ReconcileBrokerAccount(synced) = (%+v, %v), want DriftCount=0", rep2, err)
+	}
+	sum2 := svc.GetReconciliationSummary()
+	if sum2.TotalDriftCount != 0 {
+		t.Fatalf("GetReconciliationSummary(synced) = %+v, want TotalDriftCount=0", sum2)
+	}
+	select {
+	case ev := <-ch:
+		if ev.Topic != app.TopicReconciliation || ev.Action != "synced" || ev.ResourceID != acc.ID {
+			t.Fatalf("unexpected synced SSE event: %+v", ev)
+		}
+	default:
+		t.Fatalf("expected TopicReconciliation synced SSE event")
+	}
+}

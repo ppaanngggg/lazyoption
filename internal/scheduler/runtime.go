@@ -20,11 +20,13 @@ type RuntimeConfig struct {
 	OnStrategyScan          func(ctx context.Context, strategyID int64)
 	OnMonitorTradeGroup     func(ctx context.Context, groupID int64) (stillOpen bool)
 	OnEODSnapshot           func(ctx context.Context)
+	OnReconcileDrift        func(ctx context.Context)
 	Clock                   func() time.Time
 	StrategyTickInterval    time.Duration
 	PositionTickInterval    time.Duration
 	EODPositionTickInterval time.Duration
 	ReconcileInterval       time.Duration
+	ReconcileDriftInterval  time.Duration
 	// DisableMarketHoursCheck bypasses US market hours checks (intended for unit tests).
 	DisableMarketHoursCheck bool
 }
@@ -49,6 +51,7 @@ type Runtime struct {
 	strategyWorkers map[int64]*workerHandle
 	positionWorkers map[int64]*workerHandle
 	lastEODDay      string
+	lastDriftCheck  time.Time
 	wg              sync.WaitGroup
 }
 
@@ -68,6 +71,9 @@ func NewRuntime(cfg RuntimeConfig) *Runtime {
 	}
 	if cfg.ReconcileInterval <= 0 {
 		cfg.ReconcileInterval = 30 * time.Second
+	}
+	if cfg.ReconcileDriftInterval <= 0 {
+		cfg.ReconcileDriftInterval = 2 * time.Minute
 	}
 	return &Runtime{
 		cfg:             cfg,
@@ -110,6 +116,7 @@ func (r *Runtime) Start(ctx context.Context) {
 			}()
 			r.Reconcile()
 			r.maybeRunEODSnapshot(runCtx)
+			r.maybeRunDriftCheck(runCtx)
 		}
 		ticker := time.NewTicker(r.cfg.ReconcileInterval)
 		defer ticker.Stop()
@@ -153,6 +160,27 @@ func (r *Runtime) maybeRunEODSnapshot(ctx context.Context) {
 	snapCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	r.cfg.OnEODSnapshot(snapCtx)
+}
+
+func (r *Runtime) maybeRunDriftCheck(ctx context.Context) {
+	if r.cfg.OnReconcileDrift == nil {
+		return
+	}
+	now := r.cfg.Clock()
+	if !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(now) {
+		return
+	}
+	r.mu.Lock()
+	if !r.lastDriftCheck.IsZero() && now.Sub(r.lastDriftCheck) < r.cfg.ReconcileDriftInterval {
+		r.mu.Unlock()
+		return
+	}
+	r.lastDriftCheck = now
+	r.mu.Unlock()
+
+	driftCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	r.cfg.OnReconcileDrift(driftCtx)
 }
 
 // Stop shuts down the global coordinator and all strategy & trade-group goroutines cleanly.

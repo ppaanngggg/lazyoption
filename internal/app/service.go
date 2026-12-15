@@ -57,6 +57,9 @@ type Service struct {
 	expSem      chan struct{}
 	expCancels  map[int64]context.CancelFunc
 	expProgress map[int64]replay.Progress
+
+	driftMu        sync.RWMutex
+	driftByAccount map[int64]AccountDriftStatus
 }
 
 // New constructs a configured Service.
@@ -79,6 +82,7 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 		expSem:          make(chan struct{}, DefaultMaxConcurrentExperiments),
 		expCancels:      make(map[int64]context.CancelFunc),
 		expProgress:     make(map[int64]replay.Progress),
+		driftByAccount:  make(map[int64]AccountDriftStatus),
 	}
 
 	svc.mdManager = newMarketDataManager(svc)
@@ -96,6 +100,14 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 			if err != nil {
 				log.Printf("trade group #%d exit monitor error: %v", groupID, err)
 			}
+			if res.DriftBlocked > 0 {
+				var accID int64
+				if tg, gErr := st.GetTradeGroup(groupID); gErr == nil && tg != nil && tg.BrokerAccountID != nil {
+					accID = *tg.BrokerAccountID
+				}
+				svc.publish(TopicReconciliation, "drift", accID, fmt.Sprintf("Blocked auto-close for trade group #%d due to broker position drift", groupID))
+				go svc.ReconcileActiveAccounts(context.Background())
+			}
 			if res.ExitsTriggered > 0 {
 				svc.publish(TopicTradeGroups, "exit_triggered", groupID, fmt.Sprintf("Auto-exit triggered for trade group #%d", groupID))
 				svc.publish(TopicOrders, "created", groupID, fmt.Sprintf("Auto-exit order placed for trade group #%d", groupID))
@@ -107,6 +119,9 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 		OnEODSnapshot: func(ctx context.Context) {
 			svc.captureEODEquitySnapshots(ctx)
 		},
+		OnReconcileDrift: func(ctx context.Context) {
+			svc.ReconcileActiveAccounts(ctx)
+		},
 	})
 	svc.supervisor.SetExitRulesEnabled(false)
 	svc.supervisor.SetOnReconcile(svc.ReconcileRuntime)
@@ -114,6 +129,7 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 		if res.Updated > 0 || res.Canceled > 0 {
 			svc.publish(TopicOrders, "synced", 0, fmt.Sprintf("Order supervisor updated %d order(s), canceled %d", res.Updated, res.Canceled))
 			svc.publish(TopicTradeGroups, "updated", 0, "Trade groups updated from order supervision")
+			go svc.ReconcileActiveAccounts(context.Background())
 		}
 	})
 

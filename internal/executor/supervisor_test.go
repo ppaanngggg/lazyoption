@@ -23,7 +23,8 @@ type supervisorMockBroker struct {
 	pendingCancelMode  bool
 	pendingCancelPolls int
 	quotes             map[string]float64
-	chains            map[string][]broker.OptionContract
+	chains             map[string][]broker.OptionContract
+	positions          []broker.Position
 }
 
 func newSupervisorMockBroker(replaceIDs bool) *supervisorMockBroker {
@@ -42,7 +43,11 @@ func (m *supervisorMockBroker) GetBalances(_ context.Context, _ string) (broker.
 }
 
 func (m *supervisorMockBroker) GetPositions(_ context.Context, _ string) ([]broker.Position, error) {
-	return nil, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]broker.Position, len(m.positions))
+	copy(out, m.positions)
+	return out, nil
 }
 
 func (m *supervisorMockBroker) PlaceOrder(_ context.Context, _ string, req broker.OrderRequest) (broker.OrderResponse, error) {

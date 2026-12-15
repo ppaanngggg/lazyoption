@@ -94,12 +94,22 @@ func (s *Service) DeleteTradeGroup(id int64) error {
 	return nil
 }
 
-// ReconcileBrokerAccount compares local open trade groups against live broker positions.
+// ReconcileBrokerAccount compares local open trade groups against live broker positions
+// and updates the cached drift summary + SSE alerts.
 func (s *Service) ReconcileBrokerAccount(ctx context.Context, accountID int64) (executor.AccountReconciliation, error) {
 	if accountID <= 0 {
 		return executor.AccountReconciliation{}, invalidInput("invalid broker account id")
 	}
-	return s.executor.ReconcileAccount(ctx, accountID)
+	rep, err := s.executor.ReconcileAccount(ctx, accountID)
+	if err != nil {
+		return executor.AccountReconciliation{}, err
+	}
+	accName := ""
+	if acc, aErr := s.store.GetBrokerAccount(accountID); aErr == nil && acc != nil {
+		accName = acc.Name
+	}
+	s.recordAccountDrift(rep.BrokerAccountID, accName, rep.DriftCount)
+	return rep, nil
 }
 
 // ClaimBrokerPosition registers untracked broker position leg(s) as a local trade group.

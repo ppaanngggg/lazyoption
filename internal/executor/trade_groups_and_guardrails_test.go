@@ -348,6 +348,8 @@ func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 		t.Fatalf("CreateTradeGroup: %v", err)
 	}
 
+	tb.positions = []broker.Position{{Symbol: "SPY260522P00500000", Quantity: -1}}
+
 	// 1. Triggers Take Profit (auto_tp).
 	res, stillOpen, err := exec.SuperviseTradeGroup(ctx, tg.ID)
 	if err != nil {

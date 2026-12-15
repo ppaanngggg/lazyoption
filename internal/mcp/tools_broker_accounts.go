@@ -32,6 +32,16 @@ type brokerAccountEquitySnapshotsOutput struct {
 	Count     int                                 `json:"count"`
 }
 
+type brokerAccountOrdersOutput struct {
+	Orders []app.BrokerAccountOrder `json:"orders"`
+	Count  int                      `json:"count"`
+}
+
+type brokerAccountOrderCancelInput struct {
+	ID            int64  `json:"id" jsonschema:"Broker account ID (from broker_account_list)"`
+	BrokerOrderID string `json:"broker_order_id" jsonschema:"Broker order ID to cancel (from broker_account_orders)"`
+}
+
 type createBrokerAccountInput struct {
 	Name       string                   `json:"name" jsonschema:"Display name for this broker account"`
 	Provider   string                   `json:"provider,omitempty" jsonschema:"Broker provider: alpaca (default)"`
@@ -94,9 +104,46 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 		return nil, brokerAccountEquitySnapshotsOutput{Snapshots: snaps, Count: len(snaps)}, nil
 	})
 
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "broker_account_orders",
+		Description: "Fetch live raw orders directly from the brokerage for a broker account (including manually placed external orders and multi-leg leg details), annotated with local LazyOption order/strategy linkage when present.",
+		Annotations: readOnlyAnn("List Live Broker Orders", true),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountIDInput) (*mcp.CallToolResult, brokerAccountOrdersOutput, error) {
+		orders, err := svc.ListBrokerAccountOrders(ctx, in.ID)
+		if err != nil {
+			return nil, brokerAccountOrdersOutput{}, wrapToolError("broker_account_orders", err)
+		}
+		if orders == nil {
+			orders = []app.BrokerAccountOrder{}
+		}
+		return nil, brokerAccountOrdersOutput{
+			Orders: orders,
+			Count:  len(orders),
+		}, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "reconciliation_summary",
+		Description: "Return the cached position-drift reconciliation summary across all checked broker accounts (zero live broker calls).",
+		Annotations: readOnlyAnn("Get Reconciliation Summary", false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, app.ReconciliationSummary, error) {
+		return nil, svc.GetReconciliationSummary(), nil
+	})
+
 	if opts.ReadOnly {
 		return
 	}
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "broker_account_order_cancel",
+		Description: "Cancel a live open order directly at the brokerage by broker_order_id (works for both LazyOption-managed and external/manual broker orders) and sync local orders.",
+		Annotations: destructiveAnn("Cancel Live Broker Order", true),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountOrderCancelInput) (*mcp.CallToolResult, statusOutput, error) {
+		if err := svc.CancelBrokerAccountOrder(ctx, in.ID, in.BrokerOrderID); err != nil {
+			return nil, statusOutput{}, wrapToolError("broker_account_order_cancel", err)
+		}
+		return nil, statusOutput{Status: "canceled", Resource: "broker_order"}, nil
+	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_create",

@@ -12,6 +12,7 @@ const (
 	TopicSignals           = "signals"
 	TopicOrders         = "orders"
 	TopicTradeGroups    = "trade_groups"
+	TopicReconciliation = "reconciliation"
 	TopicBrokerAccounts = "broker_accounts"
 	TopicExperiments    = "experiments"
 	TopicMarketData     = "market_data"

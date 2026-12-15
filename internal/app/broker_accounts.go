@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -184,6 +185,9 @@ func (s *Service) DeleteBrokerAccount(id int64) error {
 	if err := s.store.DeleteBrokerAccount(id); err != nil {
 		return err
 	}
+	s.driftMu.Lock()
+	delete(s.driftByAccount, id)
+	s.driftMu.Unlock()
 	s.settings.ClearMarketDataAccountIfMatches(id)
 	s.ReconcileRuntime()
 	s.publish(TopicAccountStrategies, "deleted", id, fmt.Sprintf("Cleaned up strategy bindings for broker account #%d", id))
@@ -230,6 +234,195 @@ func (s *Service) ListBrokerAccountEquitySnapshots(id int64, fromDate, toDate st
 		return nil, ErrNotFound
 	}
 	return s.store.ListAccountEquitySnapshots(id, fromDate, toDate, limit)
+}
+
+// BrokerAccountOrder represents a live raw broker order enriched with optional local LazyOption linkage.
+type BrokerAccountOrder struct {
+	broker.BrokerOrder
+	LocalOrderID      *int64 `json:"local_order_id,omitempty"`
+	LocalStrategyName string `json:"local_strategy_name,omitempty"`
+	LocalTradeGroupID *int64 `json:"local_trade_group_id,omitempty"`
+}
+
+// ListBrokerAccountOrders fetches live orders directly from the brokerage for the given account
+// and annotates any orders linked to local LazyOption trade_orders.
+func (s *Service) ListBrokerAccountOrders(ctx context.Context, id int64) ([]BrokerAccountOrder, error) {
+	if id <= 0 {
+		return nil, invalidInput("invalid broker account id")
+	}
+	acc, err := s.store.GetBrokerAccount(id)
+	if err != nil {
+		return nil, err
+	}
+	if acc == nil {
+		return nil, ErrNotFound
+	}
+	creds := broker.Credentials{
+		Provider:  acc.Provider,
+		Env:       acc.Env,
+		AccountID: acc.AccountID,
+		Token:     acc.Token,
+	}
+	client, _, err := s.executor.ResolveTradingBroker(creds)
+	if err != nil {
+		return nil, err
+	}
+	rawOrders, err := client.GetOrders(ctx, creds.AccountID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: fetch broker orders: %v", ErrUpstream, err)
+	}
+
+	localOrders, _ := s.store.ListTradeOrders(store.TradeOrderFilter{
+		BrokerAccountID: &id,
+		Limit:           500,
+	})
+	byBrokerID := make(map[string]store.TradeOrderRecord, len(localOrders))
+	byTag := make(map[string]store.TradeOrderRecord, len(localOrders))
+	for _, lo := range localOrders {
+		if lo.BrokerOrderID != "" {
+			byBrokerID[lo.BrokerOrderID] = lo
+		}
+		if tag := strings.TrimSpace(lo.ClientTag); tag != "" {
+			byTag[tag] = lo
+		}
+	}
+
+	out := make([]BrokerAccountOrder, 0, len(rawOrders))
+	for _, bo := range rawOrders {
+		item := BrokerAccountOrder{BrokerOrder: bo}
+		if lo, ok := byBrokerID[bo.ID]; ok {
+			oid := lo.ID
+			item.LocalOrderID = &oid
+			item.LocalStrategyName = lo.StrategyName
+			item.LocalTradeGroupID = lo.TradeGroupID
+		} else if tag := strings.TrimSpace(bo.Tag); tag != "" {
+			if lo, ok := byTag[tag]; ok {
+				oid := lo.ID
+				item.LocalOrderID = &oid
+				item.LocalStrategyName = lo.StrategyName
+				item.LocalTradeGroupID = lo.TradeGroupID
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// CancelBrokerAccountOrder cancels a raw broker order directly at the brokerage and syncs local orders.
+func (s *Service) CancelBrokerAccountOrder(ctx context.Context, id int64, brokerOrderID string) error {
+	if id <= 0 {
+		return invalidInput("invalid broker account id")
+	}
+	brokerOrderID = strings.TrimSpace(brokerOrderID)
+	if brokerOrderID == "" {
+		return invalidInput("broker_order_id is required")
+	}
+	acc, err := s.store.GetBrokerAccount(id)
+	if err != nil {
+		return err
+	}
+	if acc == nil {
+		return ErrNotFound
+	}
+	creds := broker.Credentials{
+		Provider:  acc.Provider,
+		Env:       acc.Env,
+		AccountID: acc.AccountID,
+		Token:     acc.Token,
+	}
+	client, _, err := s.executor.ResolveTradingBroker(creds)
+	if err != nil {
+		return err
+	}
+	if err := client.CancelOrder(ctx, creds.AccountID, brokerOrderID); err != nil {
+		return fmt.Errorf("%w: cancel broker order %s: %v", ErrUpstream, brokerOrderID, err)
+	}
+	_, _ = s.SyncOrders(ctx, &id)
+	s.publish(TopicOrders, "canceled", id, fmt.Sprintf("Canceled broker order %s on account #%d", brokerOrderID, id))
+	return nil
+}
+
+// AccountDriftStatus holds the latest background/on-demand reconciliation drift state for one account.
+type AccountDriftStatus struct {
+	BrokerAccountID   int64  `json:"broker_account_id"`
+	BrokerAccountName string `json:"broker_account_name"`
+	DriftCount        int    `json:"drift_count"`
+	CheckedAt         string `json:"checked_at"`
+}
+
+// ReconciliationSummary aggregates cached drift status across all checked broker accounts.
+type ReconciliationSummary struct {
+	TotalDriftCount int                  `json:"total_drift_count"`
+	Accounts        []AccountDriftStatus `json:"accounts"`
+}
+
+// GetReconciliationSummary returns the latest cached reconciliation drift summary across all accounts
+// without issuing any live broker API requests.
+func (s *Service) GetReconciliationSummary() ReconciliationSummary {
+	s.driftMu.RLock()
+	defer s.driftMu.RUnlock()
+
+	accounts := make([]AccountDriftStatus, 0, len(s.driftByAccount))
+	total := 0
+	for _, st := range s.driftByAccount {
+		accounts = append(accounts, st)
+		total += st.DriftCount
+	}
+	sort.Slice(accounts, func(i, j int) bool {
+		return accounts[i].BrokerAccountID < accounts[j].BrokerAccountID
+	})
+	return ReconciliationSummary{
+		TotalDriftCount: total,
+		Accounts:        accounts,
+	}
+}
+
+func (s *Service) recordAccountDrift(accID int64, accName string, driftCount int) {
+	nowTS := time.Now().UTC().Format(time.RFC3339)
+
+	s.driftMu.Lock()
+	prev, hadPrev := s.driftByAccount[accID]
+	s.driftByAccount[accID] = AccountDriftStatus{
+		BrokerAccountID:   accID,
+		BrokerAccountName: accName,
+		DriftCount:        driftCount,
+		CheckedAt:         nowTS,
+	}
+	s.driftMu.Unlock()
+
+	if driftCount > 0 {
+		s.publish(TopicReconciliation, "drift", accID, fmt.Sprintf("Position drift detected on %s (%d item(s))", accName, driftCount))
+	} else if hadPrev && prev.DriftCount > 0 {
+		s.publish(TopicReconciliation, "synced", accID, fmt.Sprintf("Position drift resolved on %s", accName))
+	}
+}
+
+// ReconcileActiveAccounts runs lightweight position reconciliation for all broker accounts
+// that have open trade groups or enabled auto account-strategy bindings.
+func (s *Service) ReconcileActiveAccounts(ctx context.Context) {
+	accIDs := make(map[int64]bool)
+	enabledTrue := true
+	if bindings, err := s.store.ListAccountStrategies(store.AccountStrategyFilter{
+		Mode:    store.AccountStrategyModeAuto,
+		Enabled: &enabledTrue,
+	}); err == nil {
+		for _, b := range bindings {
+			accIDs[b.BrokerAccountID] = true
+		}
+	}
+	if groups, err := s.store.ListTradeGroups(store.TradeGroupFilter{Status: "open", Limit: 500}); err == nil {
+		for _, g := range groups {
+			if g.BrokerAccountID != nil {
+				accIDs[*g.BrokerAccountID] = true
+			}
+		}
+	}
+	for accID := range accIDs {
+		if ctx.Err() != nil {
+			return
+		}
+		_, _ = s.ReconcileBrokerAccount(ctx, accID)
+	}
 }
 
 // captureEODEquitySnapshots records a daily EOD equity snapshot for every active broker account
