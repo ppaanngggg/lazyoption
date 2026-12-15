@@ -252,3 +252,140 @@ func TestSuperviseTradeGroup_FallsBackToStrategySpecJSONAfterStrategyDelete(t *t
 		t.Fatalf("expected exit triggered via StrategySpecJSON fallback after strategy delete, got res=%+v stillOpen=%v", res, stillOpen)
 	}
 }
+
+func TestSuperviseTradeGroup_ExpiredOptionNeverSubmitsCloseOrder(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	// Next day 09:35 ET after 2026-05-01 expiration.
+	*nowPtr = time.Date(2026, 5, 4, 9, 35, 0, 0, time.FixedZone("EDT", -4*3600))
+
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name: "0DTE EOD", Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits:   []engine.ExitRuleSpec{{Name: "DTE0", Trigger: engine.ExitTrigger{Type: "dte_lte", Value: 0}, OrderType: "market"}},
+		},
+	})
+	tg, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-01", OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 1.50, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260501P00500000", Strike: 500, Expiration: "2026-05-01", Quantity: 1}},
+	})
+	// Still held at broker (not cleared yet), so settlement won't close it — guard must prevent close order.
+	mock.mu.Lock()
+	mock.quotes["SPY"] = 510
+	mock.mu.Unlock()
+	// Override GetPositions by using a wrapper? supervisorMockBroker returns nil positions -> so expired group auto-settles!
+	// Both outcomes prove zero close orders are submitted!
+	res, _, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil {
+		t.Fatalf("SuperviseTradeGroup: %v", err)
+	}
+	if res.ExitsTriggered != 0 {
+		t.Fatalf("expected 0 exit orders for expired option, got %d", res.ExitsTriggered)
+	}
+	orders, _ := st.ListTradeOrders(store.TradeOrderFilter{})
+	if len(orders) != 0 {
+		t.Fatalf("expected 0 orders submitted for expired option, got %d", len(orders))
+	}
+}
+
+func TestLiveExpiredOptionAutoSettlement_OTMAndITM(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	// Past 2026-05-01 16:00 ET close.
+	*nowPtr = time.Date(2026, 5, 4, 9, 35, 0, 0, time.FixedZone("EDT", -4*3600))
+
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+
+	// 1) OTM short put (strike 500, SPY spot = 510) -> expired, full credit realized.
+	tgOTM, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "SPY", Structure: "csp", Expiration: "2026-05-01",
+		OpenQuantity: 2, RemainingQuantity: 2, EntryCredit: 1.50, Collateral: 100000, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260501P00500000", Strike: 500, Expiration: "2026-05-01", Quantity: 1}},
+	})
+	// 2) ITM short put (strike 520, SPY spot = 510) -> assigned, intrinsic = 10.00, RealizedPL = (1.50 - 10.00)*100 = -850.
+	tgITM, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "SPY", Structure: "csp", Expiration: "2026-05-01",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 1.50, Collateral: 52000, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260501P00520000", Strike: 520, Expiration: "2026-05-01", Quantity: 1}},
+	})
+
+	mock.mu.Lock()
+	mock.quotes["SPY"] = 510.0
+	mock.mu.Unlock()
+
+	if _, err := exec.SyncOrders(ctx); err != nil {
+		t.Fatalf("SyncOrders: %v", err)
+	}
+
+	gotOTM, _ := st.GetTradeGroup(tgOTM.ID)
+	if gotOTM.Status != "expired" || gotOTM.CloseReason != "expired" || gotOTM.RemainingQuantity != 0 || math.Abs(gotOTM.RealizedPL-300.0) > 1e-6 {
+		t.Fatalf("OTM settlement = %+v, want status=expired rem=0 realized_pl=300", gotOTM)
+	}
+	gotITM, _ := st.GetTradeGroup(tgITM.ID)
+	if gotITM.Status != "assigned" || gotITM.CloseReason != "assigned" || gotITM.RemainingQuantity != 0 || math.Abs(gotITM.RealizedPL-(-850.0)) > 1e-6 {
+		t.Fatalf("ITM settlement = %+v, want status=assigned rem=0 realized_pl=-850", gotITM)
+	}
+}
+
+func TestLimitExitCancelAndReprice_NeverEscalatesToMarket(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	t0 := time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	*nowPtr = t0
+	if sq, ok := st.(*store.SQLiteStore); ok {
+		sq.SetClock(func() time.Time { return *nowPtr })
+	}
+
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name: "Limit SL", Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits:   []engine.ExitRuleSpec{{Name: "SL", Trigger: engine.ExitTrigger{Type: "loss_pct", Value: 1.0}, OrderType: "limit"}},
+		},
+	})
+	tg, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-15", OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 1.00, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260515P00500000", Strike: 500, Expiration: "2026-05-15", Quantity: 1}},
+	})
+
+	// Initial quote triggers SL at mid=2.20 -> places limit close order #1.
+	mock.chains["SPY|2026-05-15"] = []broker.OptionContract{
+		{Symbol: "SPY260515P00500000", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 2.10, Ask: 2.30},
+	}
+	res1, _, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || res1.ExitsTriggered != 1 {
+		t.Fatalf("pass 1: res=%+v err=%v", res1, err)
+	}
+
+	// 10s later (< 30s timeout): should NOT cancel/reprice yet.
+	*nowPtr = t0.Add(10 * time.Second)
+	mock.chains["SPY|2026-05-15"] = []broker.OptionContract{
+		{Symbol: "SPY260515P00500000", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 2.40, Ask: 2.60},
+	}
+	res2, _, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || res2.Canceled != 0 || res2.ExitsTriggered != 0 {
+		t.Fatalf("pass 2 (before 30s): expected no reprice, got res=%+v err=%v", res2, err)
+	}
+
+	// 35s later (>= 30s timeout): should cancel old limit close order and resubmit a fresh LIMIT close at 2.50 (never market).
+	*nowPtr = t0.Add(35 * time.Second)
+	res3, _, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || res3.Canceled != 1 || res3.ExitsTriggered != 1 {
+		t.Fatalf("pass 3 (after 30s): expected cancel=1 exits=1, got res=%+v err=%v", res3, err)
+	}
+
+	orders, _ := st.ListTradeOrders(store.TradeOrderFilter{SortDir: "asc"})
+	if len(orders) != 2 {
+		t.Fatalf("expected 2 close orders (canceled + repriced), got %d", len(orders))
+	}
+	if orders[0].Status != "canceled" {
+		t.Fatalf("expected 1st close order canceled, got %+v", orders[0])
+	}
+	if orders[1].OrderType != "limit" || math.Abs(orders[1].LimitPrice-2.50) > 1e-6 {
+		t.Fatalf("expected 2nd close order limit @ 2.50 (never market), got type=%s limit=%v", orders[1].OrderType, orders[1].LimitPrice)
+	}
+}

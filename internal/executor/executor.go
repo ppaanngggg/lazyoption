@@ -1233,7 +1233,7 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 			return updated, err
 		}
 	}
-	expUpdated, err := reconcileExpiredTradeGroups(ctx, st, client, accountID, brokerAccountID, nowTime, nowTS)
+	expUpdated, err := e.reconcileExpiredTradeGroups(ctx, st, client, accountID, brokerAccountID, nowTime, nowTS)
 	if err != nil {
 		return updated, err
 	}

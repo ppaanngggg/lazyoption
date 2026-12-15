@@ -659,9 +659,13 @@ func exitTriggerUrgency(triggerSource string) int {
 	}
 }
 
+const limitExitRepriceTimeout = 30 * time.Second
+
 // shouldPreemptRestingClose returns true if a newly triggered exit decision should cancel
-// and replace an unfilled resting limit close order (e.g. SL/breach/EOD/market superseding TP limit).
-func shouldPreemptRestingClose(resting store.TradeOrderRecord, dec engine.ExitDecision) bool {
+// and replace an unfilled resting limit close order (e.g. SL/breach/EOD/market superseding TP limit,
+// or a resting limit exit order that has gone unfilled past limitExitRepriceTimeout and needs repricing).
+// A limit exit rule is NEVER converted to a market order.
+func shouldPreemptRestingClose(resting store.TradeOrderRecord, dec engine.ExitDecision, now time.Time) bool {
 	if strings.EqualFold(resting.OrderType, "market") {
 		return false
 	}
@@ -669,6 +673,9 @@ func shouldPreemptRestingClose(resting store.TradeOrderRecord, dec engine.ExitDe
 		return true
 	}
 	if strings.EqualFold(strings.TrimSpace(resting.TriggerSource), strings.TrimSpace(dec.CloseReason)) {
+		if createdAt, ok := parseOrderTimestamp(resting.CreatedAt); ok && now.Sub(createdAt) >= limitExitRepriceTimeout {
+			return true
+		}
 		return false
 	}
 	return exitTriggerUrgency(dec.CloseReason) > exitTriggerUrgency(resting.TriggerSource)
@@ -698,8 +705,9 @@ func (e *Executor) preemptRestingClosesLocked(
 	nowTS string,
 	res *SuperviseResult,
 ) (*store.TradeGroupRecord, bool) {
+	now := e.now()
 	for _, rc := range restingCloses {
-		if !shouldPreemptRestingClose(rc, dec) {
+		if !shouldPreemptRestingClose(rc, dec, now) {
 			return nil, false
 		}
 	}
@@ -877,10 +885,14 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		return res, true, err
 	}
 
-	// Re-read trade group after sync (a pending close order may have just filled).
+	// Re-read trade group after sync (a pending close order may have just filled, or an expired group settled).
 	tg, err = e.store.GetTradeGroup(groupID)
 	if err != nil || tg == nil || !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
 		return res, false, err
+	}
+	// Never submit close orders for expired option contracts; wait for broker settlement to clear them.
+	if isTradeGroupExpired(tg.Expiration, now) {
+		return res, true, nil
 	}
 
 	activeOrders, err := e.store.ListTradeOrders(store.TradeOrderFilter{

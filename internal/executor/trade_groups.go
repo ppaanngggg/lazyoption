@@ -131,8 +131,9 @@ func optionIntrinsicPrice(optionType string, strike, spot float64) float64 {
 }
 
 // reconcileExpiredTradeGroups closes open TradeGroups whose option legs were settled
-// at expiration/assignment by a simulated broker (no broker order is created for expiry).
-func reconcileExpiredTradeGroups(
+// at expiration/assignment (either via simulated broker SettlementInfo or by confirming
+// the expired OCC contracts have cleared from live/paper broker positions).
+func (e *Executor) reconcileExpiredTradeGroups(
 	ctx context.Context,
 	st store.ExecutionStore,
 	client broker.TradingBroker,
@@ -142,9 +143,6 @@ func reconcileExpiredTradeGroups(
 	nowTS string,
 ) (int, error) {
 	sp, hasSettlement := client.(settlementInfoProvider)
-	if !hasSettlement {
-		return 0, nil
-	}
 
 	openGroups, err := st.ListTradeGroups(store.TradeGroupFilter{
 		BrokerAccountID: brokerAccountID,
@@ -179,6 +177,43 @@ func reconcileExpiredTradeGroups(
 		}
 	}
 
+	// For live/paper brokers without SettlementInfo, resolve a MarketDataProvider once
+	// to look up underlying prices for cleared expired positions.
+	var liveQuotes map[string]float64
+	if !hasSettlement {
+		var syms []string
+		seenSym := make(map[string]bool)
+		for _, tg := range candidates {
+			stillHeld := false
+			for _, leg := range tg.Legs {
+				if heldOpts[normalizeOCCContract(leg.ContractSymbol)] {
+					stillHeld = true
+					break
+				}
+			}
+			if !stillHeld && strings.TrimSpace(tg.Symbol) != "" {
+				sym := strings.ToUpper(strings.TrimSpace(tg.Symbol))
+				if !seenSym[sym] {
+					seenSym[sym] = true
+					syms = append(syms, sym)
+				}
+			}
+		}
+		if len(syms) > 0 {
+			var mdClient broker.MarketDataProvider
+			if mdp, ok := client.(broker.MarketDataProvider); ok {
+				mdClient = mdp
+			} else if _, creds, aErr := e.resolveAccount(brokerAccountID); aErr == nil {
+				mdClient, _ = e.ResolveMarketData(e.resolveMarketDataCredentials(creds))
+			}
+			if mdClient != nil {
+				if q, qErr := mdClient.GetQuotes(ctx, syms); qErr == nil {
+					liveQuotes = q
+				}
+			}
+		}
+	}
+
 	updated := 0
 	for _, tg := range candidates {
 		stillHeld := false
@@ -195,25 +230,44 @@ func reconcileExpiredTradeGroups(
 		var spot float64
 		var assigned bool
 		var settledAt time.Time
-		anySettled := false
-		for _, leg := range tg.Legs {
-			s, asgn, sat, ok := sp.SettlementInfo(leg.ContractSymbol)
-			if !ok {
+		if hasSettlement {
+			anySettled := false
+			for _, leg := range tg.Legs {
+				s, asgn, sat, ok := sp.SettlementInfo(leg.ContractSymbol)
+				if !ok {
+					continue
+				}
+				anySettled = true
+				if s > 0 {
+					spot = s
+				}
+				if asgn {
+					assigned = true
+				}
+				if sat.After(settledAt) {
+					settledAt = sat
+				}
+			}
+			if !anySettled {
 				continue
 			}
-			anySettled = true
-			if s > 0 {
-				spot = s
+		} else {
+			sym := strings.ToUpper(strings.TrimSpace(tg.Symbol))
+			if liveQuotes != nil {
+				spot = liveQuotes[sym]
+				if spot <= 0 {
+					spot = liveQuotes[tg.Symbol]
+				}
 			}
-			if asgn {
-				assigned = true
+			if spot <= 0 {
+				continue
 			}
-			if sat.After(settledAt) {
-				settledAt = sat
+			for _, leg := range tg.Legs {
+				if optionIntrinsicPrice(leg.OptionType, leg.Strike, spot) > 0 {
+					assigned = true
+					break
+				}
 			}
-		}
-		if !anySettled {
-			continue
 		}
 
 		settleCloseCost := 0.0
