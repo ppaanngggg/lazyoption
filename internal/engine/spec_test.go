@@ -25,6 +25,13 @@ func TestValidateSpec_RulesAndDecisions(t *testing.T) {
 		t.Fatal("expected error when exit rule omits order_type")
 	}
 
+	// Manual schedule mode is not supported (only fixed_times and interval).
+	manualSched := validBPS
+	manualSched.Schedule = ScheduleSpec{Mode: "manual"}
+	if err := ValidateSpec(manualSched); err == nil {
+		t.Fatal("expected error when schedule.mode is manual")
+	}
+
 	// Decision #6: fixed_times >= close - time_before_close must be rejected.
 	badFixedTime := validBPS
 	badFixedTime.Schedule = ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"15:45"}}

@@ -20,8 +20,8 @@ import (
 )
 
 var (
-	// ErrSandboxOnly is returned when order execution is attempted outside Tradier sandbox mode.
-	ErrSandboxOnly = errors.New("order execution is only allowed in Tradier sandbox mode")
+	// ErrSandboxOnly is returned when order execution is attempted outside sandbox/paper mode.
+	ErrSandboxOnly = errors.New("order execution is only allowed in sandbox/paper mode")
 	// ErrNoLegs is returned when a signal has no option legs to trade.
 	ErrNoLegs = errors.New("signal has no option legs")
 	// ErrNoBrokerOrderID is returned when attempting to cancel an order without a broker order ID.

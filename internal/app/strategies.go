@@ -10,9 +10,8 @@ import (
 
 // StrategyPatch holds optional fields for partially updating an existing strategy template.
 type StrategyPatch struct {
-	Name            *string              `json:"name,omitempty" jsonschema:"Strategy display name"`
-	AutoCCPositions *bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
-	Spec            *engine.StrategySpec `json:"spec,omitempty" jsonschema:"Full StrategySpec replacing the existing spec"`
+	Name *string              `json:"name,omitempty" jsonschema:"Strategy display name"`
+	Spec *engine.StrategySpec `json:"spec,omitempty" jsonschema:"Full StrategySpec replacing the existing spec"`
 }
 
 func validateStrategySpecInputs(body store.StrategyRecord) string {
@@ -95,9 +94,6 @@ func (s *Service) PatchStrategy(id int64, patch StrategyPatch) (store.StrategyRe
 
 	if patch.Name != nil {
 		existing.Name = *patch.Name
-	}
-	if patch.AutoCCPositions != nil {
-		existing.AutoCCPositions = *patch.AutoCCPositions
 	}
 	if patch.Spec != nil {
 		existing.Spec = *patch.Spec

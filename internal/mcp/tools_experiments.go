@@ -121,18 +121,16 @@ type listExperimentsOutput struct {
 }
 
 type strategySnapshotInput struct {
-	ID              int64               `json:"id,omitempty" jsonschema:"Optional source strategy ID (omit or <=0 for a backtest-only strategy)"`
-	Name            string              `json:"name" jsonschema:"Strategy display name"`
-	AutoCCPositions bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
-	Spec            engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions)"`
+	ID   int64               `json:"id,omitempty" jsonschema:"Optional source strategy ID (omit or <=0 for a backtest-only strategy)"`
+	Name string              `json:"name" jsonschema:"Strategy display name"`
+	Spec engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions)"`
 }
 
 func (in strategySnapshotInput) toRecord() store.StrategyRecord {
 	return store.StrategyRecord{
-		ID:              in.ID,
-		Name:            in.Name,
-		AutoCCPositions: in.AutoCCPositions,
-		Spec:            in.Spec,
+		ID:   in.ID,
+		Name: in.Name,
+		Spec: in.Spec,
 	}
 }
 
@@ -400,7 +398,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_create",
-		Description: "Create and run an asynchronous offline historical replay/backtest experiment (does NOT submit live/sandbox broker orders). At least one strategy must be provided via strategies_snapshot (including backtest-only strategies) or strategy_ids. Up to 4 experiments run concurrently; additional experiments start in 'queued' status and execute automatically as slots open. Replay timing follows each strategy's own schedule_mode (fixed_times / interval; manual falls back to 10:00 ET daily). Set wait=true to poll until completion (up to wait_timeout_sec).",
+		Description: "Create and run an asynchronous offline historical replay/backtest experiment (does NOT submit live/sandbox broker orders). At least one strategy must be provided via strategies_snapshot (including backtest-only strategies) or strategy_ids. Up to 4 experiments run concurrently; additional experiments start in 'queued' status and execute automatically as slots open. Replay timing follows each strategy's own schedule_mode (fixed_times or interval). Set wait=true to poll until completion (up to wait_timeout_sec).",
 		Annotations: writeAnn("Create Experiment", false, true),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
 		var snapshots []store.StrategyRecord

@@ -30,9 +30,8 @@ type strategyIDInput struct {
 }
 
 type createStrategyInput struct {
-	Name            string              `json:"name" jsonschema:"Strategy display name"`
-	AutoCCPositions bool                `json:"auto_cc_positions,omitempty" jsonschema:"Automatically include held stock positions for covered calls"`
-	Spec            engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions). Call strategy_presets for ready-to-use templates."`
+	Name string              `json:"name" jsonschema:"Strategy display name"`
+	Spec engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions). Call strategy_presets for ready-to-use templates."`
 }
 
 type updateStrategyInput struct {
@@ -90,9 +89,8 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Annotations: writeAnn("Create Strategy", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in createStrategyInput) (*mcp.CallToolResult, store.StrategyRecord, error) {
 		created, err := svc.CreateStrategy(store.StrategyRecord{
-			Name:            in.Name,
-			AutoCCPositions: in.AutoCCPositions,
-			Spec:            in.Spec,
+			Name: in.Name,
+			Spec: in.Spec,
 		})
 		if err != nil {
 			return nil, store.StrategyRecord{}, wrapToolError("strategy_create", err)

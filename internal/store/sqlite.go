@@ -860,15 +860,13 @@ func normalizeStrategyDefaults(r *StrategyRecord) {
 	}
 }
 
-// NormalizeScheduleMode normalizes a strategy schedule mode to "manual", "interval", or "fixed_times".
+// NormalizeScheduleMode normalizes a strategy schedule mode to "interval" or "fixed_times".
 func NormalizeScheduleMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "interval":
 		return "interval"
-	case "fixed_times":
-		return "fixed_times"
 	default:
-		return "manual"
+		return "fixed_times"
 	}
 }
 
@@ -934,14 +932,12 @@ func NormalizeORBFilter(raw string) string {
 
 // strategySpecPayload holds the strategy specification serialized into strategies.spec_json.
 type strategySpecPayload struct {
-	AutoCCPositions bool                `json:"auto_cc_positions"`
-	Spec            engine.StrategySpec `json:"spec"`
+	Spec engine.StrategySpec `json:"spec"`
 }
 
 func marshalStrategySpec(r StrategyRecord) (string, error) {
 	b, err := json.Marshal(strategySpecPayload{
-		AutoCCPositions: r.AutoCCPositions,
-		Spec:            r.Spec,
+		Spec: r.Spec,
 	})
 	if err != nil {
 		return "", err
@@ -957,7 +953,6 @@ func applyStrategySpecJSON(r *StrategyRecord, raw string) error {
 	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return err
 	}
-	r.AutoCCPositions = p.AutoCCPositions
 	r.Spec = p.Spec
 	return nil
 }

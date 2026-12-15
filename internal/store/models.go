@@ -18,13 +18,12 @@ type BrokerAccountRecord struct {
 
 // StrategyRecord represents a pure, static option-strategy template (shared identically by Live Deployments and Replay).
 type StrategyRecord struct {
-	ID              int64               `json:"id"`
-	Name            string              `json:"name"`
-	Structure       string              `json:"structure"`
-	AutoCCPositions bool                `json:"auto_cc_positions"`
-	Spec            engine.StrategySpec `json:"spec"`
-	CreatedAt       string              `json:"created_at"`
-	UpdatedAt       string              `json:"updated_at"`
+	ID        int64               `json:"id"`
+	Name      string              `json:"name"`
+	Structure string              `json:"structure"`
+	Spec      engine.StrategySpec `json:"spec"`
+	CreatedAt string              `json:"created_at"`
+	UpdatedAt string              `json:"updated_at"`
 }
 
 const (

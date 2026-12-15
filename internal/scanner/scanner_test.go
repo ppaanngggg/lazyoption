@@ -46,17 +46,16 @@ func TestResolveStrategyTargets(t *testing.T) {
 		{Symbol: "TSLA261218C00260000", Quantity: 100, CostBasis: 500}, // option -> ignored even with qty>=100
 	}
 
-	t.Run("CC with AutoCCPositions merges >=100 equity positions and deduplicates", func(t *testing.T) {
+	t.Run("CC keeps only strategy symbols and populates costBasis for >=100 equity positions", func(t *testing.T) {
 		strat := store.StrategyRecord{
-			Structure:       "cc",
-			AutoCCPositions: true,
-			Spec:            engine.StrategySpec{Symbols: []string{"aapl", "QQQ"}},
+			Structure: "cc",
+			Spec:      engine.StrategySpec{Symbols: []string{"aapl", "QQQ"}},
 		}
 		syms, cb := resolveStrategyTargets(strat, positions)
-		if len(syms) != 3 {
-			t.Fatalf("expected 3 symbols, got %v", syms)
+		if len(syms) != 2 {
+			t.Fatalf("expected 2 symbols, got %v", syms)
 		}
-		if syms[0] != "AAPL" || syms[1] != "QQQ" || syms[2] != "NVDA" {
+		if syms[0] != "AAPL" || syms[1] != "QQQ" {
 			t.Fatalf("unexpected symbol list: %v", syms)
 		}
 		if math.Abs(cb["AAPL"]-182.0) > 1e-6 || math.Abs(cb["NVDA"]-130.0) > 1e-6 {
@@ -67,26 +66,10 @@ func TestResolveStrategyTargets(t *testing.T) {
 		}
 	})
 
-	t.Run("CC with AutoCCPositions false keeps only strategy symbols but populates costBasis", func(t *testing.T) {
-		strat := store.StrategyRecord{
-			Structure:       "cc",
-			AutoCCPositions: false,
-			Spec:            engine.StrategySpec{Symbols: []string{"AAPL"}},
-		}
-		syms, cb := resolveStrategyTargets(strat, positions)
-		if len(syms) != 1 || syms[0] != "AAPL" {
-			t.Fatalf("expected [AAPL], got %v", syms)
-		}
-		if math.Abs(cb["AAPL"]-182.0) > 1e-6 {
-			t.Fatalf("expected AAPL cost basis 182.0, got %+v", cb)
-		}
-	})
-
 	t.Run("Non-CC strategy uses only strategy symbols", func(t *testing.T) {
 		strat := store.StrategyRecord{
-			Structure:       "iron_condor",
-			AutoCCPositions: true,
-			Spec:            engine.StrategySpec{Symbols: []string{"SPY", "QQQ"}},
+			Structure: "iron_condor",
+			Spec:      engine.StrategySpec{Symbols: []string{"SPY", "QQQ"}},
 		}
 		syms, _ := resolveStrategyTargets(strat, positions)
 		if len(syms) != 2 || syms[0] != "SPY" || syms[1] != "QQQ" {

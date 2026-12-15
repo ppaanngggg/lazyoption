@@ -37,7 +37,7 @@ type TimeWindow struct {
 
 // ScheduleSpec defines when a strategy scans for signals.
 type ScheduleSpec struct {
-	Mode        string      `json:"mode"` // "fixed_times" | "interval" | "manual"
+	Mode        string      `json:"mode"` // "fixed_times" | "interval"
 	FixedTimes  []string    `json:"fixed_times,omitempty"`
 	IntervalMin int         `json:"interval_min,omitempty"`
 	EntryWindow *TimeWindow `json:"entry_window,omitempty"`
@@ -156,7 +156,14 @@ func NormalizeSpec(spec StrategySpec) StrategySpec {
 
 	out.Schedule.Mode = strings.ToLower(strings.TrimSpace(out.Schedule.Mode))
 	if out.Schedule.Mode == "" {
-		out.Schedule.Mode = "manual"
+		if out.Schedule.IntervalMin > 0 && len(out.Schedule.FixedTimes) == 0 {
+			out.Schedule.Mode = "interval"
+		} else {
+			out.Schedule.Mode = "fixed_times"
+			if len(out.Schedule.FixedTimes) == 0 {
+				out.Schedule.FixedTimes = []string{"10:00"}
+			}
+		}
 	}
 	if out.Schedule.Mode == "interval" && out.Schedule.IntervalMin <= 0 {
 		out.Schedule.IntervalMin = 15
@@ -270,9 +277,9 @@ func ValidateSpec(spec StrategySpec) error {
 
 	// Validate Schedule
 	switch spec.Schedule.Mode {
-	case "manual", "fixed_times", "interval":
+	case "fixed_times", "interval":
 	default:
-		return fmt.Errorf("invalid schedule.mode %q (expected manual, fixed_times, or interval)", spec.Schedule.Mode)
+		return fmt.Errorf("invalid schedule.mode %q (expected fixed_times or interval)", spec.Schedule.Mode)
 	}
 	if spec.Schedule.Mode == "fixed_times" && len(spec.Schedule.FixedTimes) == 0 {
 		return fmt.Errorf("schedule.fixed_times is required when schedule.mode is fixed_times")

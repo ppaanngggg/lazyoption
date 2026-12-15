@@ -190,14 +190,12 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 		t.Fatalf("CreateStrategy(csp): %v", err)
 	}
 
-	ccSpec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{}, MinDTE: 5, MaxDTE: 45, MinDelta: 0.05, MaxDelta: 0.45})
-	ccSpec.Symbols = nil
+	ccSpec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{"NVDA"}, MinDTE: 5, MaxDTE: 45, MinDelta: 0.05, MaxDelta: 0.45})
 	ccSpec.Constraints.MinAnnualReturn = 0.01
 	ccSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
 	ccStrat, err := st.CreateStrategy(store.StrategyRecord{
-		Name:            "Auto CC",
-		AutoCCPositions: true,
-		Spec:            ccSpec,
+		Name: "NVDA CC",
+		Spec: ccSpec,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy(cc): %v", err)

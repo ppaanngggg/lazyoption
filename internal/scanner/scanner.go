@@ -822,22 +822,10 @@ func resolveStrategyTargets(strat store.StrategyRecord, positions []broker.Posit
 		addSymbol(s)
 	}
 
-	if strings.EqualFold(strat.Structure, string(engine.StrategyCC)) && strat.AutoCCPositions {
-		for _, pos := range positions {
-			if pos.Quantity < 100 || !isEquitySymbol(pos.Symbol) {
-				continue
-			}
-			sym := addSymbol(pos.Symbol)
-			if sym != "" && pos.CostBasis > 0 && pos.Quantity > 0 {
-				costBasis[sym] = pos.CostBasis / pos.Quantity
-			}
-		}
-	} else {
-		for _, pos := range positions {
-			if pos.Quantity >= 100 && isEquitySymbol(pos.Symbol) && pos.CostBasis > 0 {
-				sym := strings.ToUpper(strings.TrimSpace(pos.Symbol))
-				costBasis[sym] = pos.CostBasis / pos.Quantity
-			}
+	for _, pos := range positions {
+		if pos.Quantity >= 100 && isEquitySymbol(pos.Symbol) && pos.CostBasis > 0 {
+			sym := strings.ToUpper(strings.TrimSpace(pos.Symbol))
+			costBasis[sym] = pos.CostBasis / pos.Quantity
 		}
 	}
 

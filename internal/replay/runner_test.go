@@ -135,30 +135,28 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	}
 	defer st.Close()
 
-	// Create a CSP strategy and a CC strategy (AutoCCPositions=true) to test full Wheel transition.
+	// Create a CSP strategy and a CC strategy to test full Wheel transition.
 	cspSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 21, MinDelta: 0.10, MaxDelta: 0.45})
 	cspSpec.Constraints.MinAnnualReturn = 0.05
 	cspSpec.Legs[0].Liquidity.MaxSpreadPct = 0.25
 	cspSpec.Entry.OrderType = "market"
-	cspSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
+	cspSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:        "SPY Weekly CSP",
-		Spec:        cspSpec,
+		Name: "SPY Weekly CSP",
+		Spec: cspSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	ccSpec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{}, MinDTE: 1, MaxDTE: 21, MinDelta: 0.10, MaxDelta: 0.45})
-	ccSpec.Symbols = nil
+	ccSpec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 21, MinDelta: 0.10, MaxDelta: 0.45})
 	ccSpec.Constraints.MinAnnualReturn = 0.05
 	ccSpec.Legs[0].Liquidity.MaxSpreadPct = 0.25
 	ccSpec.Entry.OrderType = "market"
-	ccSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
+	ccSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:            "SPY Auto CC",
-		AutoCCPositions: true,
-		Spec:            ccSpec,
+		Name: "SPY Weekly CC",
+		Spec: ccSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +286,7 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 	orbSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
 	orbSpec.Legs[1].Liquidity.MaxSpreadPct = 0.50
 	orbSpec.Entry.OrderType = "market"
-	orbSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
+	orbSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	orbSpec.Filters = []engine.FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_up"}}
 	orbSpec.Exits = []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
@@ -494,7 +492,7 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	tpSpec.Constraints.MinAnnualReturn = 0.05
 	tpSpec.Legs[0].Liquidity.MaxSpreadPct = 0.25
 	tpSpec.Entry.OrderType = "market"
-	tpSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
+	tpSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	tpSpec.Exits = []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "market"}}
 	s1, err := st.CreateStrategy(store.StrategyRecord{
 		Name:        "Target CSP TP",
@@ -507,7 +505,7 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	ignSpec.Constraints.MinAnnualReturn = 0.05
 	ignSpec.Legs[0].Liquidity.MaxSpreadPct = 0.25
 	ignSpec.Entry.OrderType = "market"
-	ignSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
+	ignSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
 		Name:        "Ignored CSP",
 		Spec:        ignSpec,
@@ -606,7 +604,7 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 	}
 
 	manSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
-	manSpec.Schedule = engine.ScheduleSpec{Mode: "manual"}
+	manSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
 		Name: "Manual CSP", Spec: manSpec,
 	}); err != nil {

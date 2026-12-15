@@ -220,8 +220,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		timelineMap[ns] = t.In(loc)
 	}
 
-	// Build per-strategy scan triggers from each strategy's own schedule configuration.
-	// Strategies in "manual" mode fall back to CronSpec (if explicitly set) or 10:00 ET daily.
+	// Build per-strategy scan triggers from each strategy's own schedule configuration (fixed_times or interval).
 	sortedDates := make([]string, 0, len(tradingDates))
 	for dateStr := range tradingDates {
 		sortedDates = append(sortedDates, dateStr)

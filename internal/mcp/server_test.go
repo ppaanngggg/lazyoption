@@ -320,8 +320,8 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 
 	// Verify strategy_update has descriptions on all fields and exposes spec
 	stratUpdateProps := getProps("strategy_update")
-	if len(stratUpdateProps) < 4 {
-		t.Fatalf("expected 4+ fields in strategy_update schema, got %d", len(stratUpdateProps))
+	if len(stratUpdateProps) < 3 {
+		t.Fatalf("expected 3+ fields in strategy_update schema, got %d", len(stratUpdateProps))
 	}
 	for field, prop := range stratUpdateProps {
 		desc, _ := prop["description"].(string)
