@@ -74,19 +74,24 @@ func EvaluateExitRules(rules []ExitRuleSpec, state ExitState) ExitDecision {
 	}
 
 	type candidate struct {
-		dec      ExitDecision
-		priority int
-		isMarket bool
-		value    float64
+		dec        ExitDecision
+		priority   int
+		isMarket   bool
+		value      float64
+		onlyWithin float64
 	}
 
 	var best *candidate
 	consider := func(rule ExitRuleSpec, dec ExitDecision) {
+		if rule.Trigger.OnlyWithinMinOfClose > 0 {
+			dec.Detail = fmt.Sprintf("%s (within %.0fm of close)", dec.Detail, rule.Trigger.OnlyWithinMinOfClose)
+		}
 		cand := candidate{
-			dec:      dec,
-			priority: exitRulePriority(rule.Trigger.Type),
-			isMarket: rule.OrderType == "market",
-			value:    rule.Trigger.Value,
+			dec:        dec,
+			priority:   exitRulePriority(rule.Trigger.Type),
+			isMarket:   rule.OrderType == "market",
+			value:      rule.Trigger.Value,
+			onlyWithin: rule.Trigger.OnlyWithinMinOfClose,
 		}
 		if best == nil {
 			best = &cand
@@ -104,15 +109,26 @@ func EvaluateExitRules(rules []ExitRuleSpec, state ExitState) ExitDecision {
 			}
 			return
 		}
-		if cand.dec.TriggerType == best.dec.TriggerType &&
-			(cand.dec.TriggerType == "time_before_close" || cand.dec.TriggerType == "dte_lte") &&
-			cand.value < best.value-1e-9 {
-			best = &cand
+		if cand.dec.TriggerType == best.dec.TriggerType {
+			if (cand.dec.TriggerType == "time_before_close" || cand.dec.TriggerType == "dte_lte") &&
+				cand.value < best.value-1e-9 {
+				best = &cand
+				return
+			}
+			if cand.onlyWithin > 0 && best.onlyWithin > 0 && cand.onlyWithin < best.onlyWithin-1e-9 {
+				best = &cand
+				return
+			}
 		}
 	}
 
 	for _, rule := range rules {
 		t := rule.Trigger
+		if t.OnlyWithinMinOfClose > 0 {
+			if !state.HasTimeToClose || state.MinutesToClose > t.OnlyWithinMinOfClose+1e-9 {
+				continue
+			}
+		}
 		switch t.Type {
 		case "profit_pct":
 			if hasPL && plFrac >= t.Value-1e-9 {

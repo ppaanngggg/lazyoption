@@ -29,7 +29,7 @@ UNITS & CONVENTIONS (CRITICAL — DO NOT CONFUSE PER-SHARE VS PER-CONTRACT):
 - Dollar totals (collateral, max_profit, max_loss, realized_pl, initial_cash) and commission (per contract, e.g. 0.65) are total USD.
 - Rates/percentages (min_annual_return, max_spread_pct, take_profit_pct, stop_loss_pct, risk_free_rate) are decimals (e.g. 0.12 = 12%, 0.50 = 50%, 2.0 = 200%).
 - Deltas (min_delta, max_delta, long_min_delta, long_max_delta) are absolute values in 0..1.
-- Dates use YYYY-MM-DD (US Eastern); schedule_fixed_times uses 24h US Eastern HH:MM; exit_minutes_before_close is integer minutes before NYSE session close (16:00 ET regular, 13:00 ET early close) on expiration day (dte=0), or on the exit_dte day when exit_dte > 0.
+- Dates use YYYY-MM-DD (US Eastern); schedule_fixed_times uses 24h US Eastern HH:MM; exit_minutes_before_close (and optional exit trigger.only_within_min_of_close for conditional EOD guards) are minutes before NYSE session close (16:00 ET regular, 13:00 ET early close) on expiration day (dte=0), or on the exit_dte day when exit_dte > 0.
 - All persisted timestamps (created_at, opened_at, closed_at, ledger.timestamp) are RFC3339 UTC.
 - performance[].estimated_roc is static entry credit_collected / collateral_deployed, NOT realized return (use realized_pl / total_return_pct / trade_summary for actual performance).
 

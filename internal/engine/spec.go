@@ -120,10 +120,11 @@ type EntrySpec struct {
 
 // ExitTrigger defines when an ExitRuleSpec fires.
 type ExitTrigger struct {
-	Type   string  `json:"type"` // "profit_pct" | "loss_pct" | "trailing_stop" | "breakeven" | "underlying_breach" | "short_delta_gte" | "time_before_close" | "dte_lte"
-	Value  float64 `json:"value"`
-	ArmAt  float64 `json:"arm_at,omitempty"`  // profit_pct threshold to arm trailing_stop / breakeven
-	Buffer float64 `json:"buffer,omitempty"`  // USD buffer for underlying_breach (positive = trigger before strike)
+	Type                 string  `json:"type"` // "profit_pct" | "loss_pct" | "trailing_stop" | "breakeven" | "underlying_breach" | "short_delta_gte" | "time_before_close" | "dte_lte"
+	Value                float64 `json:"value"`
+	ArmAt                float64 `json:"arm_at,omitempty"`                   // profit_pct threshold to arm trailing_stop / breakeven
+	Buffer               float64 `json:"buffer,omitempty"`                   // USD buffer for underlying_breach (positive = trigger before strike)
+	OnlyWithinMinOfClose float64 `json:"only_within_min_of_close,omitempty" jsonschema:"Optional EOD gate (1..389 minutes before NYSE session close on expiration day): when > 0, this exit rule is only evaluated during the final N minutes before close (e.g. conditional pin-risk guard). Cannot be combined with type=time_before_close."`
 }
 
 // ExitRuleSpec defines a self-contained whole-group exit rule with its own explicit OrderType.
@@ -503,6 +504,12 @@ func ValidateSpec(spec StrategySpec) error {
 		default:
 			return fmt.Errorf("exits[%d]: unsupported trigger type %q", i, ex.Trigger.Type)
 		}
+		if ex.Trigger.OnlyWithinMinOfClose < 0 || ex.Trigger.OnlyWithinMinOfClose > 389 {
+			return fmt.Errorf("exits[%d]: only_within_min_of_close must be in 0..389 minutes", i)
+		}
+		if ex.Trigger.OnlyWithinMinOfClose > 0 && ex.Trigger.Type == "time_before_close" {
+			return fmt.Errorf("exits[%d]: only_within_min_of_close cannot be set on time_before_close trigger", i)
+		}
 	}
 
 	// Decision #6: reject schedule entry times at or after regular close - time_before_close.
@@ -569,6 +576,39 @@ func (s StrategySpec) HasIntradayPriceExits() bool {
 		}
 	}
 	return false
+}
+
+// HasUnconditionalIntradayPriceExits returns true if any intraday price exit rule
+// has no EOD time gate (OnlyWithinMinOfClose <= 0) and therefore must be checked
+// on every bar throughout the session.
+func (s StrategySpec) HasUnconditionalIntradayPriceExits() bool {
+	for _, ex := range s.Exits {
+		if ex.Trigger.OnlyWithinMinOfClose > 0 {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(ex.Trigger.Type)) {
+		case "profit_pct", "loss_pct", "trailing_stop", "breakeven", "underlying_breach", "short_delta_gte":
+			return true
+		}
+	}
+	return false
+}
+
+// ConditionalExitWindows returns all unique positive OnlyWithinMinOfClose offsets (in minutes, rounded up).
+func (s StrategySpec) ConditionalExitWindows() []int {
+	seen := make(map[int]bool)
+	var out []int
+	for _, ex := range s.Exits {
+		if ex.Trigger.OnlyWithinMinOfClose > 0 {
+			m := int(math.Ceil(ex.Trigger.OnlyWithinMinOfClose))
+			if m > 0 && !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
+		}
+	}
+	sort.Ints(out)
+	return out
 }
 
 // ExitMinutesBeforeClose returns all unique positive time_before_close offsets (in minutes).

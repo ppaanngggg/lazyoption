@@ -144,15 +144,21 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			return
 		}
 		hasExitStrategies = true
-		if st.Spec.HasIntradayPriceExits() {
+		if st.Spec.HasUnconditionalIntradayPriceExits() {
 			hasPriceOrDTEExits = true
 		}
 		for _, exRule := range st.Spec.Exits {
-			if strings.EqualFold(exRule.Trigger.Type, "dte_lte") {
+			if strings.EqualFold(exRule.Trigger.Type, "dte_lte") && exRule.Trigger.OnlyWithinMinOfClose <= 0 {
 				hasPriceOrDTEExits = true
 			}
 		}
 		for _, offset := range st.Spec.ExitMinutesBeforeClose() {
+			exitOffsets[offset] = true
+			if offset > maxExitOffset {
+				maxExitOffset = offset
+			}
+		}
+		for _, offset := range st.Spec.ConditionalExitWindows() {
 			exitOffsets[offset] = true
 			if offset > maxExitOffset {
 				maxExitOffset = offset

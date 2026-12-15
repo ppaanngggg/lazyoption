@@ -1025,3 +1025,108 @@ func TestRunner_EarlyCloseSkipsExactCloseTrigger(t *testing.T) {
 		t.Fatalf("early-close 13:00 ET exact-close trigger ran %d scan(s), want 0", res.ScanRuns)
 	}
 }
+
+func TestRunner_ConditionalEODBreachExit_IgnoresMiddayBreachAndClosesAtEOD(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	bpsSpec, err := engine.BuildPreset("bull_put_spread", engine.PresetOptions{
+		Symbols:   []string{"SPY"},
+		MinDTE:    0,
+		MaxDTE:    0,
+		MinDelta:  0.05,
+		MaxDelta:  0.45,
+		WingWidth: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bpsSpec.Constraints.MinAnnualReturn = 0.01
+	bpsSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
+	bpsSpec.Legs[1].Liquidity.MaxSpreadPct = 0.50
+	bpsSpec.Entry.OrderType = "market"
+	bpsSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
+	// Conditional EOD pin-risk guard: only evaluate underlying_breach (buffer=$2) in last 10 minutes before close.
+	bpsSpec.Exits = []engine.ExitRuleSpec{
+		{
+			Name:      "EOD Pin Guard",
+			Trigger:   engine.ExitTrigger{Type: "underlying_breach", Buffer: 2.0, OnlyWithinMinOfClose: 10},
+			OrderType: "market",
+		},
+	}
+	if _, err := st.CreateStrategy(store.StrategyRecord{
+		Name: "Conditional EOD BPS",
+		Spec: bpsSpec,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	t1000 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	t1200 := time.Date(2026, 5, 4, 12, 0, 0, 0, loc)
+	t1550 := time.Date(2026, 5, 4, 15, 50, 0, 0, loc)
+	t1600 := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
+
+	shortPut := "SPY   260504P00500000"
+	longPut := "SPY   260504P00495000"
+	mkChain := func(spBid, spAsk, lpBid, lpAsk float64) map[string][]broker.OptionContract {
+		return map[string][]broker.OptionContract{
+			"2026-05-04": {
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-04", Bid: spBid, Ask: spAsk, OpenInterest: 500},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: "2026-05-04", Bid: lpBid, Ask: lpAsk, OpenInterest: 500},
+			},
+		}
+	}
+
+	clock := sim.NewClock(t1000)
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			// 10:00 ET: spot 505 -> enters 500/495 BPS.
+			{ts: t1000, spot: 505.0, chains: mkChain(1.40, 1.50, 0.40, 0.50)},
+			// 12:00 ET: midday dip to 498 (BELOW 500 short put!) -> MUST BE IGNORED (240m to close > 10m)!
+			{ts: t1200, spot: 498.0, chains: mkChain(2.80, 2.90, 0.50, 0.60)},
+			// 15:50 ET: 10m to close, spot 501.5 (within $2 buffer of 500 short put) -> MUST CLOSE via auto_breach!
+			{ts: t1550, spot: 501.5, chains: mkChain(0.30, 0.35, 0.01, 0.02)},
+			{ts: t1600, spot: 501.5, chains: mkChain(0.00, 0.01, 0.00, 0.01)},
+		},
+	}
+
+	res, err := New(st, clock, md, Config{
+		From:         t1000,
+		To:           t1600,
+		InitialCash:  100000,
+		RiskFreeRate: 0.045,
+	}).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if res.OrdersFilled != 2 || res.Expirations != 0 {
+		t.Fatalf("expected 2 filled orders (open + EOD breach close) and 0 expirations, got %+v", res)
+	}
+
+	orders, err := st.ListTradeOrders(store.TradeOrderFilter{})
+	if err != nil {
+		t.Fatalf("ListTradeOrders: %v", err)
+	}
+	var closeOrd *store.TradeOrderRecord
+	for i := range orders {
+		if orders[i].OrderIntent == "close" {
+			closeOrd = &orders[i]
+			break
+		}
+	}
+	if closeOrd == nil {
+		t.Fatalf("expected a close order, got %+v", orders)
+	}
+	if closeOrd.TriggerSource != "auto_breach" {
+		t.Fatalf("close order TriggerSource = %q, want auto_breach", closeOrd.TriggerSource)
+	}
+	// Verify close happened at 15:50 ET (AvgFillPrice ~0.34), NOT at 12:00 ET midday dip (~2.40).
+	if closeOrd.AvgFillPrice > 0.50 {
+		t.Fatalf("close order filled at %.2f (looks like midday dip instead of 15:50 ET EOD guard)", closeOrd.AvgFillPrice)
+	}
+}
