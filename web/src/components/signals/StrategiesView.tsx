@@ -1,14 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import { Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { api, type Strategy, type StrategyPayload } from '../../lib/api'
 import { formatCurrency, formatPct, getStrategyMeta } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { StrategyDrawer } from './StrategyDrawer'
 import {
-  formatExitChip,
-  formatFilterChip,
   formatSpecDTE,
   formatSpecSchedule,
   formatSpecShortDelta,
@@ -18,6 +16,7 @@ import {
 
 export function StrategiesView() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
 
   // Strategy drawer state
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -113,12 +112,6 @@ export function StrategiesView() {
   })
 
   const strategies = strategiesQuery.data ?? []
-
-  const defaultAccountId = useMemo(() => {
-    const list = accountsQuery.data ?? []
-    const def = list.find((a) => a.is_default)
-    return def ? def.id : (list[0]?.id ?? null)
-  }, [accountsQuery.data])
 
   const accountNameById = useMemo(() => {
     const map = new Map<number, string>()
@@ -222,207 +215,180 @@ export function StrategiesView() {
             {strategies.filter((r) => r.enabled).length} enabled / {strategies.length} total
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {strategies.map((strat) => {
-              const meta = getStrategyMeta(strat.structure)
-              const spec = strat.spec
-              const isScanningThis = scanMutation.isPending && scanningStrategyId === strat.id
-              const perf = perfByStrategyId.get(strat.id)
-              const openPosCount = openPositionsByStrategyId.get(strat.id) ?? 0
-              const symbols = spec?.symbols ?? []
-              const filters = spec?.filters ?? []
-              const exits = spec?.exits ?? []
+          <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-x-auto">
+            <table className="w-full text-sm border-collapse">
+              <thead>
+                <tr className="border-b border-(--e-hairline) text-xs font-medium text-(--e-muted) text-left">
+                  <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
+                  <th className="px-3 py-2.5 font-medium">Structure</th>
+                  <th className="px-3 py-2.5 font-medium">Rules & Schedule</th>
+                  <th className="px-3 py-2.5 font-medium">Account</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Open</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Filled</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Credit</th>
+                  <th className="px-3 py-2.5 font-medium">Status</th>
+                  <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {strategies.map((strat) => {
+                  const meta = getStrategyMeta(strat.structure)
+                  const spec = strat.spec
+                  const isScanningThis = scanMutation.isPending && scanningStrategyId === strat.id
+                  const perf = perfByStrategyId.get(strat.id)
+                  const openPosCount = openPositionsByStrategyId.get(strat.id) ?? 0
+                  const symbols = spec?.symbols ?? []
 
-              return (
-                <article
-                  key={strat.id}
-                  className={`group relative rounded-(--r-md) border p-4 space-y-3.5 text-left transition-colors ${
-                    strat.enabled
-                      ? 'border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong)'
-                      : 'border-(--e-hairline) bg-(--e-surface) opacity-60 hover:opacity-85 hover:border-(--e-hairline-strong)'
-                  }`}
-                >
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h3 className="text-base font-semibold text-(--e-ink) truncate">
-                          <Link
-                            to={`/strategies/${strat.id}`}
-                            className="after:absolute after:inset-0 focus:outline-none"
-                          >
-                            {strat.name}
-                          </Link>
-                        </h3>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                  return (
+                    <tr
+                      key={strat.id}
+                      onClick={() => navigate(`/strategies/${strat.id}`)}
+                      className={`cursor-pointer border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors ${
+                        strat.enabled ? '' : 'opacity-60 hover:opacity-85'
+                      }`}
+                    >
+                      <td className="pl-4 pr-3 py-3 align-middle">
+                        <Link
+                          to={`/strategies/${strat.id}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-medium text-(--e-ink) hover:underline block"
+                        >
+                          {strat.name}
+                        </Link>
+                        <span className="text-xs font-mono-num text-(--e-muted) block mt-0.5 truncate max-w-[240px]">
+                          {symbols.length > 0
+                            ? symbols.join(', ')
+                            : strat.auto_cc_positions
+                              ? 'Auto-detected Stock Positions'
+                              : 'No symbols'}
+                        </span>
+                      </td>
+
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
                         <span
                           className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${meta.badgeClass}`}
                         >
                           {meta.shortLabel}
                         </span>
-                        {strat.auto_execute && (
-                          <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
-                            Auto · {formatSpecSizing(spec)}
-                            {spec?.max_open_positions ? ` · Max ${spec.max_open_positions}` : ''}
+                      </td>
+
+                      <td className="px-3 py-3 align-middle">
+                        <div className="text-xs font-mono-num text-(--e-ink) whitespace-nowrap">
+                          DTE {formatSpecDTE(spec)} · Δ {formatSpecShortDelta(spec)} ·{' '}
+                          <span className="text-(--e-profit)">
+                            ≥{formatPct(spec?.constraints?.min_annual_return ?? 0)}
                           </span>
-                        )}
-                      </div>
-                      <p className="text-xs font-mono-num text-(--e-muted) mt-1.5 truncate">
-                        {symbols.length > 0
-                          ? symbols.join(', ')
-                          : strat.auto_cc_positions
-                            ? 'Auto-detected Stock Positions'
-                            : 'No symbols'}
-                      </p>
-                    </div>
+                        </div>
+                        <div className="text-xs font-mono-num text-(--e-muted) mt-0.5 truncate max-w-[280px]">
+                          {formatSpecSchedule(spec)} · {spec?.entry?.pricing_mode ?? 'mid'}/
+                          {spec?.entry?.order_type ?? 'limit'}
+                        </div>
+                      </td>
 
-                    <button
-                      type="button"
-                      onClick={() => toggleStrategyMutation.mutate(strat)}
-                      className={`relative z-10 shrink-0 px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
-                        strat.enabled
-                          ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                          : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
-                      }`}
-                      title="Toggle strategy enabled"
-                    >
-                      {strat.enabled ? 'Enabled' : 'Paused'}
-                    </button>
-                  </div>
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
+                        <div className="flex flex-col items-start gap-1">
+                          {strat.broker_account_id != null ? (
+                            <Link
+                              to={`/accounts/${strat.broker_account_id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="text-(--e-ink) hover:underline"
+                              title="Inspect account balances, positions, and orders"
+                            >
+                              {accountNameById.get(strat.broker_account_id) ??
+                                `Account #${strat.broker_account_id}`}
+                            </Link>
+                          ) : (
+                            <span className="text-(--e-muted)">Signal Only</span>
+                          )}
+                          {strat.auto_execute && (
+                            <span className="inline-flex px-1.5 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)">
+                              Auto · {formatSpecSizing(spec)}
+                              {spec?.max_open_positions ? ` · Max ${spec.max_open_positions}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </td>
 
-                  {/* Live Activity Summary */}
-                  <div className="grid grid-cols-3 border border-(--e-hairline) rounded-(--r-sm) bg-(--e-canvas) divide-x divide-(--e-hairline) text-xs font-mono-num">
-                    <div className="px-2.5 py-2">
-                      <span className="text-(--e-muted) block">Open Pos</span>
-                      <span className="text-(--e-ink) font-semibold text-sm">{openPosCount}</span>
-                    </div>
-                    <div className="px-2.5 py-2">
-                      <span className="text-(--e-muted) block">Filled</span>
-                      <span className="text-(--e-ink) font-semibold text-sm">
+                      <td className="px-3 py-3 align-middle text-right font-mono-num text-(--e-ink) whitespace-nowrap">
+                        {openPosCount}
+                      </td>
+
+                      <td className="px-3 py-3 align-middle text-right font-mono-num text-(--e-ink) whitespace-nowrap">
                         {perf?.filled_orders ?? 0}
-                      </span>
-                    </div>
-                    <div className="px-2.5 py-2">
-                      <span className="text-(--e-muted) block">Credit</span>
-                      <span className="text-(--e-profit) font-semibold text-sm">
+                      </td>
+
+                      <td className="px-3 py-3 align-middle text-right font-mono-num text-(--e-profit) whitespace-nowrap">
                         {formatCurrency(perf?.credit_collected ?? 0, 0)}
-                      </span>
-                    </div>
-                  </div>
+                      </td>
 
-                  {/* Strategy Rules Summary */}
-                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-sm text-(--e-muted)">
-                    <div>
-                      DTE:{' '}
-                      <span className="text-(--e-ink) font-mono-num">{formatSpecDTE(spec)}</span>
-                    </div>
-                    <div>
-                      Short:{' '}
-                      <span className="text-(--e-ink) font-mono-num">
-                        {formatSpecShortDelta(spec)}
-                      </span>
-                    </div>
-                    <div>
-                      Min Yield:{' '}
-                      <span className="text-(--e-profit) font-mono-num">
-                        {formatPct(spec?.constraints?.min_annual_return ?? 0)}
-                      </span>
-                    </div>
-                    <div>
-                      Entry:{' '}
-                      <span className="text-(--e-ink) capitalize">
-                        {spec?.entry?.pricing_mode ?? 'mid'} · {spec?.entry?.order_type ?? 'limit'}
-                      </span>
-                    </div>
-                    <div className="col-span-2 truncate">
-                      Schedule:{' '}
-                      <span className="text-(--e-ink) font-mono-num">
-                        {formatSpecSchedule(spec)}
-                      </span>
-                    </div>
-                    {exits.length > 0 && (
-                      <div className="col-span-2 truncate">
-                        Exits:{' '}
-                        <span className="text-(--e-ink) font-mono-num">
-                          {exits.map(formatExitChip).join(' · ')}
-                        </span>
-                      </div>
-                    )}
-                    {filters.length > 0 && (
-                      <div className="col-span-2 truncate">
-                        Filters:{' '}
-                        <span className="text-(--e-ink) font-mono-num">
-                          {filters.map(formatFilterChip).join(' · ')}
-                        </span>
-                      </div>
-                    )}
-                    <div className="col-span-2 truncate">
-                      Account:{' '}
-                      <Link
-                        to={
-                          (strat.broker_account_id ?? defaultAccountId) != null
-                            ? `/accounts/${strat.broker_account_id ?? defaultAccountId}`
-                            : '/accounts'
-                        }
-                        className="relative z-10 text-(--e-ink) hover:underline text-left"
-                        title="Inspect account balances, positions, and orders"
-                      >
-                        {strat.broker_account_id != null
-                          ? (accountNameById.get(strat.broker_account_id) ??
-                            `Account #${strat.broker_account_id}`)
-                          : 'Default'}
-                      </Link>
-                    </div>
-                  </div>
+                      <td className="px-3 py-3 align-middle whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleStrategyMutation.mutate(strat)
+                          }}
+                          className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors ${
+                            strat.enabled
+                              ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
+                          }`}
+                          title="Toggle strategy enabled"
+                        >
+                          {strat.enabled ? 'Enabled' : 'Paused'}
+                        </button>
+                      </td>
 
-                  {/* Card Footer */}
-                  <div className="pt-2.5 border-t border-(--e-hairline) flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1 text-sm font-medium text-(--e-secondary) group-hover:text-(--e-ink) transition-colors">
-                      Details
-                      <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
-                    </span>
-
-                    <div className="relative z-10 flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => scanMutation.mutate(strat.id)}
-                        disabled={scanMutation.isPending}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-(--e-ink) text-sm font-medium disabled:opacity-50 transition-colors"
-                        title="Scan this strategy"
-                      >
-                        {isScanningThis ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Play className="w-3.5 h-3.5" />
-                        )}
-                        Scan
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditDrawer(strat)}
-                        className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
-                        title="Edit strategy"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (window.confirm(`Delete strategy "${strat.name}"?`)) {
-                            deleteStrategyMutation.mutate(strat.id)
-                          }
-                        }}
-                        className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
-                        title="Delete strategy"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              )
-            })}
+                      <td className="pl-3 pr-4 py-3 align-middle whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              scanMutation.mutate(strat.id)
+                            }}
+                            disabled={scanMutation.isPending}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-(--e-ink) text-xs font-medium disabled:opacity-50 transition-colors"
+                            title="Scan this strategy"
+                          >
+                            {isScanningThis ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5" />
+                            )}
+                            Scan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              openEditDrawer(strat)
+                            }}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                            title="Edit strategy"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (window.confirm(`Delete strategy "${strat.name}"?`)) {
+                                deleteStrategyMutation.mutate(strat.id)
+                              }
+                            }}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                            title="Delete strategy"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
