@@ -1650,3 +1650,85 @@ func TestMultiLegFill_ArbitrageFreeSpreadWidthCap(t *testing.T) {
 		t.Fatalf("vertical close order: got status=%q avg=%.4f net=%v, want -5.00 (capped at $5 width)", vertOrd.Status, vertOrd.AvgFillPrice, vertOrd.NetFillCredit)
 	}
 }
+
+func TestMarketCloseOrder_MissingDeadFarOTMWingQuoteStillFills(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 5, 15, 58, 0, 0, time.UTC)
+	clock := NewClock(t0)
+
+	shortPut := "SPY   261105P00748000"
+	longPut := "SPY   261105P00743000"
+	shortCall := "SPY   261105C00763000"
+	longCall := "SPY   261105C00768000" // 34.5 pts OTM, evicted by 2m quote TTL -> missing from chain!
+
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 733.50},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-11-05": {
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 748, ExpirationDate: "2026-11-05", Bid: 14.40, Ask: 14.60},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 743, ExpirationDate: "2026-11-05", Bid: 9.50, Ask: 9.70},
+				{Symbol: shortCall, Underlying: "SPY", OptionType: "call", Strike: 763, ExpirationDate: "2026-11-05", Bid: 0.00, Ask: 0.01},
+				// longCall 768C intentionally omitted (TTL-evicted dead wing).
+			},
+		},
+	}
+	b := New(clock, md, Config{InitialCash: 100000})
+
+	// 1. Closing market IC must NOT hang/expire unfilled when dead 768C sell_to_close wing is missing.
+	//    Put vertical close debit = 14.60 - 9.50 = 5.10 (clamped to $5.00); call vertical = 0.01 - 0.00 = 0.01;
+	//    combined IC clamped to $5.00 max width -> NetFillCredit == -5.00.
+	closeResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+			{Action: "buy_to_close", OptionSymbol: shortCall, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longCall, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder(IC close): %v", err)
+	}
+
+	// 2. Opening market IC with missing wing MUST still NOT fill (remains open).
+	openResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+			{Action: "sell_to_open", OptionSymbol: shortCall, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longCall, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder(IC open): %v", err)
+	}
+
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step: %v", err)
+	}
+
+	orders, err := b.GetOrders(ctx, "sim")
+	if err != nil {
+		t.Fatalf("GetOrders: %v", err)
+	}
+	byID := make(map[string]broker.BrokerOrder, len(orders))
+	for _, o := range orders {
+		byID[o.ID] = o
+	}
+
+	closeOrd := byID[closeResp.ID]
+	if closeOrd.Status != "filled" || closeOrd.NetFillCredit == nil || math.Abs(*closeOrd.NetFillCredit-(-5.00)) > 1e-6 {
+		t.Fatalf("IC market close with missing dead wing: got status=%q avg=%.4f net=%v, want filled / -5.00", closeOrd.Status, closeOrd.AvgFillPrice, closeOrd.NetFillCredit)
+	}
+	openOrd := byID[openResp.ID]
+	if openOrd.Status != "open" {
+		t.Fatalf("IC market open with missing wing must remain open, got status=%q", openOrd.Status)
+	}
+}

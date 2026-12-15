@@ -1086,6 +1086,19 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 
 	contractLookup, hasContractLookup := b.md.(broker.OptionContractLookup)
 	chainCache := make(map[string]map[string]broker.OptionContract)
+	spotCache := make(map[string]float64)
+	getSpot := func(sym string) float64 {
+		if s, ok := spotCache[sym]; ok {
+			return s
+		}
+		quotes, err := b.md.GetQuotes(ctx, []string{sym})
+		s := 0.0
+		if err == nil {
+			s = quotes[sym]
+		}
+		spotCache[sym] = s
+		return s
+	}
 	changed := false
 
 	for _, o := range b.orders {
@@ -1106,6 +1119,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 
 		isMarket := strings.EqualFold(o.req.OrderType, "market")
 		isMultiLeg := len(o.req.Legs) > 1
+		isCloseOrder := isClosingOrder(o.req.Legs)
 
 		// Pre-fetch only the order's legs when the provider supports direct contract lookup.
 		var directBySym map[string]broker.OptionContract
@@ -1155,11 +1169,28 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				}
 				c, ok = bySym[strings.TrimSpace(l.OptionSymbol)]
 			}
-			if !ok {
-				allFound = false
-				break
+			quoteFound := ok
+			var px float64
+			if quoteFound {
+				px, ok = legFillPrice(c, l.Action, isMarket, isMultiLeg, b.cfg.Slippage)
 			}
-			px, ok := legFillPrice(c, l.Action, isMarket, isMultiLeg, b.cfg.Slippage)
+			if !quoteFound && isMarket && isCloseOrder && (isMultiLeg || isBuyAction(l.Action)) {
+				// For closing market orders (e.g. EOD time_before_close backstop), a dead/quiet
+				// far-OTM wing evicted by the 2m quote TTL must not block closing the position.
+				// Fall back conservatively to intrinsic value from underlying spot:
+				//   - sell_to_close (closing long wing in a multi-leg spread): max(0, intrinsic) ($0.00 if OTM)
+				//   - buy_to_close (closing short leg): max(0.01, intrinsic) (never a free $0 cover)
+				if spot := getSpot(occ.Underlying); spot > 0 {
+					intrinsic := optionIntrinsic(occ.OptionType, occ.Strike, spot)
+					if isSellAction(l.Action) {
+						px = math.Max(0, intrinsic)
+						ok = true
+					} else if isBuyAction(l.Action) {
+						px = math.Max(0.01, intrinsic)
+						ok = true
+					}
+				}
+			}
 			if !ok {
 				allFound = false
 				break
@@ -1510,6 +1541,19 @@ func isSellAction(action string) bool {
 	default:
 		return false
 	}
+}
+
+func isClosingOrder(legs []broker.OrderLeg) bool {
+	if len(legs) == 0 {
+		return false
+	}
+	for _, l := range legs {
+		a := strings.ToLower(strings.TrimSpace(l.Action))
+		if a != "buy_to_close" && a != "sell_to_close" {
+			return false
+		}
+	}
+	return true
 }
 
 func isDebitOrder(req broker.OrderRequest) bool {
