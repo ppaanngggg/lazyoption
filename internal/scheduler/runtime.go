@@ -2,21 +2,25 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
+	"lazyoption/internal/engine"
 	"lazyoption/internal/store"
 )
 
 // RuntimeConfig configures the per-strategy and per-trade-group goroutine coordinator.
 type RuntimeConfig struct {
-	Store                store.Store
-	OnStrategyScan       func(ctx context.Context, strategyID int64)
-	OnMonitorTradeGroup  func(ctx context.Context, groupID int64) (stillOpen bool)
-	Clock                func() time.Time
+	Store                   store.Store
+	OnStrategyScan          func(ctx context.Context, strategyID int64)
+	OnMonitorTradeGroup     func(ctx context.Context, groupID int64) (stillOpen bool)
+	OnEODSnapshot           func(ctx context.Context)
+	Clock                   func() time.Time
 	StrategyTickInterval    time.Duration
 	PositionTickInterval    time.Duration
 	EODPositionTickInterval time.Duration
@@ -37,12 +41,14 @@ type workerHandle struct {
 type Runtime struct {
 	cfg RuntimeConfig
 
+	reconcileMu     sync.Mutex
 	mu              sync.Mutex
 	rootCtx         context.Context
 	rootCancel      context.CancelFunc
 	coordDone       chan struct{}
 	strategyWorkers map[int64]*workerHandle
 	positionWorkers map[int64]*workerHandle
+	lastEODDay      string
 	wg              sync.WaitGroup
 }
 
@@ -91,6 +97,20 @@ func (r *Runtime) Start(ctx context.Context) {
 
 	go func() {
 		defer close(done)
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("runtime: panic in coordinator loop: %v\n%s", rec, debug.Stack())
+			}
+		}()
+		safeStep := func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("runtime: panic in reconcile tick: %v\n%s", rec, debug.Stack())
+				}
+			}()
+			r.Reconcile()
+			r.maybeRunEODSnapshot(runCtx)
+		}
 		ticker := time.NewTicker(r.cfg.ReconcileInterval)
 		defer ticker.Stop()
 		for {
@@ -98,10 +118,41 @@ func (r *Runtime) Start(ctx context.Context) {
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				r.Reconcile()
+				safeStep()
 			}
 		}
 	}()
+}
+
+func (r *Runtime) maybeRunEODSnapshot(ctx context.Context) {
+	if r.cfg.OnEODSnapshot == nil {
+		return
+	}
+	now := r.cfg.Clock()
+	eff := now.In(NYLocation())
+	dayKey := eff.Format("2006-01-02")
+	if !r.cfg.DisableMarketHoursCheck {
+		_, closeT, isTrading := SessionBounds(now)
+		if !isTrading {
+			return
+		}
+		windowStart := closeT.Add(-5 * time.Minute)
+		windowEnd := closeT.Add(15 * time.Minute)
+		if now.Before(windowStart) || now.After(windowEnd) {
+			return
+		}
+	}
+	r.mu.Lock()
+	if r.lastEODDay == dayKey {
+		r.mu.Unlock()
+		return
+	}
+	r.lastEODDay = dayKey
+	r.mu.Unlock()
+
+	snapCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	r.cfg.OnEODSnapshot(snapCtx)
 }
 
 // Stop shuts down the global coordinator and all strategy & trade-group goroutines cleanly.
@@ -150,6 +201,9 @@ func (r *Runtime) Reconcile() {
 	if r == nil || r.cfg.Store == nil {
 		return
 	}
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
+
 	r.mu.Lock()
 	rootCtx := r.rootCtx
 	r.mu.Unlock()
@@ -279,11 +333,19 @@ func (r *Runtime) reconcileTradeGroups(
 		if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
 			continue
 		}
-		if tg.StrategyID == nil {
-			continue
+		hasExits := false
+		if tg.StrategyID != nil {
+			if st, ok := stratByID[*tg.StrategyID]; ok && len(st.Spec.Exits) > 0 {
+				hasExits = true
+			}
 		}
-		st, ok := stratByID[*tg.StrategyID]
-		if !ok || len(st.Spec.Exits) == 0 {
+		if !hasExits && strings.TrimSpace(tg.StrategySpecJSON) != "" && strings.TrimSpace(tg.StrategySpecJSON) != "{}" {
+			var snapSpec engine.StrategySpec
+			if err := json.Unmarshal([]byte(tg.StrategySpecJSON), &snapSpec); err == nil && len(snapSpec.Exits) > 0 {
+				hasExits = true
+			}
+		}
+		if !hasExits {
 			continue
 		}
 		desired[tg.ID] = fmt.Sprintf("tg|%d", tg.ID)
@@ -333,6 +395,11 @@ func (r *Runtime) runStrategyWorker(
 ) {
 	defer r.wg.Done()
 	defer close(done)
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("runtime: panic in strategy worker #%d (%s): %v\n%s", strat.ID, strat.Name, rec, debug.Stack())
+		}
+	}()
 
 	var lastRun time.Time
 	firedSlots := make(map[string]bool)
@@ -344,8 +411,19 @@ func (r *Runtime) runStrategyWorker(
 	for _, wd := range strat.Spec.Schedule.Weekdays {
 		weekdaySet[time.Weekday(wd)] = true
 	}
+	maxTimeBeforeCloseMin := 0
+	for _, rule := range strat.Spec.Exits {
+		if rule.Trigger.Type == "time_before_close" && int(rule.Trigger.Value) > maxTimeBeforeCloseMin {
+			maxTimeBeforeCloseMin = int(rule.Trigger.Value)
+		}
+	}
 
 	evaluate := func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("runtime: panic evaluating strategy #%d (%s): %v\n%s", strat.ID, strat.Name, rec, debug.Stack())
+			}
+		}()
 		now := r.cfg.Clock()
 		if !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(now) {
 			return
@@ -353,6 +431,14 @@ func (r *Runtime) runStrategyWorker(
 		eff := now.In(NYLocation())
 		if len(weekdaySet) > 0 && !weekdaySet[eff.Weekday()] {
 			return
+		}
+		if !r.cfg.DisableMarketHoursCheck && maxTimeBeforeCloseMin > 0 {
+			if _, closeT, isTrading := SessionBounds(now); isTrading {
+				cutoff := closeT.Add(-time.Duration(maxTimeBeforeCloseMin) * time.Minute)
+				if !now.Before(cutoff) {
+					return
+				}
+			}
 		}
 		hhmm := eff.Format("15:04")
 		if ew := strat.Spec.Schedule.EntryWindow; ew != nil {
@@ -442,6 +528,11 @@ func (r *Runtime) runPositionWorker(
 	defer r.wg.Done()
 	defer close(done)
 	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("runtime: panic in position worker #%d: %v\n%s", groupID, rec, debug.Stack())
+		}
+	}()
+	defer func() {
 		r.mu.Lock()
 		if cur, ok := r.positionWorkers[groupID]; ok && cur == self {
 			delete(r.positionWorkers, groupID)
@@ -450,6 +541,11 @@ func (r *Runtime) runPositionWorker(
 	}()
 
 	evaluate := func() bool {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("runtime: panic evaluating position #%d: %v\n%s", groupID, rec, debug.Stack())
+			}
+		}()
 		if !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(r.cfg.Clock()) {
 			return true
 		}

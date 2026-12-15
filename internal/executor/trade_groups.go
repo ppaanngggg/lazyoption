@@ -458,9 +458,10 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 
 		closeComm := commissionPerContract * float64(contractsPerPackage(tg.Legs)*closedQty)
 		tg.RealizedPL = roundMoney(tg.RealizedPL + (tg.EntryCredit-signedCloseCost)*100.0*float64(closedQty) - closeComm)
+		prevRemaining := tg.RemainingQuantity
 		tg.RemainingQuantity -= closedQty
-		if tg.OpenQuantity > 0 && tg.Collateral > 0 {
-			tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(tg.OpenQuantity))
+		if prevRemaining > 0 && tg.Collateral > 0 {
+			tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(prevRemaining))
 		}
 		if tg.RemainingQuantity <= 0 {
 			tg.RemainingQuantity = 0
@@ -539,6 +540,10 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 		return store.TradeOrderRecord{}, err
 	}
 
+	if !strings.EqualFold(strings.TrimSpace(opts.OrderType), "market") && opts.LimitPrice <= 0 {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: limit_price must be > 0 for limit close orders", ErrInvalidTradeGroupOp)
+	}
+
 	return e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, opts)
 }
 
@@ -563,6 +568,9 @@ func (e *Executor) submitCloseTradeGroupLocked(
 	orderType := "limit"
 	if strings.EqualFold(strings.TrimSpace(opts.OrderType), "market") {
 		orderType = "market"
+	}
+	if orderType == "limit" && math.Abs(opts.LimitPrice) <= 0 {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: limit_price must be > 0 for limit close orders", ErrInvalidTradeGroupOp)
 	}
 	duration := "day"
 	if strings.EqualFold(strings.TrimSpace(opts.Duration), "gtc") {

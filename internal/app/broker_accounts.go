@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/scheduler"
@@ -229,4 +230,66 @@ func (s *Service) ListBrokerAccountEquitySnapshots(id int64, fromDate, toDate st
 		return nil, ErrNotFound
 	}
 	return s.store.ListAccountEquitySnapshots(id, fromDate, toDate, limit)
+}
+
+// captureEODEquitySnapshots records a daily EOD equity snapshot for every active broker account
+// (accounts with open trade groups or enabled account-strategy bindings), ensuring days with
+// open positions and zero scheduled scans still capture EOD equity history.
+func (s *Service) captureEODEquitySnapshots(ctx context.Context) {
+	accIDs := make(map[int64]bool)
+	enabledTrue := true
+	if bindings, err := s.store.ListAccountStrategies(store.AccountStrategyFilter{Enabled: &enabledTrue}); err == nil {
+		for _, b := range bindings {
+			accIDs[b.BrokerAccountID] = true
+		}
+	}
+	if groups, err := s.store.ListTradeGroups(store.TradeGroupFilter{Status: "open", Limit: 500}); err == nil {
+		for _, g := range groups {
+			if g.BrokerAccountID != nil {
+				accIDs[*g.BrokerAccountID] = true
+			}
+		}
+	}
+	if len(accIDs) == 0 {
+		return
+	}
+
+	now := time.Now()
+	tradingDate := now.In(scheduler.NYLocation()).Format("2006-01-02")
+	tsUTC := now.UTC().Format(time.RFC3339)
+
+	for accID := range accIDs {
+		if ctx.Err() != nil {
+			return
+		}
+		acc, err := s.store.GetBrokerAccount(accID)
+		if err != nil || acc == nil {
+			continue
+		}
+		creds := broker.Credentials{
+			Provider:  acc.Provider,
+			Env:       acc.Env,
+			AccountID: acc.AccountID,
+			Token:     acc.Token,
+		}
+		client, mode, rErr := s.executor.ResolveTradingBroker(creds)
+		if rErr != nil || mode == "replay" {
+			continue
+		}
+		bal, bErr := client.GetBalances(ctx, creds.AccountID)
+		if bErr != nil {
+			continue
+		}
+		if bal.TotalEquity > 0 || bal.TotalCash > 0 {
+			_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
+				BrokerAccountID: accID,
+				TradingDate:     tradingDate,
+				Timestamp:       tsUTC,
+				TotalEquity:     bal.TotalEquity,
+				TotalCash:       bal.TotalCash,
+				OptionBP:        bal.OptionBP,
+				UnrealizedPL:    bal.UnrealizedPL,
+			})
+		}
+	}
 }

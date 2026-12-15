@@ -88,7 +88,8 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 			if _, err := svc.runScheduledStrategy(ctx, strategyID); err != nil {
 				log.Printf("scheduled strategy #%d scan failed: %v", strategyID, err)
 			}
-			svc.ReconcileRuntime()
+			// Reconcile asynchronously to avoid self-deadlock if this strategy worker is being stopped/restarted.
+			go svc.ReconcileRuntime()
 		},
 		OnMonitorTradeGroup: func(ctx context.Context, groupID int64) bool {
 			res, stillOpen, err := svc.executor.SuperviseTradeGroup(ctx, groupID)
@@ -98,12 +99,23 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 			if res.ExitsTriggered > 0 {
 				svc.publish(TopicTradeGroups, "exit_triggered", groupID, fmt.Sprintf("Auto-exit triggered for trade group #%d", groupID))
 				svc.publish(TopicOrders, "created", groupID, fmt.Sprintf("Auto-exit order placed for trade group #%d", groupID))
+			} else if !stillOpen {
+				svc.publish(TopicTradeGroups, "updated", groupID, fmt.Sprintf("Trade group #%d closed or settled", groupID))
 			}
 			return stillOpen
+		},
+		OnEODSnapshot: func(ctx context.Context) {
+			svc.captureEODEquitySnapshots(ctx)
 		},
 	})
 	svc.supervisor.SetExitRulesEnabled(false)
 	svc.supervisor.SetOnReconcile(svc.ReconcileRuntime)
+	svc.supervisor.SetOnStepResult(func(res executor.SuperviseResult) {
+		if res.Updated > 0 || res.Canceled > 0 {
+			svc.publish(TopicOrders, "synced", 0, fmt.Sprintf("Order supervisor updated %d order(s), canceled %d", res.Updated, res.Canceled))
+			svc.publish(TopicTradeGroups, "updated", 0, "Trade groups updated from order supervision")
+		}
+	})
 
 	return svc
 }

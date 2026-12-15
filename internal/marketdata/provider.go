@@ -376,24 +376,59 @@ func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*ex
 	return cur, nil
 }
 
+// parseOCCExpiration extracts YYYY-MM-DD from an OCC option symbol (e.g. SPY260504P00500000 -> 2026-05-04).
+func parseOCCExpiration(sym string) (string, bool) {
+	s := strings.TrimSpace(sym)
+	if len(s) < 15 {
+		return "", false
+	}
+	tail := s[len(s)-15:]
+	if tail[6] != 'C' && tail[6] != 'P' {
+		return "", false
+	}
+	yy, mm, dd := tail[0:2], tail[2:4], tail[4:6]
+	for _, ch := range yy + mm + dd {
+		if ch < '0' || ch > '9' {
+			return "", false
+		}
+	}
+	return "20" + yy + "-" + mm + "-" + dd, true
+}
+
 // GetOptionContracts returns the latest quotes for specific OCC contract symbols at clock.Now()
-// without materializing or sorting the full option chain.
+// without materializing or sorting the full option chain. Supports cross-expiration legs (calendar/diagonal)
+// by parsing each OCC contract's own expiration date.
 func (p *ReplayProvider) GetOptionContracts(_ context.Context, symbol, expiration string, contractSymbols []string) ([]broker.OptionContract, error) {
 	if len(contractSymbols) == 0 {
 		return nil, nil
 	}
-	cur, err := p.advanceExpirationCursor(symbol, expiration)
-	if err != nil || cur == nil || len(cur.latest) == 0 {
-		return nil, err
-	}
-	out := make([]broker.OptionContract, 0, len(contractSymbols))
+	byExp := make(map[string][]string)
+	expOrder := make([]string, 0, 2)
 	for _, raw := range contractSymbols {
 		sym := strings.TrimSpace(raw)
 		if sym == "" {
 			continue
 		}
-		if entry, ok := cur.latest[sym]; ok {
-			out = append(out, entry.contract)
+		legExp := expiration
+		if parsed, ok := parseOCCExpiration(sym); ok {
+			legExp = parsed
+		}
+		if _, seen := byExp[legExp]; !seen {
+			expOrder = append(expOrder, legExp)
+		}
+		byExp[legExp] = append(byExp[legExp], sym)
+	}
+
+	out := make([]broker.OptionContract, 0, len(contractSymbols))
+	for _, legExp := range expOrder {
+		cur, err := p.advanceExpirationCursor(symbol, legExp)
+		if err != nil || cur == nil || len(cur.latest) == 0 {
+			continue
+		}
+		for _, sym := range byExp[legExp] {
+			if entry, ok := cur.latest[sym]; ok {
+				out = append(out, entry.contract)
+			}
 		}
 	}
 	return out, nil

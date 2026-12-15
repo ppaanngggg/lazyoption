@@ -562,3 +562,57 @@ func TestRuntime_NextPositionTick_AcceleratesNearClose(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntime_TimeBeforeCloseCutoffAndPanicRecovery(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	acc, _ := st.CreateBrokerAccount(store.BrokerAccountRecord{Name: "Paper", Provider: "alpaca", Env: "sandbox"})
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name:      "0DTE Cutoff",
+		Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols:  []string{"SPY"},
+			Schedule: engine.ScheduleSpec{Mode: "interval", IntervalMin: 5},
+			Exits:    []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}},
+		},
+	})
+	_, _ = st.UpsertAccountStrategy(store.AccountStrategyRecord{
+		BrokerAccountID: acc.ID, StrategyID: strat.ID, Mode: store.AccountStrategyModeAuto, Enabled: true,
+	})
+
+	loc := NYLocation()
+	// Day after Thanksgiving 2026-11-27 has 13:00 ET early close -> 15m cutoff is 12:45 ET.
+	// At 12:46 ET, entry must be skipped!
+	clk := newFakeClock(time.Date(2026, 11, 27, 12, 46, 0, 0, loc))
+	var scans atomic.Int32
+	rt := NewRuntime(RuntimeConfig{
+		Store: st,
+		Clock: clk.Now,
+		OnStrategyScan: func(_ context.Context, _ int64) {
+			n := scans.Add(1)
+			if n == 1 {
+				panic("simulated scan panic")
+			}
+		},
+		StrategyTickInterval: 10 * time.Millisecond,
+		ReconcileInterval:    500 * time.Millisecond,
+	})
+	rt.Start(context.Background())
+	defer rt.Stop()
+
+	time.Sleep(40 * time.Millisecond)
+	if got := scans.Load(); got != 0 {
+		t.Fatalf("expected 0 scans past 12:45 ET early-close cutoff, got %d", got)
+	}
+
+	// Move clock to 11:00 ET -> fires scan #1 which panics, recovered cleanly, then fires scan #2 at 11:06 ET.
+	clk.Set(time.Date(2026, 11, 27, 11, 0, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return scans.Load() == 1 }, "expected scan #1 at 11:00 ET")
+
+	clk.Set(time.Date(2026, 11, 27, 11, 6, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return scans.Load() == 2 }, "expected scan #2 after recovered panic")
+}

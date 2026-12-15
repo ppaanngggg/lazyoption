@@ -63,6 +63,15 @@ func (b *tgTestBroker) ModifyOrder(_ context.Context, _, orderID string, _ broke
 func (b *tgTestBroker) GetOrders(_ context.Context, _ string) ([]broker.BrokerOrder, error) {
 	return b.orders, nil
 }
+func (b *tgTestBroker) GetOrder(_ context.Context, _, orderID string) (*broker.BrokerOrder, error) {
+	for i := range b.orders {
+		if b.orders[i].ID == orderID {
+			cp := b.orders[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
 func (b *tgTestBroker) CancelOrder(_ context.Context, _, orderID string) error {
 	b.canceled = append(b.canceled, orderID)
 	for i := range b.orders {

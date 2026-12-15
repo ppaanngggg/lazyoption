@@ -86,6 +86,10 @@ func (f *scanFakeBroker) GetOrders(_ context.Context, _ string) ([]broker.Broker
 	return nil, nil
 }
 
+func (f *scanFakeBroker) GetOrder(_ context.Context, _, _ string) (*broker.BrokerOrder, error) {
+	return nil, nil
+}
+
 func (f *scanFakeBroker) CancelOrder(_ context.Context, _ string, _ string) error {
 	return nil
 }

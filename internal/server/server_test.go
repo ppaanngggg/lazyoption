@@ -210,6 +210,16 @@ func (b *stubBroker) GetOrders(_ context.Context, _ string) ([]broker.BrokerOrde
 	return b.brokerOrders, nil
 }
 
+func (b *stubBroker) GetOrder(_ context.Context, _, orderID string) (*broker.BrokerOrder, error) {
+	for i := range b.brokerOrders {
+		if b.brokerOrders[i].ID == orderID {
+			cp := b.brokerOrders[i]
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func (b *stubBroker) CancelOrder(_ context.Context, _ string, orderID string) error {
 	b.canceledIDs = append(b.canceledIDs, orderID)
 	for i := range b.brokerOrders {
@@ -736,6 +746,9 @@ func (t *tradingOnlyStub) PlaceOrder(ctx context.Context, accountID string, req 
 }
 func (t *tradingOnlyStub) GetOrders(ctx context.Context, accountID string) ([]broker.BrokerOrder, error) {
 	return t.delegate.GetOrders(ctx, accountID)
+}
+func (t *tradingOnlyStub) GetOrder(ctx context.Context, accountID, orderID string) (*broker.BrokerOrder, error) {
+	return t.delegate.GetOrder(ctx, accountID, orderID)
 }
 func (t *tradingOnlyStub) CancelOrder(ctx context.Context, accountID string, orderID string) error {
 	return t.delegate.CancelOrder(ctx, accountID, orderID)

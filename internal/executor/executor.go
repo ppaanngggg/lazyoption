@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -15,6 +16,7 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/alpaca"
 	"lazyoption/internal/engine"
+	"lazyoption/internal/rates"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -132,14 +134,44 @@ func NewReplay(st store.ExecutionStore, env ReplayEnv) *Executor {
 	}
 }
 
-func (e *Executor) riskFreeRate() float64 {
+func (e *Executor) riskFreeRateForDTE(dte int) float64 {
 	if e.isReplay || e.settings == nil {
 		if e.replayRate > 0 {
 			return e.replayRate
 		}
 		return engine.DefaultRiskFreeRate
 	}
-	return e.settings.Get().RiskFreeRateManual
+	cfg := e.settings.Get()
+	if strings.EqualFold(strings.TrimSpace(cfg.RiskFreeRateMode), "auto") && e.liveStore != nil {
+		if rec, err := e.liveStore.GetLatestTreasuryCurve(); err == nil && rec != nil && strings.TrimSpace(rec.PointsJSON) != "" {
+			var pts []rates.YieldPoint
+			if uErr := json.Unmarshal([]byte(rec.PointsJSON), &pts); uErr == nil && len(pts) > 0 {
+				curve := rates.YieldCurve{Points: pts}
+				if r, ok := curve.RateForDTE(dte); ok {
+					return r
+				}
+			}
+		}
+	}
+	return cfg.RiskFreeRateManual
+}
+
+func (e *Executor) resolveMarketDataCredentials(fallback broker.Credentials) broker.Credentials {
+	if e.isReplay || e.settings == nil || e.liveStore == nil {
+		return fallback
+	}
+	cfg := e.settings.Get()
+	if cfg.MarketDataAccountID != nil {
+		if acc, err := e.liveStore.GetBrokerAccount(*cfg.MarketDataAccountID); err == nil && acc != nil {
+			return broker.Credentials{
+				Provider:  acc.Provider,
+				Env:       acc.Env,
+				AccountID: acc.AccountID,
+				Token:     acc.Token,
+			}
+		}
+	}
+	return fallback
 }
 
 func (e *Executor) resolveAccount(brokerAccountID *int64) (*store.BrokerAccountRecord, broker.Credentials, error) {
@@ -542,6 +574,20 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				qty := computeOrderQuantity(strat.Spec.Sizing, accountEquity, sig)
 				if qty < 1 {
 					continue
+				}
+
+				// Covered Call per-account guard: prevent cross-account unionPositions contamination
+				// from writing naked calls on accounts that don't actually hold the underlying shares.
+				if strings.EqualFold(strat.Structure, "cc") || strings.EqualFold(sig.Structure, "cc") {
+					ownedShares := 0.0
+					for _, pos := range rt.acct.Positions {
+						if strings.EqualFold(strings.TrimSpace(pos.Symbol), strings.TrimSpace(sig.Symbol)) && pos.Quantity > 0 {
+							ownedShares += pos.Quantity
+						}
+					}
+					if ownedShares < float64(100*qty) {
+						continue
+					}
 				}
 
 				requiredBP := sig.Collateral * float64(qty)
@@ -986,6 +1032,15 @@ func contractSignature(legs []store.SignalLegRecord) string {
 	return strings.Join(parts, "|")
 }
 
+func isActiveLocalOrderStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "submitting", "pending", "open", "partially_filled", "pending_cancel":
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.TradingBroker, accountID string, brokerAccountID *int64, nowTS string) (int, error) {
 	st := e.store
 	brokerOrders, err := client.GetOrders(ctx, accountID)
@@ -1013,6 +1068,13 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 			}
 			nextOrder, ok := byBrokerID[nextID]
 			if !ok {
+				if fetched, gErr := client.GetOrder(ctx, accountID, nextID); gErr == nil && fetched != nil && fetched.ID != "" {
+					byBrokerID[fetched.ID] = *fetched
+					nextOrder = *fetched
+					ok = true
+				}
+			}
+			if !ok {
 				break
 			}
 			visited[nextID] = struct{}{}
@@ -1026,9 +1088,35 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 		nowTime = time.Now().UTC()
 	}
 
-	localOrders, err := st.ListTradeOrders(store.TradeOrderFilter{Limit: 500})
+	// Query all active orders first (ignoring historical filled/canceled rows) so high historical
+	// order volume can never push open/submitting/partially_filled orders out of the sync window.
+	// Filter by brokerAccountID in Go so legacy/unscoped orders (BrokerAccountID == nil) still sync.
+	activeOrders, err := st.ListTradeOrders(store.TradeOrderFilter{
+		Status: "active",
+		Limit:  500,
+	})
 	if err != nil {
 		return 0, err
+	}
+	recentFilled, err := st.ListTradeOrders(store.TradeOrderFilter{
+		BrokerAccountID: brokerAccountID,
+		Status:          "filled",
+		Limit:           50,
+	})
+	if err != nil {
+		return 0, err
+	}
+	seenID := make(map[int64]bool, len(activeOrders)+len(recentFilled))
+	localOrders := make([]store.TradeOrderRecord, 0, len(activeOrders)+len(recentFilled))
+	for _, lo := range activeOrders {
+		seenID[lo.ID] = true
+		localOrders = append(localOrders, lo)
+	}
+	for _, lo := range recentFilled {
+		if !seenID[lo.ID] {
+			seenID[lo.ID] = true
+			localOrders = append(localOrders, lo)
+		}
 	}
 
 	updated := 0
@@ -1084,6 +1172,13 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 
 		// Case B: Tracked order with broker_order_id (follow ReplacedBy chain if replaced).
 		bo, ok := byBrokerID[lo.BrokerOrderID]
+		if !ok && isActiveLocalOrderStatus(lo.Status) {
+			if fetched, gErr := client.GetOrder(ctx, accountID, lo.BrokerOrderID); gErr == nil && fetched != nil && fetched.ID != "" {
+				byBrokerID[fetched.ID] = *fetched
+				bo = *fetched
+				ok = true
+			}
+		}
 		if !ok {
 			if strings.EqualFold(lo.Status, "filled") || ((strings.EqualFold(lo.Status, "canceled") || strings.EqualFold(lo.Status, "expired")) && lo.FilledQuantity > 0) {
 				if err := syncTradeGroupOnFill(st, lo, lo.Status, lo.Status, lo.FilledQuantity, lo.AvgFillPrice, nowTS, e.commissionPerContract); err != nil {

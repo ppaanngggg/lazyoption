@@ -115,6 +115,16 @@ func (m *supervisorMockBroker) GetOrders(_ context.Context, _ string) ([]broker.
 	return out, nil
 }
 
+func (m *supervisorMockBroker) GetOrder(_ context.Context, _, orderID string) (*broker.BrokerOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o, ok := m.orders[orderID]; ok {
+		cp := o
+		return &cp, nil
+	}
+	return nil, nil
+}
+
 func (m *supervisorMockBroker) CancelOrder(_ context.Context, _ string, orderID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

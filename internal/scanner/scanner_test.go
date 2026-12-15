@@ -373,6 +373,9 @@ func (f *fakeReplayBroker) CancelOrder(context.Context, string, string) error { 
 func (f *fakeReplayBroker) GetOrders(context.Context, string) ([]broker.BrokerOrder, error) {
 	return nil, nil
 }
+func (f *fakeReplayBroker) GetOrder(context.Context, string, string) (*broker.BrokerOrder, error) {
+	return nil, nil
+}
 func (f *fakeReplayBroker) GetQuotes(context.Context, []string) (map[string]float64, error) {
 	return f.quotes, nil
 }

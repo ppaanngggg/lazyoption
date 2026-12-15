@@ -299,6 +299,16 @@ func (f *fakeBroker) GetOrders(_ context.Context, _ string) ([]broker.BrokerOrde
 	return out, nil
 }
 
+func (f *fakeBroker) GetOrder(_ context.Context, _ string, orderID string) (*broker.BrokerOrder, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if o, ok := f.orders[orderID]; ok {
+		cp := o
+		return &cp, nil
+	}
+	return nil, nil
+}
+
 func (f *fakeBroker) CancelOrder(_ context.Context, _ string, orderID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 // SuperviseResult summarizes a single pass of the order supervisor.
 type SuperviseResult struct {
 	Checked        int `json:"checked"`
+	Updated        int `json:"updated"`
 	Canceled       int `json:"canceled"`
 	ExitsTriggered int `json:"exits_triggered"`
 	Errors         int `json:"errors"`
@@ -81,11 +83,13 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 			}
 
 			// Double-fill guard: reconcile broker order statuses before any cancel.
-			if _, err := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); err != nil {
+			synced, err := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS)
+			if err != nil {
 				res.Errors++
 				log.Printf("supervisor: pre-check order sync failed: %v", err)
 				return
 			}
+			res.Updated += synced
 
 			for _, item := range orders {
 				if ctx.Err() != nil {
@@ -371,7 +375,11 @@ func (e *Executor) evaluateTradeGroupExit(
 	var maxShortAbsDelta float64
 	if needsDelta && spot > 0 && len(matchedChain) > 0 && tg.Expiration != "" {
 		if tYears, err := engine.TimeToExpirationYears(tg.Expiration, now); err == nil && tYears > 0 {
-			enriched := engine.EnrichChainGreeksWithTime(matchedChain, spot, tYears, e.riskFreeRate(), true)
+			dteForRate := 0
+			if d, dErr := engine.DaysToExpiration(tg.Expiration, now); dErr == nil {
+				dteForRate = d
+			}
+			enriched := engine.EnrichChainGreeksWithTime(matchedChain, spot, tYears, e.riskFreeRateForDTE(dteForRate), true)
 			bySym := make(map[string]broker.OptionContract, len(enriched))
 			for _, c := range enriched {
 				bySym[normalizeOCCContract(c.Symbol)] = c
@@ -784,6 +792,34 @@ func parseOrderTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// resolveStrategyForTradeGroup loads the live strategy record, falling back to the frozen
+// StrategySpecJSON snapshot on the TradeGroup if the strategy was deleted.
+func (e *Executor) resolveStrategyForTradeGroup(tg *store.TradeGroupRecord) (*store.StrategyRecord, error) {
+	if tg == nil {
+		return nil, nil
+	}
+	if tg.StrategyID != nil {
+		strat, err := e.store.GetStrategy(*tg.StrategyID)
+		if err != nil {
+			return nil, err
+		}
+		if strat != nil {
+			return strat, nil
+		}
+	}
+	if raw := strings.TrimSpace(tg.StrategySpecJSON); raw != "" && raw != "{}" {
+		var spec engine.StrategySpec
+		if err := json.Unmarshal([]byte(raw), &spec); err == nil && len(spec.Exits) > 0 {
+			return &store.StrategyRecord{
+				Name:      tg.StrategyName,
+				Structure: tg.Structure,
+				Spec:      spec,
+			}, nil
+		}
+	}
+	return nil, nil
+}
+
 // SuperviseTradeGroup evaluates a single open TradeGroup against its strategy's exit rules.
 // It returns stillOpen=false when the trade group is no longer open or no longer requires exit monitoring.
 func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (SuperviseResult, bool, error) {
@@ -796,11 +832,11 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	if tg == nil || !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
 		return res, false, nil
 	}
-	if tg.StrategyID == nil || len(tg.Legs) == 0 {
+	if len(tg.Legs) == 0 {
 		return res, false, nil
 	}
 
-	strat, err := e.store.GetStrategy(*tg.StrategyID)
+	strat, err := e.resolveStrategyForTradeGroup(tg)
 	if err != nil {
 		return res, true, err
 	}
@@ -871,7 +907,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	var mdClient broker.MarketDataProvider
 	needsChain, needsSpot, _ := exitRulesNeedQuotes(strat.Spec.Exits)
 	if needsChain || needsSpot {
-		mdClient, _ = e.ResolveMarketData(creds)
+		mdClient, _ = e.ResolveMarketData(e.resolveMarketDataCredentials(creds))
 	}
 
 	dec, markCost, hasQuote, exitSnapJSON := e.evaluateTradeGroupExit(ctx, tg, strat, mdClient, now, nil)
@@ -926,6 +962,7 @@ type OrderSupervisor struct {
 	interval         time.Duration
 	exitRulesEnabled bool
 	onReconcile      func()
+	onStepResult     func(SuperviseResult)
 
 	mu     sync.Mutex
 	tickMu sync.Mutex
@@ -965,6 +1002,16 @@ func (s *OrderSupervisor) SetOnReconcile(fn func()) {
 	s.mu.Unlock()
 }
 
+// SetOnStepResult registers an optional callback invoked after each supervision pass with the combined result.
+func (s *OrderSupervisor) SetOnStepResult(fn func(SuperviseResult)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onStepResult = fn
+	s.mu.Unlock()
+}
+
 // Start launches the background order supervisor loop if not already running.
 func (s *OrderSupervisor) Start(ctx context.Context) {
 	if s == nil || s.exec == nil {
@@ -983,9 +1030,22 @@ func (s *OrderSupervisor) Start(ctx context.Context) {
 
 	go func() {
 		defer close(done)
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("supervisor: panic in order supervisor loop: %v\n%s", rec, debug.Stack())
+			}
+		}()
+		safeStep := func(stepCtx context.Context) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("supervisor: panic in supervision step: %v\n%s", rec, debug.Stack())
+				}
+			}()
+			_, _ = s.Step(stepCtx)
+		}
 		// Run an immediate recovery pass on startup before waiting for the first ticker.
 		initCtx, initCancel := context.WithTimeout(runCtx, 25*time.Second)
-		_, _ = s.Step(initCtx)
+		safeStep(initCtx)
 		initCancel()
 
 		ticker := time.NewTicker(s.interval)
@@ -997,7 +1057,7 @@ func (s *OrderSupervisor) Start(ctx context.Context) {
 				return
 			case <-ticker.C:
 				stepCtx, stepCancel := context.WithTimeout(runCtx, 25*time.Second)
-				_, _ = s.Step(stepCtx)
+				safeStep(stepCtx)
 				stepCancel()
 			}
 		}
@@ -1037,6 +1097,7 @@ func (s *OrderSupervisor) Step(ctx context.Context) (SuperviseResult, error) {
 	s.mu.Lock()
 	runExitRules := s.exitRulesEnabled
 	onReconcile := s.onReconcile
+	onStepResult := s.onStepResult
 	s.mu.Unlock()
 
 	var exitRes SuperviseResult
@@ -1050,9 +1111,13 @@ func (s *OrderSupervisor) Step(ctx context.Context) (SuperviseResult, error) {
 
 	combined := SuperviseResult{
 		Checked:        openRes.Checked + exitRes.Checked,
+		Updated:        openRes.Updated + exitRes.Updated,
 		Canceled:       openRes.Canceled + exitRes.Canceled,
 		ExitsTriggered: openRes.ExitsTriggered + exitRes.ExitsTriggered,
 		Errors:         openRes.Errors + exitRes.Errors,
+	}
+	if onStepResult != nil && (combined.Updated > 0 || combined.Canceled > 0 || combined.ExitsTriggered > 0) {
+		onStepResult(combined)
 	}
 	if openErr != nil {
 		return combined, openErr

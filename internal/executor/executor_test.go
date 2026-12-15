@@ -33,6 +33,9 @@ func (s *stubTradingBroker) ModifyOrder(context.Context, string, string, broker.
 func (s *stubTradingBroker) GetOrders(context.Context, string) ([]broker.BrokerOrder, error) {
 	return nil, nil
 }
+func (s *stubTradingBroker) GetOrder(context.Context, string, string) (*broker.BrokerOrder, error) {
+	return nil, nil
+}
 func (s *stubTradingBroker) CancelOrder(context.Context, string, string) error {
 	return nil
 }
