@@ -50,17 +50,13 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		}
 	})
 
-	t.Run("BrokerAccounts", func(t *testing.T) {
+	t.Run("BrokerAccountsAndDeployments", func(t *testing.T) {
 		st := newStore(t)
 
-		if def, err := st.GetDefaultBrokerAccount(); err != nil || def != nil {
-			t.Fatalf("empty GetDefaultBrokerAccount = (%+v, %v), want (nil, nil)", def, err)
-		}
 		if got, err := st.GetBrokerAccount(999); err != nil || got != nil {
 			t.Fatalf("missing GetBrokerAccount = (%+v, %v), want (nil, nil)", got, err)
 		}
 
-		// First account is auto-marked default.
 		acc1, err := st.CreateBrokerAccount(BrokerAccountRecord{
 			Name:      "Alpaca Paper 1",
 			Provider:  "alpaca",
@@ -68,38 +64,23 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			AccountID: "PK100",
 			Token:     "tok-1",
 		})
-		if err != nil || !acc1.IsDefault || !acc1.TokenSet {
+		if err != nil || !acc1.TokenSet {
 			t.Fatalf("CreateBrokerAccount acc1 = %+v (err=%v)", acc1, err)
 		}
 
-		// Second account with IsDefault=false keeps acc1 as default.
 		acc2, err := st.CreateBrokerAccount(BrokerAccountRecord{
 			Name:      "Alpaca Paper 2",
 			Provider:  "alpaca",
 			Env:       "sandbox",
 			AccountID: "PK200",
 			Token:     "sec-2",
-			IsDefault: false,
 		})
-		if err != nil || acc2.IsDefault {
+		if err != nil {
 			t.Fatalf("CreateBrokerAccount acc2 = %+v (err=%v)", acc2, err)
 		}
 
-		// Third account with IsDefault=true takes over default.
-		acc3, err := st.CreateBrokerAccount(BrokerAccountRecord{
-			Name:      "Alpaca Live",
-			Provider:  "alpaca",
-			Env:       "production",
-			AccountID: "AK300",
-			Token:     "tok-3",
-			IsDefault: true,
-		})
-		if err != nil || !acc3.IsDefault {
-			t.Fatalf("CreateBrokerAccount acc3 = %+v (err=%v)", acc3, err)
-		}
-
 		list, err := st.ListBrokerAccounts()
-		if err != nil || len(list) != 3 || list[0].ID != acc3.ID {
+		if err != nil || len(list) != 2 || list[0].ID != acc1.ID {
 			t.Fatalf("ListBrokerAccounts = %+v (err=%v)", list, err)
 		}
 
@@ -119,39 +100,87 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("UpdateBrokerAccount missing err = %v, want ErrNotFound", err)
 		}
 
-		// SetDefaultBrokerAccount switches default to acc2.
-		if err := st.SetDefaultBrokerAccount(acc2.ID); err != nil {
-			t.Fatalf("SetDefaultBrokerAccount: %v", err)
-		}
-		if err := st.SetDefaultBrokerAccount(9999); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("SetDefaultBrokerAccount missing err = %v, want ErrNotFound", err)
-		}
-		if def, err := st.GetDefaultBrokerAccount(); err != nil || def == nil || def.ID != acc2.ID {
-			t.Fatalf("GetDefaultBrokerAccount after switch = %+v (err=%v)", def, err)
-		}
-
-		// Bind strategy to acc2, then delete acc2 -> strategy unbinds, acc1 promoted.
+		// Deployments CRUD + uniqueness (including NULL broker_account_id for signal_only) + cascade deletes.
 		strat, err := st.CreateStrategy(StrategyRecord{
-			Name:            "Bound CSP",
-			BrokerAccountID: &acc2.ID,
-			Structure:       "csp",
-			Enabled:         true,
-			Spec:            engine.StrategySpec{Symbols: []string{"SPY"}},
+			Name:      "Pure CSP",
+			Structure: "csp",
+			Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
 		}
+		sigDep, err := st.CreateDeployment(DeploymentRecord{
+			StrategyID: strat.ID,
+			Mode:       DeploymentModeSignalOnly,
+			Enabled:    true,
+		})
+		if err != nil || sigDep.Mode != DeploymentModeSignalOnly || sigDep.BrokerAccountID != nil || !sigDep.Enabled {
+			t.Fatalf("CreateDeployment(signal_only) = (%+v, %v)", sigDep, err)
+		}
+		if _, err := st.CreateDeployment(DeploymentRecord{
+			StrategyID: strat.ID,
+			Mode:       DeploymentModeSignalOnly,
+			Enabled:    true,
+		}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("duplicate signal_only deployment err = %v, want ErrConflict", err)
+		}
+
+		autoDep, err := st.CreateDeployment(DeploymentRecord{
+			StrategyID:      strat.ID,
+			Mode:            DeploymentModeAuto,
+			BrokerAccountID: &acc2.ID,
+			Enabled:         true,
+		})
+		if err != nil || autoDep.BrokerAccountName != "Alpaca Updated" {
+			t.Fatalf("CreateDeployment(auto) = (%+v, %v)", autoDep, err)
+		}
+
+		enabledTrue := true
+		deps, err := st.ListDeployments(DeploymentFilter{StrategyID: &strat.ID, Enabled: &enabledTrue})
+		if err != nil || len(deps) != 2 {
+			t.Fatalf("ListDeployments = (%+v, %v), want 2", deps, err)
+		}
+
+		autoDep.Enabled = false
+		updDep, err := st.UpdateDeployment(autoDep)
+		if err != nil || updDep.Enabled {
+			t.Fatalf("UpdateDeployment = (%+v, %v), want Enabled=false", updDep, err)
+		}
+		if _, err := st.UpdateDeployment(DeploymentRecord{ID: 9999, Mode: DeploymentModeSignalOnly}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("UpdateDeployment missing err = %v, want ErrNotFound", err)
+		}
+
+		// Delete acc2 -> cascade-deletes autoDep, keeps sigDep.
 		if err := st.DeleteBrokerAccount(acc2.ID); err != nil {
 			t.Fatalf("DeleteBrokerAccount: %v", err)
 		}
 		if err := st.DeleteBrokerAccount(9999); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("DeleteBrokerAccount missing err = %v, want ErrNotFound", err)
 		}
-		if gotStrat, err := st.GetStrategy(strat.ID); err != nil || gotStrat == nil || gotStrat.BrokerAccountID != nil {
-			t.Fatalf("expected unbound strategy after account delete, got %+v (err=%v)", gotStrat, err)
+		if got, err := st.GetDeployment(autoDep.ID); err != nil || got != nil {
+			t.Fatalf("expected autoDep cascade-deleted with acc2, got (%+v, %v)", got, err)
 		}
-		if def, err := st.GetDefaultBrokerAccount(); err != nil || def == nil || def.ID != acc1.ID {
-			t.Fatalf("expected acc1 promoted to default, got %+v (err=%v)", def, err)
+		if err := st.DeleteDeployment(sigDep.ID); err != nil {
+			t.Fatalf("DeleteDeployment: %v", err)
+		}
+		if err := st.DeleteDeployment(9999); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("DeleteDeployment missing err = %v, want ErrNotFound", err)
+		}
+
+		// Recreate signal_only deployment and verify DeleteStrategy cascade-deletes it.
+		sigDep2, err := st.CreateDeployment(DeploymentRecord{
+			StrategyID: strat.ID,
+			Mode:       DeploymentModeSignalOnly,
+			Enabled:    true,
+		})
+		if err != nil {
+			t.Fatalf("CreateDeployment(sigDep2): %v", err)
+		}
+		if err := st.DeleteStrategy(strat.ID); err != nil {
+			t.Fatalf("DeleteStrategy: %v", err)
+		}
+		if got, err := st.GetDeployment(sigDep2.ID); err != nil || got != nil {
+			t.Fatalf("expected sigDep2 cascade-deleted with strategy, got (%+v, %v)", got, err)
 		}
 	})
 
@@ -169,9 +198,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		cspSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"14:30", "9:45", "14:30", "bad"}}
 		cspSpec.MaxOpenPositions = 2
 		s1, err := st.CreateStrategy(StrategyRecord{
-			Name:    "SPY Wheel",
-			Enabled: true,
-			Spec:    cspSpec,
+			Name: "SPY Wheel",
+			Spec: cspSpec,
 		})
 		if err != nil || s1.ID == 0 || len(s1.Spec.Symbols) != 2 || s1.Structure != "csp" || s1.Spec.MaxOpenPositions != 2 ||
 			len(s1.Spec.Schedule.FixedTimes) != 2 || s1.Spec.Schedule.FixedTimes[0] != "09:45" || s1.Spec.Schedule.FixedTimes[1] != "14:30" {
@@ -180,9 +208,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 
 		ccSpec, _ := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{"AAPL"}, MinDTE: 7, MaxDTE: 30})
 		sCC, err := st.CreateStrategy(StrategyRecord{
-			Name:    "AAPL CC",
-			Enabled: true,
-			Spec:    ccSpec,
+			Name: "AAPL CC",
+			Spec: ccSpec,
 		})
 		if err != nil || sCC.Spec.Constraints.RankBy != engine.RankTargetFit {
 			t.Fatalf("CreateStrategy CC default RankBy = %q (err=%v)", sCC.Spec.Constraints.RankBy, err)
@@ -235,7 +262,6 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		strat, err := st.CreateStrategy(StrategyRecord{
 			Name:      "QQQ Iron Condor",
 			Structure: "iron_condor",
-			Enabled:   true,
 			Spec:      engine.StrategySpec{Symbols: []string{"QQQ"}},
 		})
 		if err != nil {
@@ -376,17 +402,25 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("CreateBrokerAccount: %v", err)
 		}
 		strat, err := st.CreateStrategy(StrategyRecord{
-			Name:            "AAPL CSP",
-			BrokerAccountID: &acc.ID,
-			Structure:       "csp",
-			Enabled:         true,
-			Spec:            engine.StrategySpec{Symbols: []string{"AAPL"}},
+			Name:      "AAPL CSP",
+			Structure: "csp",
+			Spec:      engine.StrategySpec{Symbols: []string{"AAPL"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
 		}
+		dep, err := st.CreateDeployment(DeploymentRecord{
+			StrategyID:      strat.ID,
+			Mode:            DeploymentModeAuto,
+			BrokerAccountID: &acc.ID,
+			Enabled:         true,
+		})
+		if err != nil {
+			t.Fatalf("CreateDeployment: %v", err)
+		}
 
 		ord, err := st.CreateTradeOrder(TradeOrderRecord{
+			DeploymentID:      &dep.ID,
 			StrategyID:        &strat.ID,
 			StrategyName:      strat.Name,
 			BrokerAccountID:   &acc.ID,
@@ -498,8 +532,18 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("ListTradeOrders(BrokerAccountID=acc2) = %+v (err=%v)", acc2Orders, err)
 		}
 
+		if depOrders, err := st.ListTradeOrders(TradeOrderFilter{DeploymentID: &dep.ID}); err != nil || len(depOrders) != 1 {
+			t.Fatalf("ListTradeOrders(DeploymentID=dep) = %+v (err=%v)", depOrders, err)
+		}
+		if cnt, err := st.CountActiveOrdersForDeployment(dep.ID, "2026-12-08"); err != nil || cnt != 1 {
+			t.Fatalf("CountActiveOrdersForDeployment = (%d, %v), want (1, nil)", cnt, err)
+		}
+		if dup, err := st.HasActiveOrderForDeploymentContracts(dep.ID, "sell:AAPL261218P00220000", "2026-12-08"); err != nil || !dup {
+			t.Fatalf("HasActiveOrderForDeploymentContracts = (%v, %v), want (true, nil)", dup, err)
+		}
+
 		perfs, err := st.GetStrategyPerformance()
-		if err != nil || len(perfs) != 1 || perfs[0].FilledOrders != 1 || math.Abs(perfs[0].CreditCollected-500) > 1e-6 || perfs[0].BrokerAccountID == nil || *perfs[0].BrokerAccountID != acc.ID {
+		if err != nil || len(perfs) != 1 || perfs[0].FilledOrders != 1 || math.Abs(perfs[0].CreditCollected-500) > 1e-6 {
 			t.Fatalf("GetStrategyPerformance = %+v (err=%v)", perfs, err)
 		}
 	})
@@ -535,11 +579,9 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("CreateBrokerAccount acc2: %v", err)
 		}
 		strat, err := st.CreateStrategy(StrategyRecord{
-			Name:            "SPY Put Spread",
-			BrokerAccountID: &acc1.ID,
-			Structure:       "bull_put_spread",
-			Enabled:         true,
-			Spec:            engine.StrategySpec{Symbols: []string{"SPY"}},
+			Name:      "SPY Put Spread",
+			Structure: "bull_put_spread",
+			Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateStrategy: %v", err)
@@ -935,7 +977,6 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 	liveStrat, err := st.CreateStrategy(StrategyRecord{
 		Name:      "Live Strategy",
 		Structure: "csp",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 	})
 	if err != nil {
@@ -953,7 +994,7 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 	}
 
 	snap := []StrategyRecord{
-		{ID: 77, Name: "Frozen Strategy", Structure: "cc", Enabled: true, Spec: engine.StrategySpec{Symbols: []string{"AAPL"}}},
+		{ID: 77, Name: "Frozen Strategy", Structure: "cc", Spec: engine.StrategySpec{Symbols: []string{"AAPL"}}},
 	}
 	expView := st.ForExperiment(exp.ID, func() time.Time { return fixedNow }, snap)
 

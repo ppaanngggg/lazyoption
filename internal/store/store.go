@@ -8,10 +8,14 @@ const (
 	KeyRiskFreeRateManual        = "risk_free_rate_manual"
 	KeyDatabentoAPIKey           = "databento_api_key"
 	KeyMarketDataDatabentoAPIKey = "market_data.source.databento.api_key"
+	KeyMarketDataAccountID       = "market_data_account_id"
 )
 
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("record not found")
+
+// ErrConflict is returned when a unique constraint is violated (e.g. duplicate deployment).
+var ErrConflict = errors.New("record already exists")
 
 // ExperimentRunData holds all artifacts produced by an in-memory replay run
 // so they can be persisted to SQLite in a single atomic transaction on completion.
@@ -52,9 +56,11 @@ type ExecutionStore interface {
 	UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error
 	UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error
 	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)
+	CountActiveOrdersForDeployment(deploymentID int64, today string) (int, error)
 	CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error)
 	CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error)
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
+	HasActiveOrderForDeploymentContracts(deploymentID int64, contractKey string, today string) (bool, error)
 	GetStrategyPerformance() ([]StrategyPerformance, error)
 
 	// Trade groups (virtual sub-ledger)
@@ -79,11 +85,16 @@ type Store interface {
 	// Broker Accounts
 	ListBrokerAccounts() ([]BrokerAccountRecord, error)
 	GetBrokerAccount(id int64) (*BrokerAccountRecord, error)
-	GetDefaultBrokerAccount() (*BrokerAccountRecord, error)
 	CreateBrokerAccount(a BrokerAccountRecord) (BrokerAccountRecord, error)
 	UpdateBrokerAccount(a BrokerAccountRecord) (BrokerAccountRecord, error)
 	DeleteBrokerAccount(id int64) error
-	SetDefaultBrokerAccount(id int64) error
+
+	// Deployments (strategy runtime bindings: signal_only or account-bound auto)
+	ListDeployments(f DeploymentFilter) ([]DeploymentRecord, error)
+	GetDeployment(id int64) (*DeploymentRecord, error)
+	CreateDeployment(d DeploymentRecord) (DeploymentRecord, error)
+	UpdateDeployment(d DeploymentRecord) (DeploymentRecord, error)
+	DeleteDeployment(id int64) error
 
 	// Strategies (mutations)
 	CreateStrategy(r StrategyRecord) (StrategyRecord, error)

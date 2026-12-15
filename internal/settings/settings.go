@@ -97,18 +97,20 @@ type MarketDataSettingsUpdate struct {
 
 // Config holds the typed, resolved application settings snapshot.
 type Config struct {
-	RiskFreeRateMode   string
-	RiskFreeRateManual float64
-	TreasuryCurve      *rates.YieldCurve
-	MarketData         MarketDataConfig
+	RiskFreeRateMode    string
+	RiskFreeRateManual  float64
+	TreasuryCurve       *rates.YieldCurve
+	MarketData          MarketDataConfig
+	MarketDataAccountID *int64
 }
 
 // PublicConfig is the JSON-safe representation of Config (omitting raw secret tokens).
 type PublicConfig struct {
-	RiskFreeRateMode   string                   `json:"risk_free_rate_mode"`
-	RiskFreeRateManual float64                  `json:"risk_free_rate_manual"`
-	TreasuryCurve      *rates.YieldCurve        `json:"treasury_curve"`
-	MarketData         MarketDataSettingsPublic `json:"market_data"`
+	RiskFreeRateMode    string                   `json:"risk_free_rate_mode"`
+	RiskFreeRateManual  float64                  `json:"risk_free_rate_manual"`
+	TreasuryCurve       *rates.YieldCurve        `json:"treasury_curve"`
+	MarketData          MarketDataSettingsPublic `json:"market_data"`
+	MarketDataAccountID *int64                   `json:"market_data_account_id"`
 }
 
 // ResolveMarketDataAPIKey returns the first non-empty key among override, saved settings, and provider env var.
@@ -178,14 +180,17 @@ func (c Config) Public() PublicConfig {
 		MarketData: MarketDataSettingsPublic{
 			Sources: sources,
 		},
+		MarketDataAccountID: cloneInt64Ptr(c.MarketDataAccountID),
 	}
 }
 
 // UpdateInput holds fields submitted to update settings.
 type UpdateInput struct {
-	RiskFreeRateMode   string                    `json:"risk_free_rate_mode"`
-	RiskFreeRateManual *float64                  `json:"risk_free_rate_manual"`
-	MarketData         *MarketDataSettingsUpdate `json:"market_data,omitempty"`
+	RiskFreeRateMode         string                    `json:"risk_free_rate_mode"`
+	RiskFreeRateManual       *float64                  `json:"risk_free_rate_manual"`
+	MarketData               *MarketDataSettingsUpdate `json:"market_data,omitempty"`
+	MarketDataAccountID      *int64                    `json:"market_data_account_id,omitempty"`
+	ClearMarketDataAccountID bool                      `json:"clear_market_data_account_id,omitempty"`
 }
 
 // Manager maintains a single thread-safe, write-through in-memory Config backed by store.Store.
@@ -232,7 +237,17 @@ func (m *Manager) Get() Config {
 	out := m.cfg
 	out.TreasuryCurve = cloneCurve(m.cfg.TreasuryCurve)
 	out.MarketData = cloneMarketDataConfig(m.cfg.MarketData)
+	out.MarketDataAccountID = cloneInt64Ptr(m.cfg.MarketDataAccountID)
 	return out
+}
+
+// ClearMarketDataAccountIfMatches clears the in-memory MarketDataAccountID when that broker account is deleted.
+func (m *Manager) ClearMarketDataAccountIfMatches(accountID int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.MarketDataAccountID != nil && *m.cfg.MarketDataAccountID == accountID {
+		m.cfg.MarketDataAccountID = nil
+	}
 }
 
 // Update validates, persists to store, and atomically updates the in-memory Config.
@@ -281,6 +296,18 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 		}
 	}
 
+	if in.ClearMarketDataAccountID {
+		next.MarketDataAccountID = nil
+		updates[store.KeyMarketDataAccountID] = ""
+	} else if in.MarketDataAccountID != nil {
+		if *in.MarketDataAccountID <= 0 {
+			return Config{}, fmt.Errorf("%w: market_data_account_id must be a positive broker account id", ErrInvalidInput)
+		}
+		v := *in.MarketDataAccountID
+		next.MarketDataAccountID = &v
+		updates[store.KeyMarketDataAccountID] = strconv.FormatInt(v, 10)
+	}
+
 	for k, v := range updates {
 		if err := m.store.SetSetting(k, v); err != nil {
 			return Config{}, err
@@ -291,6 +318,7 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 	out := next
 	out.TreasuryCurve = cloneCurve(next.TreasuryCurve)
 	out.MarketData = cloneMarketDataConfig(next.MarketData)
+	out.MarketDataAccountID = cloneInt64Ptr(next.MarketDataAccountID)
 	return out, nil
 }
 
@@ -367,13 +395,28 @@ func parseRawSettings(all map[string]string) Config {
 			mdSources[spec.Provider] = MarketDataSourceCredentials{APIKey: key}
 		}
 	}
+	var mdAccountID *int64
+	if raw := strings.TrimSpace(all[store.KeyMarketDataAccountID]); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			mdAccountID = &parsed
+		}
+	}
 	return Config{
 		RiskFreeRateMode:   rateMode,
 		RiskFreeRateManual: manualRate,
 		MarketData: MarketDataConfig{
 			Sources: mdSources,
 		},
+		MarketDataAccountID: mdAccountID,
 	}
+}
+
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 func cloneMarketDataConfig(src MarketDataConfig) MarketDataConfig {

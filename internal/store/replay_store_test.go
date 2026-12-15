@@ -12,28 +12,21 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 	now := time.Date(2026, 5, 4, 14, 30, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
 
-	accID := int64(99)
 	strats := []StrategyRecord{
 		{
-			ID:              -1,
-			Name:            "0DTE IC",
-			Structure:       "iron_condor",
-			BrokerAccountID: &accID,
-			Enabled:         false, // ReplayStore forces Enabled=true and BrokerAccountID=nil
-			AutoExecute:     true,
-			Spec:            engine.StrategySpec{Symbols: []string{"SPY"}},
+			ID:        -1,
+			Name:      "0DTE IC",
+			Structure: "iron_condor",
+			Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 		},
 	}
 
 	rs := NewReplayStore(strats, clock)
 
-	// 1. Frozen strategies: BrokerAccountID cleared, Enabled forced true.
+	// 1. Frozen strategies
 	gotStrats, err := rs.ListStrategies()
 	if err != nil || len(gotStrats) != 1 {
 		t.Fatalf("ListStrategies = (%+v, %v)", gotStrats, err)
-	}
-	if gotStrats[0].BrokerAccountID != nil || !gotStrats[0].Enabled {
-		t.Fatalf("expected BrokerAccountID=nil and Enabled=true, got %+v", gotStrats[0])
 	}
 	if got, err := rs.GetStrategy(-1); err != nil || got == nil || got.Name != "0DTE IC" {
 		t.Fatalf("GetStrategy(-1) = (%+v, %v)", got, err)

@@ -4,31 +4,55 @@ import "lazyoption/internal/engine"
 
 // BrokerAccountRecord represents a configured brokerage profile (provider + credentials).
 type BrokerAccountRecord struct {
-	ID            int64                    `json:"id"`
-	Name          string                   `json:"name"`
-	Provider      string                   `json:"provider"`
-	Env           string                   `json:"env"`
-	AccountID     string                   `json:"account_id"`
-	Token         string                   `json:"-"`
-	TokenSet      bool                     `json:"token_set"`
-	IsDefault  bool                     `json:"is_default"`
+	ID         int64                    `json:"id"`
+	Name       string                   `json:"name"`
+	Provider   string                   `json:"provider"`
+	Env        string                   `json:"env"`
+	AccountID  string                   `json:"account_id"`
+	Token      string                   `json:"-"`
+	TokenSet   bool                     `json:"token_set"`
 	RiskPolicy engine.PortfolioRiskSpec `json:"risk_policy"`
-	CreatedAt     string                   `json:"created_at"`
-	UpdatedAt     string                   `json:"updated_at"`
+	CreatedAt  string                   `json:"created_at"`
+	UpdatedAt  string                   `json:"updated_at"`
 }
 
-// StrategyRecord represents a persisted option-scanning and auto-execution strategy.
+// StrategyRecord represents a pure, static option-strategy template (shared identically by Live Deployments and Replay).
 type StrategyRecord struct {
 	ID              int64               `json:"id"`
 	Name            string              `json:"name"`
-	BrokerAccountID *int64              `json:"broker_account_id"`
 	Structure       string              `json:"structure"`
-	Enabled         bool                `json:"enabled"`
-	AutoExecute     bool                `json:"auto_execute"`
 	AutoCCPositions bool                `json:"auto_cc_positions"`
 	Spec            engine.StrategySpec `json:"spec"`
 	CreatedAt       string              `json:"created_at"`
 	UpdatedAt       string              `json:"updated_at"`
+}
+
+const (
+	DeploymentModeSignalOnly = "signal_only"
+	DeploymentModeAuto       = "auto"
+)
+
+// DeploymentRecord binds a Strategy template to a runtime mode ("signal_only" or account-bound "auto").
+type DeploymentRecord struct {
+	ID                int64  `json:"id"`
+	StrategyID        int64  `json:"strategy_id"`
+	StrategyName      string `json:"strategy_name,omitempty"`
+	StrategyStructure string `json:"strategy_structure,omitempty"`
+	Mode              string `json:"mode"` // "signal_only" | "auto"
+	BrokerAccountID   *int64 `json:"broker_account_id"`
+	BrokerAccountName string `json:"broker_account_name,omitempty"`
+	BrokerAccountEnv  string `json:"broker_account_env,omitempty"`
+	Enabled           bool   `json:"enabled"`
+	CreatedAt         string `json:"created_at"`
+	UpdatedAt         string `json:"updated_at"`
+}
+
+// DeploymentFilter filters strategy deployments when querying.
+type DeploymentFilter struct {
+	StrategyID      *int64
+	BrokerAccountID *int64
+	Mode            string
+	Enabled         *bool
 }
 
 // ScanRunRecord represents a single scan execution batch.
@@ -112,6 +136,7 @@ type SignalFilter struct {
 // TradeOrderRecord represents a persisted broker order placed manually or automatically by a strategy.
 type TradeOrderRecord struct {
 	ID                int64             `json:"id"`
+	DeploymentID      *int64            `json:"deployment_id"`
 	StrategyID        *int64            `json:"strategy_id"`
 	StrategyName      string            `json:"strategy_name"`
 	BrokerAccountID   *int64            `json:"broker_account_id"`
@@ -150,6 +175,7 @@ type TradeOrderRecord struct {
 // TradeGroupRecord represents a strategy-level virtual position (lot) created from an opening fill or claimed broker position.
 type TradeGroupRecord struct {
 	ID                int64             `json:"id"`
+	DeploymentID      *int64            `json:"deployment_id"`
 	BrokerAccountID   *int64            `json:"broker_account_id"`
 	BrokerAccountName string            `json:"broker_account_name"`
 	StrategyID        *int64            `json:"strategy_id"`
@@ -179,6 +205,7 @@ type TradeGroupRecord struct {
 
 // TradeGroupFilter filters persisted trade groups when querying.
 type TradeGroupFilter struct {
+	DeploymentID    *int64
 	BrokerAccountID *int64
 	StrategyID      *int64
 	Status          string
@@ -188,6 +215,7 @@ type TradeGroupFilter struct {
 
 // TradeOrderFilter filters persisted trade orders when querying.
 type TradeOrderFilter struct {
+	DeploymentID    *int64
 	BrokerAccountID *int64
 	StrategyID      *int64
 	TradeGroupID    *int64
@@ -211,10 +239,7 @@ type LedgerEventFilter struct {
 type StrategyPerformance struct {
 	StrategyID         int64   `json:"strategy_id"`
 	StrategyName       string  `json:"strategy_name"`
-	BrokerAccountID    *int64  `json:"broker_account_id"`
 	Structure          string  `json:"structure"`
-	Enabled            bool    `json:"enabled"`
-	AutoExecute        bool    `json:"auto_execute"`
 	TotalOrders        int     `json:"total_orders"`
 	FilledOrders       int     `json:"filled_orders"`
 	OpenOrders         int     `json:"open_orders"`

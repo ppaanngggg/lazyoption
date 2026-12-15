@@ -63,8 +63,6 @@ func NewReplayStore(strategies []StrategyRecord, clock func() time.Time) *Replay
 	}
 	for _, st := range strategies {
 		cp := NormalizeStrategyRecord(st)
-		cp.BrokerAccountID = nil
-		cp.Enabled = true
 		rs.strategies = append(rs.strategies, cp)
 		rs.strategiesByID[cp.ID] = cp
 	}
@@ -116,6 +114,7 @@ func cloneSignalRecord(s SignalRecord) SignalRecord {
 }
 
 func cloneOrderRecord(o TradeOrderRecord) TradeOrderRecord {
+	o.DeploymentID = cloneInt64Ptr(o.DeploymentID)
 	o.StrategyID = cloneInt64Ptr(o.StrategyID)
 	o.BrokerAccountID = cloneInt64Ptr(o.BrokerAccountID)
 	o.SignalID = cloneInt64Ptr(o.SignalID)
@@ -131,6 +130,7 @@ func cloneOrderRecord(o TradeOrderRecord) TradeOrderRecord {
 }
 
 func cloneGroupRecord(g TradeGroupRecord) TradeGroupRecord {
+	g.DeploymentID = cloneInt64Ptr(g.DeploymentID)
 	g.BrokerAccountID = cloneInt64Ptr(g.BrokerAccountID)
 	g.StrategyID = cloneInt64Ptr(g.StrategyID)
 	g.OpenOrderID = cloneInt64Ptr(g.OpenOrderID)
@@ -423,6 +423,9 @@ func (r *ReplayStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 	symUpper := strings.ToUpper(strings.TrimSpace(f.Symbol))
 
 	matchOrder := func(o TradeOrderRecord) bool {
+		if f.DeploymentID != nil && (o.DeploymentID == nil || *o.DeploymentID != *f.DeploymentID) {
+			return false
+		}
 		if f.BrokerAccountID != nil && (o.BrokerAccountID == nil || *o.BrokerAccountID != *f.BrokerAccountID) {
 			return false
 		}
@@ -582,6 +585,21 @@ func (r *ReplayStore) CountActiveOrdersForStrategy(strategyID int64, today strin
 	return count, nil
 }
 
+func (r *ReplayStore) CountActiveOrdersForDeployment(deploymentID int64, today string) (int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	count := 0
+	for _, o := range r.orders {
+		if o.DeploymentID == nil || *o.DeploymentID != deploymentID {
+			continue
+		}
+		if r.isActiveOpeningOrderLocked(o, today) {
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (r *ReplayStore) CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -641,6 +659,27 @@ func (r *ReplayStore) HasActiveOrderForContracts(strategyID int64, contractKey s
 	return false, nil
 }
 
+func (r *ReplayStore) HasActiveOrderForDeploymentContracts(deploymentID int64, contractKey string, today string) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, o := range r.orders {
+		if o.DeploymentID == nil || *o.DeploymentID != deploymentID {
+			continue
+		}
+		if o.ContractKey != contractKey {
+			continue
+		}
+		st := strings.ToLower(strings.TrimSpace(o.Status))
+		if !isActiveOrderStatusStr(st) && st != "filled" {
+			continue
+		}
+		if o.Expiration == "" || o.Expiration >= today {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (r *ReplayStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -649,12 +688,9 @@ func (r *ReplayStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 	ordered := make([]*StrategyPerformance, 0, len(r.strategies))
 	for _, st := range r.strategies {
 		perf := &StrategyPerformance{
-			StrategyID:      st.ID,
-			StrategyName:    st.Name,
-			BrokerAccountID: cloneInt64Ptr(st.BrokerAccountID),
-			Structure:       st.Structure,
-			Enabled:         st.Enabled,
-			AutoExecute:     st.AutoExecute,
+			StrategyID:   st.ID,
+			StrategyName: st.Name,
+			Structure:    st.Structure,
 		}
 		byID[st.ID] = perf
 		ordered = append(ordered, perf)
@@ -667,10 +703,9 @@ func (r *ReplayStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 		perf, ok := byID[*o.StrategyID]
 		if !ok {
 			perf = &StrategyPerformance{
-				StrategyID:      *o.StrategyID,
-				StrategyName:    o.StrategyName,
-				BrokerAccountID: cloneInt64Ptr(o.BrokerAccountID),
-				Structure:       o.Structure,
+				StrategyID:   *o.StrategyID,
+				StrategyName: o.StrategyName,
+				Structure:    o.Structure,
 			}
 			byID[*o.StrategyID] = perf
 			ordered = append(ordered, perf)
@@ -772,6 +807,9 @@ func (r *ReplayStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, e
 	stFilter := strings.ToLower(strings.TrimSpace(f.Status))
 
 	matchGroup := func(g TradeGroupRecord) bool {
+		if f.DeploymentID != nil && (g.DeploymentID == nil || *g.DeploymentID != *f.DeploymentID) {
+			return false
+		}
 		if f.BrokerAccountID != nil && (g.BrokerAccountID == nil || *g.BrokerAccountID != *f.BrokerAccountID) {
 			return false
 		}

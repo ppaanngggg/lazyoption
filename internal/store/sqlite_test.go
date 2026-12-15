@@ -78,10 +78,8 @@ func TestStrategiesCRUD(t *testing.T) {
 	bpsSpec.MaxOpenPositions = 3
 
 	created, err := st.CreateStrategy(StrategyRecord{
-		Name:        "Tech Bull Put",
-		Enabled:     true,
-		AutoExecute: true,
-		Spec:        bpsSpec,
+		Name: "Tech Bull Put",
+		Spec: bpsSpec,
 	})
 	if err != nil {
 		t.Fatalf("create strategy: %v", err)
@@ -93,7 +91,7 @@ func TestStrategiesCRUD(t *testing.T) {
 		t.Fatalf("expected normalized symbols [AAPL MSFT], got %v", created.Spec.Symbols)
 	}
 	if created.Structure != "bull_put_spread" || created.Spec.Entry.PricingMode != engine.PricingNatural ||
-		!created.AutoExecute || created.Spec.Sizing.Quantity != 2 || created.Spec.MaxOpenPositions != 3 ||
+		created.Spec.Sizing.Quantity != 2 || created.Spec.MaxOpenPositions != 3 ||
 		created.Spec.Entry.OrderType != "limit" {
 		t.Fatalf("unexpected strategy fields: %+v", created)
 	}
@@ -105,13 +103,11 @@ func TestStrategiesCRUD(t *testing.T) {
 
 	created.Name = "Updated Bull Put"
 	created.Spec.Entry.OrderType = "market"
-	created.Enabled = false
-	created.AutoExecute = false
 	updated, err := st.UpdateStrategy(created)
 	if err != nil {
 		t.Fatalf("update strategy: %v", err)
 	}
-	if updated.Name != "Updated Bull Put" || updated.Spec.Entry.OrderType != "market" || updated.Enabled || updated.AutoExecute {
+	if updated.Name != "Updated Bull Put" || updated.Spec.Entry.OrderType != "market" {
 		t.Fatalf("unexpected updated strategy: %+v", updated)
 	}
 
@@ -139,7 +135,6 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 	strat, err := st.CreateStrategy(StrategyRecord{
 		Name:      "Condor Strategy",
 		Structure: "iron_condor",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"SPY", "AAPL"}},
 	})
 	if err != nil {
@@ -304,10 +299,8 @@ func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
 	defer st.Close()
 
 	strat, err := st.CreateStrategy(StrategyRecord{
-		Name:        "Auto CSP",
-		Structure:   "csp",
-		Enabled:     true,
-		AutoExecute: true,
+		Name:      "Auto CSP",
+		Structure: "csp",
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"AAPL"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 2},
@@ -373,7 +366,6 @@ func TestGetStrategyPerformance_UncappedOver1000Orders(t *testing.T) {
 	strat, err := st.CreateStrategy(StrategyRecord{
 		Name:      "High Volume 0DTE",
 		Structure: "bull_put_spread",
-		Enabled:   true,
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -436,22 +428,17 @@ func TestForExperiment_IsolatesBrokerAccounts(t *testing.T) {
 		Env:       "sandbox",
 		AccountID: "PA123",
 		Token:     "tok",
-		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateBrokerAccount: %v", err)
 	}
 
-	accID := acc.ID
 	expView := sq.ForExperiment(exp.ID, nil, []StrategyRecord{
-		{ID: -1, Name: "Replay Strat", Structure: "iron_condor", BrokerAccountID: &accID, Enabled: true},
+		{ID: -1, Name: "Replay Strat", Structure: "iron_condor"},
 	})
 
 	if accs, err := expView.ListBrokerAccounts(); err != nil || len(accs) != 0 {
 		t.Fatalf("expView.ListBrokerAccounts() = (%+v, %v), want empty slice", accs, err)
-	}
-	if def, err := expView.GetDefaultBrokerAccount(); err != nil || def != nil {
-		t.Fatalf("expView.GetDefaultBrokerAccount() = (%+v, %v), want (nil, nil)", def, err)
 	}
 	if got, err := expView.GetBrokerAccount(acc.ID); err != nil || got != nil {
 		t.Fatalf("expView.GetBrokerAccount(%d) = (%+v, %v), want (nil, nil)", acc.ID, got, err)
@@ -459,9 +446,6 @@ func TestForExperiment_IsolatesBrokerAccounts(t *testing.T) {
 	strats, err := expView.ListStrategies()
 	if err != nil || len(strats) != 1 {
 		t.Fatalf("expView.ListStrategies() = (%+v, %v)", strats, err)
-	}
-	if strats[0].BrokerAccountID != nil {
-		t.Fatalf("expView strategy BrokerAccountID = %v, want nil", *strats[0].BrokerAccountID)
 	}
 	// Live store still sees the live broker account unaffected.
 	if liveAccs, err := st.ListBrokerAccounts(); err != nil || len(liveAccs) != 1 {
@@ -557,7 +541,6 @@ func TestCountActiveOrdersForStrategy_IgnoresExpiredOpenTradeGroup(t *testing.T)
 	strat, err := st.CreateStrategy(StrategyRecord{
 		Name:      "0DTE CSP",
 		Structure: "csp",
-		Enabled:   true,
 		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
 	})
 	if err != nil {
