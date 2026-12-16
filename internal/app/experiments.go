@@ -974,6 +974,7 @@ func (s *Service) DeleteExperiment(id int64) error {
 	if err := s.store.DeleteExperiment(id); err != nil {
 		return err
 	}
+	s.evictTimelineCache(id)
 	s.publish(TopicExperiments, "deleted", id, fmt.Sprintf("Deleted experiment #%d", id))
 	return nil
 }
@@ -1064,6 +1065,7 @@ func (s *Service) BatchDeleteExperiments(ids []int64) (BatchDeleteExperimentsRes
 		deletedIDs = []int64{}
 	}
 	if len(deletedIDs) > 0 {
+		s.evictTimelineCache(deletedIDs...)
 		s.publish(TopicExperiments, "batch_deleted", 0, fmt.Sprintf("Deleted %d experiment(s)", len(deletedIDs)))
 	}
 	return BatchDeleteExperimentsResult{

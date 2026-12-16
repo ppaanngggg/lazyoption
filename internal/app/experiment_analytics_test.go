@@ -910,3 +910,68 @@ func TestGetExperimentTimeline_InstitutionalRiskMetrics(t *testing.T) {
 		t.Fatalf("expected non-zero Sharpe/Sortino, got %.2f / %.2f", s.SharpeRatio, s.SortinoRatio)
 	}
 }
+
+func TestGetExperimentTimeline_CacheAndEviction(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	exp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:          "Cache Test",
+		FromDate:      "2026-01-02",
+		ToDate:        "2026-01-05",
+		Status:        "completed",
+		InitialEquity: 100000,
+		FinalEquity:   100250,
+		RealizedPL:    250,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed1 := "2026-01-02T20:00:00Z"
+	closed2 := "2026-01-05T20:00:00Z"
+	if err := st.PersistExperimentRun(exp.ID, store.ExperimentRunData{
+		Experiment: exp,
+		TradeGroups: []store.TradeGroupRecord{
+			{
+				Symbol: "SPY", Expiration: "2026-01-02", Status: "closed",
+				OpenedAt: "2026-01-02T15:00:00Z", ClosedAt: &closed1,
+				RealizedPL: 400, Collateral: 1000, CloseReason: "expired",
+			},
+			{
+				Symbol: "SPY", Expiration: "2026-01-05", Status: "closed",
+				OpenedAt: "2026-01-05T15:00:00Z", ClosedAt: &closed2,
+				RealizedPL: -150, Collateral: 1000, CloseReason: "delta_exit",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	overview, err := svc.GetExperimentTimeline(exp.ID, ExperimentTimelineQuery{Limit: 1, IncludeChartTrades: true})
+	if err != nil {
+		t.Fatalf("overview GetExperimentTimeline: %v", err)
+	}
+	if len(overview.ChartTrades) != 2 {
+		t.Fatalf("expected 2 chart trades, got %d", len(overview.ChartTrades))
+	}
+	if svc.getCachedTimeline(exp.ID) == nil {
+		t.Fatalf("expected completed experiment timeline to be cached")
+	}
+
+	page, err := svc.GetExperimentTimeline(exp.ID, ExperimentTimelineQuery{Filter: "losers", Limit: 50, IncludeChartTrades: false})
+	if err != nil {
+		t.Fatalf("filtered GetExperimentTimeline: %v", err)
+	}
+	if len(page.ChartTrades) != 0 {
+		t.Fatalf("expected chart_trades omitted when IncludeChartTrades=false, got %d", len(page.ChartTrades))
+	}
+	if page.Total != 1 || page.TotalAll != 2 {
+		t.Fatalf("expected Total=1 TotalAll=2, got Total=%d TotalAll=%d", page.Total, page.TotalAll)
+	}
+
+	if err := svc.DeleteExperiment(exp.ID); err != nil {
+		t.Fatalf("DeleteExperiment: %v", err)
+	}
+	if svc.getCachedTimeline(exp.ID) != nil {
+		t.Fatalf("expected timeline cache entry to be evicted on DeleteExperiment")
+	}
+}

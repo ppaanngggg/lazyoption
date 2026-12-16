@@ -60,6 +60,11 @@ type Service struct {
 
 	driftMu        sync.RWMutex
 	driftByAccount map[int64]AccountDriftStatus
+
+	timelineMu         sync.RWMutex
+	timelineCache      map[int64]*cachedExperimentTimeline
+	timelineCacheOrder []int64
+	timelineInflight   map[int64]*timelineFlight
 }
 
 // New constructs a configured Service.

@@ -1,12 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Loader2, Pencil, Rocket, Tag, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { api, type UpdateExperimentPayload } from '../../lib/api'
 import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import type { GlossaryKey } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
-import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
+import {
+  mergeSearchParams,
+  parseEnumParam,
+  parsePositiveInt,
+  resolveParentListTo,
+} from '../../lib/routing'
 import { AttachStrategyModal } from '../accounts/AttachStrategyModal'
 import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
@@ -29,6 +34,8 @@ const PAGE_SIZE = 50
 export function ExperimentDetailView() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const location = useLocation()
+  const parentTo = resolveParentListTo('/experiments', location.state, 'experiments')
   const { experimentId: experimentIdParam } = useParams<{ experimentId: string }>()
   const expId = parsePositiveInt(experimentIdParam)
   const [searchParams, setSearchParams] = useSearchParams()
@@ -64,7 +71,8 @@ export function ExperimentDetailView() {
 
   const setDetailTab = (tab: DetailTab) => {
     setSearchParams((prev) => mergeSearchParams(prev, { tab: tab === 'timeline' ? null : tab }), {
-      replace: false,
+      replace: true,
+      state: location.state,
     })
   }
 
@@ -82,6 +90,20 @@ export function ExperimentDetailView() {
   const experiment = expQuery.data ?? null
   const expCompleted = Boolean(expId && experiment?.status === 'completed')
 
+  // Static overview query (KPI summary + Trade-by-Trade P&L + Exit Attribution charts).
+  // Decoupled from table pagination/filtering so overview charts never reload or flicker.
+  const overviewParams = {
+    limit: 1,
+    offset: 0,
+    include_chart_trades: true,
+  }
+  const overviewQuery = useQuery({
+    queryKey: queryKeys.experimentTimeline(expId ?? undefined, experiment?.status, overviewParams),
+    queryFn: () => api.getExperimentTimeline(expId as number, overviewParams),
+    enabled: expCompleted,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
   const timelineParams = {
     filter: focusedTradeGroupId ? undefined : timelineFilter,
     sort_by: timelineSortBy,
@@ -89,12 +111,14 @@ export function ExperimentDetailView() {
     trade_group_id: focusedTradeGroupId ?? undefined,
     limit: PAGE_SIZE,
     offset: focusedTradeGroupId ? 0 : timelineOffset,
-    include_chart_trades: true,
+    include_chart_trades: false,
   }
   const timelineQuery = useQuery({
     queryKey: queryKeys.experimentTimeline(expId ?? undefined, experiment?.status, timelineParams),
     queryFn: () => api.getExperimentTimeline(expId as number, timelineParams),
-    enabled: expCompleted,
+    enabled: expCompleted && detailTab === 'timeline',
+    placeholderData: (prev) => prev,
+    staleTime: Number.POSITIVE_INFINITY,
   })
 
   const ordersParams = {
@@ -107,6 +131,8 @@ export function ExperimentDetailView() {
     queryKey: queryKeys.experimentOrders(expId ?? undefined, experiment?.status, ordersParams),
     queryFn: () => api.getExperimentOrders(expId as number, ordersParams),
     enabled: expCompleted && detailTab === 'orders',
+    placeholderData: (prev) => prev,
+    staleTime: Number.POSITIVE_INFINITY,
   })
 
   const signalsParams = {
@@ -119,6 +145,8 @@ export function ExperimentDetailView() {
     queryKey: queryKeys.experimentSignals(expId ?? undefined, experiment?.status, signalsParams),
     queryFn: () => api.getExperimentSignals(expId as number, signalsParams),
     enabled: expCompleted && detailTab === 'signals',
+    placeholderData: (prev) => prev,
+    staleTime: Number.POSITIVE_INFINITY,
   })
 
   const ledgerParams = {
@@ -131,6 +159,8 @@ export function ExperimentDetailView() {
     queryKey: queryKeys.experimentLedger(expId ?? undefined, experiment?.status, ledgerParams),
     queryFn: () => api.getExperimentLedger(expId as number, ledgerParams),
     enabled: expCompleted && detailTab === 'ledger',
+    placeholderData: (prev) => prev,
+    staleTime: Number.POSITIVE_INFINITY,
   })
 
   const deleteMutation = useMutation({
@@ -138,7 +168,7 @@ export function ExperimentDetailView() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
       queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
-      navigate('/experiments', { replace: true })
+      navigate(parentTo, { replace: true })
     },
   })
 
@@ -157,7 +187,7 @@ export function ExperimentDetailView() {
   if (expId === null) {
     return (
       <div className="space-y-4">
-        <DetailTopBar parentLabel="Experiments" parentTo="/experiments" currentLabel="Invalid" />
+        <DetailTopBar parentLabel="Experiments" parentTo={parentTo} currentLabel="Invalid" />
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center text-sm text-(--e-muted)">
           Invalid experiment ID.
         </div>
@@ -168,11 +198,7 @@ export function ExperimentDetailView() {
   if (expQuery.isLoading) {
     return (
       <div className="space-y-4">
-        <DetailTopBar
-          parentLabel="Experiments"
-          parentTo="/experiments"
-          currentLabel={`#${expId}`}
-        />
+        <DetailTopBar parentLabel="Experiments" parentTo={parentTo} currentLabel={`#${expId}`} />
         <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
           <Loader2 className="w-4 h-4 animate-spin" />
           <span>Loading experiment...</span>
@@ -184,11 +210,7 @@ export function ExperimentDetailView() {
   if (expQuery.isError || !experiment) {
     return (
       <div className="space-y-4">
-        <DetailTopBar
-          parentLabel="Experiments"
-          parentTo="/experiments"
-          currentLabel={`#${expId}`}
-        />
+        <DetailTopBar parentLabel="Experiments" parentTo={parentTo} currentLabel={`#${expId}`} />
         <div className="rounded-(--r-md) border border-(--e-loss)/35 bg-(--e-loss-fill) p-6 text-sm text-(--e-loss)">
           {expQuery.isError
             ? `Failed to load experiment: ${(expQuery.error as Error).message}`
@@ -198,8 +220,9 @@ export function ExperimentDetailView() {
     )
   }
 
+  const overview = overviewQuery.data
   const timeline = timelineQuery.data
-  const summary = timeline?.summary
+  const summary = overview?.summary
   const hasMargin =
     Boolean(experiment.has_extended_metrics) && (experiment.peak_collateral ?? 0) > 0
   const basis: 'margin' | 'account' =
@@ -223,7 +246,7 @@ export function ExperimentDetailView() {
       {/* Top Breadcrumb + Action Bar */}
       <DetailTopBar
         parentLabel="Experiments"
-        parentTo="/experiments"
+        parentTo={parentTo}
         currentLabel={`#${experiment.id}`}
         actions={
           <>
@@ -798,10 +821,10 @@ export function ExperimentDetailView() {
           />
 
           {/* Secondary Charts: Trade-by-Trade P&L + Exit Attribution */}
-          {timeline && (
+          {overview && (
             <ExperimentOverviewCharts
-              trades={timeline.chart_trades ?? []}
-              exitBreakdown={timeline.summary.exit_breakdown}
+              trades={overview.chart_trades ?? []}
+              exitBreakdown={overview.summary.exit_breakdown}
               onSelectTrade={handleSelectTradeFromChart}
             />
           )}
@@ -813,7 +836,7 @@ export function ExperimentDetailView() {
         <div className="px-4 border-b border-(--e-hairline) flex items-center gap-5 overflow-x-auto">
           {(
             [
-              ['timeline', 'Lifecycle Timeline', timeline?.total_all],
+              ['timeline', 'Lifecycle Timeline', overview?.total_all ?? timeline?.total_all],
               ['orders', 'Raw Orders', experiment.orders_placed],
               ['ledger', 'Raw Ledger', expLedgerQuery.data?.total],
               ['signals', 'Raw Signals', experiment.total_signals],
@@ -840,14 +863,14 @@ export function ExperimentDetailView() {
           })}
         </div>
 
-        <div className="p-4 overflow-x-auto">
+        <div className="p-4 overflow-x-auto min-h-[420px]">
           {detailTab === 'timeline' &&
-            (timelineQuery.isLoading ? (
+            (timelineQuery.isLoading && !timeline ? (
               <div className="py-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>Building lifecycle timeline...</span>
               </div>
-            ) : timelineQuery.isError ? (
+            ) : timelineQuery.isError && !timeline ? (
               <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm text-(--e-loss)">
                 <span>Failed to load timeline: {(timelineQuery.error as Error).message}</span>
                 <button
@@ -859,104 +882,136 @@ export function ExperimentDetailView() {
                 </button>
               </div>
             ) : (
-              <ExperimentTimeline
-                experimentId={experiment.id}
-                entries={timeline?.items ?? []}
-                total={timeline?.total ?? 0}
-                totalAll={timeline?.total_all ?? 0}
-                limit={timeline?.limit ?? PAGE_SIZE}
-                offset={timeline?.offset ?? 0}
-                hasMore={timeline?.has_more ?? false}
-                pinRiskRuns={timeline?.summary.pin_risk_runs ?? 0}
-                filter={timelineFilter}
-                sortBy={timelineSortBy}
-                sortDir={timelineSortDir}
-                focusedTradeGroupId={focusedTradeGroupId}
-                onFilterChange={(next) => {
-                  setTimelineFilter(next)
-                  setTimelineOffset(0)
-                }}
-                onSortByChange={(next) => {
-                  setTimelineSortBy(next)
-                  setTimelineSortDir(next === 'time' ? 'asc' : 'desc')
-                  setTimelineOffset(0)
-                }}
-                onSortDirChange={(next) => {
-                  setTimelineSortDir(next)
-                  setTimelineOffset(0)
-                }}
-                onOffsetChange={setTimelineOffset}
-                onClearFocus={() => setFocusedTradeGroupId(null)}
-              />
+              <div
+                className={
+                  timelineQuery.isPlaceholderData
+                    ? 'opacity-60 transition-opacity'
+                    : 'transition-opacity'
+                }
+              >
+                <ExperimentTimeline
+                  experimentId={experiment.id}
+                  entries={timeline?.items ?? []}
+                  total={timeline?.total ?? 0}
+                  totalAll={timeline?.total_all ?? overview?.total_all ?? 0}
+                  limit={timeline?.limit ?? PAGE_SIZE}
+                  offset={timeline?.offset ?? 0}
+                  hasMore={timeline?.has_more ?? false}
+                  pinRiskRuns={summary?.pin_risk_runs ?? timeline?.summary.pin_risk_runs ?? 0}
+                  filter={timelineFilter}
+                  sortBy={timelineSortBy}
+                  sortDir={timelineSortDir}
+                  focusedTradeGroupId={focusedTradeGroupId}
+                  onFilterChange={(next) => {
+                    setTimelineFilter(next)
+                    setTimelineOffset(0)
+                  }}
+                  onSortByChange={(next) => {
+                    setTimelineSortBy(next)
+                    setTimelineSortDir(next === 'time' ? 'asc' : 'desc')
+                    setTimelineOffset(0)
+                  }}
+                  onSortDirChange={(next) => {
+                    setTimelineSortDir(next)
+                    setTimelineOffset(0)
+                  }}
+                  onOffsetChange={setTimelineOffset}
+                  onClearFocus={() => setFocusedTradeGroupId(null)}
+                />
+              </div>
             ))}
           {detailTab === 'orders' && (
-            <ExperimentOrdersTable
-              loading={expOrdersQuery.isLoading}
-              error={expOrdersQuery.isError ? expOrdersQuery.error : undefined}
-              onRetry={() => void expOrdersQuery.refetch()}
-              orders={expOrdersQuery.data?.items ?? []}
-              total={expOrdersQuery.data?.total ?? 0}
-              limit={expOrdersQuery.data?.limit ?? PAGE_SIZE}
-              offset={expOrdersQuery.data?.offset ?? 0}
-              hasMore={expOrdersQuery.data?.has_more ?? false}
-              statusFilter={ordersStatus}
-              sortDir={ordersSortDir}
-              onStatusFilterChange={(next) => {
-                setOrdersStatus(next)
-                setOrdersOffset(0)
-              }}
-              onSortDirChange={(next) => {
-                setOrdersSortDir(next)
-                setOrdersOffset(0)
-              }}
-              onOffsetChange={setOrdersOffset}
-            />
+            <div
+              className={
+                expOrdersQuery.isPlaceholderData
+                  ? 'opacity-60 transition-opacity'
+                  : 'transition-opacity'
+              }
+            >
+              <ExperimentOrdersTable
+                loading={expOrdersQuery.isLoading && !expOrdersQuery.data}
+                error={expOrdersQuery.isError ? expOrdersQuery.error : undefined}
+                onRetry={() => void expOrdersQuery.refetch()}
+                orders={expOrdersQuery.data?.items ?? []}
+                total={expOrdersQuery.data?.total ?? 0}
+                limit={expOrdersQuery.data?.limit ?? PAGE_SIZE}
+                offset={expOrdersQuery.data?.offset ?? 0}
+                hasMore={expOrdersQuery.data?.has_more ?? false}
+                statusFilter={ordersStatus}
+                sortDir={ordersSortDir}
+                onStatusFilterChange={(next) => {
+                  setOrdersStatus(next)
+                  setOrdersOffset(0)
+                }}
+                onSortDirChange={(next) => {
+                  setOrdersSortDir(next)
+                  setOrdersOffset(0)
+                }}
+                onOffsetChange={setOrdersOffset}
+              />
+            </div>
           )}
           {detailTab === 'ledger' && (
-            <ExperimentLedgerTable
-              loading={expLedgerQuery.isLoading}
-              error={expLedgerQuery.isError ? expLedgerQuery.error : undefined}
-              onRetry={() => void expLedgerQuery.refetch()}
-              events={expLedgerQuery.data?.items ?? []}
-              total={expLedgerQuery.data?.total ?? 0}
-              limit={expLedgerQuery.data?.limit ?? PAGE_SIZE}
-              offset={expLedgerQuery.data?.offset ?? 0}
-              hasMore={expLedgerQuery.data?.has_more ?? false}
-              eventTypeFilter={ledgerEventType}
-              sortDir={ledgerSortDir}
-              onEventTypeFilterChange={(next) => {
-                setLedgerEventType(next)
-                setLedgerOffset(0)
-              }}
-              onSortDirChange={(next) => {
-                setLedgerSortDir(next)
-                setLedgerOffset(0)
-              }}
-              onOffsetChange={setLedgerOffset}
-            />
+            <div
+              className={
+                expLedgerQuery.isPlaceholderData
+                  ? 'opacity-60 transition-opacity'
+                  : 'transition-opacity'
+              }
+            >
+              <ExperimentLedgerTable
+                loading={expLedgerQuery.isLoading && !expLedgerQuery.data}
+                error={expLedgerQuery.isError ? expLedgerQuery.error : undefined}
+                onRetry={() => void expLedgerQuery.refetch()}
+                events={expLedgerQuery.data?.items ?? []}
+                total={expLedgerQuery.data?.total ?? 0}
+                limit={expLedgerQuery.data?.limit ?? PAGE_SIZE}
+                offset={expLedgerQuery.data?.offset ?? 0}
+                hasMore={expLedgerQuery.data?.has_more ?? false}
+                eventTypeFilter={ledgerEventType}
+                sortDir={ledgerSortDir}
+                onEventTypeFilterChange={(next) => {
+                  setLedgerEventType(next)
+                  setLedgerOffset(0)
+                }}
+                onSortDirChange={(next) => {
+                  setLedgerSortDir(next)
+                  setLedgerOffset(0)
+                }}
+                onOffsetChange={setLedgerOffset}
+              />
+            </div>
           )}
           {detailTab === 'signals' && (
-            <ExperimentSignalsTable
-              loading={expSignalsQuery.isLoading}
-              error={expSignalsQuery.isError ? expSignalsQuery.error : undefined}
-              onRetry={() => void expSignalsQuery.refetch()}
-              signals={expSignalsQuery.data?.items ?? []}
-              total={expSignalsQuery.data?.total ?? 0}
-              limit={expSignalsQuery.data?.limit ?? PAGE_SIZE}
-              offset={expSignalsQuery.data?.offset ?? 0}
-              hasMore={expSignalsQuery.data?.has_more ?? false}
-              sortBy={signalsSortBy}
-              sortDir={signalsSortDir}
-              onSortByChange={(next) => {
-                setSignalsSortBy(next)
-                setSignalsOffset(0)
-              }}
-              onSortDirChange={(next) => {
-                setSignalsSortDir(next)
-                setSignalsOffset(0)
-              }}
-              onOffsetChange={setSignalsOffset}
-            />
+            <div
+              className={
+                expSignalsQuery.isPlaceholderData
+                  ? 'opacity-60 transition-opacity'
+                  : 'transition-opacity'
+              }
+            >
+              <ExperimentSignalsTable
+                loading={expSignalsQuery.isLoading && !expSignalsQuery.data}
+                error={expSignalsQuery.isError ? expSignalsQuery.error : undefined}
+                onRetry={() => void expSignalsQuery.refetch()}
+                signals={expSignalsQuery.data?.items ?? []}
+                total={expSignalsQuery.data?.total ?? 0}
+                limit={expSignalsQuery.data?.limit ?? PAGE_SIZE}
+                offset={expSignalsQuery.data?.offset ?? 0}
+                hasMore={expSignalsQuery.data?.has_more ?? false}
+                sortBy={signalsSortBy}
+                sortDir={signalsSortDir}
+                onSortByChange={(next) => {
+                  setSignalsSortBy(next)
+                  setSignalsOffset(0)
+                }}
+                onSortDirChange={(next) => {
+                  setSignalsSortDir(next)
+                  setSignalsOffset(0)
+                }}
+                onOffsetChange={setSignalsOffset}
+              />
+            </div>
           )}
         </div>
       </div>

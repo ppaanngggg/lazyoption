@@ -655,6 +655,102 @@ func timelineEntryMetric(entry ExperimentLifecycleEntry, sortBy string) float64 
 	}
 }
 
+const maxTimelineCacheEntries = 6
+
+type cachedExperimentTimeline struct {
+	summary     ExperimentTradeSummary
+	entries     []ExperimentLifecycleEntry
+	chartTrades []ExperimentChartTrade
+}
+
+type timelineFlight struct {
+	done chan struct{}
+	res  *cachedExperimentTimeline
+	err  error
+}
+
+func (s *Service) getCachedTimeline(id int64) *cachedExperimentTimeline {
+	s.timelineMu.RLock()
+	defer s.timelineMu.RUnlock()
+	if s.timelineCache == nil {
+		return nil
+	}
+	return s.timelineCache[id]
+}
+
+func (s *Service) getOrBuildCompletedTimeline(id int64, rec *store.ExperimentRecord) (*cachedExperimentTimeline, error) {
+	if cached := s.getCachedTimeline(id); cached != nil {
+		return cached, nil
+	}
+	s.timelineMu.Lock()
+	if s.timelineCache != nil {
+		if cached := s.timelineCache[id]; cached != nil {
+			s.timelineMu.Unlock()
+			return cached, nil
+		}
+	}
+	if s.timelineInflight != nil {
+		if fl, ok := s.timelineInflight[id]; ok {
+			s.timelineMu.Unlock()
+			<-fl.done
+			return fl.res, fl.err
+		}
+	} else {
+		s.timelineInflight = make(map[int64]*timelineFlight)
+	}
+	fl := &timelineFlight{done: make(chan struct{})}
+	s.timelineInflight[id] = fl
+	s.timelineMu.Unlock()
+
+	base, err := s.buildExperimentTimelineBase(id, rec)
+
+	s.timelineMu.Lock()
+	delete(s.timelineInflight, id)
+	if err == nil && base != nil {
+		if s.timelineCache == nil {
+			s.timelineCache = make(map[int64]*cachedExperimentTimeline, maxTimelineCacheEntries)
+		}
+		if _, exists := s.timelineCache[id]; !exists {
+			if len(s.timelineCacheOrder) >= maxTimelineCacheEntries {
+				evictID := s.timelineCacheOrder[0]
+				s.timelineCacheOrder = s.timelineCacheOrder[1:]
+				delete(s.timelineCache, evictID)
+			}
+			s.timelineCacheOrder = append(s.timelineCacheOrder, id)
+		}
+		s.timelineCache[id] = base
+	}
+	fl.res = base
+	fl.err = err
+	close(fl.done)
+	s.timelineMu.Unlock()
+
+	return base, err
+}
+
+func (s *Service) evictTimelineCache(ids ...int64) {
+	if len(ids) == 0 {
+		return
+	}
+	s.timelineMu.Lock()
+	defer s.timelineMu.Unlock()
+	if len(s.timelineCache) == 0 {
+		return
+	}
+	evictSet := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		evictSet[id] = struct{}{}
+		delete(s.timelineCache, id)
+	}
+	kept := s.timelineCacheOrder[:0]
+	for _, id := range s.timelineCacheOrder {
+		if _, removed := evictSet[id]; !removed {
+			kept = append(kept, id)
+		}
+	}
+	s.timelineCacheOrder = kept
+}
+
 // GetExperimentTimeline builds the end-to-end causal chain (ScanRun -> Signals -> Orders -> TradeGroups -> Ledger)
 // along with trade-level performance statistics, backend filtering, sorting, and pagination.
 func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (ExperimentTimeline, error) {
@@ -668,35 +764,105 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	if rec == nil {
 		return ExperimentTimeline{}, ErrNotFound
 	}
-	sq, err := s.sqliteStore()
+
+	var base *cachedExperimentTimeline
+	if strings.EqualFold(strings.TrimSpace(rec.Status), "completed") {
+		base, err = s.getOrBuildCompletedTimeline(id, rec)
+	} else {
+		base, err = s.buildExperimentTimelineBase(id, rec)
+	}
 	if err != nil {
 		return ExperimentTimeline{}, err
+	}
+
+	loc := nyLocation()
+	filteredEntries := make([]ExperimentLifecycleEntry, 0, len(base.entries))
+	for _, entry := range base.entries {
+		if matchesTimelineFilter(entry, q, loc) {
+			filteredEntries = append(filteredEntries, entry)
+		}
+	}
+
+	sortBy := strings.ToLower(strings.TrimSpace(q.SortBy))
+	sortDir := strings.ToLower(strings.TrimSpace(q.SortDir))
+	if sortDir != "asc" && sortDir != "desc" {
+		if sortBy == "" || sortBy == "time" {
+			sortDir = "asc"
+		} else {
+			sortDir = "desc"
+		}
+	}
+	sort.Slice(filteredEntries, func(i, j int) bool {
+		if sortBy == "" || sortBy == "time" {
+			if sortDir == "desc" {
+				return filteredEntries[i].ScanRun.ID > filteredEntries[j].ScanRun.ID
+			}
+			return filteredEntries[i].ScanRun.ID < filteredEntries[j].ScanRun.ID
+		}
+		vi := timelineEntryMetric(filteredEntries[i], sortBy)
+		vj := timelineEntryMetric(filteredEntries[j], sortBy)
+		if vi == vj {
+			if sortDir == "desc" {
+				return filteredEntries[i].ScanRun.ID > filteredEntries[j].ScanRun.ID
+			}
+			return filteredEntries[i].ScanRun.ID < filteredEntries[j].ScanRun.ID
+		}
+		if sortDir == "desc" {
+			return vi > vj
+		}
+		return vi < vj
+	})
+
+	pageItems, total, limit, offset, hasMore := paginateExperimentSlice(filteredEntries, q.Limit, q.Offset)
+
+	var chartTrades []ExperimentChartTrade
+	if q.IncludeChartTrades {
+		chartTrades = base.chartTrades
+	}
+
+	return ExperimentTimeline{
+		ExperimentID: id,
+		Summary:      base.summary,
+		ChartTrades:  chartTrades,
+		Items:        pageItems,
+		Total:        total,
+		TotalAll:     len(base.entries),
+		Limit:        limit,
+		Offset:       offset,
+		HasMore:      hasMore,
+	}, nil
+}
+
+func (s *Service) buildExperimentTimelineBase(id int64, rec *store.ExperimentRecord) (*cachedExperimentTimeline, error) {
+	sq, err := s.sqliteStore()
+	if err != nil {
+		return nil, err
 	}
 
 	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
 	runs, err := scoped.ListScanRuns(maxExperimentInternalFetch)
 	if err != nil {
-		return ExperimentTimeline{}, err
+		return nil, err
 	}
 	signals, err := scoped.ListSignals(store.SignalFilter{})
 	if err != nil {
-		return ExperimentTimeline{}, err
+		return nil, err
 	}
 	orders, err := scoped.ListTradeOrders(store.TradeOrderFilter{Limit: maxExperimentInternalFetch})
 	if err != nil {
-		return ExperimentTimeline{}, err
+		return nil, err
 	}
 	groups, err := scoped.ListTradeGroups(store.TradeGroupFilter{Limit: maxExperimentInternalFetch})
 	if err != nil {
-		return ExperimentTimeline{}, err
+		return nil, err
 	}
 	ledger, err := s.store.ListExperimentLedger(id)
 	if err != nil {
-		return ExperimentTimeline{}, err
+		return nil, err
 	}
 	equityPoints, err := s.store.ListExperimentEquityPoints(id)
 	if err != nil {
-		return ExperimentTimeline{}, err
+		return nil, err
 	}
 
 	stratNameByID := make(map[int64]string, len(rec.StrategiesSnapshot))
@@ -1196,78 +1362,30 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	}
 	summary.PinRiskRuns = pinRiskRuns
 
-	filteredEntries := make([]ExperimentLifecycleEntry, 0, len(entries))
-	for _, entry := range entries {
-		if matchesTimelineFilter(entry, q, loc) {
-			filteredEntries = append(filteredEntries, entry)
+	chartTrades := make([]ExperimentChartTrade, 0, len(trades))
+	for _, t := range trades {
+		riskLvl := ""
+		if t.AssignmentRisk != nil {
+			riskLvl = t.AssignmentRisk.Level
 		}
+		chartTrades = append(chartTrades, ExperimentChartTrade{
+			TradeGroupID:        t.TradeGroup.ID,
+			Symbol:              t.TradeGroup.Symbol,
+			Expiration:          t.TradeGroup.Expiration,
+			LegsSummary:         formatChartLegsSummary(t.TradeGroup.Legs),
+			RealizedPL:          t.TradeGroup.RealizedPL,
+			PLPct:               t.PLPct,
+			CloseReason:         normalizeExitReason(t.TradeGroup),
+			HoldMinutes:         t.HoldMinutes,
+			Status:              t.TradeGroup.Status,
+			AssignmentRiskLevel: riskLvl,
+		})
 	}
 
-	sortBy := strings.ToLower(strings.TrimSpace(q.SortBy))
-	sortDir := strings.ToLower(strings.TrimSpace(q.SortDir))
-	if sortDir != "asc" && sortDir != "desc" {
-		if sortBy == "" || sortBy == "time" {
-			sortDir = "asc"
-		} else {
-			sortDir = "desc"
-		}
-	}
-	sort.Slice(filteredEntries, func(i, j int) bool {
-		if sortBy == "" || sortBy == "time" {
-			if sortDir == "desc" {
-				return filteredEntries[i].ScanRun.ID > filteredEntries[j].ScanRun.ID
-			}
-			return filteredEntries[i].ScanRun.ID < filteredEntries[j].ScanRun.ID
-		}
-		vi := timelineEntryMetric(filteredEntries[i], sortBy)
-		vj := timelineEntryMetric(filteredEntries[j], sortBy)
-		if vi == vj {
-			if sortDir == "desc" {
-				return filteredEntries[i].ScanRun.ID > filteredEntries[j].ScanRun.ID
-			}
-			return filteredEntries[i].ScanRun.ID < filteredEntries[j].ScanRun.ID
-		}
-		if sortDir == "desc" {
-			return vi > vj
-		}
-		return vi < vj
-	})
-
-	pageItems, total, limit, offset, hasMore := paginateExperimentSlice(filteredEntries, q.Limit, q.Offset)
-
-	var chartTrades []ExperimentChartTrade
-	if q.IncludeChartTrades {
-		chartTrades = make([]ExperimentChartTrade, 0, len(trades))
-		for _, t := range trades {
-			riskLvl := ""
-			if t.AssignmentRisk != nil {
-				riskLvl = t.AssignmentRisk.Level
-			}
-			chartTrades = append(chartTrades, ExperimentChartTrade{
-				TradeGroupID:        t.TradeGroup.ID,
-				Symbol:              t.TradeGroup.Symbol,
-				Expiration:          t.TradeGroup.Expiration,
-				LegsSummary:         formatChartLegsSummary(t.TradeGroup.Legs),
-				RealizedPL:          t.TradeGroup.RealizedPL,
-				PLPct:               t.PLPct,
-				CloseReason:         normalizeExitReason(t.TradeGroup),
-				HoldMinutes:         t.HoldMinutes,
-				Status:              t.TradeGroup.Status,
-				AssignmentRiskLevel: riskLvl,
-			})
-		}
-	}
-
-	return ExperimentTimeline{
-		ExperimentID: id,
-		Summary:      summary,
-		ChartTrades:  chartTrades,
-		Items:        pageItems,
-		Total:        total,
-		TotalAll:     len(entries),
-		Limit:        limit,
-		Offset:       offset,
-		HasMore:      hasMore,
+	return &cachedExperimentTimeline{
+		summary:     summary,
+		entries:     entries,
+		chartTrades: chartTrades,
 	}, nil
 }
 
