@@ -679,3 +679,101 @@ func TestSuperviseOpenOrders_PendingCancelReconcilesLateFill(t *testing.T) {
 		t.Fatalf("expected TradeGroup created on late fill, got %+v err=%v", tg, err)
 	}
 }
+
+func TestSuperviseOpenOrders_TTLFallbackToMarket(t *testing.T) {
+	st, exec, mock, now := setupSupervisorTest(t, false)
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "SPY TTL Fallback",
+		Structure: "bull_put_spread",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Entry: engine.EntrySpec{
+				OrderType:        "limit",
+				PricingMode:      engine.PricingMid,
+				CancelAfterMin:   5,
+				FallbackToMarket: true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+
+	mock.orders["ord-ttl-fb"] = broker.BrokerOrder{
+		ID:           "ord-ttl-fb",
+		Price:        1.20,
+		ExecQuantity: 1, // partially filled 1 of 3
+		Status:       "partially_filled",
+	}
+
+	ord, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		StrategyID:     &strat.ID,
+		StrategyName:   strat.Name,
+		BrokerOrderID:  "ord-ttl-fb",
+		Mode:           "sandbox",
+		Symbol:         "SPY",
+		Structure:      "bull_put_spread",
+		Expiration:     "2026-12-18",
+		Quantity:       3,
+		FilledQuantity: 1,
+		OrderType:      "credit",
+		Duration:       "day",
+		LimitPrice:     1.20,
+		Collateral:     1500,
+		Status:         "partially_filled",
+		OrderIntent:    "open",
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", ContractSymbol: "SPY261218P00580000", Quantity: 1},
+			{Action: "buy", OptionType: "put", ContractSymbol: "SPY261218P00575000", Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder: %v", err)
+	}
+
+	// Set current time to regular US market hours, 6 min after order creation.
+	loc, _ := time.LoadLocation("America/New_York")
+	createdAt, _ := parseOrderTimestamp(ord.CreatedAt)
+	inMarket := time.Date(createdAt.Year(), createdAt.Month(), createdAt.Day(), 14, 0, 0, 0, loc)
+	if inMarket.Sub(createdAt) < 6*time.Minute {
+		inMarket = createdAt.Add(6 * time.Minute)
+		// Ensure it's inside regular US market hours (10:30 ET next weekday if needed).
+		if !isUSRegularMarketHours(inMarket) {
+			inMarket = time.Date(createdAt.Year(), createdAt.Month(), createdAt.Day()+1, 10, 30, 0, 0, loc)
+			for inMarket.Weekday() == time.Saturday || inMarket.Weekday() == time.Sunday {
+				inMarket = inMarket.AddDate(0, 0, 1)
+			}
+		}
+	}
+	*now = inMarket
+
+	res, err := exec.SuperviseOpenOrders(context.Background())
+	if err != nil {
+		t.Fatalf("SuperviseOpenOrders: %v", err)
+	}
+	if res.Canceled != 1 || res.FallbackSubmitted != 1 {
+		t.Fatalf("expected Canceled=1 FallbackSubmitted=1, got %+v", res)
+	}
+
+	allOrders, err := st.ListTradeOrders(store.TradeOrderFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListTradeOrders: %v", err)
+	}
+	if len(allOrders) != 2 {
+		t.Fatalf("expected 2 orders (original + fallback), got %d", len(allOrders))
+	}
+	var fb *store.TradeOrderRecord
+	for i := range allOrders {
+		if allOrders[i].TriggerSource == "ttl_fallback" {
+			fb = &allOrders[i]
+			break
+		}
+	}
+	if fb == nil {
+		t.Fatalf("expected ttl_fallback order, got %+v", allOrders)
+	}
+	if fb.OrderType != "market" || fb.Quantity != 2 || fb.LimitPrice != 0 {
+		t.Fatalf("unexpected fallback order: type=%s qty=%d limit=%.2f", fb.OrderType, fb.Quantity, fb.LimitPrice)
+	}
+}

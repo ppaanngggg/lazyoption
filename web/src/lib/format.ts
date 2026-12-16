@@ -18,6 +18,14 @@ export const STRATEGY_META: Record<
   bear_put_spread: { label: 'Bear Put Spread', shortLabel: 'Bear Put', badgeClass: BADGE_CLASS },
   strangle: { label: 'Short Strangle', shortLabel: 'Strangle', badgeClass: BADGE_CLASS },
   straddle: { label: 'Short Straddle', shortLabel: 'Straddle', badgeClass: BADGE_CLASS },
+  long_strangle: { label: 'Long Strangle', shortLabel: 'Long Strangle', badgeClass: BADGE_CLASS },
+  long_straddle: { label: 'Long Straddle', shortLabel: 'Long Straddle', badgeClass: BADGE_CLASS },
+  ratio_spread: { label: 'Ratio Spread', shortLabel: 'Ratio', badgeClass: BADGE_CLASS },
+  ratio_backspread: {
+    label: 'Ratio Backspread',
+    shortLabel: 'Backspread',
+    badgeClass: BADGE_CLASS,
+  },
   calendar_spread: { label: 'Calendar Spread', shortLabel: 'Calendar', badgeClass: BADGE_CLASS },
   custom: { label: 'Custom Structure', shortLabel: 'Custom', badgeClass: BADGE_CLASS },
 }
@@ -56,6 +64,10 @@ export const STRATEGY_OPTIONS: StrategyType[] = [
   'bear_put_spread',
   'strangle',
   'straddle',
+  'long_strangle',
+  'long_straddle',
+  'ratio_spread',
+  'ratio_backspread',
   'calendar_spread',
 ]
 
@@ -104,6 +116,8 @@ export function isSpreadStrategy(strategy: StrategyType): boolean {
     strategy === 'bear_put_spread' ||
     strategy === 'iron_condor' ||
     strategy === 'iron_butterfly' ||
+    strategy === 'ratio_spread' ||
+    strategy === 'ratio_backspread' ||
     strategy === 'calendar_spread'
   )
 }

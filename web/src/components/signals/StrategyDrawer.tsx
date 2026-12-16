@@ -1660,15 +1660,71 @@ export function StrategyDrawer({
                         min={0}
                         value={spec.entry.cancel_after_min ?? 0}
                         disabled={readOnly}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const ttl = intOrZero(e.target.value)
                           setSpec((prev) => ({
                             ...prev,
-                            entry: { ...prev.entry, cancel_after_min: intOrZero(e.target.value) },
+                            entry: {
+                              ...prev.entry,
+                              cancel_after_min: ttl,
+                              fallback_to_market: ttl > 0 ? prev.entry.fallback_to_market : false,
+                            },
                           }))
-                        }
+                        }}
                         className={`${INPUT_CLASS} font-mono-num`}
                       />
                     </div>
+                    {spec.entry.order_type === 'limit' && spec.entry.pricing_mode === 'mid' && (
+                      <div>
+                        <span className="block text-xs text-(--e-muted) mb-1">
+                          Concession (%) <InfoTip term="price_concession" />
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={Math.round((spec.entry.price_concession ?? 0) * 100)}
+                          disabled={readOnly}
+                          onChange={(e) => {
+                            const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0))
+                            setSpec((prev) => ({
+                              ...prev,
+                              entry: {
+                                ...prev.entry,
+                                price_concession: pct > 0 ? pct / 100 : undefined,
+                              },
+                            }))
+                          }}
+                          className={`${INPUT_CLASS} font-mono-num`}
+                        />
+                      </div>
+                    )}
+                    {spec.entry.order_type === 'limit' &&
+                      (spec.entry.cancel_after_min ?? 0) > 0 && (
+                        <div className="flex items-end pb-1.5">
+                          <label className="inline-flex items-center gap-2 text-xs text-(--e-ink) cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(spec.entry.fallback_to_market)}
+                              disabled={readOnly}
+                              onChange={(e) =>
+                                setSpec((prev) => ({
+                                  ...prev,
+                                  entry: {
+                                    ...prev.entry,
+                                    fallback_to_market: e.target.checked || undefined,
+                                  },
+                                }))
+                              }
+                              className="accent-(--e-ink)"
+                            />
+                            <span>
+                              TTL Fallback to Market <InfoTip term="fallback_to_market" />
+                            </span>
+                          </label>
+                        </div>
+                      )}
                     <div>
                       <span className="block text-xs text-(--e-muted) mb-1">
                         Max Open Pos <InfoTip term="max_open_positions" />

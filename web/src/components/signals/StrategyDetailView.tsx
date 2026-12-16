@@ -439,12 +439,17 @@ export function StrategyDetailView() {
                 <span className="text-(--e-muted)">Pricing Mode</span>
                 <span className="font-mono-num text-(--e-ink) capitalize">
                   {spec?.entry?.pricing_mode ?? 'mid'}
+                  {spec?.entry?.price_concession
+                    ? ` (+${Math.round(spec.entry.price_concession * 100)}% conc.)`
+                    : ''}
                 </span>
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-(--e-muted)">Cancel Timeout</span>
                 <span className="font-mono-num text-(--e-ink)">
-                  {spec?.entry?.cancel_after_min ? `${spec.entry.cancel_after_min} min` : 'Day'}
+                  {spec?.entry?.cancel_after_min
+                    ? `${spec.entry.cancel_after_min} min${spec.entry.fallback_to_market ? ' → Market' : ''}`
+                    : 'Day'}
                 </span>
               </div>
             </div>

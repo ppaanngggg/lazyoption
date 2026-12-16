@@ -113,9 +113,11 @@ type SizingSpec struct {
 
 // EntrySpec defines entry order parameters evaluated in internal/executor.
 type EntrySpec struct {
-	OrderType      string      `json:"order_type"`   // "limit" | "market"
-	PricingMode    PricingMode `json:"pricing_mode"` // "mid" | "natural"
-	CancelAfterMin int         `json:"cancel_after_min,omitempty"`
+	OrderType        string      `json:"order_type"`                   // "limit" | "market"
+	PricingMode      PricingMode `json:"pricing_mode"`                 // "mid" | "natural"
+	PriceConcession  float64     `json:"price_concession,omitempty" jsonschema:"Optional fraction in [0, 1] shifting a limit+mid entry price toward natural (0 = exact mid, 0.5 = halfway between mid and natural, 1 = natural). Requires order_type=limit and pricing_mode=mid."`
+	CancelAfterMin   int         `json:"cancel_after_min,omitempty"`
+	FallbackToMarket bool        `json:"fallback_to_market,omitempty" jsonschema:"When true and a limit entry order expires at cancel_after_min, automatically cancel the resting order and submit a market order for any remaining unfilled quantity. Requires order_type=limit and cancel_after_min > 0."`
 }
 
 // ExitTrigger defines when an ExitRuleSpec fires.
@@ -463,8 +465,31 @@ func ValidateSpec(spec StrategySpec) error {
 	if spec.Entry.CancelAfterMin < 0 {
 		return fmt.Errorf("entry.cancel_after_min must be >= 0")
 	}
+	if spec.Entry.PriceConcession < 0 || spec.Entry.PriceConcession > 1 {
+		return fmt.Errorf("entry.price_concession must be in [0, 1]")
+	}
+	if spec.Entry.PriceConcession > 0 {
+		if spec.Entry.OrderType != "limit" {
+			return fmt.Errorf("entry.price_concession requires entry.order_type=limit")
+		}
+		if spec.Entry.PricingMode != PricingMid {
+			return fmt.Errorf("entry.price_concession requires entry.pricing_mode=mid")
+		}
+	}
+	if spec.Entry.FallbackToMarket {
+		if spec.Entry.OrderType != "limit" {
+			return fmt.Errorf("entry.fallback_to_market requires entry.order_type=limit")
+		}
+		if spec.Entry.CancelAfterMin <= 0 {
+			return fmt.Errorf("entry.fallback_to_market requires entry.cancel_after_min > 0")
+		}
+	}
 
 	// Validate Exits (each rule MUST declare its own explicit order_type)
+	maxProfitPct := 100.0
+	if spec.IsCreditCapped() {
+		maxProfitPct = 1.0
+	}
 	earliestExitBeforeCloseMin := 0
 	for i, ex := range spec.Exits {
 		if ex.OrderType != "limit" && ex.OrderType != "market" {
@@ -472,8 +497,8 @@ func ValidateSpec(spec StrategySpec) error {
 		}
 		switch ex.Trigger.Type {
 		case "profit_pct":
-			if ex.Trigger.Value <= 0 || ex.Trigger.Value > 1 {
-				return fmt.Errorf("exits[%d]: profit_pct value must be in (0, 1]", i)
+			if ex.Trigger.Value <= 0 || ex.Trigger.Value > maxProfitPct {
+				return fmt.Errorf("exits[%d]: profit_pct value must be in (0, %g]", i, maxProfitPct)
 			}
 		case "loss_pct":
 			if ex.Trigger.Value <= 0 {
@@ -483,12 +508,12 @@ func ValidateSpec(spec StrategySpec) error {
 			if ex.Trigger.Value <= 0 || ex.Trigger.Value >= 1 {
 				return fmt.Errorf("exits[%d]: trailing_stop drawdown value must be in (0, 1)", i)
 			}
-			if ex.Trigger.ArmAt < 0 || ex.Trigger.ArmAt > 1 {
-				return fmt.Errorf("exits[%d]: trailing_stop arm_at must be in [0, 1]", i)
+			if ex.Trigger.ArmAt < 0 || ex.Trigger.ArmAt > maxProfitPct {
+				return fmt.Errorf("exits[%d]: trailing_stop arm_at must be in [0, %g]", i, maxProfitPct)
 			}
 		case "breakeven":
-			if ex.Trigger.ArmAt <= 0 || ex.Trigger.ArmAt > 1 {
-				return fmt.Errorf("exits[%d]: breakeven arm_at must be in (0, 1]", i)
+			if ex.Trigger.ArmAt <= 0 || ex.Trigger.ArmAt > maxProfitPct {
+				return fmt.Errorf("exits[%d]: breakeven arm_at must be in (0, %g]", i, maxProfitPct)
 			}
 		case "underlying_breach":
 			// Buffer can be positive (trigger early) or 0 (exact short strike) or negative (allow small breach).
@@ -696,11 +721,25 @@ func (s StrategySpec) InferStructure() string {
 				return "calendar_spread"
 			}
 		}
-		// Same right, opposite side -> vertical spread
+		// Same right, opposite side -> ratio spread/backspread or vertical spread
 		if a.Right == b.Right && a.Side != b.Side {
 			sellLeg, buyLeg := a, b
 			if a.Side == "buy" {
 				sellLeg, buyLeg = b, a
+			}
+			sellQty := sellLeg.QtyRatio
+			if sellQty <= 0 {
+				sellQty = 1
+			}
+			buyQty := buyLeg.QtyRatio
+			if buyQty <= 0 {
+				buyQty = 1
+			}
+			if buyQty > sellQty {
+				return "ratio_backspread"
+			}
+			if sellQty > buyQty {
+				return "ratio_spread"
 			}
 			if a.Right == "put" {
 				// Bull put spread sells higher strike, buys lower strike (offset < 0 or buy delta < sell delta)
@@ -740,6 +779,13 @@ func (s StrategySpec) InferStructure() string {
 			}
 			return "strangle"
 		}
+		// Long put + long call
+		if a.Side == "buy" && b.Side == "buy" && a.Right != b.Right {
+			if a.Selector.Mode == "atm" && b.Selector.Mode == "atm" {
+				return "long_straddle"
+			}
+			return "long_strangle"
+		}
 	}
 	if n == 4 {
 		var sp, lp, sc, lc int
@@ -770,6 +816,17 @@ func (s StrategySpec) InferStructure() string {
 		}
 	}
 	return "custom"
+}
+
+// IsCreditCapped reports whether the inferred structure has a theoretical maximum profit
+// capped at 100% of initial credit (i.e. short-premium structures where profit_pct > 1 is impossible).
+func (s StrategySpec) IsCreditCapped() bool {
+	switch s.InferStructure() {
+	case "csp", "cc", "strangle", "straddle", "bull_put_spread", "bear_call_spread", "iron_condor", "iron_butterfly", "ratio_spread":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseHHMMMinutes(s string) (int, error) {

@@ -229,22 +229,43 @@ func passLegLiquidity(c broker.OptionContract, liq LegLiquidity, side string, pr
 }
 
 func legPriceForSide(c broker.OptionContract, side string, pricing PricingMode) float64 {
+	return legPriceForSideWithConcession(c, side, pricing, 0)
+}
+
+func legPriceForSideWithConcession(c broker.OptionContract, side string, pricing PricingMode, concession float64) float64 {
 	if pricing == PricingNatural {
 		if side == "sell" {
 			return c.Bid
 		}
 		return c.Ask
 	}
+	var mid float64
 	if c.Bid > 0 && c.Ask > 0 {
-		return (c.Bid + c.Ask) / 2.0
+		mid = (c.Bid + c.Ask) / 2.0
+	} else if side == "sell" {
+		mid = c.Bid
+	} else if c.Ask > 0 {
+		mid = c.Ask / 2.0
+	} else {
+		mid = c.Bid
+	}
+	if concession <= 0 {
+		return mid
+	}
+	if concession > 1 {
+		concession = 1
 	}
 	if side == "sell" {
-		return c.Bid
+		natural := c.Bid
+		if natural < 0 {
+			natural = 0
+		}
+		return mid - concession*(mid-natural)
 	}
 	if c.Ask > 0 {
-		return c.Ask / 2.0
+		return mid + concession*(c.Ask-mid)
 	}
-	return c.Bid
+	return mid
 }
 
 func selectContractsForLeg(
@@ -428,10 +449,15 @@ func buildCandidateFromLegs(
 	nearestT := ordered[0].tYears
 	crossExp := false
 
+	concession := 0.0
+	if spec.Entry.OrderType == "limit" && pricing == PricingMid && spec.Entry.PriceConcession > 0 {
+		concession = spec.Entry.PriceConcession
+	}
+
 	for i, rl := range ordered {
 		c := rl.contract
 		mid := (c.Bid + c.Ask) / 2.0
-		px := legPriceForSide(c, rl.spec.Side, pricing)
+		px := legPriceForSideWithConcession(c, rl.spec.Side, pricing, concession)
 		qtyRatio := rl.spec.QtyRatio
 		if qtyRatio <= 0 {
 			qtyRatio = 1

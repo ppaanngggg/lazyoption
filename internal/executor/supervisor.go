@@ -19,12 +19,13 @@ import (
 
 // SuperviseResult summarizes a single pass of the order supervisor.
 type SuperviseResult struct {
-	Checked        int `json:"checked"`
-	Updated        int `json:"updated"`
-	Canceled       int `json:"canceled"`
-	ExitsTriggered int `json:"exits_triggered"`
-	DriftBlocked   int `json:"drift_blocked"`
-	Errors         int `json:"errors"`
+	Checked           int `json:"checked"`
+	Updated           int `json:"updated"`
+	Canceled          int `json:"canceled"`
+	FallbackSubmitted int `json:"fallback_submitted,omitempty"`
+	ExitsTriggered    int `json:"exits_triggered"`
+	DriftBlocked      int `json:"drift_blocked"`
+	Errors            int `json:"errors"`
 }
 
 // SuperviseOpenOrders inspects all open orders, syncs broker status first (double-fill guard),
@@ -141,6 +142,92 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 							log.Printf("supervisor: post-TTL-cancel sync for order #%d failed (will retry): %v", ord.ID, sErr)
 						}
 						res.Canceled++
+
+						// Optional TTL fallback: if the canceled limit entry still has unfilled contracts,
+						// submit a market entry order for the remaining quantity (guarded against double-fill).
+						if strat.Spec.Entry.FallbackToMarket && !strings.EqualFold(ord.TriggerSource, "ttl_fallback") && isUSRegularMarketHours(now) {
+							updatedOrd, gErr := e.store.GetTradeOrder(ord.ID)
+							if gErr == nil && updatedOrd != nil && strings.EqualFold(updatedOrd.Status, "canceled") {
+								remQty := updatedOrd.Quantity - updatedOrd.FilledQuantity
+								if remQty > 0 && len(updatedOrd.Legs) > 0 {
+									fbLegs := make([]broker.OrderLeg, 0, len(updatedOrd.Legs))
+									for _, l := range updatedOrd.Legs {
+										legQty := l.Quantity
+										if legQty < 1 {
+											legQty = 1
+										}
+										fbLegs = append(fbLegs, broker.OrderLeg{
+											Action:       strings.ToLower(strings.TrimSpace(l.Action)),
+											OptionSymbol: l.ContractSymbol,
+											Quantity:     legQty * remQty,
+										})
+									}
+									class := "option"
+									if len(fbLegs) > 1 {
+										class = "multileg"
+									}
+									fbTag := nextClientTag(e.now())
+									scale := float64(remQty) / float64(updatedOrd.Quantity)
+									fbRec := store.TradeOrderRecord{
+										StrategyID:        updatedOrd.StrategyID,
+										StrategyName:      updatedOrd.StrategyName,
+										BrokerAccountID:   updatedOrd.BrokerAccountID,
+										BrokerAccountName: updatedOrd.BrokerAccountName,
+										SignalID:          updatedOrd.SignalID,
+										RunID:             updatedOrd.RunID,
+										ClientTag:         fbTag,
+										Mode:              updatedOrd.Mode,
+										Symbol:            updatedOrd.Symbol,
+										Structure:         updatedOrd.Structure,
+										Expiration:        updatedOrd.Expiration,
+										Legs:              updatedOrd.Legs,
+										ContractKey:       updatedOrd.ContractKey,
+										Quantity:          remQty,
+										OrderType:         "market",
+										Duration:          "day",
+										LimitPrice:        0,
+										InitialLimitPrice: 0,
+										Collateral:        updatedOrd.Collateral * scale,
+										MaxProfit:         updatedOrd.MaxProfit * scale,
+										MaxLoss:           updatedOrd.MaxLoss * scale,
+										Status:            "submitting",
+										OrderIntent:       "open",
+										TriggerSource:     "ttl_fallback",
+									}
+									createdFB, cErr := e.store.CreateTradeOrder(fbRec)
+									if cErr != nil {
+										res.Errors++
+										log.Printf("supervisor: persist TTL fallback order for #%d failed: %v", ord.ID, cErr)
+										continue
+									}
+									fbReq := broker.OrderRequest{
+										Symbol:    strings.ToUpper(strings.TrimSpace(updatedOrd.Symbol)),
+										Class:     class,
+										OrderType: "market",
+										Duration:  "day",
+										Price:     0,
+										Tag:       fbTag,
+										Legs:      fbLegs,
+									}
+									resp, pErr := client.PlaceOrder(ctx, creds.AccountID, fbReq)
+									if pErr != nil {
+										_ = e.store.UpdateTradeOrderStatus(createdFB.ID, "rejected", 0, 0, fmt.Sprintf("ttl fallback market order failed: %v", pErr))
+										res.Errors++
+										log.Printf("supervisor: TTL fallback PlaceOrder for #%d failed: %v", ord.ID, pErr)
+										continue
+									}
+									if uErr := e.store.UpdateTradeOrderSubmission(createdFB.ID, resp.ID, "open", ""); uErr != nil {
+										res.Errors++
+										log.Printf("supervisor: update TTL fallback order #%d submitted failed: %v", createdFB.ID, uErr)
+										continue
+									}
+									res.FallbackSubmitted++
+									if _, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS); sErr != nil {
+										log.Printf("supervisor: post-TTL-fallback sync for order #%d failed: %v", createdFB.ID, sErr)
+									}
+								}
+							}
+						}
 					}
 				}
 			}

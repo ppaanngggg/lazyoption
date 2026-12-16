@@ -391,3 +391,110 @@ func TestNormalizeSpec_ClockZeroPadding_And_ConditionalPeakProfitExits(t *testin
 		t.Fatal("expected profit_pct with OnlyWithinMinOfClose > 0 to return HasUnconditionalIntradayPriceExits() == false")
 	}
 }
+
+func TestEntryConcession_Fallback_ProfitPct_And_RatioStructures(t *testing.T) {
+	// 1. PriceConcession & FallbackToMarket validation
+	base := NormalizeSpec(StrategySpec{
+		Symbols: []string{"SPY"},
+		Schedule: ScheduleSpec{
+			Mode:       "fixed_times",
+			FixedTimes: []string{"13:30"},
+		},
+		Legs: []LegSpec{
+			{ID: "sp", Side: "sell", Right: "put", DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.15, MaxDelta: 0.25}},
+			{ID: "lp", Side: "buy", Right: "put", DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.01, MaxDelta: 0.05}},
+		},
+		Sizing: SizingSpec{Mode: "fixed", Quantity: 1},
+		Entry:  EntrySpec{OrderType: "limit", PricingMode: PricingMid, PriceConcession: 0.5, CancelAfterMin: 2, FallbackToMarket: true},
+	})
+	if err := ValidateSpec(base); err != nil {
+		t.Fatalf("expected valid concession+fallback spec, got: %v", err)
+	}
+
+	badConc := base
+	badConc.Entry.PriceConcession = 1.2
+	if err := ValidateSpec(badConc); err == nil {
+		t.Fatal("expected error for price_concession > 1")
+	}
+
+	badConcMkt := base
+	badConcMkt.Entry.OrderType = "market"
+	badConcMkt.Entry.FallbackToMarket = false
+	if err := ValidateSpec(badConcMkt); err == nil {
+		t.Fatal("expected error for price_concession with market order")
+	}
+
+	badFallbackNoTTL := base
+	badFallbackNoTTL.Entry.CancelAfterMin = 0
+	if err := ValidateSpec(badFallbackNoTTL); err == nil {
+		t.Fatal("expected error for fallback_to_market without cancel_after_min")
+	}
+
+	// 2. legPriceForSideWithConcession math
+	c := broker.OptionContract{Bid: 1.00, Ask: 1.20}
+	if got := legPriceForSideWithConcession(c, "sell", PricingMid, 0); math.Abs(got-1.10) > 1e-9 {
+		t.Fatalf("sell conc=0: got %.4f want 1.10", got)
+	}
+	if got := legPriceForSideWithConcession(c, "sell", PricingMid, 0.5); math.Abs(got-1.05) > 1e-9 {
+		t.Fatalf("sell conc=0.5: got %.4f want 1.05", got)
+	}
+	if got := legPriceForSideWithConcession(c, "buy", PricingMid, 0.5); math.Abs(got-1.15) > 1e-9 {
+		t.Fatalf("buy conc=0.5: got %.4f want 1.15", got)
+	}
+	if got := legPriceForSideWithConcession(c, "sell", PricingMid, 1.0); math.Abs(got-1.00) > 1e-9 {
+		t.Fatalf("sell conc=1.0: got %.4f want 1.00", got)
+	}
+
+	// 3. InferStructure for ratio_backspread, ratio_spread, long_strangle, long_straddle
+	backspread := StrategySpec{
+		Symbols:  []string{"SPY"},
+		Schedule: ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:30"}},
+		Legs: []LegSpec{
+			{ID: "sp", Side: "sell", Right: "put", QtyRatio: 1, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.30, MaxDelta: 0.40}},
+			{ID: "lp", Side: "buy", Right: "put", QtyRatio: 2, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.12, MaxDelta: 0.18}},
+		},
+		Sizing: SizingSpec{Mode: "fixed", Quantity: 1},
+		Entry:  EntrySpec{OrderType: "market", PricingMode: PricingMid},
+		Exits:  []ExitRuleSpec{{Name: "TP150", Trigger: ExitTrigger{Type: "profit_pct", Value: 1.50}, OrderType: "limit"}},
+	}
+	if got := backspread.InferStructure(); got != "ratio_backspread" {
+		t.Fatalf("expected ratio_backspread, got %q", got)
+	}
+	if err := ValidateSpec(NormalizeSpec(backspread)); err != nil {
+		t.Fatalf("expected ratio_backspread with profit_pct=1.50 to pass validation, got: %v", err)
+	}
+
+	ratioSpread := backspread
+	ratioSpread.Legs = []LegSpec{
+		{ID: "sp", Side: "sell", Right: "put", QtyRatio: 2, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.15, MaxDelta: 0.25}},
+		{ID: "lp", Side: "buy", Right: "put", QtyRatio: 1, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.30, MaxDelta: 0.40}},
+	}
+	if got := ratioSpread.InferStructure(); got != "ratio_spread" {
+		t.Fatalf("expected ratio_spread, got %q", got)
+	}
+
+	longStrangle := StrategySpec{
+		Symbols:  []string{"SPY"},
+		Schedule: ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}},
+		Legs: []LegSpec{
+			{ID: "lp", Side: "buy", Right: "put", DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.15, MaxDelta: 0.22}},
+			{ID: "lc", Side: "buy", Right: "call", DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.15, MaxDelta: 0.22}},
+		},
+		Sizing: SizingSpec{Mode: "fixed", Quantity: 1},
+		Entry:  EntrySpec{OrderType: "market", PricingMode: PricingMid},
+		Exits:  []ExitRuleSpec{{Name: "TP200", Trigger: ExitTrigger{Type: "profit_pct", Value: 2.00}, OrderType: "limit"}},
+	}
+	if got := longStrangle.InferStructure(); got != "long_strangle" {
+		t.Fatalf("expected long_strangle, got %q", got)
+	}
+	if err := ValidateSpec(NormalizeSpec(longStrangle)); err != nil {
+		t.Fatalf("expected long_strangle with profit_pct=2.00 to pass, got: %v", err)
+	}
+
+	// Credit-capped structure still rejects profit_pct > 1.0
+	badCreditTP := base
+	badCreditTP.Exits = []ExitRuleSpec{{Name: "TP150", Trigger: ExitTrigger{Type: "profit_pct", Value: 1.50}, OrderType: "limit"}}
+	if err := ValidateSpec(badCreditTP); err == nil {
+		t.Fatal("expected bull_put_spread with profit_pct=1.50 to fail validation")
+	}
+}
