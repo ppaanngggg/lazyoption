@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/sim"
-	"lazyoption/internal/scheduler"
+	"lazyoption/internal/domain"
+	"lazyoption/internal/marketclock"
 )
 
 // DefaultOptionQuoteTTL is the maximum age of a cached option quote snapshot in ReplayProvider.
@@ -35,7 +35,7 @@ type expirationCursor struct {
 // It implements broker.MarketDataProvider, broker.IntradayBarProvider, and replay.MarketDataSource.
 type ReplayProvider struct {
 	cache    CacheStore
-	clock    *sim.Clock
+	clock    *domain.Clock
 	quoteTTL time.Duration
 
 	loadedDate        string
@@ -59,9 +59,9 @@ var (
 )
 
 // NewReplayProvider constructs a generic offline ReplayProvider backed by any CacheStore.
-func NewReplayProvider(cache CacheStore, clock *sim.Clock) *ReplayProvider {
+func NewReplayProvider(cache CacheStore, clock *domain.Clock) *ReplayProvider {
 	if clock == nil {
-		clock = sim.NewClock(time.Now())
+		clock = domain.NewClock(time.Now())
 	}
 	return &ReplayProvider{
 		cache:             cache,
@@ -282,7 +282,7 @@ func (p *ReplayProvider) GetUnderlyingSnapshots(ctx context.Context, symbols []s
 	nowNs := p.clock.Now().UnixNano()
 	const barDurationNs = int64(time.Minute)
 
-	openT, closeT, isTrading := scheduler.SessionBounds(now)
+	openT, closeT, isTrading := marketclock.SessionBounds(now)
 	if !isTrading {
 		openT = time.Date(now.Year(), now.Month(), now.Day(), 9, 30, 0, 0, loc)
 		closeT = time.Date(now.Year(), now.Month(), now.Day(), 16, 0, 0, 0, loc)
@@ -365,7 +365,7 @@ func (p *ReplayProvider) resolvePriorRegularClose(sym string, nowET time.Time, d
 	var priorClose float64
 	for d := 1; d <= 10; d++ {
 		prevDay := nowET.AddDate(0, 0, -d)
-		prevOpen, prevClose, isTrading := scheduler.SessionBounds(prevDay)
+		prevOpen, prevClose, isTrading := marketclock.SessionBounds(prevDay)
 		if !isTrading {
 			continue
 		}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"lazyoption/internal/engine"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/store"
 )
 
@@ -164,7 +165,7 @@ func (r *Runtime) maybeRunEODSettlement(ctx context.Context) {
 		return
 	}
 
-	loc := NYLocation()
+	loc := marketclock.NYLocation()
 	hasDueExpired := false
 	for _, tg := range openGroups {
 		if tg.RemainingQuantity <= 0 || len(tg.Legs) == 0 {
@@ -188,7 +189,7 @@ func (r *Runtime) maybeRunEODSettlement(ctx context.Context) {
 			continue
 		}
 		var expClose time.Time
-		if _, closeT, isTrading := SessionBounds(d); isTrading {
+		if _, closeT, isTrading := marketclock.SessionBounds(d); isTrading {
 			expClose = closeT
 		} else {
 			expClose = time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc)
@@ -224,10 +225,10 @@ func (r *Runtime) maybeRunEODSnapshot(ctx context.Context) {
 		return
 	}
 	now := r.cfg.Clock()
-	eff := now.In(NYLocation())
+	eff := now.In(marketclock.NYLocation())
 	dayKey := eff.Format("2006-01-02")
 	if !r.cfg.DisableMarketHoursCheck {
-		_, closeT, isTrading := SessionBounds(now)
+		_, closeT, isTrading := marketclock.SessionBounds(now)
 		if !isTrading {
 			return
 		}
@@ -257,7 +258,7 @@ func (r *Runtime) maybeRunDriftCheck(ctx context.Context) {
 	now := r.cfg.Clock()
 	r.mu.Lock()
 	isInitial := r.lastDriftCheck.IsZero()
-	if !isInitial && !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(now) {
+	if !isInitial && !r.cfg.DisableMarketHoursCheck && !marketclock.IsRegularMarketHours(now) {
 		r.mu.Unlock()
 		return
 	}
@@ -412,10 +413,10 @@ func intervalGridSlot(t time.Time, interval time.Duration, disableMarketHours bo
 	if interval <= 0 {
 		interval = 15 * time.Minute
 	}
-	loc := NYLocation()
+	loc := marketclock.NYLocation()
 	eff := t.In(loc)
 	dayKey = eff.Format("2006-01-02")
-	openT, closeT, isTrading := SessionBounds(eff)
+	openT, closeT, isTrading := marketclock.SessionBounds(eff)
 	var anchor time.Time
 	if isTrading && !eff.Before(openT) && eff.Before(closeT) {
 		anchor = openT
@@ -619,7 +620,7 @@ func (r *Runtime) runStrategyWorker(
 	// Seed today's already-fired schedule slots from persisted scheduled scan_runs so mid-day
 	// restarts or worker hot-reloads never double-fire fixed_times or fire an extra interval scan.
 	if r.cfg.Store != nil {
-		loc := NYLocation()
+		loc := marketclock.NYLocation()
 		todayKey := r.cfg.Clock().In(loc).Format("2006-01-02")
 		if runs, err := r.cfg.Store.ListScanRuns(200); err == nil {
 			for _, run := range runs {
@@ -659,15 +660,15 @@ func (r *Runtime) runStrategyWorker(
 			}
 		}()
 		now := r.cfg.Clock()
-		if !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(now) {
+		if !r.cfg.DisableMarketHoursCheck && !marketclock.IsRegularMarketHours(now) {
 			return
 		}
-		eff := now.In(NYLocation())
+		eff := now.In(marketclock.NYLocation())
 		if len(weekdaySet) > 0 && !weekdaySet[eff.Weekday()] {
 			return
 		}
 		if !r.cfg.DisableMarketHoursCheck && maxTimeBeforeCloseMin > 0 {
-			if _, closeT, isTrading := SessionBounds(now); isTrading {
+			if _, closeT, isTrading := marketclock.SessionBounds(now); isTrading {
 				cutoff := closeT.Add(-time.Duration(maxTimeBeforeCloseMin) * time.Minute)
 				if !now.Before(cutoff) {
 					return
@@ -741,7 +742,7 @@ func (r *Runtime) nextPositionTick(now time.Time) time.Duration {
 	if eod <= 0 || eod >= base {
 		return base
 	}
-	openT, closeT, isTrading := SessionBounds(now)
+	openT, closeT, isTrading := marketclock.SessionBounds(now)
 	if !isTrading || now.Before(openT) || !now.Before(closeT) {
 		return base
 	}
@@ -783,7 +784,7 @@ func (r *Runtime) runPositionWorker(
 				log.Printf("runtime: panic evaluating position #%d: %v\n%s", groupID, rec, debug.Stack())
 			}
 		}()
-		if !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(r.cfg.Clock()) {
+		if !r.cfg.DisableMarketHoursCheck && !marketclock.IsRegularMarketHours(r.cfg.Clock()) {
 			return true
 		}
 		if r.cfg.OnMonitorTradeGroup == nil {

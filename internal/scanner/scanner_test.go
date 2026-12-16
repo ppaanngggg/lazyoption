@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
@@ -237,7 +237,7 @@ func TestCheckORBFilter_ReplayProvider_NoLookahead(t *testing.T) {
 		t.Fatalf("WriteUnderlyingBars: %v", err)
 	}
 
-	clock := sim.NewClock(t1000)
+	clock := domain.NewClock(t1000)
 	prov := marketdata.NewReplayProvider(cs, clock)
 	quotes, err := prov.GetQuotes(ctx, []string{"SPY"})
 	if err != nil {

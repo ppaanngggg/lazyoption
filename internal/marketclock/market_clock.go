@@ -1,4 +1,4 @@
-package scheduler
+package marketclock
 
 import (
 	"log"
@@ -41,7 +41,7 @@ func SessionBounds(t time.Time) (openTime, closeTime time.Time, tradingDay bool)
 
 	openTime = time.Date(y, m, d, 9, 30, 0, 0, loc)
 	closeHour := 16
-	if isNYSEEarlyClose(y, m, d, wd) {
+	if IsNYSEEarlyClose(y, m, d, wd) {
 		closeHour = 13
 	}
 	closeTime = time.Date(y, m, d, closeHour, 0, 0, 0, loc)
@@ -73,6 +73,23 @@ func IsPastMinutesBeforeClose(t time.Time, minutesBeforeClose int) bool {
 	}
 	cutoff := closeT.Add(-time.Duration(minutesBeforeClose) * time.Minute)
 	return !et.Before(cutoff)
+}
+
+// IsNYSEEarlyClose reports whether the given calendar date is an NYSE 13:00 ET early-close session.
+func IsNYSEEarlyClose(y int, m time.Month, d int, wd time.Weekday) bool {
+	// Day after Thanksgiving (Friday).
+	if m == time.November && wd == time.Friday && d == nthWeekdayOfMonth(y, time.November, time.Thursday, 4)+1 {
+		return true
+	}
+	// Christmas Eve (Mon-Thu).
+	if m == time.December && d == 24 && wd >= time.Monday && wd <= time.Thursday {
+		return true
+	}
+	// July 3 (Mon-Thu).
+	if m == time.July && d == 3 && wd >= time.Monday && wd <= time.Thursday {
+		return true
+	}
+	return false
 }
 
 func isNYSEHoliday(y int, m time.Month, d int) bool {
@@ -120,22 +137,6 @@ func isNYSEHoliday(y int, m time.Month, d int) bool {
 	return false
 }
 
-func isNYSEEarlyClose(y int, m time.Month, d int, wd time.Weekday) bool {
-	// Day after Thanksgiving (Friday).
-	if m == time.November && wd == time.Friday && d == nthWeekdayOfMonth(y, time.November, time.Thursday, 4)+1 {
-		return true
-	}
-	// Christmas Eve (Mon-Thu).
-	if m == time.December && d == 24 && wd >= time.Monday && wd <= time.Thursday {
-		return true
-	}
-	// July 3 (Mon-Thu).
-	if m == time.July && d == 3 && wd >= time.Monday && wd <= time.Thursday {
-		return true
-	}
-	return false
-}
-
 func isObservedFixedHoliday(y int, m time.Month, d int, hm time.Month, hd int) bool {
 	actual := time.Date(y, hm, hd, 0, 0, 0, 0, time.UTC)
 	obs := actual
@@ -171,7 +172,7 @@ func easterSunday(y int) time.Time {
 	g := (b - f + 1) / 3
 	h := (19*a + b - d - g + 15) % 30
 	i := c / 4
-	k := c % 4
+	k := c % 100 % 4
 	l := (32 + 2*e + 2*i - h - k) % 7
 	m := (a + 11*h + 22*l) / 451
 	month := (h + l - 7*m + 114) / 31

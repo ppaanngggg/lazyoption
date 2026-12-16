@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
@@ -123,7 +123,7 @@ func TestScanner_ExhaustedOptionBP_PriorCloseRegularBound_And_Replay0930GapAndMi
 		t.Fatal(err)
 	}
 
-	clock := sim.NewClock(curr0930)
+	clock := domain.NewClock(curr0930)
 	replayMD := marketdata.NewReplayProvider(pStore, clock)
 	exhaustedBroker := &exhaustedBPBrokerAdapter{
 		bal: broker.Balance{TotalEquity: 100000, TotalCash: 100000, OptionBP: 0},

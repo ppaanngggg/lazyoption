@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/scheduler"
+	"lazyoption/internal/domain"
+	"lazyoption/internal/marketclock"
 )
 
 // Config configures the simulated trading broker.
@@ -23,15 +24,18 @@ type Config struct {
 	Slippage float64
 }
 
-// EquityPoint records account valuation at a point in virtual time.
-type EquityPoint struct {
-	Timestamp    time.Time `json:"timestamp"`
-	TotalEquity  float64   `json:"total_equity"`
-	TotalCash    float64   `json:"total_cash"`
-	OptionBP     float64   `json:"option_bp"`
-	UnrealizedPL float64   `json:"unrealized_pl"`
-	RealizedPL   float64   `json:"realized_pl"`
-}
+// Clock, OCCContract, EquityPoint, NewClock, and ParseOCC are aliased from internal/domain
+// so non-sim packages do not need to import internal/broker/sim.
+type (
+	Clock       = domain.Clock
+	OCCContract = domain.OCCContract
+	EquityPoint = domain.EquityPoint
+)
+
+var (
+	NewClock = domain.NewClock
+	ParseOCC = domain.ParseOCC
+)
 
 // Summary aggregates final simulated account statistics.
 type Summary struct {
@@ -467,7 +471,7 @@ func (b *Broker) Step(ctx context.Context, t time.Time) (bool, error) {
 		changed = true
 	}
 
-	if scheduler.IsRegularMarketHours(t) {
+	if marketclock.IsRegularMarketHours(t) {
 		matched, err := b.matchOpenOrdersLocked(ctx, t)
 		if err != nil {
 			return changed, err
@@ -1944,7 +1948,7 @@ func minInt(a, b int) int {
 }
 
 func sessionCloseTime(d time.Time, loc *time.Location) time.Time {
-	if _, closeT, ok := scheduler.SessionBounds(d); ok {
+	if _, closeT, ok := marketclock.SessionBounds(d); ok {
 		return closeT
 	}
 	et := d.In(loc)

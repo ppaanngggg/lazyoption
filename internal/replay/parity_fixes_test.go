@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/store"
 )
@@ -62,7 +62,7 @@ func TestReplayRunner_PreMarketFakeQuotesIgnored_And_EODTrailingStopTracksIntrad
 	d2EODPullback := time.Date(2026, 5, 5, 15, 35, 0, 0, loc)
 
 	putSym := "SPY   260505P00500000"
-	clock := sim.NewClock(d1Open)
+	clock := domain.NewClock(d1Open)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -172,7 +172,7 @@ func TestReplayRunner_LegacyUnpaddedEntryWindowZeroPaddedOnLoad(t *testing.T) {
 
 	loc := nyLocation()
 	t0930 := time.Date(2026, 5, 4, 9, 30, 0, 0, loc)
-	clock := sim.NewClock(t0930)
+	clock := domain.NewClock(t0930)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{

@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"lazyoption/internal/broker"
+	"lazyoption/internal/domain"
 )
 
 // IntradayBar is a minimal OHLCV bar used by MarketSnapshot for filter feature calculation.
@@ -37,7 +37,7 @@ type MarketSnapshot struct {
 	SnapshotVWAP     float64
 	SessionOpen      time.Time
 	CompletedBars    []IntradayBar
-	Chains           map[string][]broker.OptionContract
+	Chains           map[string][]domain.OptionContract
 	RiskFreeRate     float64
 
 	orbCache  map[int]ORBLevels
@@ -49,7 +49,7 @@ type MarketSnapshot struct {
 }
 
 // NewMarketSnapshot constructs a MarketSnapshot for lazy filter feature evaluation.
-func NewMarketSnapshot(symbol string, now time.Time, spot, priorClose float64, sessionOpen time.Time, bars []IntradayBar, chains map[string][]broker.OptionContract, riskFreeRate float64) *MarketSnapshot {
+func NewMarketSnapshot(symbol string, now time.Time, spot, priorClose float64, sessionOpen time.Time, bars []IntradayBar, chains map[string][]domain.OptionContract, riskFreeRate float64) *MarketSnapshot {
 	return &MarketSnapshot{
 		Symbol:        symbol,
 		Now:           now,
@@ -171,7 +171,7 @@ func (s *MarketSnapshot) VolRegime() (atmIV, expectedMovePct float64, ok bool) {
 			continue
 		}
 		chain := EnrichChainGreeksWithTime(s.Chains[exp], s.Spot, tYears, s.RiskFreeRate, false)
-		var bestCall, bestPut *broker.OptionContract
+		var bestCall, bestPut *domain.OptionContract
 		bestCallDist := math.MaxFloat64
 		bestPutDist := math.MaxFloat64
 		for i := range chain {

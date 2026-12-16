@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"lazyoption/internal/engine"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/store"
 )
 
@@ -258,7 +259,7 @@ func TestRuntimeFixedTimesDedupeDelayAndNextDayRollover(t *testing.T) {
 		t.Fatalf("bind fixed strategy: %v", err)
 	}
 
-	loc := NYLocation()
+	loc := marketclock.NYLocation()
 	// Start at 09:45 ET (not 10:00).
 	clk := newFakeClock(time.Date(2026, 7, 7, 9, 45, 0, 0, loc))
 
@@ -339,7 +340,7 @@ func TestRuntimeIntervalGatingAndClockAdvance(t *testing.T) {
 		t.Fatalf("bind strategy: %v", err)
 	}
 
-	loc := NYLocation()
+	loc := marketclock.NYLocation()
 	// Start outside regular market hours: 09:20 ET (< 09:30 open).
 	clk := newFakeClock(time.Date(2026, 7, 7, 9, 20, 0, 0, loc))
 
@@ -478,7 +479,7 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 		t.Fatalf("create valid trade group: %v", err)
 	}
 
-	loc := NYLocation()
+	loc := marketclock.NYLocation()
 	// Start on a Saturday (market closed) -> position worker spawns, but callback is NOT invoked.
 	clk := newFakeClock(time.Date(2026, 7, 11, 11, 0, 0, 0, loc))
 
@@ -537,7 +538,7 @@ func TestRuntimeReconcileSpecChangeAndTradeGroupFiltering(t *testing.T) {
 }
 
 func TestRuntime_NextPositionTick_AcceleratesNearClose(t *testing.T) {
-	loc := NYLocation()
+	loc := marketclock.NYLocation()
 	rt := NewRuntime(RuntimeConfig{
 		PositionTickInterval:    time.Minute,
 		EODPositionTickInterval: 10 * time.Second,
@@ -584,7 +585,7 @@ func TestRuntime_TimeBeforeCloseCutoffAndPanicRecovery(t *testing.T) {
 		BrokerAccountID: acc.ID, StrategyID: strat.ID, Mode: store.AccountStrategyModeAuto, Enabled: true,
 	})
 
-	loc := NYLocation()
+	loc := marketclock.NYLocation()
 	// Day after Thanksgiving 2026-11-27 has 13:00 ET early close -> 15m cutoff is 12:45 ET.
 	// At 12:46 ET, entry must be skipped!
 	clk := newFakeClock(time.Date(2026, 11, 27, 12, 46, 0, 0, loc))
@@ -624,7 +625,7 @@ func TestRuntime_IntervalGridAlignment_RestartDedupe_And_ExitsSpecHotReload(t *t
 	}
 	defer st.Close()
 
-	loc := NYLocation()
+	loc := marketclock.NYLocation()
 	clk := newFakeClock(time.Date(2026, 7, 7, 9, 36, 0, 0, loc))
 	if sqlSt, ok := st.(*store.SQLiteStore); ok {
 		sqlSt.SetClock(clk.Now)

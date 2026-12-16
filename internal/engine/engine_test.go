@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"lazyoption/internal/broker"
+	"lazyoption/internal/domain"
 )
 
 func almostEqual(a, b, tol float64) bool {
@@ -46,22 +46,22 @@ func TestDaysToExpiration(t *testing.T) {
 	}
 }
 
-func sampleChain(exp string) []broker.OptionContract {
-	return []broker.OptionContract{
-		{Symbol: "AAPL_P170", Underlying: "AAPL", OptionType: "put", Strike: 170, ExpirationDate: exp, Bid: 0.90, Ask: 1.00, OpenInterest: 500, Volume: 100, Greeks: broker.Greeks{Delta: -0.10, Theta: -0.03, MidIV: 0.28}},
-		{Symbol: "AAPL_P175", Underlying: "AAPL", OptionType: "put", Strike: 175, ExpirationDate: exp, Bid: 1.40, Ask: 1.60, OpenInterest: 800, Volume: 200, Greeks: broker.Greeks{Delta: -0.16, Theta: -0.05, MidIV: 0.27}},
-		{Symbol: "AAPL_P180", Underlying: "AAPL", OptionType: "put", Strike: 180, ExpirationDate: exp, Bid: 2.30, Ask: 2.50, OpenInterest: 1000, Volume: 300, Greeks: broker.Greeks{Delta: -0.25, Theta: -0.07, MidIV: 0.26}},
-		{Symbol: "AAPL_P185_ILLIQUID", Underlying: "AAPL", OptionType: "put", Strike: 185, ExpirationDate: exp, Bid: 3.00, Ask: 4.50, OpenInterest: 50, Volume: 5, Greeks: broker.Greeks{Delta: -0.35, Theta: -0.08, MidIV: 0.25}},
-		{Symbol: "AAPL_C195", Underlying: "AAPL", OptionType: "call", Strike: 195, ExpirationDate: exp, Bid: 2.60, Ask: 2.80, OpenInterest: 900, Volume: 250, Greeks: broker.Greeks{Delta: 0.30, Theta: -0.07, MidIV: 0.25}},
-		{Symbol: "AAPL_C200", Underlying: "AAPL", OptionType: "call", Strike: 200, ExpirationDate: exp, Bid: 1.50, Ask: 1.70, OpenInterest: 750, Volume: 180, Greeks: broker.Greeks{Delta: 0.20, Theta: -0.05, MidIV: 0.25}},
-		{Symbol: "AAPL_C205", Underlying: "AAPL", OptionType: "call", Strike: 205, ExpirationDate: exp, Bid: 0.75, Ask: 0.85, OpenInterest: 600, Volume: 120, Greeks: broker.Greeks{Delta: 0.11, Theta: -0.03, MidIV: 0.26}},
+func sampleChain(exp string) []domain.OptionContract {
+	return []domain.OptionContract{
+		{Symbol: "AAPL_P170", Underlying: "AAPL", OptionType: "put", Strike: 170, ExpirationDate: exp, Bid: 0.90, Ask: 1.00, OpenInterest: 500, Volume: 100, Greeks: domain.Greeks{Delta: -0.10, Theta: -0.03, MidIV: 0.28}},
+		{Symbol: "AAPL_P175", Underlying: "AAPL", OptionType: "put", Strike: 175, ExpirationDate: exp, Bid: 1.40, Ask: 1.60, OpenInterest: 800, Volume: 200, Greeks: domain.Greeks{Delta: -0.16, Theta: -0.05, MidIV: 0.27}},
+		{Symbol: "AAPL_P180", Underlying: "AAPL", OptionType: "put", Strike: 180, ExpirationDate: exp, Bid: 2.30, Ask: 2.50, OpenInterest: 1000, Volume: 300, Greeks: domain.Greeks{Delta: -0.25, Theta: -0.07, MidIV: 0.26}},
+		{Symbol: "AAPL_P185_ILLIQUID", Underlying: "AAPL", OptionType: "put", Strike: 185, ExpirationDate: exp, Bid: 3.00, Ask: 4.50, OpenInterest: 50, Volume: 5, Greeks: domain.Greeks{Delta: -0.35, Theta: -0.08, MidIV: 0.25}},
+		{Symbol: "AAPL_C195", Underlying: "AAPL", OptionType: "call", Strike: 195, ExpirationDate: exp, Bid: 2.60, Ask: 2.80, OpenInterest: 900, Volume: 250, Greeks: domain.Greeks{Delta: 0.30, Theta: -0.07, MidIV: 0.25}},
+		{Symbol: "AAPL_C200", Underlying: "AAPL", OptionType: "call", Strike: 200, ExpirationDate: exp, Bid: 1.50, Ask: 1.70, OpenInterest: 750, Volume: 180, Greeks: domain.Greeks{Delta: 0.20, Theta: -0.05, MidIV: 0.25}},
+		{Symbol: "AAPL_C205", Underlying: "AAPL", OptionType: "call", Strike: 205, ExpirationDate: exp, Bid: 0.75, Ask: 0.85, OpenInterest: 600, Volume: 120, Greeks: domain.Greeks{Delta: 0.11, Theta: -0.03, MidIV: 0.26}},
 	}
 }
 
 func TestEvaluateStrategySpec_CoreStructuresAndRanking(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	exp := "2027-01-07"
-	chains := map[string][]broker.OptionContract{exp: sampleChain(exp)}
+	chains := map[string][]domain.OptionContract{exp: sampleChain(exp)}
 	ctx := MarketContext{UnderlyingPrice: 190, CostBasis: 185, RiskFreeRate: 0.045, Now: now}
 
 	// 1. CSP

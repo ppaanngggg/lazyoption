@@ -13,6 +13,7 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/scheduler"
 	"lazyoption/internal/store"
 )
@@ -258,7 +259,7 @@ func TestRuntime_EODSettlementAtClosePlus1m_AndStartupCatchup(t *testing.T) {
 	}
 
 	// Verify scheduler Runtime gates OnEODSettlement strictly to >= closeT + 1m (16:01 ET).
-	loc := scheduler.NYLocation()
+	loc := marketclock.NYLocation()
 	var clockMu sync.Mutex
 	now := time.Date(2026, 5, 1, 16, 0, 30, 0, loc) // 16:00:30 ET (< 16:01 ET)
 	settledCh := make(chan struct{}, 2)
@@ -312,7 +313,7 @@ func TestRuntime_RunsInitialDriftCheckOutsideMarketHours(t *testing.T) {
 	defer st.Close()
 
 	// Saturday 18:00 ET (outside regular market hours, DisableMarketHoursCheck=false).
-	satEvening := time.Date(2026, 6, 13, 18, 0, 0, 0, scheduler.NYLocation())
+	satEvening := time.Date(2026, 6, 13, 18, 0, 0, 0, marketclock.NYLocation())
 	driftDone := make(chan struct{}, 1)
 
 	rt := scheduler.NewRuntime(scheduler.RuntimeConfig{

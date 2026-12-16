@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 )
 
 type memCacheStore struct {
@@ -78,7 +78,7 @@ func TestReplayProvider_GetQuotes_NoLookahead(t *testing.T) {
 		},
 	}
 
-	clock := sim.NewClock(t1000)
+	clock := domain.NewClock(t1000)
 	prov := NewReplayProvider(cache, clock)
 	ctx := context.Background()
 
@@ -140,7 +140,7 @@ func TestReplayProvider_GetIntradayBars_OnlyCompletedBars(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	clock := sim.NewClock(t0930.Add(30 * time.Second))
+	clock := domain.NewClock(t0930.Add(30 * time.Second))
 	prov := NewReplayProvider(cache, clock)
 
 	// At 09:30:30, the 09:30 bar is still in progress and must not be returned.
@@ -200,7 +200,7 @@ func TestReplayProvider_GetOptionContracts_FastLookup(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	clock := sim.NewClock(t1000)
+	clock := domain.NewClock(t1000)
 	prov := NewReplayProvider(cache, clock)
 
 	got, err := prov.GetOptionContracts(ctx, "SPY", dateStr, []string{put500, put495})
@@ -251,7 +251,7 @@ func TestReplayProvider_OptionQuoteTTL(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	clock := sim.NewClock(t1002)
+	clock := domain.NewClock(t1002)
 	prov := NewReplayProvider(cache, clock)
 
 	// Default TTL (0) retains intra-session option NBBO quotes across the same trading day
@@ -326,7 +326,7 @@ func TestReplayProvider_GetIntradayBars_PriorDayDoesNotEvictCurrentDay(t *testin
 	}
 
 	ctx := context.Background()
-	clock := sim.NewClock(curr1000)
+	clock := domain.NewClock(curr1000)
 	prov := NewReplayProvider(cache, clock)
 
 	// Load current day bars first.
@@ -386,7 +386,7 @@ func TestReplayProvider_OptionDefinitionsMinPriceIncrement_And_UnderlyingSnapsho
 	}
 
 	ctx := context.Background()
-	clock := sim.NewClock(curr0930)
+	clock := domain.NewClock(curr0930)
 	prov := NewReplayProvider(cache, clock)
 
 	// 1) At exact 09:30:00 ET: Price and SessionOpen must equal 505.0 (no lookahead to 520.0),

@@ -4,7 +4,7 @@ import (
 	"math"
 	"strings"
 
-	"lazyoption/internal/broker"
+	"lazyoption/internal/domain"
 )
 
 // DefaultRiskFreeRate is the annualized risk-free rate used when MarketContext.RiskFreeRate <= 0.
@@ -50,9 +50,9 @@ func BSPrice(optionType string, spot, strike, t, r, sigma float64) float64 {
 
 // BSGreeks computes Black-Scholes Greeks for a European "call" or "put".
 // Theta is returned per calendar day (/365) and Vega per 1% IV change (/100).
-func BSGreeks(optionType string, spot, strike, t, r, sigma float64) broker.Greeks {
+func BSGreeks(optionType string, spot, strike, t, r, sigma float64) domain.Greeks {
 	if spot <= 0 || strike <= 0 || t <= 0 || sigma <= 0 {
-		return broker.Greeks{}
+		return domain.Greeks{}
 	}
 
 	sqrtT := math.Sqrt(t)
@@ -75,7 +75,7 @@ func BSGreeks(optionType string, spot, strike, t, r, sigma float64) broker.Greek
 		thetaAnnual = -(spot*pdfD1*sigma)/(2*sqrtT) - r*discK*normCDF(d2)
 	}
 
-	return broker.Greeks{
+	return domain.Greeks{
 		Delta: delta,
 		Gamma: gamma,
 		Theta: thetaAnnual / 365.0,
@@ -153,7 +153,7 @@ func ImpliedVolatility(optionType string, marketPrice, spot, strike, t, r float6
 }
 
 // ComputeContractGreeks derives local Black-Scholes IV and Greeks from raw market quotes using whole-day DTE.
-func ComputeContractGreeks(c broker.OptionContract, spot float64, dte int, r float64) broker.OptionContract {
+func ComputeContractGreeks(c domain.OptionContract, spot float64, dte int, r float64) domain.OptionContract {
 	if dte <= 0 {
 		return c
 	}
@@ -162,8 +162,8 @@ func ComputeContractGreeks(c broker.OptionContract, spot float64, dte int, r flo
 
 // ComputeContractGreeksWithTime derives local Black-Scholes IV and Greeks using an exact year fraction tYears.
 // Always clears any pre-existing Greeks on the contract so a failed IV inversion never leaves stale values.
-func ComputeContractGreeksWithTime(c broker.OptionContract, spot, tYears, r float64) broker.OptionContract {
-	c.Greeks = broker.Greeks{}
+func ComputeContractGreeksWithTime(c domain.OptionContract, spot, tYears, r float64) domain.OptionContract {
+	c.Greeks = domain.Greeks{}
 	if spot <= 0 || tYears <= 0 {
 		return c
 	}
@@ -209,7 +209,7 @@ func ComputeContractGreeksWithTime(c broker.OptionContract, spot, tYears, r floa
 }
 
 // EnrichChainGreeks computes local Black-Scholes IV and Greeks across an option chain using whole-day DTE.
-func EnrichChainGreeks(chain []broker.OptionContract, spot float64, dte int, r float64, overwrite bool) []broker.OptionContract {
+func EnrichChainGreeks(chain []domain.OptionContract, spot float64, dte int, r float64, overwrite bool) []domain.OptionContract {
 	if dte <= 0 {
 		return chain
 	}
@@ -218,11 +218,11 @@ func EnrichChainGreeks(chain []broker.OptionContract, spot float64, dte int, r f
 
 // EnrichChainGreeksWithTime computes local Black-Scholes IV and Greeks across an option chain using tYears.
 // When overwrite is true, all contracts are recomputed from raw quotes; otherwise only missing Greeks are filled.
-func EnrichChainGreeksWithTime(chain []broker.OptionContract, spot, tYears, r float64, overwrite bool) []broker.OptionContract {
+func EnrichChainGreeksWithTime(chain []domain.OptionContract, spot, tYears, r float64, overwrite bool) []domain.OptionContract {
 	if len(chain) == 0 || spot <= 0 || tYears <= 0 {
 		return chain
 	}
-	out := make([]broker.OptionContract, len(chain))
+	out := make([]domain.OptionContract, len(chain))
 	for i, c := range chain {
 		if overwrite || (c.Greeks.Delta == 0 && c.Greeks.MidIV == 0) {
 			out[i] = ComputeContractGreeksWithTime(c, spot, tYears, r)

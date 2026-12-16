@@ -10,10 +10,11 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/scanner"
-	"lazyoption/internal/scheduler"
 	"lazyoption/internal/store"
 )
 
@@ -68,7 +69,7 @@ type Result struct {
 	RealizedPL          float64           `json:"realized_pl"`
 	UnrealizedPL        float64           `json:"unrealized_pl"`
 	TotalCommissions    float64           `json:"total_commissions"`
-	EquityCurve         []sim.EquityPoint `json:"equity_curve"`
+	EquityCurve         []domain.EquityPoint `json:"equity_curve"`
 	FinalPositions      []broker.Position `json:"final_positions"`
 	Ledger              []sim.LedgerEvent `json:"ledger"`
 }
@@ -76,15 +77,15 @@ type Result struct {
 // Runner drives Scanner and Executor over historical market data using a virtual Clock.
 type Runner struct {
 	store store.ExecutionStore
-	clock *sim.Clock
+	clock *domain.Clock
 	md    MarketDataSource
 	cfg   Config
 }
 
 // New constructs a replay Runner backed by an isolated ExecutionStore (typically *store.ReplayStore).
-func New(st store.ExecutionStore, clock *sim.Clock, md MarketDataSource, cfg Config) *Runner {
+func New(st store.ExecutionStore, clock *domain.Clock, md MarketDataSource, cfg Config) *Runner {
 	if clock == nil {
-		clock = sim.NewClock(cfg.From)
+		clock = domain.NewClock(cfg.From)
 	}
 	return &Runner{
 		store: st,
@@ -436,7 +437,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			}
 		}
 
-		inRegularHours := scheduler.IsRegularMarketHours(t)
+		inRegularHours := marketclock.IsRegularMarketHours(t)
 
 		if inRegularHours && simBroker.HasOpenOrders() {
 			supRes, supErr := ex.SuperviseOpenOrders(ctx)
@@ -636,12 +637,12 @@ func CopySelectedStrategies(src, dst store.Store, ids []int64) ([]store.Strategy
 	return snapshots, nil
 }
 
-func computeMaxDrawdownPct(curve []sim.EquityPoint, initialEquity float64) float64 {
+func computeMaxDrawdownPct(curve []domain.EquityPoint, initialEquity float64) float64 {
 	pct, _ := computeMaxDrawdown(curve, initialEquity)
 	return pct
 }
 
-func computeMaxDrawdown(curve []sim.EquityPoint, initialEquity float64) (float64, float64) {
+func computeMaxDrawdown(curve []domain.EquityPoint, initialEquity float64) (float64, float64) {
 	if len(curve) == 0 {
 		return 0, 0
 	}
@@ -670,7 +671,7 @@ func computeMaxDrawdown(curve []sim.EquityPoint, initialEquity float64) (float64
 }
 
 func sessionBoundsOrDefault(d time.Time, loc *time.Location) (time.Time, time.Time) {
-	if openT, closeT, ok := scheduler.SessionBounds(d); ok {
+	if openT, closeT, ok := marketclock.SessionBounds(d); ok {
 		return openT, closeT
 	}
 	return time.Date(d.Year(), d.Month(), d.Day(), 9, 30, 0, 0, loc),

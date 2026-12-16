@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"lazyoption/internal/domain"
 )
 
 // ErrNotConfigured is returned when no real brokerage credentials are configured.
@@ -32,33 +34,11 @@ type Position struct {
 	DateAcquired    string  `json:"date_acquired"`
 }
 
-// Greeks holds option sensitivities.
-type Greeks struct {
-	Delta float64 `json:"delta"`
-	Gamma float64 `json:"gamma"`
-	Theta float64 `json:"theta"`
-	Vega  float64 `json:"vega"`
-	MidIV float64 `json:"mid_iv"`
-}
+// Greeks holds option sensitivities (aliased from domain.Greeks).
+type Greeks = domain.Greeks
 
-// OptionContract represents a single option contract in a chain.
-type OptionContract struct {
-	Symbol         string  `json:"symbol"`
-	Underlying     string  `json:"underlying"`
-	OptionType     string  `json:"option_type"` // "put" or "call"
-	Strike         float64 `json:"strike"`
-	ExpirationDate string  `json:"expiration_date"`
-	Bid            float64 `json:"bid"`
-	Ask            float64 `json:"ask"`
-	BidSize        uint32  `json:"bid_size,omitempty"`
-	AskSize        uint32  `json:"ask_size,omitempty"`
-	Last           float64 `json:"last"`
-	Volume         int64   `json:"volume"`
-	OpenInterest      int64   `json:"open_interest"`
-	PennyProgram      bool    `json:"penny_program,omitempty"`
-	MinPriceIncrement float64 `json:"min_price_increment,omitempty"`
-	Greeks            Greeks  `json:"greeks"`
-}
+// OptionContract represents a single option contract in a chain (aliased from domain.OptionContract).
+type OptionContract = domain.OptionContract
 
 // OrderLeg represents a single leg in a broker order request.
 type OrderLeg struct {

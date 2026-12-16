@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"lazyoption/internal/marketdata"
+	"lazyoption/internal/marketdata/marketdatatest"
 )
 
 func TestParquetStore_ContractSuite(t *testing.T) {
-	marketdata.RunCacheStoreContractSuite(t, func(t *testing.T) marketdata.CacheStore {
+	marketdatatest.RunCacheStoreContractSuite(t, func(t *testing.T) marketdata.CacheStore {
 		t.Helper()
 		s, err := Open(t.TempDir())
 		if err != nil {

@@ -13,7 +13,7 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
-	"lazyoption/internal/scheduler"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/store"
 )
 
@@ -102,7 +102,7 @@ func parseOCCExpirationDate(sym string) (string, bool) {
 	}
 	yymmdd := norm[len(norm)-15 : len(norm)-9]
 	expDate := "20" + yymmdd[0:2] + "-" + yymmdd[2:4] + "-" + yymmdd[4:6]
-	if _, err := time.ParseInLocation("2006-01-02", expDate, scheduler.NYLocation()); err != nil {
+	if _, err := time.ParseInLocation("2006-01-02", expDate, marketclock.NYLocation()); err != nil {
 		return "", false
 	}
 	return expDate, true
@@ -113,12 +113,12 @@ func expirationSessionBounds(expiration string) (openT, closeT time.Time, ok boo
 	if exp == "" {
 		return time.Time{}, time.Time{}, false
 	}
-	loc := scheduler.NYLocation()
+	loc := marketclock.NYLocation()
 	d, err := time.ParseInLocation("2006-01-02", exp, loc)
 	if err != nil {
 		return time.Time{}, time.Time{}, false
 	}
-	if sOpen, sClose, isTrading := scheduler.SessionBounds(d); isTrading {
+	if sOpen, sClose, isTrading := marketclock.SessionBounds(d); isTrading {
 		return sOpen, sClose, true
 	}
 	return time.Date(d.Year(), d.Month(), d.Day(), 9, 30, 0, 0, loc),
@@ -194,14 +194,14 @@ func activeTradeGroupLegsAt(tg *store.TradeGroupRecord, now time.Time) []store.S
 }
 
 func sessionsOpenedAfter(afterTime, now time.Time) int {
-	loc := scheduler.NYLocation()
+	loc := marketclock.NYLocation()
 	curET := afterTime.In(loc)
 	endET := now.In(loc)
 	d := time.Date(curET.Year(), curET.Month(), curET.Day(), 12, 0, 0, 0, loc).AddDate(0, 0, 1)
 	endDay := time.Date(endET.Year(), endET.Month(), endET.Day(), 12, 0, 0, 0, loc)
 	count := 0
 	for !d.After(endDay) {
-		if openT, _, isTrading := scheduler.SessionBounds(d); isTrading {
+		if openT, _, isTrading := marketclock.SessionBounds(d); isTrading {
 			if !now.Before(openT) {
 				count++
 			}

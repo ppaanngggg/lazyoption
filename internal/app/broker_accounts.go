@@ -10,7 +10,7 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
-	"lazyoption/internal/scheduler"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/store"
 )
 
@@ -409,7 +409,7 @@ func (s *Service) recordAccountEquitySnapshot(accountID int64, bal broker.Balanc
 	realizedPL, _ := s.store.GetAccountRealizedPL(accountID)
 	_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
 		BrokerAccountID: accountID,
-		TradingDate:     now.In(scheduler.NYLocation()).Format("2006-01-02"),
+		TradingDate:     now.In(marketclock.NYLocation()).Format("2006-01-02"),
 		Timestamp:       now.UTC().Format(time.RFC3339),
 		TotalEquity:     bal.TotalEquity,
 		TotalCash:       bal.TotalCash,

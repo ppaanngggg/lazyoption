@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"lazyoption/internal/broker"
+	"lazyoption/internal/domain"
 )
 
 type resolvedLeg struct {
 	spec     LegSpec
-	contract broker.OptionContract
+	contract domain.OptionContract
 	exp      string
 	dte      int
 	tYears   float64
@@ -24,7 +24,7 @@ func EvaluateStrategySpec(
 	spec StrategySpec,
 	symbol string,
 	ctx MarketContext,
-	chains map[string][]broker.OptionContract,
+	chains map[string][]domain.OptionContract,
 ) ([]SignalCandidate, error) {
 	spec = NormalizeSpec(spec)
 	if err := ValidateSpec(spec); err != nil {
@@ -38,7 +38,7 @@ func EvaluateStrategySpec(
 		exp    string
 		dte    int
 		tYears float64
-		chain  []broker.OptionContract
+		chain  []domain.OptionContract
 	}
 	minDTE, maxDTE := spec.DTEBounds()
 	expList := make([]string, 0, len(chains))
@@ -212,7 +212,7 @@ func topoSortLegs(legs []LegSpec) ([]LegSpec, error) {
 	return out, nil
 }
 
-func passLegLiquidity(c broker.OptionContract, liq LegLiquidity, side string, pricing PricingMode) bool {
+func passLegLiquidity(c domain.OptionContract, liq LegLiquidity, side string, pricing PricingMode) bool {
 	if c.Ask <= 0 && c.Bid <= 0 {
 		return false
 	}
@@ -242,11 +242,11 @@ func passLegLiquidity(c broker.OptionContract, liq LegLiquidity, side string, pr
 	return true
 }
 
-func legPriceForSide(c broker.OptionContract, side string, pricing PricingMode) float64 {
+func legPriceForSide(c domain.OptionContract, side string, pricing PricingMode) float64 {
 	return legPriceForSideWithConcession(c, side, pricing, 0)
 }
 
-func legPriceForSideWithConcession(c broker.OptionContract, side string, pricing PricingMode, concession float64) float64 {
+func legPriceForSideWithConcession(c domain.OptionContract, side string, pricing PricingMode, concession float64) float64 {
 	if pricing == PricingNatural {
 		if side == "sell" {
 			return c.Bid
@@ -284,16 +284,16 @@ func legPriceForSideWithConcession(c broker.OptionContract, side string, pricing
 
 func selectContractsForLeg(
 	leg LegSpec,
-	chain []broker.OptionContract,
+	chain []domain.OptionContract,
 	spot float64,
 	chosen map[string]resolvedLeg,
 	pricing PricingMode,
 	anchorCap int,
-) []broker.OptionContract {
+) []domain.OptionContract {
 	sel := leg.Selector
 	switch sel.Mode {
 	case "delta":
-		var matches []broker.OptionContract
+		var matches []domain.OptionContract
 		for _, c := range chain {
 			if !strings.EqualFold(c.OptionType, leg.Right) {
 				continue
@@ -321,7 +321,7 @@ func selectContractsForLeg(
 		return matches
 
 	case "atm":
-		var best *broker.OptionContract
+		var best *domain.OptionContract
 		bestDist := math.MaxFloat64
 		for i := range chain {
 			c := chain[i]
@@ -341,7 +341,7 @@ func selectContractsForLeg(
 		if best == nil {
 			return nil
 		}
-		return []broker.OptionContract{*best}
+		return []domain.OptionContract{*best}
 
 	case "offset_from":
 		anchor, ok := chosen[sel.AnchorLegID]
@@ -349,7 +349,7 @@ func selectContractsForLeg(
 			return nil
 		}
 		targetStrike := anchor.contract.Strike + sel.StrikeOffset
-		var best *broker.OptionContract
+		var best *domain.OptionContract
 		bestErr := math.MaxFloat64
 		for i := range chain {
 			c := chain[i]
@@ -379,14 +379,14 @@ func selectContractsForLeg(
 		if best == nil {
 			return nil
 		}
-		return []broker.OptionContract{*best}
+		return []domain.OptionContract{*best}
 
 	case "delta_from":
 		anchor, ok := chosen[sel.AnchorLegID]
 		if !ok {
 			return nil
 		}
-		var best *broker.OptionContract
+		var best *domain.OptionContract
 		bestDist := math.MaxFloat64
 		target := (sel.MinDelta + sel.MaxDelta) / 2.0
 		for i := range chain {
@@ -419,7 +419,7 @@ func selectContractsForLeg(
 		if best == nil {
 			return nil
 		}
-		return []broker.OptionContract{*best}
+		return []domain.OptionContract{*best}
 	}
 	return nil
 }
@@ -969,7 +969,7 @@ func round2(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
-func inDeltaRange(g broker.Greeks, minD, maxD float64) bool {
+func inDeltaRange(g domain.Greeks, minD, maxD float64) bool {
 	if math.IsNaN(g.Delta) || math.IsNaN(g.MidIV) {
 		return false
 	}

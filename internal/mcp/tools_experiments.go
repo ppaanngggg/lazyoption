@@ -8,7 +8,7 @@ import (
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/store"
 )
@@ -69,7 +69,7 @@ type experimentSummary struct {
 	FinalPositions      []broker.Position           `json:"final_positions"`
 	Performance         []store.StrategyPerformance `json:"performance"`
 	TradeSummary        *app.ExperimentTradeSummary `json:"trade_summary,omitempty"`
-	EquityCurve         []sim.EquityPoint           `json:"equity_curve,omitempty"`
+	EquityCurve         []domain.EquityPoint           `json:"equity_curve,omitempty"`
 	StrategiesSnapshot  []store.StrategyRecord      `json:"strategies_snapshot,omitempty"`
 	ProgressPct         float64                     `json:"progress_pct,omitempty"`
 	CompletedDays       int                         `json:"completed_days,omitempty"`

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/replay"
@@ -194,7 +194,7 @@ func (s *Service) recoverInterruptedExperiments() {
 type ExperimentDetail struct {
 	store.ExperimentRecord
 	EquityCurvePoints int                         `json:"equity_curve_points"`
-	EquityCurve       []sim.EquityPoint           `json:"equity_curve"`
+	EquityCurve       []domain.EquityPoint           `json:"equity_curve"`
 	FinalPositions    []broker.Position           `json:"final_positions"`
 	Performance       []store.StrategyPerformance `json:"performance"`
 	ProgressPct       float64                     `json:"progress_pct,omitempty"`
@@ -285,17 +285,17 @@ func (s *Service) toExperimentDetail(rec store.ExperimentRecord, includeEquityCu
 	dto := ExperimentDetail{
 		ExperimentRecord:  rec,
 		EquityCurvePoints: equityPointCount,
-		EquityCurve:       []sim.EquityPoint{},
+		EquityCurve:       []domain.EquityPoint{},
 		FinalPositions:    []broker.Position{},
 		Performance:       []store.StrategyPerformance{},
 	}
 
 	if includeEquityCurve {
 		if pts, err := s.store.ListExperimentEquityPoints(rec.ID); err == nil && len(pts) > 0 {
-			dto.EquityCurve = make([]sim.EquityPoint, 0, len(pts))
+			dto.EquityCurve = make([]domain.EquityPoint, 0, len(pts))
 			for _, pt := range pts {
 				ts, _ := time.Parse(time.RFC3339, pt.Timestamp)
-				dto.EquityCurve = append(dto.EquityCurve, sim.EquityPoint{
+				dto.EquityCurve = append(dto.EquityCurve, domain.EquityPoint{
 					Timestamp:    ts,
 					TotalEquity:  pt.TotalEquity,
 					TotalCash:    pt.TotalCash,
@@ -315,7 +315,7 @@ func (s *Service) toExperimentDetail(rec store.ExperimentRecord, includeEquityCu
 		_ = json.Unmarshal([]byte(rec.PerformanceJSON), &dto.Performance)
 	}
 	if dto.EquityCurve == nil {
-		dto.EquityCurve = []sim.EquityPoint{}
+		dto.EquityCurve = []domain.EquityPoint{}
 	}
 	if dto.FinalPositions == nil {
 		dto.FinalPositions = []broker.Position{}
@@ -673,7 +673,7 @@ func (s *Service) executeExperimentAsync(
 		}
 	}
 
-	clock := sim.NewClock(fromDate)
+	clock := domain.NewClock(fromDate)
 	memStore := store.NewReplayStore(rec.StrategiesSnapshot, clock.Now)
 
 	defer s.clearExperimentProgress(rec.ID)

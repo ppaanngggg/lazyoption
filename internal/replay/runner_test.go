@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/store"
 )
@@ -21,7 +21,7 @@ type barSnapshot struct {
 }
 
 type fakeMarketSource struct {
-	clock *sim.Clock
+	clock *domain.Clock
 	bars  []barSnapshot
 }
 
@@ -173,7 +173,7 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	// Day 4 (May 29, 2026 16:00): SPY=500 -> 505C expires OTM, keeping shares & premium.
 	d4 := time.Date(2026, 5, 29, 16, 0, 0, 0, loc)
 
-	clock := sim.NewClock(d1)
+	clock := domain.NewClock(d1)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -318,7 +318,7 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 		},
 	}
 
-	clock := sim.NewClock(t0935)
+	clock := domain.NewClock(t0935)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -431,7 +431,7 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 	loc := nyLocation()
 	t1 := time.Date(2026, 5, 4, 0, 0, 0, 0, loc)
 	t2 := time.Date(2026, 5, 5, 0, 0, 0, 0, loc)
-	md := &fakeMarketSource{clock: sim.NewClock(t1)}
+	md := &fakeMarketSource{clock: domain.NewClock(t1)}
 
 	// nil market data source
 	if _, err := New(st, nil, nil, Config{From: t1, To: t2}).Run(context.Background()); err == nil {
@@ -448,7 +448,7 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 	}
 	// Canceled context
 	mdWithBar := &fakeMarketSource{
-		clock: sim.NewClock(t1),
+		clock: domain.NewClock(t1),
 		bars:  []barSnapshot{{ts: time.Date(2026, 5, 4, 10, 0, 0, 0, loc), spot: 500}},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -461,7 +461,7 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 	if dd := computeMaxDrawdownPct(nil, 100); dd != 0 {
 		t.Fatalf("expected 0 drawdown for empty curve, got %f", dd)
 	}
-	dd := computeMaxDrawdownPct([]sim.EquityPoint{
+	dd := computeMaxDrawdownPct([]domain.EquityPoint{
 		{TotalEquity: 100},
 		{TotalEquity: 120},
 		{TotalEquity: 90}, // 25% drawdown from 120
@@ -471,7 +471,7 @@ func TestRunner_ValidationAndCancellation(t *testing.T) {
 		t.Fatalf("expected 25%% max drawdown, got %.4f%%", dd)
 	}
 	// Day-1 drawdown from initialEquity > curve[0].TotalEquity must be captured.
-	ddDay1 := computeMaxDrawdownPct([]sim.EquityPoint{
+	ddDay1 := computeMaxDrawdownPct([]domain.EquityPoint{
 		{TotalEquity: 95000}, // 5% loss on day 1 from 100,000 initial equity
 		{TotalEquity: 98000},
 	}, 100000)
@@ -518,7 +518,7 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	t1000 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
 	t1400 := time.Date(2026, 5, 4, 14, 0, 0, 0, loc)
 
-	clock := sim.NewClock(t1000)
+	clock := domain.NewClock(t1000)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -613,7 +613,7 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 
 	loc := nyLocation()
 	day := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
-	clock := sim.NewClock(day)
+	clock := domain.NewClock(day)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -657,7 +657,7 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 	ttlSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 
 	loc := nyLocation()
-	clock := sim.NewClock(time.Date(2026, 5, 4, 10, 0, 0, 0, loc))
+	clock := domain.NewClock(time.Date(2026, 5, 4, 10, 0, 0, 0, loc))
 	st := store.NewReplayStore([]store.StrategyRecord{
 		{
 			ID:          1,
@@ -773,7 +773,7 @@ func TestRunner_0DTE_HoldToExpiration_ClosesTradeGroupsAndReusesSlots(t *testing
 	d2Open := time.Date(2026, 5, 5, 10, 0, 0, 0, loc)
 	d2Close := time.Date(2026, 5, 5, 16, 0, 0, 0, loc)
 
-	clock := sim.NewClock(d1Open)
+	clock := domain.NewClock(d1Open)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -887,7 +887,7 @@ func TestRunner_IntervalSchedule_NoScanAtOrAfterExitMinutesBeforeClose(t *testin
 	t1545 := time.Date(2026, 5, 4, 15, 45, 0, 0, loc)
 	t1600 := time.Date(2026, 5, 4, 16, 0, 0, 0, loc)
 
-	clock := sim.NewClock(t1530)
+	clock := domain.NewClock(t1530)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -944,7 +944,7 @@ func TestRunner_OnProgress_ReportsStartAndCompletion(t *testing.T) {
 	d2Open := time.Date(2026, 5, 5, 10, 0, 0, 0, loc)
 	d2Close := time.Date(2026, 5, 5, 16, 0, 0, 0, loc)
 
-	clock := sim.NewClock(d1Open)
+	clock := domain.NewClock(d1Open)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -1002,7 +1002,7 @@ func TestRunner_EarlyCloseSkipsExactCloseTrigger(t *testing.T) {
 	loc := nyLocation()
 	openT := time.Date(2025, 7, 3, 9, 30, 0, 0, loc)
 	closeT := time.Date(2025, 7, 3, 13, 0, 0, 0, loc)
-	clock := sim.NewClock(openT)
+	clock := domain.NewClock(openT)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{
@@ -1079,7 +1079,7 @@ func TestRunner_ConditionalEODBreachExit_IgnoresMiddayBreachAndClosesAtEOD(t *te
 		}
 	}
 
-	clock := sim.NewClock(t1000)
+	clock := domain.NewClock(t1000)
 	md := &fakeMarketSource{
 		clock: clock,
 		bars: []barSnapshot{

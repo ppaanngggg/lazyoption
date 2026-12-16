@@ -1,20 +1,21 @@
-package marketdata
+package marketdatatest
 
 import (
 	"context"
 	"testing"
 	"time"
 
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
+	"lazyoption/internal/marketdata"
 )
 
 // RunCacheStoreContractSuite verifies every method and invariant of a CacheStore implementation.
-func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheStore) {
+func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) marketdata.CacheStore) {
 	t.Helper()
 
 	t.Run("WriteReadAndExistence", func(t *testing.T) {
 		cs := newStore(t)
-		loc := NYLocation()
+		loc := marketdata.NYLocation()
 		t0930 := time.Date(2026, 11, 2, 9, 30, 0, 0, loc)
 		t1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc)
 
@@ -22,14 +23,14 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			t.Fatal("fresh store reported existing partitions")
 		}
 
-		sz1, err := cs.WriteUnderlyingBars("SPY", "2026-11-02", []UnderlyingBar{
+		sz1, err := cs.WriteUnderlyingBars("SPY", "2026-11-02", []marketdata.UnderlyingBar{
 			{TsNs: t0930.UnixNano(), Open: 580, High: 581, Low: 579, Close: 580.5, Volume: 100},
 			{TsNs: t1000.UnixNano(), Open: 580.5, High: 582, Low: 580, Close: 581.5, Volume: 200},
 		})
 		if err != nil || sz1 <= 0 {
 			t.Fatalf("WriteUnderlyingBars = (%d, %v)", sz1, err)
 		}
-		szDef, err := cs.WriteOptionDefinitions("SPY", "2026-11-02", []OptionDefinition{
+		szDef, err := cs.WriteOptionDefinitions("SPY", "2026-11-02", []marketdata.OptionDefinition{
 			{
 				RawSymbol:          "SPY   261102P00570000",
 				InstrumentID:       1001,
@@ -52,7 +53,7 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		if err != nil || szDef <= 0 {
 			t.Fatalf("WriteOptionDefinitions = (%d, %v)", szDef, err)
 		}
-		sz3, err := cs.WriteOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02", []OptionQuote{
+		sz3, err := cs.WriteOptionExpirationQuotes("SPY", "2026-11-02", "2026-11-02", []marketdata.OptionQuote{
 			{TsRecvNs: t0930.UnixNano(), TsEventNs: t0930.UnixNano() - 5_000_000_000, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 0.9, Ask: 1.0, BidSize: 42, AskSize: 55, Last: 0.95, LastSize: 3, Side: "B", Flags: 128},
 			{TsRecvNs: t1000.UnixNano(), TsEventNs: t1000.UnixNano() - 2_000_000_000, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1.1, Ask: 1.2, BidSize: 80, AskSize: 64, Last: 1.15, LastSize: 7, Side: "A", Flags: 128},
 		})
@@ -87,8 +88,8 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 		}
 
 		// ReplayProvider integration, monotonic cursor, backward-clock reset & no-lookahead check
-		clock := sim.NewClock(t0930.Add(time.Minute))
-		prov := NewReplayProvider(cs, clock)
+		clock := domain.NewClock(t0930.Add(time.Minute))
+		prov := marketdata.NewReplayProvider(cs, clock)
 		intraday, err := prov.GetIntradayBars(context.Background(), "SPY", t0930, t1000.Add(time.Minute))
 		if err != nil || len(intraday) != 1 {
 			t.Fatalf("GetIntradayBars early = (%d, %v), want 1 (no lookahead)", len(intraday), err)
@@ -112,7 +113,7 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 
 	t.Run("InventoryDeleteAndClear", func(t *testing.T) {
 		cs := newStore(t)
-		loc := NYLocation()
+		loc := marketdata.NYLocation()
 		tJan := time.Date(2026, 1, 2, 10, 0, 0, 0, loc).UnixNano()
 		tNov := time.Date(2026, 11, 2, 10, 0, 0, 0, loc).UnixNano()
 
@@ -120,8 +121,8 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) CacheS
 			date string
 			ts   int64
 		}{{"2026-01-02", tJan}, {"2026-11-02", tNov}} {
-			_, _ = cs.WriteUnderlyingBars("SPY", tc.date, []UnderlyingBar{{TsNs: tc.ts, Close: 580}})
-			_, _ = cs.WriteOptionExpirationQuotes("SPY", tc.date, tc.date, []OptionQuote{{TsRecvNs: tc.ts, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1, Ask: 1.1}})
+			_, _ = cs.WriteUnderlyingBars("SPY", tc.date, []marketdata.UnderlyingBar{{TsNs: tc.ts, Close: 580}})
+			_, _ = cs.WriteOptionExpirationQuotes("SPY", tc.date, tc.date, []marketdata.OptionQuote{{TsRecvNs: tc.ts, RawSymbol: "SPY   261102P00570000", OptionType: "put", Strike: 570, Bid: 1, Ask: 1.1}})
 		}
 
 		inv, err := cs.Inventory()

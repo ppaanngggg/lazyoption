@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"lazyoption/internal/broker"
+	"lazyoption/internal/domain"
 )
 
 func TestBSPrice_PutCallParity(t *testing.T) {
@@ -90,9 +90,9 @@ func TestEvaluateStrategy_RawZeroGreeks(t *testing.T) {
 	tYears := 30.0 / 365.0
 	sigma := 0.30
 
-	mkRaw := func(sym, optType string, strike float64) broker.OptionContract {
+	mkRaw := func(sym, optType string, strike float64) domain.OptionContract {
 		mid := BSPrice(optType, spot, strike, tYears, DefaultRiskFreeRate, sigma)
-		return broker.OptionContract{
+		return domain.OptionContract{
 			Symbol:         sym,
 			Underlying:     "AAPL",
 			OptionType:     optType,
@@ -106,7 +106,7 @@ func TestEvaluateStrategy_RawZeroGreeks(t *testing.T) {
 		}
 	}
 
-	chains := map[string][]broker.OptionContract{
+	chains := map[string][]domain.OptionContract{
 		exp: {
 			mkRaw("AAPL_170P", "put", 170),
 			mkRaw("AAPL_175P", "put", 175),
@@ -185,12 +185,12 @@ func TestEvaluateStrategy_0DTE_Intraday(t *testing.T) {
 	spot := 580.0
 	sigma := 0.28
 
-	mkRaw := func(sym, exp, optType string, strike, tYears float64) broker.OptionContract {
+	mkRaw := func(sym, exp, optType string, strike, tYears float64) domain.OptionContract {
 		mid := BSPrice(optType, spot, strike, tYears, DefaultRiskFreeRate, sigma)
 		spread := math.Max(0.01, mid*0.05)
 		bid := math.Max(0.01, mid-spread)
 		ask := mid + spread
-		return broker.OptionContract{
+		return domain.OptionContract{
 			Symbol:         sym,
 			Underlying:     "SPY",
 			OptionType:     optType,
@@ -203,7 +203,7 @@ func TestEvaluateStrategy_0DTE_Intraday(t *testing.T) {
 		}
 	}
 
-	chains := map[string][]broker.OptionContract{
+	chains := map[string][]domain.OptionContract{
 		expToday: {
 			mkRaw("SPY_0DTE_573P", expToday, "put", 573, tIntraday),
 			mkRaw("SPY_0DTE_578P", expToday, "put", 578, tIntraday),
@@ -423,7 +423,7 @@ func TestComputeAndEnrichGreeks_FallbacksAndOverwrite(t *testing.T) {
 	lastPx := BSPrice("put", spot, 180, tYears, DefaultRiskFreeRate, 0.30)
 
 	// Bid=0, Ask=0, Last>0 falls back to Last
-	cLast := ComputeContractGreeks(broker.OptionContract{
+	cLast := ComputeContractGreeks(domain.OptionContract{
 		OptionType: "put",
 		Strike:     180,
 		Last:       lastPx,
@@ -433,7 +433,7 @@ func TestComputeAndEnrichGreeks_FallbacksAndOverwrite(t *testing.T) {
 	}
 
 	// All-zero prices leave Greeks zeroed without panic
-	cZero := ComputeContractGreeks(broker.OptionContract{
+	cZero := ComputeContractGreeks(domain.OptionContract{
 		OptionType: "put",
 		Strike:     180,
 	}, spot, dte, DefaultRiskFreeRate)
@@ -442,18 +442,18 @@ func TestComputeAndEnrichGreeks_FallbacksAndOverwrite(t *testing.T) {
 	}
 
 	// overwrite=false preserves existing Greeks; overwrite=true recomputes
-	existing := broker.OptionContract{
+	existing := domain.OptionContract{
 		OptionType: "put",
 		Strike:     180,
 		Bid:        lastPx - 0.05,
 		Ask:        lastPx + 0.05,
-		Greeks:     broker.Greeks{Delta: -0.99, MidIV: 0.99},
+		Greeks:     domain.Greeks{Delta: -0.99, MidIV: 0.99},
 	}
-	kept := EnrichChainGreeksWithTime([]broker.OptionContract{existing}, spot, tYears, DefaultRiskFreeRate, false)
+	kept := EnrichChainGreeksWithTime([]domain.OptionContract{existing}, spot, tYears, DefaultRiskFreeRate, false)
 	if kept[0].Greeks.Delta != -0.99 || kept[0].Greeks.MidIV != 0.99 {
 		t.Fatalf("expected overwrite=false to preserve existing Greeks, got %+v", kept[0].Greeks)
 	}
-	recomputed := EnrichChainGreeksWithTime([]broker.OptionContract{existing}, spot, tYears, DefaultRiskFreeRate, true)
+	recomputed := EnrichChainGreeksWithTime([]domain.OptionContract{existing}, spot, tYears, DefaultRiskFreeRate, true)
 	if math.Abs(recomputed[0].Greeks.MidIV-0.30) > 1e-3 {
 		t.Fatalf("expected overwrite=true to recompute IV~0.30, got %+v", recomputed[0].Greeks)
 	}
@@ -562,20 +562,20 @@ func TestEvaluateStrategy_FailedIVSolverRejectedWhenMinDeltaZero(t *testing.T) {
 
 	// Contract whose mid is below intrinsic (deep ITM put: K=590, intrinsic=10, mid=9.50)
 	// and contract whose implied vol exceeds maxBSVol=5.0 -> both fail IV inversion, leaving Delta=0, MidIV=0.
-	failedPut := broker.OptionContract{
+	failedPut := domain.OptionContract{
 		Symbol: "SPY_FAILED_ITM_P", Underlying: "SPY", OptionType: "put", Strike: 590,
 		ExpirationDate: exp, Bid: 9.40, Ask: 9.60, OpenInterest: 1000, Volume: 500,
 	}
-	failedVolPut := broker.OptionContract{
+	failedVolPut := domain.OptionContract{
 		Symbol: "SPY_FAILED_VOL_P", Underlying: "SPY", OptionType: "put", Strike: 560,
 		ExpirationDate: exp, Bid: 5.00, Ask: 5.20, OpenInterest: 1000, Volume: 500,
 	}
-	failedCall := broker.OptionContract{
+	failedCall := domain.OptionContract{
 		Symbol: "SPY_FAILED_VOL_C", Underlying: "SPY", OptionType: "call", Strike: 600,
 		ExpirationDate: exp, Bid: 5.00, Ask: 5.20, OpenInterest: 1000, Volume: 500,
 	}
 
-	chains := map[string][]broker.OptionContract{
+	chains := map[string][]domain.OptionContract{
 		exp: {failedPut, failedVolPut, failedCall},
 	}
 	ctx := MarketContext{
@@ -616,9 +616,9 @@ func TestEvaluateStrategy_FailedIVSolverRejectedWhenMinDeltaZero(t *testing.T) {
 
 	// overwrite=true must also clear stale Greeks when IV inversion fails.
 	stale := failedVolPut
-	stale.Greeks = broker.Greeks{Delta: -0.25, MidIV: 0.30}
+	stale.Greeks = domain.Greeks{Delta: -0.25, MidIV: 0.30}
 	tYears, _ := TimeToExpirationYears(exp, now)
-	enriched := EnrichChainGreeksWithTime([]broker.OptionContract{stale}, spot, tYears, DefaultRiskFreeRate, true)
+	enriched := EnrichChainGreeksWithTime([]domain.OptionContract{stale}, spot, tYears, DefaultRiskFreeRate, true)
 	if enriched[0].Greeks.Delta != 0 || enriched[0].Greeks.MidIV != 0 {
 		t.Fatalf("expected overwrite=true to clear stale Greeks on IV failure, got %+v", enriched[0].Greeks)
 	}
@@ -627,7 +627,7 @@ func TestEvaluateStrategy_FailedIVSolverRejectedWhenMinDeltaZero(t *testing.T) {
 func TestZeroBidSellRejected_BuyAllowed_AndNoStaleLastDelta(t *testing.T) {
 	// 1. passLegLiquidity + legPriceForSide: zero-bid SELL must be rejected under PricingMid,
 	// while zero-bid BUY (e.g. bid=0, ask=0.01 protective wing) must be allowed.
-	zeroBidContract := broker.OptionContract{
+	zeroBidContract := domain.OptionContract{
 		Symbol: "SPY_500P", OptionType: "put", Strike: 500, Bid: 0.0, Ask: 0.02, Last: 0.85, Volume: 100,
 	}
 	if passLegLiquidity(zeroBidContract, LegLiquidity{}, "sell", PricingMid) {
@@ -657,7 +657,7 @@ func TestComputeContractGreeksWithTime_ITMZeroTimeValueFallback(t *testing.T) {
 	tYears := 2.0 / (365.0 * 24.0 * 60.0) // 2 minutes to expiry
 
 	// Deep ITM put trading at/below intrinsic (mid = 1.995 <= intrinsic ≈ 1.9999) -> must fall back to Delta = -1.0.
-	itmPut := broker.OptionContract{
+	itmPut := domain.OptionContract{
 		Symbol: "SPY_600P", OptionType: "put", Strike: 600, Bid: 1.98, Ask: 2.01,
 	}
 	gp := ComputeContractGreeksWithTime(itmPut, 598.0, tYears, DefaultRiskFreeRate)
@@ -666,7 +666,7 @@ func TestComputeContractGreeksWithTime_ITMZeroTimeValueFallback(t *testing.T) {
 	}
 
 	// Deep ITM call trading slightly below intrinsic due to quote lag -> must fall back to Delta = +1.0.
-	itmCall := broker.OptionContract{
+	itmCall := domain.OptionContract{
 		Symbol: "SPY_600C", OptionType: "call", Strike: 600, Bid: 1.90, Ask: 2.00,
 	}
 	gc := ComputeContractGreeksWithTime(itmCall, 602.0, tYears, DefaultRiskFreeRate)
@@ -675,7 +675,7 @@ func TestComputeContractGreeksWithTime_ITMZeroTimeValueFallback(t *testing.T) {
 	}
 
 	// OTM put near expiry must NOT trigger ITM fallback.
-	otmPut := broker.OptionContract{
+	otmPut := domain.OptionContract{
 		Symbol: "SPY_600P_OTM", OptionType: "put", Strike: 600, Bid: 0.0, Ask: 0.02,
 	}
 	goPut := ComputeContractGreeksWithTime(otmPut, 602.0, tYears, DefaultRiskFreeRate)
@@ -684,7 +684,7 @@ func TestComputeContractGreeksWithTime_ITMZeroTimeValueFallback(t *testing.T) {
 	}
 
 	// Corrupt quote above upper bound must stay 0.
-	badPut := broker.OptionContract{
+	badPut := domain.OptionContract{
 		Symbol: "SPY_600P_BAD", OptionType: "put", Strike: 600, Bid: 610.0, Ask: 620.0,
 	}
 	gb := ComputeContractGreeksWithTime(badPut, 598.0, tYears, DefaultRiskFreeRate)

@@ -13,7 +13,7 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
-	"lazyoption/internal/scheduler"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/store"
 )
 
@@ -241,7 +241,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 }
 
 func isUSRegularMarketHours(t time.Time) bool {
-	return scheduler.IsRegularMarketHours(t)
+	return marketclock.IsRegularMarketHours(t)
 }
 
 func computeLivePackageCredit(ord store.TradeOrderRecord, chain []broker.OptionContract) (liveMid, liveNatural float64, ok bool) {
@@ -566,7 +566,7 @@ func (e *Executor) evaluateTradeGroupExit(
 
 	var minsToClose float64
 	hasTimeToClose := false
-	if _, closeT, isTrading := scheduler.SessionBounds(now); isTrading {
+	if _, closeT, isTrading := marketclock.SessionBounds(now); isTrading {
 		// On multi-day positions, time_before_close applies on expiration day (DTE == 0) or when expiration is unset.
 		if effExp == "" || remDTE == 0 {
 			minsToClose = closeT.Sub(now).Minutes()
@@ -1248,7 +1248,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		return res, true, err
 	}
 
-	if e.marketHoursOnly && !scheduler.IsRegularMarketHours(now) {
+	if e.marketHoursOnly && !marketclock.IsRegularMarketHours(now) {
 		return res, true, nil
 	}
 

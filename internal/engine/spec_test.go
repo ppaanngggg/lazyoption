@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"lazyoption/internal/broker"
+	"lazyoption/internal/domain"
 )
 
 func TestValidateSpec_RulesAndDecisions(t *testing.T) {
@@ -80,20 +80,20 @@ func TestValidateSpec_RulesAndDecisions(t *testing.T) {
 	}
 }
 
-func buildSyntheticBSChain(t *testing.T, symbol, exp string, spot float64, now time.Time, strikes []float64, iv float64, spread float64) []broker.OptionContract {
+func buildSyntheticBSChain(t *testing.T, symbol, exp string, spot float64, now time.Time, strikes []float64, iv float64, spread float64) []domain.OptionContract {
 	t.Helper()
 	tYears, err := TimeToExpirationYears(exp, now)
 	if err != nil || tYears <= 0 {
 		t.Fatalf("TimeToExpirationYears(%s): t=%v err=%v", exp, tYears, err)
 	}
 	r := 0.045
-	var out []broker.OptionContract
+	var out []domain.OptionContract
 	for _, k := range strikes {
 		for _, optType := range []string{"put", "call"} {
 			theo := BSPrice(optType, spot, k, tYears, r, iv)
 			bid := math.Max(0.01, math.Round((theo-spread/2)*100)/100)
 			ask := math.Round((bid+spread)*100) / 100
-			out = append(out, broker.OptionContract{
+			out = append(out, domain.OptionContract{
 				Symbol:     fmt.Sprintf("%s_%s_%s_%.0f", symbol, exp, optType[:1], k),
 				Underlying: symbol,
 				OptionType: optType,
@@ -115,7 +115,7 @@ func TestEvaluateStrategySpec_AsymmetricIC_Butterfly_Debit_Calendar_AndTolerance
 	spot := 600.0
 	strikes := []float64{585, 590, 592, 595, 597, 598, 600, 602, 603, 605, 608, 610, 615}
 
-	chains := map[string][]broker.OptionContract{
+	chains := map[string][]domain.OptionContract{
 		exp0: buildSyntheticBSChain(t, "SPY", exp0, spot, now, strikes, 0.22, 0.04),
 		exp7: buildSyntheticBSChain(t, "SPY", exp7, spot, now, strikes, 0.20, 0.06),
 	}
@@ -203,7 +203,7 @@ func TestEvaluateStrategySpec_AsymmetricIC_Butterfly_Debit_Calendar_AndTolerance
 
 	// 5. Strict MaxTolerance=0 rejects missing exact wing strike (removing 590P & 592P when short is 597P -> 592P missing).
 	sparseStrikes := []float64{585, 597, 600, 605}
-	sparseChains := map[string][]broker.OptionContract{
+	sparseChains := map[string][]domain.OptionContract{
 		exp0: buildSyntheticBSChain(t, "SPY", exp0, spot, now, sparseStrikes, 0.22, 0.04),
 	}
 	strictBPS, _ := BuildPreset("bull_put_spread", PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.10, MaxDelta: 0.45, WingWidth: 5, MaxTolerance: 0})
@@ -227,7 +227,7 @@ func TestEvaluateStrategySpec_AsymmetricIC_Butterfly_Debit_Calendar_AndTolerance
 	}
 	absSpec, _ := BuildPreset("bull_put_spread", PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.05, MaxDelta: 0.45, WingWidth: 5})
 	absSpec.Legs[1].Liquidity = LegLiquidity{MaxSpreadAbs: 0.03}
-	absCands, err := EvaluateStrategySpec(absSpec, "SPY", ctx, map[string][]broker.OptionContract{exp0: cheapChain})
+	absCands, err := EvaluateStrategySpec(absSpec, "SPY", ctx, map[string][]domain.OptionContract{exp0: cheapChain})
 	if err != nil || len(absCands) == 0 {
 		t.Fatalf("expected cheap wing with $0.02 abs spread to pass MaxSpreadAbs=0.03, got len=%d err=%v", len(absCands), err)
 	}
@@ -251,7 +251,7 @@ func TestMarketSnapshot_AndEvaluateFilters(t *testing.T) {
 		})
 	}
 	chain := buildSyntheticBSChain(t, "SPY", "2026-06-10", 604.0, now, []float64{600, 604, 608}, 0.25, 0.04)
-	snap := NewMarketSnapshot("SPY", now, 604.0, 598.0, openT, bars, map[string][]broker.OptionContract{"2026-06-10": chain}, 0.045)
+	snap := NewMarketSnapshot("SPY", now, 604.0, 598.0, openT, bars, map[string][]domain.OptionContract{"2026-06-10": chain}, 0.045)
 
 	filters := []FilterSpec{
 		{Type: "orb", WindowMin: 30, Mode: "breakout_up"},
@@ -264,7 +264,7 @@ func TestMarketSnapshot_AndEvaluateFilters(t *testing.T) {
 	}
 
 	// Direct snapshot fields (Alpaca path without 1m bars) must also pass gap/vwap/orb.
-	directSnap := NewMarketSnapshot("SPY", now, 604.0, 598.0, openT, nil, map[string][]broker.OptionContract{"2026-06-10": chain}, 0.045)
+	directSnap := NewMarketSnapshot("SPY", now, 604.0, 598.0, openT, nil, map[string][]domain.OptionContract{"2026-06-10": chain}, 0.045)
 	directSnap.SessionOpenPrice = 600.0
 	directSnap.SnapshotVWAP = 601.5
 	directSnap.SetORB(30, ORBLevels{High: 603.1, Low: 599.8, Ready: true})
@@ -431,7 +431,7 @@ func TestEntryConcession_Fallback_ProfitPct_And_RatioStructures(t *testing.T) {
 	}
 
 	// 2. legPriceForSideWithConcession math
-	c := broker.OptionContract{Bid: 1.00, Ask: 1.20}
+	c := domain.OptionContract{Bid: 1.00, Ask: 1.20}
 	if got := legPriceForSideWithConcession(c, "sell", PricingMid, 0); math.Abs(got-1.10) > 1e-9 {
 		t.Fatalf("sell conc=0: got %.4f want 1.10", got)
 	}
@@ -512,7 +512,7 @@ func TestAssembleSpec_IronCondorLocksSameExpirationAcrossWings(t *testing.T) {
 		t.Fatalf("BuildPreset: %v", err)
 	}
 	now := time.Date(2025, 2, 4, 15, 30, 0, 0, time.UTC)
-	chains := map[string][]broker.OptionContract{
+	chains := map[string][]domain.OptionContract{
 		"2025-02-10": {
 			{Symbol: "SPY   250210P00578000", Underlying: "SPY", OptionType: "put", Strike: 578, ExpirationDate: "2025-02-10", Bid: 0.34, Ask: 0.36, Volume: 10},
 			{Symbol: "SPY   250210P00588000", Underlying: "SPY", OptionType: "put", Strike: 588, ExpirationDate: "2025-02-10", Bid: 1.18, Ask: 1.22, Volume: 10},

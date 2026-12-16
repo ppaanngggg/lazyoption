@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/marketdata"
 )
 
@@ -353,7 +353,7 @@ func (s *Source) FetchOptionDefinitionsDay(ctx context.Context, sym, dateStr str
 		if rawSym == "" {
 			return nil
 		}
-		occ, err := sim.ParseOCC(rawSym)
+		occ, err := domain.ParseOCC(rawSym)
 		if err != nil || occ.Expiration < dateStr {
 			return nil
 		}
@@ -447,7 +447,7 @@ func (s *Source) FetchOptionQuotesForExpiration(ctx context.Context, sym, dateSt
 			if rawSym == "" {
 				return nil
 			}
-			occ, err := sim.ParseOCC(rawSym)
+			occ, err := domain.ParseOCC(rawSym)
 			if err != nil {
 				return nil
 			}

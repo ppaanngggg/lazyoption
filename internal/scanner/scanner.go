@@ -13,8 +13,8 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/alpaca"
 	"lazyoption/internal/engine"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/rates"
-	"lazyoption/internal/scheduler"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -691,7 +691,7 @@ func (sc *Scanner) resolvePriorClose(ctx context.Context, barProvider broker.Int
 	var priorClose float64
 	for d := 1; d <= 10; d++ {
 		prevDay := nowET.AddDate(0, 0, -d)
-		prevOpen, prevClose, isTrading := scheduler.SessionBounds(prevDay)
+		prevOpen, prevClose, isTrading := marketclock.SessionBounds(prevDay)
 		if !isTrading {
 			continue
 		}
