@@ -634,6 +634,15 @@ export interface DateRange {
   days: number
 }
 
+export interface DTEBucket {
+  key: string
+  label: string
+  min_dte: number
+  max_dte: number
+  days: number
+  exp_files: number
+}
+
 export interface MonthInventory {
   month: string
   min_date: string
@@ -643,6 +652,9 @@ export interface MonthInventory {
   zero_dte_days: number
   underlying_files: number
   option_exp_files: number
+  min_dte?: number
+  max_dte?: number
+  dte_buckets: DTEBucket[]
   bytes: number
 }
 
@@ -654,6 +666,9 @@ export interface SymbolInventory {
   zero_dte_days: number
   underlying_files: number
   option_exp_files: number
+  min_dte?: number
+  max_dte?: number
+  dte_buckets: DTEBucket[]
   coverage_ranges: DateRange[]
   months: MonthInventory[]
 }

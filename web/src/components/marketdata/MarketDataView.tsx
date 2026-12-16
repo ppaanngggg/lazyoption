@@ -350,12 +350,42 @@ export function MarketDataView() {
               className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden"
             >
               <div className="px-5 py-4 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <span className="font-serif-editorial text-xl text-(--e-ink)">{sym.symbol}</span>
-                  <span className="text-xs font-mono-num text-(--e-muted)">
-                    {sym.complete_days} complete days · {sym.zero_dte_days} 0DTE days ·{' '}
-                    {sym.option_exp_files} exp files · {formatBytes(sym.total_bytes)}
-                  </span>
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-serif-editorial text-xl text-(--e-ink)">
+                      {sym.symbol}
+                    </span>
+                    <span className="text-xs font-mono-num text-(--e-muted)">
+                      {sym.complete_days} complete days · {sym.option_exp_files} exp files ·{' '}
+                      {formatBytes(sym.total_bytes)}
+                      {sym.min_dte !== undefined && sym.max_dte !== undefined
+                        ? ` · ${sym.min_dte === sym.max_dte ? `${sym.min_dte}D` : `${sym.min_dte}–${sym.max_dte}D`}`
+                        : ''}
+                    </span>
+                  </div>
+                  {sym.dte_buckets && sym.dte_buckets.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {sym.dte_buckets.map((b) => {
+                        const isPartial = sym.complete_days > 0 && b.days < sym.complete_days
+                        return (
+                          <span
+                            key={b.key}
+                            title={`${b.label}: ${b.days}/${sym.complete_days} complete days (${b.exp_files} expiration files)`}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border text-xs font-mono-num ${
+                              isPartial
+                                ? 'border-(--e-caution)/45 bg-(--e-caution)/10 text-(--e-caution)'
+                                : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-ink)'
+                            }`}
+                          >
+                            <span>{b.label}</span>
+                            <span className={isPartial ? 'text-(--e-caution)' : 'text-(--e-muted)'}>
+                              {b.days}d
+                            </span>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <button
@@ -376,9 +406,9 @@ export function MarketDataView() {
                       <th className="text-left px-5 py-2.5 font-medium">Month</th>
                       <th className="text-left px-4 py-2.5 font-medium">Date Span</th>
                       <th className="text-right px-4 py-2.5 font-medium">Complete Days</th>
-                      <th className="text-right px-4 py-2.5 font-medium">
+                      <th className="text-left px-4 py-2.5 font-medium">
                         <span className="inline-flex items-center gap-1">
-                          0DTE Days <InfoTip term="zero_dte_days" />
+                          DTE Coverage <InfoTip term="dte_coverage" />
                         </span>
                       </th>
                       <th className="text-right px-4 py-2.5 font-medium">Exp Files</th>
@@ -398,10 +428,47 @@ export function MarketDataView() {
                         <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
                           {m.complete_days} / {m.total_days}
                         </td>
-                        <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
-                          {m.zero_dte_days}
+                        <td className="px-4 py-2.5">
+                          {m.dte_buckets && m.dte_buckets.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {m.dte_buckets.map((b) => {
+                                const isPartial = m.complete_days > 0 && b.days < m.complete_days
+                                return (
+                                  <span
+                                    key={b.key}
+                                    title={`${b.label}: ${b.days}/${m.complete_days} days · ${b.exp_files} exp files${
+                                      m.min_dte !== undefined && m.max_dte !== undefined
+                                        ? ` (month span ${m.min_dte}–${m.max_dte} DTE)`
+                                        : ''
+                                    }`}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border text-xs font-mono-num ${
+                                      isPartial
+                                        ? 'border-(--e-caution)/45 bg-(--e-caution)/10 text-(--e-caution)'
+                                        : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-ink)'
+                                    }`}
+                                  >
+                                    <span>{b.label}</span>
+                                    {isPartial && (
+                                      <span>
+                                        {b.days}/{m.complete_days}d
+                                      </span>
+                                    )}
+                                  </span>
+                                )
+                              })}
+                            </div>
+                          ) : (
+                            <span className="text-xs font-mono-num text-(--e-muted)">—</span>
+                          )}
                         </td>
-                        <td className="px-4 py-2.5 text-right font-mono-num text-(--e-secondary)">
+                        <td
+                          className="px-4 py-2.5 text-right font-mono-num text-(--e-secondary)"
+                          title={
+                            m.min_dte !== undefined && m.max_dte !== undefined
+                              ? `DTE range: ${m.min_dte}–${m.max_dte} DTE`
+                              : undefined
+                          }
+                        >
                           {m.option_exp_files}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">

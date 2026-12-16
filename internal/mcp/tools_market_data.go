@@ -69,7 +69,7 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "market_data_inventory",
-		Description: "Inspect the gap-aware local Parquet cache inventory grouped by symbol, contiguous coverage ranges, monthly breakdown, 0DTE coverage, and exact disk usage. Pass symbol to filter to one underlying.",
+		Description: "Inspect the gap-aware local Parquet cache inventory grouped by symbol, contiguous coverage ranges, monthly breakdown, DTE coverage (min_dte/max_dte and dte_buckets: 0DTE, 1-7D, 8-45D, 46D+), and exact disk usage. Pass symbol to filter to one underlying.",
 		Annotations: readOnlyAnn("Market Data Inventory", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in marketDataInventoryInput) (*mcp.CallToolResult, marketdata.Inventory, error) {
 		inv, err := svc.GetMarketDataInventory(in.Symbol)

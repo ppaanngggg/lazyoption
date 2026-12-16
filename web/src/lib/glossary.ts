@@ -392,6 +392,11 @@ export const GLOSSARY = {
     description:
       'Limits which option expirations are downloaded per trading day. Narrower DTE scopes (e.g., 0DTE Only) download much faster and cost significantly less.',
   },
+  dte_coverage: {
+    title: 'DTE Coverage',
+    description:
+      'Cached option expiration tiers (0DTE, 1–7D Weekly, 8–45D Monthly, 46D+ Long) derived from stored Parquet expiration dates. Highlighted badges with a day ratio (e.g. 10/21d) indicate partial-month coverage.',
+  },
   zero_dte_days: {
     title: '0DTE Days',
     description:

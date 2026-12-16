@@ -526,10 +526,14 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 	}
 
 	type dayAgg struct {
-		hasUnd     bool
-		hasZeroDTE bool
-		optCount   int
-		bytes      int64
+		hasUnd      bool
+		hasZeroDTE  bool
+		optCount    int
+		hasDTE      bool
+		minDTE      int
+		maxDTE      int
+		bucketFiles [4]int
+		bytes       int64
 	}
 
 	bySym := make(map[string]map[string]*dayAgg)
@@ -562,7 +566,46 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 		if f.Expiration == f.Date {
 			d.hasZeroDTE = true
 		}
+		if dte, ok := marketdata.CalendarDTE(f.Date, f.Expiration); ok {
+			if !d.hasDTE {
+				d.hasDTE = true
+				d.minDTE = dte
+				d.maxDTE = dte
+			} else {
+				if dte < d.minDTE {
+					d.minDTE = dte
+				}
+				if dte > d.maxDTE {
+					d.maxDTE = dte
+				}
+			}
+			d.bucketFiles[marketdata.DTEBucketIndex(dte)]++
+		}
 		d.bytes += f.Size
+	}
+
+	compactBuckets := func(templates []marketdata.DTEBucket) []marketdata.DTEBucket {
+		out := make([]marketdata.DTEBucket, 0, len(templates))
+		for _, b := range templates {
+			if b.ExpFiles > 0 {
+				out = append(out, b)
+			}
+		}
+		return out
+	}
+	mergeDTEBounds := func(minPtr, maxPtr **int, minVal, maxVal int) {
+		if *minPtr == nil {
+			lo, hi := minVal, maxVal
+			*minPtr = &lo
+			*maxPtr = &hi
+			return
+		}
+		if minVal < **minPtr {
+			**minPtr = minVal
+		}
+		if maxVal > **maxPtr {
+			**maxPtr = maxVal
+		}
 	}
 
 	syms := make([]string, 0, len(bySym))
@@ -581,10 +624,13 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 
 		si := marketdata.SymbolInventory{
 			Symbol:         sym,
+			DTEBuckets:     []marketdata.DTEBucket{},
 			CoverageRanges: []marketdata.DateRange{},
 			Months:         []marketdata.MonthInventory{},
 		}
+		symBuckets := marketdata.StandardDTEBucketTemplates()
 		monthMap := make(map[string]*marketdata.MonthInventory)
+		monthBucketsMap := make(map[string][]marketdata.DTEBucket)
 		var completeDates []string
 
 		for _, dt := range dates {
@@ -592,9 +638,11 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 			mon := monthOfDate(dt)
 			mi, ok := monthMap[mon]
 			if !ok {
-				mi = &marketdata.MonthInventory{Month: mon, MinDate: dt, MaxDate: dt}
+				mi = &marketdata.MonthInventory{Month: mon, MinDate: dt, MaxDate: dt, DTEBuckets: []marketdata.DTEBucket{}}
 				monthMap[mon] = mi
+				monthBucketsMap[mon] = marketdata.StandardDTEBucketTemplates()
 			}
+			mb := monthBucketsMap[mon]
 			if dt < mi.MinDate {
 				mi.MinDate = dt
 			}
@@ -617,6 +665,18 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 				si.ZeroDTEDays++
 				mi.ZeroDTEDays++
 			}
+			if agg.hasDTE {
+				mergeDTEBounds(&si.MinDTE, &si.MaxDTE, agg.minDTE, agg.maxDTE)
+				mergeDTEBounds(&mi.MinDTE, &mi.MaxDTE, agg.minDTE, agg.maxDTE)
+				for idx, cnt := range agg.bucketFiles {
+					if cnt > 0 {
+						symBuckets[idx].Days++
+						symBuckets[idx].ExpFiles += cnt
+						mb[idx].Days++
+						mb[idx].ExpFiles += cnt
+					}
+				}
+			}
 			if agg.hasUnd && agg.optCount > 0 {
 				si.CompleteDays++
 				mi.CompleteDays++
@@ -624,10 +684,12 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 			}
 		}
 
+		si.DTEBuckets = compactBuckets(symBuckets)
 		si.CoverageRanges = marketdata.BuildContiguousWeekdayRanges(completeDates)
 
 		months := make([]marketdata.MonthInventory, 0, len(monthMap))
-		for _, m := range monthMap {
+		for mon, m := range monthMap {
+			m.DTEBuckets = compactBuckets(monthBucketsMap[mon])
 			months = append(months, *m)
 		}
 		sort.Slice(months, func(i, j int) bool { return months[i].Month > months[j].Month })

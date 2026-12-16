@@ -82,17 +82,71 @@ type DateRange struct {
 	Days     int    `json:"days"`
 }
 
+// DTEBucket summarizes cached option expiration coverage within a standard DTE tier.
+type DTEBucket struct {
+	Key      string `json:"key"`       // "0dte", "1_7dte", "8_45dte", "46p_dte"
+	Label    string `json:"label"`     // "0DTE", "1–7D", "8–45D", "46D+"
+	MinDTE   int    `json:"min_dte"`   // Inclusive lower bound
+	MaxDTE   int    `json:"max_dte"`   // Inclusive upper bound (-1 for unbounded)
+	Days     int    `json:"days"`      // Distinct trading dates having >=1 cached expiration in this tier
+	ExpFiles int    `json:"exp_files"` // Total cached expiration Parquet files in this tier
+}
+
+// StandardDTEBucketTemplates returns the canonical DTE coverage buckets in display order.
+func StandardDTEBucketTemplates() []DTEBucket {
+	return []DTEBucket{
+		{Key: "0dte", Label: "0DTE", MinDTE: 0, MaxDTE: 0},
+		{Key: "1_7dte", Label: "1–7D", MinDTE: 1, MaxDTE: 7},
+		{Key: "8_45dte", Label: "8–45D", MinDTE: 8, MaxDTE: 45},
+		{Key: "46p_dte", Label: "46D+", MinDTE: 46, MaxDTE: -1},
+	}
+}
+
+// DTEBucketIndex maps a non-negative calendar DTE to its index in StandardDTEBucketTemplates.
+func DTEBucketIndex(dte int) int {
+	switch {
+	case dte <= 0:
+		return 0
+	case dte <= 7:
+		return 1
+	case dte <= 45:
+		return 2
+	default:
+		return 3
+	}
+}
+
+// CalendarDTE computes the calendar day difference (expiration - tradeDate) for YYYY-MM-DD strings.
+func CalendarDTE(tradeDate, expiration string) (int, bool) {
+	t0, err := time.Parse("2006-01-02", tradeDate)
+	if err != nil {
+		return 0, false
+	}
+	te, err := time.Parse("2006-01-02", expiration)
+	if err != nil {
+		return 0, false
+	}
+	dte := int(te.Sub(t0).Hours() / 24)
+	if dte < 0 {
+		return 0, false
+	}
+	return dte, true
+}
+
 // MonthInventory summarizes cached data for one (symbol, YYYY-MM) month.
 type MonthInventory struct {
-	Month           string `json:"month"`
-	MinDate         string `json:"min_date"`
-	MaxDate         string `json:"max_date"`
-	TotalDays       int    `json:"total_days"`
-	CompleteDays    int    `json:"complete_days"`
-	ZeroDTEDays     int    `json:"zero_dte_days"`
-	UnderlyingFiles int    `json:"underlying_files"`
-	OptionExpFiles  int    `json:"option_exp_files"`
-	Bytes           int64  `json:"bytes"`
+	Month           string      `json:"month"`
+	MinDate         string      `json:"min_date"`
+	MaxDate         string      `json:"max_date"`
+	TotalDays       int         `json:"total_days"`
+	CompleteDays    int         `json:"complete_days"`
+	ZeroDTEDays     int         `json:"zero_dte_days"`
+	UnderlyingFiles int         `json:"underlying_files"`
+	OptionExpFiles  int         `json:"option_exp_files"`
+	MinDTE          *int        `json:"min_dte,omitempty"`
+	MaxDTE          *int        `json:"max_dte,omitempty"`
+	DTEBuckets      []DTEBucket `json:"dte_buckets"`
+	Bytes           int64       `json:"bytes"`
 }
 
 // SymbolInventory summarizes all cached partitions for a single underlying symbol.
@@ -104,6 +158,9 @@ type SymbolInventory struct {
 	ZeroDTEDays     int              `json:"zero_dte_days"`
 	UnderlyingFiles int              `json:"underlying_files"`
 	OptionExpFiles  int              `json:"option_exp_files"`
+	MinDTE          *int             `json:"min_dte,omitempty"`
+	MaxDTE          *int             `json:"max_dte,omitempty"`
+	DTEBuckets      []DTEBucket      `json:"dte_buckets"`
 	CoverageRanges  []DateRange      `json:"coverage_ranges"`
 	Months          []MonthInventory `json:"months"`
 }
