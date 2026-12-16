@@ -300,6 +300,23 @@ export function getETDateKey(iso: string): string {
   return `${get('year')}-${get('month')}-${get('day')}`
 }
 
+/**
+ * Formats calendar days to expiration (e.g. `5d`, `0d`) relative to today's
+ * US Eastern (`America/New_York`) trading date.
+ */
+export function calcExpirationDTE(expiration: string): string {
+  if (!expiration) return '—'
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiration.trim())
+  if (!m) return '—'
+  const expUtc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  const todayParts = etDateKeyFmt.formatToParts(new Date())
+  const get = (t: string) => Number(todayParts.find((p) => p.type === t)?.value ?? Number.NaN)
+  const todayUtc = Date.UTC(get('year'), get('month') - 1, get('day'))
+  if (Number.isNaN(expUtc) || Number.isNaN(todayUtc)) return '—'
+  const diffDays = Math.round((expUtc - todayUtc) / 86_400_000)
+  return `${diffDays}d`
+}
+
 // ---------------------------------------------------------------------------
 // Semantic tones, OCC option symbols, and order status helpers
 // ---------------------------------------------------------------------------

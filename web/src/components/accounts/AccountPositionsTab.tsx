@@ -6,6 +6,7 @@ import type {
   TradeGroup,
 } from '../../lib/api'
 import {
+  calcExpirationDTE,
   formatCurrency,
   formatLegsSummary,
   formatSignedCurrency,
@@ -14,7 +15,6 @@ import {
   pnlToneClass,
   statusBadgeClass,
 } from '../../lib/format'
-import { calcExpirationDTE } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
 import { StatePanel } from '../ui/StatePanel'
 import {
