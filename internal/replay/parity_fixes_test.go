@@ -142,3 +142,65 @@ func TestReplayRunner_PreMarketFakeQuotesIgnored_And_EODTrailingStopTracksIntrad
 		t.Fatalf("PeakProfitFrac = %.4f, want ~0.6000 (04:00 pre-market ignored, 12:00 peak tracked)", tg.PeakProfitFrac)
 	}
 }
+
+func TestReplayRunner_LegacyUnpaddedEntryWindowZeroPaddedOnLoad(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	spec, _ := engine.BuildPreset("csp", engine.PresetOptions{
+		Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 10, MinDelta: 0.05, MaxDelta: 0.49,
+	})
+	spec.Constraints.MinAnnualReturn = 0.01
+	spec.Legs[0].Liquidity.MaxSpreadPct = 0.30
+	// Store unpadded "9:45" directly via Store.CreateStrategy (simulating legacy SQLite row).
+	spec.Schedule = engine.ScheduleSpec{
+		Mode:        "interval",
+		IntervalMin: 15,
+		EntryWindow: &engine.TimeWindow{Start: "9:45", End: "10:00"},
+	}
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "Legacy Unpadded EntryWindow",
+		Structure: "csp",
+		Spec:      spec,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loc := nyLocation()
+	t0930 := time.Date(2026, 5, 4, 9, 30, 0, 0, loc)
+	clock := sim.NewClock(t0930)
+	md := &fakeMarketSource{
+		clock: clock,
+		bars: []barSnapshot{
+			{
+				ts:   t0930,
+				spot: 508.0,
+				chains: map[string][]broker.OptionContract{
+					"2026-05-08": {
+						{Symbol: "SPY   260508P00500000", Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-08", Bid: 2.00, Ask: 2.10, OpenInterest: 500},
+					},
+				},
+			},
+		},
+	}
+
+	runner := New(st, clock, md, Config{
+		From:         time.Date(2026, 5, 4, 0, 0, 0, 0, loc),
+		To:           time.Date(2026, 5, 4, 23, 59, 59, 0, loc),
+		StrategyID:   &strat.ID,
+		InitialCash:  100000,
+		RiskFreeRate: 0.045,
+	})
+	out, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("runner.Run: %v", err)
+	}
+	// With "9:45" normalized to "09:45", 15m interval grid [09:45, 10:00] must trigger BOTH 09:45 and 10:00 (2 scan runs, not 1!).
+	if out.ScanRuns != 2 {
+		t.Fatalf("expected 2 scan runs (09:45 and 10:00) after normalizing legacy '9:45' EntryWindow, got %d", out.ScanRuns)
+	}
+}

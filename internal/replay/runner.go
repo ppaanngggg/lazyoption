@@ -140,26 +140,28 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		if st == nil {
 			return
 		}
-		activeStrategies = append(activeStrategies, *st)
-		if len(st.Spec.Exits) == 0 {
+		cp := *st
+		cp.Spec = engine.NormalizeSpec(cp.Spec)
+		activeStrategies = append(activeStrategies, cp)
+		if len(cp.Spec.Exits) == 0 {
 			return
 		}
 		hasExitStrategies = true
-		if st.Spec.HasUnconditionalIntradayPriceExits() {
+		if cp.Spec.HasUnconditionalIntradayPriceExits() {
 			hasPriceOrDTEExits = true
 		}
-		for _, exRule := range st.Spec.Exits {
+		for _, exRule := range cp.Spec.Exits {
 			if strings.EqualFold(exRule.Trigger.Type, "dte_lte") && exRule.Trigger.OnlyWithinMinOfClose <= 0 {
 				hasPriceOrDTEExits = true
 			}
 		}
-		for _, offset := range st.Spec.ExitMinutesBeforeClose() {
+		for _, offset := range cp.Spec.ExitMinutesBeforeClose() {
 			exitOffsets[offset] = true
 			if offset > maxExitOffset {
 				maxExitOffset = offset
 			}
 		}
-		for _, offset := range st.Spec.ConditionalExitWindows() {
+		for _, offset := range cp.Spec.ConditionalExitWindows() {
 			exitOffsets[offset] = true
 			if offset > maxExitOffset {
 				maxExitOffset = offset

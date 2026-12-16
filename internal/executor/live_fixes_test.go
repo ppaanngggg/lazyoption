@@ -912,3 +912,178 @@ func TestImmediateEODSettlement_MondayGapImmunity_AssignedVsExpiredParity_AndRec
 		t.Fatalf("Monday catchup corrupted by Monday $480 gap! got %+v, want status=expired RealizedPL=+180 using Friday 15:59 close $504", gotFriCSP)
 	}
 }
+
+func TestEODSettlement_WaitsForClosePlus1mOnSyncOrders_And_DefersWhileOrderStillActive(t *testing.T) {
+	ctx := context.Background()
+	st, exec, _, nowPtr := setupSupervisorTest(t, false)
+	loc := time.FixedZone("EDT", -4*3600)
+
+	sb := &settlementSpotMockBroker{
+		supervisorMockBroker: *newSupervisorMockBroker(false),
+		snapshots: map[string]broker.UnderlyingSnapshot{
+			"SPY": {Price: 512.00, SessionClose: 512.00},
+		},
+		bars: make(map[string][]broker.UnderlyingBar),
+	}
+	exec.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return sb, "sandbox", nil
+	})
+
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+
+	// tg1: plain expiring CSP with no active orders.
+	tg1, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "SPY", Structure: "csp", Expiration: "2026-05-01",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 2.00, Collateral: 50000, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260501P00500000", Strike: 500, Expiration: "2026-05-01", Quantity: 1}},
+	})
+	// tg2: expiring CSP that submitted a 15:59:55 closing order whose terminal fill hasn't arrived from Alpaca yet.
+	tg2, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "SPY", Structure: "csp", Expiration: "2026-05-01",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 2.00, Collateral: 50500, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260501P00505000", Strike: 505, Expiration: "2026-05-01", Quantity: 1}},
+	})
+	closeOrd2, _ := st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accID, TradeGroupID: &tg2.ID, BrokerOrderID: "LATE-FILL-2",
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-05-01", Quantity: 1, OrderType: "limit", LimitPrice: 0.40,
+		Status: "open", OrderIntent: "close", TriggerSource: "auto_time",
+	})
+	sb.orders["LATE-FILL-2"] = broker.BrokerOrder{ID: "LATE-FILL-2", Status: "open", Quantity: 1, Price: 0.40}
+
+	// 1) At 16:00:15 ET (< closeT + 1m): SyncOrders / SuperviseOpenOrders / SettleExpiredPositions MUST NOT settle prematurely!
+	*nowPtr = time.Date(2026, 5, 1, 16, 0, 15, 0, loc)
+	if _, err := exec.SyncOrders(ctx); err != nil {
+		t.Fatalf("SyncOrders at 16:00:15 ET: %v", err)
+	}
+	if n, err := exec.SettleExpiredPositions(ctx); err != nil || n != 0 {
+		t.Fatalf("SettleExpiredPositions at 16:00:15 ET = (%d, %v), want (0, nil)", n, err)
+	}
+	got1, _ := st.GetTradeGroup(tg1.ID)
+	got2, _ := st.GetTradeGroup(tg2.ID)
+	if got1.Status != "open" || got2.Status != "open" {
+		t.Fatalf("expected both TradeGroups to stay open at 16:00:15 ET (< 16:01), got tg1=%s tg2=%s", got1.Status, got2.Status)
+	}
+
+	// 2) At 16:01:05 ET (>= closeT + 1m):
+	//    - tg1 (no active order) settles immediately as expired (+$200).
+	//    - tg2 (still has active working close order LATE-FILL-2 at broker) is deferred (< expClose + 15m) so a late fill isn't dropped!
+	*nowPtr = time.Date(2026, 5, 1, 16, 1, 5, 0, loc)
+	if _, err := exec.SettleExpiredPositions(ctx); err != nil {
+		t.Fatalf("SettleExpiredPositions at 16:01:05 ET: %v", err)
+	}
+	got1, _ = st.GetTradeGroup(tg1.ID)
+	got2, _ = st.GetTradeGroup(tg2.ID)
+	if got1.Status != "expired" || math.Abs(got1.RealizedPL-200.0) > 1e-6 {
+		t.Fatalf("expected tg1 settled as expired (+200) at 16:01:05 ET, got %+v", got1)
+	}
+	if got2.Status != "open" || got2.RemainingQuantity != 1 {
+		t.Fatalf("expected tg2 with active close order to defer settlement at 16:01:05 ET, got %+v", got2)
+	}
+
+	// 3) At 16:01:08 ET, Alpaca finalizes LATE-FILL-2 as filled @ $0.40 -> SyncOrders records the real fill (+$160, time_exit)!
+	*nowPtr = time.Date(2026, 5, 1, 16, 1, 8, 0, loc)
+	negFill := -0.40
+	sb.orders["LATE-FILL-2"] = broker.BrokerOrder{
+		ID: "LATE-FILL-2", Status: "filled", ExecQuantity: 1, AvgFillPrice: 0.40, NetFillCredit: &negFill,
+	}
+	if _, err := exec.SyncOrders(ctx); err != nil {
+		t.Fatalf("SyncOrders at 16:01:08 ET: %v", err)
+	}
+	gotOrd2, _ := st.GetTradeOrder(closeOrd2.ID)
+	got2, _ = st.GetTradeGroup(tg2.ID)
+	if gotOrd2.Status != "filled" || got2.Status != "closed" || got2.CloseReason != "time_exit" || math.Abs(got2.RealizedPL-160.0) > 1e-6 {
+		t.Fatalf("expected late 15:59:59 fill recorded as closed/time_exit (+160), got ord=%+v tg=%+v", gotOrd2, got2)
+	}
+}
+
+func TestCrossExpiration_PostNearExpiry_SingleLegTickAlignment_30sSamePriceGuard_And_ReconZeroDrift(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	loc := time.FixedZone("EDT", -4*3600)
+	if sqlSt, ok := st.(*store.SQLiteStore); ok {
+		sqlSt.SetClock(func() time.Time { return *nowPtr })
+	}
+
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+
+	nearExpired := "MELI260619P01420000"
+	farActive := "MELI260821P01400000"
+
+	strat, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "MELI Diagonal",
+		Structure: "calendar_spread",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"MELI"},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   &accID,
+		BrokerAccountName: accs[0].Name,
+		StrategyID:        &strat.ID,
+		StrategyName:      strat.Name,
+		Symbol:            "MELI",
+		Structure:         "calendar_spread",
+		Expiration:        "2026-06-19",
+		Legs: []store.SignalLegRecord{
+			{Action: "buy_to_open", OptionType: "put", Strike: 1420, Expiration: "2026-06-19", ContractSymbol: nearExpired, Quantity: 1, MinPriceIncrement: 0.05},
+			{Action: "sell_to_open", OptionType: "put", Strike: 1400, Expiration: "2026-08-21", ContractSymbol: farActive, Quantity: 1, MinPriceIncrement: 0.05},
+		},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       2.50,
+		Status:            "open",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Monday 2026-06-22 11:00:00 ET: near leg (2026-06-19) has expired and been purged by Alpaca;
+	// far leg (2026-08-21, MinPriceIncrement=0.05) trades at $1.10 / $1.14 (mid = $1.12, >50% profit on $2.50 credit).
+	t1 := time.Date(2026, 6, 22, 11, 0, 0, 0, loc)
+	*nowPtr = t1
+	mock.chains["MELI|2026-08-21"] = []broker.OptionContract{
+		{Symbol: farActive, Underlying: "MELI", OptionType: "put", Strike: 1400, ExpirationDate: "2026-08-21", Bid: 1.10, Ask: 1.14, MinPriceIncrement: 0.05},
+	}
+	mock.positions = []broker.Position{
+		{Symbol: farActive, Quantity: -1},
+	}
+
+	// 1) ReconcileAccount after Alpaca purged the expired near leg must report DriftCount == 0 (no false local_excess!).
+	recon, err := exec.ReconcileAccount(ctx, accID)
+	if err != nil {
+		t.Fatalf("ReconcileAccount after near-leg purge: %v", err)
+	}
+	if !recon.Synced || recon.DriftCount != 0 || recon.MatchedCount != 1 {
+		t.Fatalf("expected 0 drift and 1 matched active far leg after near-leg purge, got %+v", recon)
+	}
+
+	// 2) SuperviseTradeGroup submits single-leg "limit" close aligned to $0.05 non-penny tick ($1.12 -> $1.10, NOT $1.12 COB!).
+	res1, stillOpen, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || !stillOpen || res1.ExitsTriggered != 1 {
+		t.Fatalf("SuperviseTradeGroup #1: res=%+v stillOpen=%v err=%v", res1, stillOpen, err)
+	}
+	orders, _ := st.ListTradeOrders(store.TradeOrderFilter{TradeGroupID: &tg.ID})
+	if len(orders) != 1 || orders[0].OrderType != "limit" || math.Abs(orders[0].LimitPrice-1.10) > 1e-6 {
+		t.Fatalf("expected single-leg order_type=limit and $0.05-aligned limit_price=1.10, got %+v", orders)
+	}
+
+	// 3) 35s later (>= 30s reprice timeout) with unchanged $1.12 mid ($1.10 aligned):
+	//    newBrokerOrderType="limit" matches resting.OrderType="limit" and price=1.10, so 0 cancel/re-submit!
+	*nowPtr = t1.Add(35 * time.Second)
+	res2, _, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil {
+		t.Fatalf("SuperviseTradeGroup #2 at +35s: %v", err)
+	}
+	if res2.Canceled != 0 || res2.ExitsTriggered != 0 {
+		t.Fatalf("expected 30s same-price guard to skip cancel/reprice on post-near-expiry single leg, got %+v", res2)
+	}
+}

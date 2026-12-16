@@ -656,7 +656,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				}
 
 				limitPx := signedCloseLimitPrice(markCost)
-				_, newBrokerOrderType, newAlignedPrice := computeAlignedCloseOrderPriceAndType(tg, client, dec.OrderType, limitPx)
+				_, newBrokerOrderType, newAlignedPrice := computeAlignedCloseOrderPriceAndTypeAt(tg, client, dec.OrderType, limitPx, now)
 
 				if len(restingCloses) > 0 {
 					updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, dec, newAlignedPrice, newBrokerOrderType, false, client, creds.AccountID, accIDPtr, nowTS, &res)
@@ -1215,7 +1215,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	}
 
 	limitPx := signedCloseLimitPrice(markCost)
-	_, newBrokerOrderType, newAlignedPrice := computeAlignedCloseOrderPriceAndType(tg, client, dec.OrderType, limitPx)
+	_, newBrokerOrderType, newAlignedPrice := computeAlignedCloseOrderPriceAndTypeAt(tg, client, dec.OrderType, limitPx, now)
 
 	if len(restingCloses) > 0 {
 		updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, dec, newAlignedPrice, newBrokerOrderType, false, client, creds.AccountID, accIDPtr, nowTS, &res)

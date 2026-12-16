@@ -38,7 +38,7 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "order_list",
 		Description: "List persisted broker trade orders with SQL-backed filtering by account, strategy, or status, and pagination (default 50/page, max 200).",
 		InputSchema: schemaWithEnums[listOrdersInput](map[string][]any{
-			"status": {"all", "active", "submitting", "pending", "open", "partially_filled", "filled", "pending_cancel", "canceled", "expired", "rejected", "accepted", "new"},
+			"status": {"all", "active", "submitting", "pending", "pending_new", "open", "partially_filled", "filled", "pending_cancel", "canceled", "expired", "rejected", "accepted", "new", "held"},
 		}),
 		Annotations: readOnlyAnn("List Orders", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listOrdersInput) (*mcp.CallToolResult, listOrdersOutput, error) {

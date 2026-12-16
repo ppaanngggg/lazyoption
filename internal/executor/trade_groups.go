@@ -166,6 +166,33 @@ func isTradeGroupExpired(expiration string, now time.Time) bool {
 	return !now.Before(expClose)
 }
 
+func isTradeGroupReadyForLiveSettlement(expiration string, now time.Time) (time.Time, bool) {
+	_, expClose, ok := expirationSessionBounds(expiration)
+	if !ok {
+		return time.Time{}, false
+	}
+	return expClose, !now.Before(expClose.Add(time.Minute))
+}
+
+func activeTradeGroupLegsAt(tg *store.TradeGroupRecord, now time.Time) []store.SignalLegRecord {
+	if tg == nil || len(tg.Legs) == 0 {
+		return nil
+	}
+	maxExp := tradeGroupMaxExpiration(*tg)
+	if now.IsZero() || maxExp == "" || isTradeGroupExpired(maxExp, now) {
+		return tg.Legs
+	}
+	out := make([]store.SignalLegRecord, 0, len(tg.Legs))
+	for _, leg := range tg.Legs {
+		legExp := legExpirationDate(leg, tg.Expiration)
+		if legExp != "" && isTradeGroupExpired(legExp, now) {
+			continue
+		}
+		out = append(out, leg)
+	}
+	return out
+}
+
 func sessionsOpenedAfter(afterTime, now time.Time) int {
 	loc := scheduler.NYLocation()
 	curET := afterTime.In(loc)
@@ -420,14 +447,49 @@ func (e *Executor) reconcileExpiredTradeGroups(
 		return 0, err
 	}
 
+	var activeOrderIDs map[int64]bool
+	var activeGroupIDs map[int64]bool
+	if !hasSettlement {
+		if activeOrders, aErr := st.ListTradeOrders(store.TradeOrderFilter{
+			BrokerAccountID: brokerAccountID,
+			Status:          "active",
+			Limit:           500,
+		}); aErr == nil && len(activeOrders) > 0 {
+			activeOrderIDs = make(map[int64]bool, len(activeOrders))
+			activeGroupIDs = make(map[int64]bool, len(activeOrders))
+			for _, ord := range activeOrders {
+				if brokerAccountID != nil && ord.BrokerAccountID != nil && *ord.BrokerAccountID != *brokerAccountID {
+					continue
+				}
+				activeOrderIDs[ord.ID] = true
+				if ord.TradeGroupID != nil {
+					activeGroupIDs[*ord.TradeGroupID] = true
+				}
+			}
+		}
+	}
+
 	var candidates []store.TradeGroupRecord
 	for _, tg := range openGroups {
 		if tg.RemainingQuantity <= 0 || len(tg.Legs) == 0 {
 			continue
 		}
-		if isTradeGroupExpired(tradeGroupMaxExpiration(tg), now) {
-			candidates = append(candidates, tg)
+		maxExp := tradeGroupMaxExpiration(tg)
+		if hasSettlement {
+			if isTradeGroupExpired(maxExp, now) {
+				candidates = append(candidates, tg)
+			}
+			continue
 		}
+		expClose, ready := isTradeGroupReadyForLiveSettlement(maxExp, now)
+		if !ready {
+			continue
+		}
+		hasWorkingOrder := activeGroupIDs[tg.ID] || (tg.OpenOrderID != nil && activeOrderIDs[*tg.OpenOrderID])
+		if hasWorkingOrder && now.Before(expClose.Add(15*time.Minute)) {
+			continue
+		}
+		candidates = append(candidates, tg)
 	}
 	if len(candidates) == 0 {
 		return 0, nil
@@ -574,8 +636,15 @@ func (e *Executor) SettleExpiredPositions(ctx context.Context) (int, error) {
 		if tg.RemainingQuantity <= 0 || len(tg.Legs) == 0 {
 			continue
 		}
-		if !isTradeGroupExpired(tradeGroupMaxExpiration(tg), now) {
-			continue
+		maxExp := tradeGroupMaxExpiration(tg)
+		if e.isReplay {
+			if !isTradeGroupExpired(maxExp, now) {
+				continue
+			}
+		} else {
+			if _, ready := isTradeGroupReadyForLiveSettlement(maxExp, now); !ready {
+				continue
+			}
 		}
 		if tg.BrokerAccountID != nil {
 			accountIDs[*tg.BrokerAccountID] = true
@@ -1064,14 +1133,25 @@ func computeAlignedCloseOrderPriceAndType(
 	rawOrderType string,
 	signedLimitPx float64,
 ) (orderType, brokerOrderType string, alignedPrice float64) {
+	return computeAlignedCloseOrderPriceAndTypeAt(tg, client, rawOrderType, signedLimitPx, time.Time{})
+}
+
+func computeAlignedCloseOrderPriceAndTypeAt(
+	tg *store.TradeGroupRecord,
+	client broker.TradingBroker,
+	rawOrderType string,
+	signedLimitPx float64,
+	now time.Time,
+) (orderType, brokerOrderType string, alignedPrice float64) {
 	orderType = "limit"
 	if strings.EqualFold(strings.TrimSpace(rawOrderType), "market") {
 		orderType = "market"
 	}
 	brokerOrderType = orderType
-	multiLeg := tg != nil && len(tg.Legs) > 1
+	effLegs := activeTradeGroupLegsAt(tg, now)
+	multiLeg := len(effLegs) > 1
 	if multiLeg && orderType == "limit" {
-		if signedLimitPx < 0 || tg.EntryCredit < 0 {
+		if signedLimitPx < 0 || (tg != nil && tg.EntryCredit < 0) {
 			brokerOrderType = "credit"
 		} else {
 			brokerOrderType = "debit"
@@ -1090,8 +1170,8 @@ func computeAlignedCloseOrderPriceAndType(
 	minInc := 0.0
 	if tg != nil {
 		sym = tg.Symbol
-		if !multiLeg && len(tg.Legs) == 1 && tg.Legs[0].MinPriceIncrement > 0 {
-			minInc = tg.Legs[0].MinPriceIncrement
+		if !multiLeg && len(effLegs) == 1 && effLegs[0].MinPriceIncrement > 0 {
+			minInc = effLegs[0].MinPriceIncrement
 			if minInc > 0.01+1e-6 {
 				isPenny = false
 			}
@@ -1167,7 +1247,7 @@ func (e *Executor) submitCloseTradeGroupLocked(
 	if len(brokerLegs) > 1 {
 		class = "multileg"
 	}
-	_, brokerOrderType, price := computeAlignedCloseOrderPriceAndType(tg, client, opts.OrderType, opts.LimitPrice)
+	_, brokerOrderType, price := computeAlignedCloseOrderPriceAndTypeAt(tg, client, opts.OrderType, opts.LimitPrice, now)
 	if len(brokerLegs) <= 1 && orderType == "limit" {
 		brokerOrderType = "limit"
 	}
@@ -1375,6 +1455,7 @@ func (e *Executor) ReconcileAccount(ctx context.Context, brokerAccountID int64) 
 		return AccountReconciliation{}, err
 	}
 
+	now := e.now()
 	type localAgg struct {
 		qty  int
 		refs []ReconciliationGroupRef
@@ -1384,7 +1465,7 @@ func (e *Executor) ReconcileAccount(ctx context.Context, brokerAccountID int64) 
 		if tg.RemainingQuantity <= 0 {
 			continue
 		}
-		for _, leg := range tg.Legs {
+		for _, leg := range activeTradeGroupLegsAt(&tg, now) {
 			contract := normalizeOCCContract(leg.ContractSymbol)
 			if contract == "" {
 				continue
@@ -1415,7 +1496,6 @@ func (e *Executor) ReconcileAccount(ctx context.Context, brokerAccountID int64) 
 		}
 	}
 
-	now := e.now()
 	brokerByContract := make(map[string]int)
 	for _, pos := range portfolio.Positions {
 		if !isOCCOptionSymbol(pos.Symbol) {
