@@ -20,12 +20,44 @@ export function validateTag(tag: string): string | null {
   return null
 }
 
+/**
+ * Merges a raw comma-separated draft string into an existing tag list,
+ * validating each tag and enforcing maxTags.
+ */
+export function mergeDraftTags(
+  tags: string[],
+  rawValue: string,
+  maxTags = MAX_EXPERIMENT_TAGS,
+): { tags: string[]; error: string | null } {
+  const parts = rawValue.split(',').map(normalizeTagInput).filter(Boolean)
+  if (parts.length === 0) {
+    return { tags, error: null }
+  }
+  const next = [...tags]
+  for (const part of parts) {
+    const err = validateTag(part)
+    if (err) {
+      return { tags, error: err }
+    }
+    if (next.includes(part)) continue
+    if (next.length >= maxTags) {
+      return { tags, error: `Maximum ${maxTags} tags allowed.` }
+    }
+    next.push(part)
+  }
+  next.sort()
+  return { tags: next, error: null }
+}
+
 interface TagInputProps {
   tags: string[]
   onChange: (next: string[]) => void
   suggestions?: ExperimentTagCount[]
   placeholder?: string
   maxTags?: number
+  /** Optional controlled draft value so parent forms can enable submit or merge uncommitted text. */
+  draft?: string
+  onDraftChange?: (draft: string) => void
 }
 
 export function TagInput({
@@ -34,33 +66,28 @@ export function TagInput({
   suggestions = [],
   placeholder = 'Add tag (Enter or comma)...',
   maxTags = MAX_EXPERIMENT_TAGS,
+  draft: controlledDraft,
+  onDraftChange,
 }: TagInputProps) {
-  const [draft, setDraft] = useState('')
+  const [internalDraft, setInternalDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
 
+  const isControlledDraft = controlledDraft !== undefined
+  const draft = isControlledDraft ? controlledDraft : internalDraft
+  const setDraft = (next: string) => {
+    if (!isControlledDraft) setInternalDraft(next)
+    onDraftChange?.(next)
+  }
+
   const addRawTags = (rawValue: string) => {
-    const parts = rawValue.split(',').map(normalizeTagInput).filter(Boolean)
-    if (parts.length === 0) {
-      setDraft('')
-      setError(null)
+    const result = mergeDraftTags(tags, rawValue, maxTags)
+    if (result.error) {
+      setError(result.error)
       return
     }
-    const next = [...tags]
-    for (const part of parts) {
-      const err = validateTag(part)
-      if (err) {
-        setError(err)
-        return
-      }
-      if (next.includes(part)) continue
-      if (next.length >= maxTags) {
-        setError(`Maximum ${maxTags} tags allowed.`)
-        return
-      }
-      next.push(part)
+    if (result.tags !== tags) {
+      onChange(result.tags)
     }
-    next.sort()
-    onChange(next)
     setDraft('')
     setError(null)
   }
@@ -78,9 +105,16 @@ export function TagInput({
   }, [suggestions, tags, draft])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' || e.key === ',') {
+    if (e.key === 'Enter') {
+      // Always prevent Enter from accidentally submitting an enclosing <form>,
+      // even when draft is empty.
+      e.preventDefault()
       if (draft.trim()) {
-        e.preventDefault()
+        addRawTags(draft)
+      }
+    } else if (e.key === ',') {
+      e.preventDefault()
+      if (draft.trim()) {
         addRawTags(draft)
       }
     } else if (e.key === 'Backspace' && draft === '' && tags.length > 0) {

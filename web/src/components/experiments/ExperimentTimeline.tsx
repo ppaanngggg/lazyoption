@@ -1,4 +1,4 @@
-import { useQueries } from '@tanstack/react-query'
+import { useQueries, useQuery } from '@tanstack/react-query'
 import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -10,18 +10,27 @@ import {
 } from '../../lib/api'
 import {
   formatCurrency,
+  formatETDateTime,
+  formatETTimeOnly,
   formatLegsSummary,
   formatPct,
+  formatSignedCurrency,
+  formatSignedPct,
   getStrategyMeta,
+  pnlToneClass,
   statusBadgeClass,
 } from '../../lib/format'
 import { formatOrderTypeLabel, formatTriggerSourceLabel } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
+import { formatExitReason, formatHoldMinutes } from '../../lib/strategyMeta'
 import { InfoTip } from '../ui/InfoTip'
-import { formatExitReason, formatHoldMinutes } from './ExperimentOverviewCharts'
-import { PaginationBar } from './ExperimentTables'
+import { PaginationBar } from '../ui/PaginationBar'
+import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl'
+import { StatePanel } from '../ui/StatePanel'
 import { PositionLifecycleChart } from './PositionLifecycleChart'
 import { SignalPayoffChart } from './SignalPayoffChart'
+
+const PAGE_SIZE = 50
 
 export type TimelineFilter =
   | 'all'
@@ -76,90 +85,58 @@ function assignmentRiskMeta(risk: AssignmentRiskInfo): {
   }
 }
 
-const etFullFmt = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-})
-
-const etShortTimeFmt = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-})
-
-function parseTimestamp(raw: string): Date | null {
-  if (!raw) return null
-  const trimmed = raw.trim()
-  // SQLite DATETIME without timezone is UTC ("YYYY-MM-DD HH:MM:SS")
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
-    ? `${trimmed.replace(' ', 'T')}Z`
-    : trimmed
-  const d = new Date(normalized)
-  return Number.isNaN(d.getTime()) ? null : d
-}
-
-export function formatETDateTime(raw: string): string {
-  const d = parseTimestamp(raw)
-  if (!d) return raw || '—'
-  const parts = etFullFmt.formatToParts(d)
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
-  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')} ET`
-}
-
-export function formatETTimeOnly(raw: string): string {
-  const d = parseTimestamp(raw)
-  if (!d) return raw || '—'
-  return `${etShortTimeFmt.format(d)} ET`
-}
-
 interface ExperimentTimelineProps {
   experimentId: number
-  entries: ExperimentLifecycleEntry[]
-  total: number
-  totalAll: number
-  limit: number
-  offset: number
-  hasMore: boolean
-  pinRiskRuns: number
-  filter: TimelineFilter
-  sortBy: TimelineSortBy
-  sortDir: 'asc' | 'desc'
+  experimentStatus: string
+  totalAllHint?: number
+  pinRiskRunsHint?: number
   focusedTradeGroupId: number | null
-  onFilterChange: (filter: TimelineFilter) => void
-  onSortByChange: (sortBy: TimelineSortBy) => void
-  onSortDirChange: (dir: 'asc' | 'desc') => void
-  onOffsetChange: (offset: number) => void
   onClearFocus?: () => void
 }
 
 export function ExperimentTimeline({
   experimentId,
-  entries,
-  total,
-  totalAll,
-  limit,
-  offset,
-  hasMore,
-  pinRiskRuns,
-  filter,
-  sortBy,
-  sortDir,
+  experimentStatus,
+  totalAllHint,
+  pinRiskRunsHint,
   focusedTradeGroupId,
-  onFilterChange,
-  onSortByChange,
-  onSortDirChange,
-  onOffsetChange,
   onClearFocus,
 }: ExperimentTimelineProps) {
+  const [filter, setFilter] = useState<TimelineFilter>('all')
+  const [sortBy, setSortBy] = useState<TimelineSortBy>('time')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  const [offset, setOffset] = useState(0)
   const [expandedRunId, setExpandedRunId] = useState<number | null>(null)
   const [inspectedSignalByRun, setInspectedSignalByRun] = useState<Record<number, number>>({})
   const rowRefs = useRef<Record<number, HTMLDivElement | null>>({})
+
+  const timelineParams = {
+    filter: focusedTradeGroupId ? undefined : filter,
+    sort_by: sortBy,
+    sort_dir: sortDir,
+    trade_group_id: focusedTradeGroupId ?? undefined,
+    limit: PAGE_SIZE,
+    offset: focusedTradeGroupId ? 0 : offset,
+    include_summary: false,
+    include_chart_trades: false,
+  }
+
+  const timelineQuery = useQuery({
+    queryKey: queryKeys.experimentTimeline(experimentId, experimentStatus, timelineParams),
+    queryFn: () => api.getExperimentTimeline(experimentId, timelineParams),
+    enabled: experimentStatus === 'completed',
+    placeholderData: (prev) => prev,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
+  const timeline = timelineQuery.data
+  const entries = timeline?.items ?? []
+  const total = timeline?.total ?? 0
+  const totalAll = timeline?.total_all ?? totalAllHint ?? 0
+  const limit = timeline?.limit ?? PAGE_SIZE
+  const currentOffset = timeline?.offset ?? offset
+  const hasMore = timeline?.has_more ?? false
+  const pinRiskRuns = pinRiskRunsHint ?? timeline?.summary?.pin_risk_runs ?? 0
 
   // When focused on a specific trade group from the chart, auto-expand & scroll to its scan run row.
   useEffect(() => {
@@ -175,6 +152,40 @@ export function ExperimentTimeline({
     })
   }, [focusedTradeGroupId, entries])
 
+  const filterOptions = useMemo<SegmentedOption<TimelineFilter>[]>(() => {
+    const opts: SegmentedOption<TimelineFilter>[] = [
+      { value: 'all', label: 'All', count: totalAll },
+      { value: 'filled', label: 'Filled' },
+      { value: 'missed', label: 'Missed' },
+      { value: 'winners', label: 'Winners' },
+      { value: 'losers', label: 'Losers' },
+    ]
+    if (pinRiskRuns > 0) {
+      opts.push({ value: 'assignment_risk', label: 'Assign / Pin', count: pinRiskRuns })
+    }
+    opts.push(
+      { value: 'take_profit', label: 'TP' },
+      { value: 'stop_loss', label: 'SL' },
+      { value: 'time_exit', label: 'Time Exit' },
+    )
+    return opts
+  }, [totalAll, pinRiskRuns])
+
+  if (timelineQuery.isLoading && !timeline) {
+    return <StatePanel kind="loading" compact message="Building lifecycle timeline…" />
+  }
+
+  if (timelineQuery.isError && !timeline) {
+    return (
+      <StatePanel
+        kind="error"
+        title="Failed to load timeline"
+        error={timelineQuery.error}
+        onRetry={() => void timelineQuery.refetch()}
+      />
+    )
+  }
+
   if (totalAll === 0 && entries.length === 0) {
     return (
       <div className="text-sm text-(--e-muted) py-6 text-center">
@@ -184,7 +195,11 @@ export function ExperimentTimeline({
   }
 
   return (
-    <div className="space-y-4">
+    <div
+      className={`space-y-4 ${
+        timelineQuery.isPlaceholderData ? 'opacity-60 transition-opacity' : 'transition-opacity'
+      }`}
+    >
       {/* Focused Trade Banner (from chart click) */}
       {focusedTradeGroupId !== null && (
         <div className="rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-canvas) px-3.5 py-2 flex items-center justify-between gap-3 text-xs text-(--e-secondary)">
@@ -203,48 +218,29 @@ export function ExperimentTimeline({
 
       {/* Backend Filter & Sort Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
-          {(
-            [
-              ['all', `All (${totalAll})`],
-              ['filled', 'Filled'],
-              ['missed', 'Missed'],
-              ['winners', 'Winners'],
-              ['losers', 'Losers'],
-              ...(pinRiskRuns > 0
-                ? ([['assignment_risk', `Assign / Pin (${pinRiskRuns})`]] as [
-                    TimelineFilter,
-                    string,
-                  ][])
-                : []),
-              ['take_profit', 'TP'],
-              ['stop_loss', 'SL'],
-              ['time_exit', 'Time Exit'],
-            ] as [TimelineFilter, string][]
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              onClick={() => {
-                if (focusedTradeGroupId !== null) onClearFocus?.()
-                onFilterChange(val)
-              }}
-              className={`px-2.5 py-1 rounded-(--r-sm) text-xs transition-colors ${
-                focusedTradeGroupId === null && filter === val
-                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
-                  : 'text-(--e-secondary) hover:text-(--e-ink)'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          value={focusedTradeGroupId === null ? filter : ('' as TimelineFilter)}
+          options={filterOptions}
+          onChange={(next) => {
+            if (focusedTradeGroupId !== null) onClearFocus?.()
+            setFilter(next)
+            setOffset(0)
+          }}
+          size="xs"
+          ariaLabel="Filter timeline scan runs"
+          className="flex-wrap"
+        />
 
         <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Sort timeline by"
             value={sortBy}
-            onChange={(e) => onSortByChange(e.target.value as TimelineSortBy)}
+            onChange={(e) => {
+              const next = e.target.value as TimelineSortBy
+              setSortBy(next)
+              setSortDir(next === 'time' ? 'asc' : 'desc')
+              setOffset(0)
+            }}
             className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
           >
             <option value="time">Sort: Time</option>
@@ -254,7 +250,10 @@ export function ExperimentTimeline({
           </select>
           <button
             type="button"
-            onClick={() => onSortDirChange(sortDir === 'desc' ? 'asc' : 'desc')}
+            onClick={() => {
+              setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
+              setOffset(0)
+            }}
             className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
           >
             {sortDir === 'desc' ? 'Desc ↓' : 'Asc ↑'}
@@ -386,17 +385,13 @@ export function ExperimentTimeline({
                       {primaryTrade ? (
                         <div className="flex lg:flex-col lg:items-end items-center justify-between gap-1">
                           <div
-                            className={`font-mono-num text-sm font-medium ${
-                              primaryTrade.trade_group.realized_pl >= 0
-                                ? 'text-(--e-profit)'
-                                : 'text-(--e-loss)'
-                            }`}
+                            className={`font-mono-num text-sm font-medium ${pnlToneClass(
+                              primaryTrade.trade_group.realized_pl,
+                            )}`}
                           >
-                            {primaryTrade.trade_group.realized_pl >= 0 ? '+' : ''}
-                            {formatCurrency(primaryTrade.trade_group.realized_pl)}{' '}
+                            {formatSignedCurrency(primaryTrade.trade_group.realized_pl)}{' '}
                             <span className="text-xs font-normal opacity-80">
-                              ({primaryTrade.pl_pct >= 0 ? '+' : ''}
-                              {(primaryTrade.pl_pct * 100).toFixed(0)}%)
+                              ({formatSignedPct(primaryTrade.pl_pct, 0)})
                             </span>
                           </div>
                           <div className="flex flex-wrap lg:justify-end items-center gap-1.5 font-mono-num text-xs text-(--e-muted)">
@@ -493,7 +488,7 @@ export function ExperimentTimeline({
                                           }
                                           className={`cursor-pointer transition-colors ${
                                             isActive
-                                              ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
+                                              ? 'bg-(--e-row-active) border-l-2 border-l-(--e-ink)'
                                               : 'hover:bg-(--e-row-active)'
                                           }`}
                                         >
@@ -621,7 +616,6 @@ export function ExperimentTimeline({
                         </div>
                       </div>
 
-                      {/* Step 3: Orders & Execution Details */}
                       {/* Step 3: Order Execution & Fill Trail (with Fill-Time Quote Book) */}
                       {entry.entry_orders.length > 0 && (
                         <OrderExecutionTrail experimentId={experimentId} entry={entry} />
@@ -687,10 +681,10 @@ export function ExperimentTimeline({
           <PaginationBar
             total={total}
             limit={limit}
-            offset={offset}
+            offset={currentOffset}
             hasMore={hasMore}
             itemLabel="scan runs"
-            onOffsetChange={onOffsetChange}
+            onOffsetChange={setOffset}
           />
         </>
       )}
@@ -762,9 +756,7 @@ function OrderExecutionTrail({
                   <tr>
                     <td className="py-2 pl-3 pr-2 text-(--e-muted) whitespace-nowrap">
                       <div>{formatETDateTime(ord.created_at)}</div>
-                      {delayedFill && (
-                        <div className="text-(--e-caution)">Filled {filledHHMM} ET</div>
-                      )}
+                      {delayedFill && <div className="text-(--e-caution)">Filled {filledHHMM}</div>}
                     </td>
                     <td className="py-2 pr-2 uppercase text-(--e-ink)">
                       {ord.order_intent || 'open'}
@@ -796,7 +788,7 @@ function OrderExecutionTrail({
                       <td colSpan={7} className="px-3 py-2 text-xs text-(--e-muted)">
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                           <span className="text-(--e-secondary) font-medium">
-                            Quote Book @ {filledHHMM} ET
+                            Quote Book @ {filledHHMM}
                           </span>
                           {fq.underlying_price > 0 && (
                             <span>

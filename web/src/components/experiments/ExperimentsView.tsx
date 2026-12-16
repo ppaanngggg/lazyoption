@@ -21,7 +21,15 @@ import {
   type Experiment,
   type ExperimentListSortBy,
 } from '../../lib/api'
-import { formatCurrency, getStrategyMeta, statusBadgeClass } from '../../lib/format'
+import {
+  formatCurrency,
+  formatDuration,
+  formatETDateTime,
+  formatSignedCurrency,
+  getStrategyMeta,
+  pnlToneClass,
+  statusBadgeClass,
+} from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import {
   mergeSearchParams,
@@ -31,26 +39,36 @@ import {
   parsePositiveInt,
   saveListSearch,
 } from '../../lib/routing'
-import { formatSpecDTE } from '../signals/strategyUtils'
+import { formatSpecDTE } from '../../lib/strategyMeta'
+import { ConfirmModal } from '../ui/ConfirmModal'
+import { BTN_PRIMARY_CLASS, BTN_SECONDARY_CLASS } from '../ui/formStyles'
 import { InfoTip } from '../ui/InfoTip'
-import { Modal } from '../ui/Modal'
-import { PaginationBar } from './ExperimentTables'
+import { PaginationBar } from '../ui/PaginationBar'
+import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl'
+import { StatePanel } from '../ui/StatePanel'
+import { BatchTagsModal } from './BatchTagsModal'
 import { NewExperimentModal } from './NewExperimentModal'
-import { TagInput } from './TagInput'
 
 const STATUS_FILTERS = ['all', 'completed', 'running', 'queued', 'failed'] as const
 type StatusFilter = (typeof STATUS_FILTERS)[number]
+const STATUS_OPTIONS: readonly SegmentedOption<StatusFilter>[] = [
+  { value: 'all', label: 'All' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'running', label: 'Running' },
+  { value: 'queued', label: 'Queued' },
+  { value: 'failed', label: 'Failed' },
+]
+
 const SORT_DIRS = ['asc', 'desc'] as const
 const PAGE_SIZE = 50
 type BatchModalMode = null | 'add_tags' | 'remove_tags' | 'delete'
 
-function formatDuration(ms: number): string {
-  if (!ms || ms <= 0) return '—'
-  if (ms < 1000) return `${ms}ms`
-  return `${(ms / 1000).toFixed(1)}s`
-}
-
 const MIN_TRADES_OPTIONS = [0, 10, 30] as const
+const MIN_TRADES_SEGMENTS: readonly SegmentedOption<string>[] = [
+  { value: '0', label: 'All' },
+  { value: '10', label: '≥10' },
+  { value: '30', label: '≥30' },
+]
 
 const SORT_OPTIONS: [ExperimentListSortBy, string][] = [
   ['created_at', 'Newest'],
@@ -84,10 +102,6 @@ function sizingBadge(mode: string | undefined): string | null {
     default:
       return null
   }
-}
-
-function fmtUsd(v: number): string {
-  return `${v >= 0 ? '+' : '-'}${formatCurrency(Math.abs(v))}`
 }
 
 function fmtSignedPct(v: number, digits = 1): string {
@@ -165,7 +179,7 @@ export function ExperimentsView() {
   const [cloneSource, setCloneSource] = useState<Experiment | null>(null)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [batchModal, setBatchModal] = useState<BatchModalMode>(null)
-  const [batchTagsDraft, setBatchTagsDraft] = useState<string[]>([])
+  const [deleteTarget, setDeleteTarget] = useState<Experiment | null>(null)
 
   const search = searchParams.get('q') ?? ''
   const statusFilter = parseEnumParam<StatusFilter>(
@@ -284,6 +298,7 @@ export function ExperimentsView() {
     mutationFn: (id: number) => api.deleteExperiment(id),
     onSuccess: (_data, deletedId) => {
       setSelectedIds((prev) => prev.filter((id) => id !== deletedId))
+      setDeleteTarget(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
       queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
     },
@@ -303,7 +318,6 @@ export function ExperimentsView() {
     mutationFn: (payload: BatchUpdateExperimentTagsPayload) =>
       api.batchUpdateExperimentTags(payload),
     onSuccess: () => {
-      setBatchTagsDraft([])
       setBatchModal(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
       queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
@@ -315,6 +329,18 @@ export function ExperimentsView() {
   const allTags = tagsQuery.data ?? []
   const runningCount = experiments.filter((e) => e.status === 'running').length
   const queuedCount = experiments.filter((e) => e.status === 'queued').length
+
+  // Intersect selection with currently visible rows so hidden/filtered-out rows
+  // can never be silently mutated or deleted in batch actions.
+  const visibleIds = useMemo(() => experiments.map((e) => e.id), [experiments])
+  useEffect(() => {
+    if (!experimentsQuery.data) return
+    const visibleSet = new Set(visibleIds)
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => visibleSet.has(id))
+      return next.length === prev.length ? prev : next
+    })
+  }, [experimentsQuery.data, visibleIds])
 
   const selectedExperiments = useMemo(
     () =>
@@ -344,11 +370,7 @@ export function ExperimentsView() {
       .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
   }, [selectedExperiments])
 
-  const visibleIds = useMemo(() => experiments.map((e) => e.id), [experiments])
-  const selectedVisibleCount = useMemo(
-    () => visibleIds.filter((id) => selectedIdSet.has(id)).length,
-    [visibleIds, selectedIdSet],
-  )
+  const selectedVisibleCount = selectedExperiments.length
   const allVisibleSelected = visibleIds.length > 0 && selectedVisibleCount === visibleIds.length
   const someVisibleSelected = selectedVisibleCount > 0 && selectedVisibleCount < visibleIds.length
 
@@ -361,11 +383,7 @@ export function ExperimentsView() {
       const visibleSet = new Set(visibleIds)
       setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)))
     } else {
-      setSelectedIds((prev) => {
-        const next = new Set(prev)
-        for (const id of visibleIds) next.add(id)
-        return Array.from(next)
-      })
+      setSelectedIds(visibleIds)
     }
   }
 
@@ -396,7 +414,7 @@ export function ExperimentsView() {
               setCloneSource(null)
               setNewExpOpen(true)
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
+            className={BTN_PRIMARY_CLASS}
           >
             <Plus className="w-4 h-4" />
             <span>New Experiment</span>
@@ -429,30 +447,13 @@ export function ExperimentsView() {
               )}
             </div>
 
-            <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
-              {(
-                [
-                  ['all', 'All'],
-                  ['completed', 'Completed'],
-                  ['running', 'Running'],
-                  ['queued', 'Queued'],
-                  ['failed', 'Failed'],
-                ] as [StatusFilter, string][]
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setStatusFilter(val)}
-                  className={`px-3 py-1.5 rounded-(--r-sm) text-sm transition-colors ${
-                    statusFilter === val
-                      ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
-                      : 'text-(--e-secondary) hover:text-(--e-ink)'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              value={statusFilter}
+              options={STATUS_OPTIONS}
+              onChange={setStatusFilter}
+              size="sm"
+              ariaLabel="Filter experiments by status"
+            />
 
             <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
@@ -483,22 +484,15 @@ export function ExperimentsView() {
 
               <div className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
                 <span>Min trades</span>
-                <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
-                  {MIN_TRADES_OPTIONS.map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => setMinTrades(n)}
-                      className={`px-2.5 py-1 rounded-(--r-sm) text-sm transition-colors ${
-                        minTrades === n
-                          ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
-                          : 'text-(--e-secondary) hover:text-(--e-ink)'
-                      }`}
-                    >
-                      {n === 0 ? 'All' : `≥${n}`}
-                    </button>
-                  ))}
-                </div>
+                <SegmentedControl
+                  value={String(minTrades)}
+                  options={MIN_TRADES_SEGMENTS}
+                  onChange={(val) =>
+                    setMinTrades(Number(val) as (typeof MIN_TRADES_OPTIONS)[number])
+                  }
+                  size="sm"
+                  ariaLabel="Filter by minimum trades"
+                />
               </div>
 
               {hasActiveFilters && (
@@ -581,11 +575,10 @@ export function ExperimentsView() {
             <button
               type="button"
               onClick={() => {
-                setBatchTagsDraft([])
                 batchTagsMutation.reset()
                 setBatchModal('add_tags')
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) transition-colors"
+              className={BTN_SECONDARY_CLASS}
             >
               <Tag className="w-3.5 h-3.5 text-(--e-secondary)" />
               <span>Add Tags</span>
@@ -594,11 +587,10 @@ export function ExperimentsView() {
               type="button"
               disabled={selectedSharedTags.length === 0}
               onClick={() => {
-                setBatchTagsDraft([])
                 batchTagsMutation.reset()
                 setBatchModal('remove_tags')
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) disabled:opacity-40 transition-colors"
+              className={BTN_SECONDARY_CLASS}
             >
               <Tag className="w-3.5 h-3.5 text-(--e-secondary)" />
               <span>Remove Tags</span>
@@ -628,13 +620,15 @@ export function ExperimentsView() {
       {/* Full-Width Experiment Table */}
       <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
         {experimentsQuery.isLoading ? (
-          <div className="p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Loading experiments...</span>
-          </div>
+          <StatePanel kind="loading" message="Loading experiments…" />
         ) : experimentsQuery.isError ? (
-          <div className="p-6 text-sm text-(--e-loss)">
-            Failed to load experiments: {(experimentsQuery.error as Error).message}
+          <div className="p-4">
+            <StatePanel
+              kind="error"
+              title="Failed to load experiments"
+              error={experimentsQuery.error}
+              onRetry={() => experimentsQuery.refetch()}
+            />
           </div>
         ) : totalExperiments === 0 && !hasActiveFilters ? (
           <div className="p-12 text-center space-y-3">
@@ -651,7 +645,7 @@ export function ExperimentsView() {
                   setCloneSource(null)
                   setNewExpOpen(true)
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
+                className={BTN_PRIMARY_CLASS}
               >
                 <Plus className="w-4 h-4" />
                 <span>New Experiment</span>
@@ -669,17 +663,13 @@ export function ExperimentsView() {
               <button
                 type="button"
                 onClick={() => setPageOffset(0)}
-                className="px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+                className={BTN_SECONDARY_CLASS}
               >
                 Back to first page
               </button>
             ) : (
               hasActiveFilters && (
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-                >
+                <button type="button" onClick={resetFilters} className={BTN_SECONDARY_CLASS}>
                   Reset filters
                 </button>
               )
@@ -766,7 +756,6 @@ export function ExperimentsView() {
               </thead>
               <tbody className="divide-y divide-(--e-hairline)">
                 {experiments.map((exp) => {
-                  const plPos = exp.realized_pl >= 0
                   const stratSummary = summarizeStrategies(exp)
                   const done = exp.status === 'completed'
                   const ext = Boolean(exp.has_extended_metrics)
@@ -775,17 +764,22 @@ export function ExperimentsView() {
                   const badge = sizingBadge(exp.sizing_mode)
                   const allWins = (exp.losses ?? 0) === 0 && (exp.wins ?? 0) > 0
                   const expTags = exp.tags ?? []
+                  const isDeletingRow =
+                    deleteMutation.isPending && deleteMutation.variables === exp.id
                   return (
                     <tr
                       key={exp.id}
                       onClick={() => navigate(`/experiments/${exp.id}`, { state: detailNavState })}
                       className="cursor-pointer hover:bg-(--e-row-active) transition-colors"
                     >
-                      <td className="py-3.5 pl-4 pr-2 w-8">
+                      <td
+                        className="py-3.5 pl-4 pr-2 w-8 cursor-default"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
                         <input
                           type="checkbox"
                           checked={selectedIdSet.has(exp.id)}
-                          onClick={(e) => e.stopPropagation()}
                           onChange={() => toggleSelect(exp.id)}
                           aria-label={`Select experiment ${exp.id}`}
                           className="w-4 h-4 accent-(--e-ink) cursor-pointer"
@@ -801,7 +795,7 @@ export function ExperimentsView() {
                           {exp.name}
                         </Link>
                         <div className="font-mono-num text-xs text-(--e-muted) mt-0.5">
-                          #{exp.id} · {exp.created_at}
+                          #{exp.id} · {formatETDateTime(exp.created_at)}
                         </div>
                         {expTags.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1 mt-1.5">
@@ -850,8 +844,8 @@ export function ExperimentsView() {
                       <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
                         {done ? (
                           <>
-                            <div className={plPos ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
-                              {fmtUsd(exp.realized_pl)}
+                            <div className={pnlToneClass(exp.realized_pl)}>
+                              {formatSignedCurrency(exp.realized_pl)}
                             </div>
                             <div className="text-xs text-(--e-muted) mt-0.5">
                               {hasMargin && !isRiskPct
@@ -921,12 +915,8 @@ export function ExperimentsView() {
                       <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
                         {done && ext ? (
                           <>
-                            <div
-                              className={
-                                (exp.expectancy ?? 0) >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
-                              }
-                            >
-                              {fmtUsd(exp.expectancy ?? 0)} / trade
+                            <div className={pnlToneClass(exp.expectancy ?? 0)}>
+                              {formatSignedCurrency(exp.expectancy ?? 0)} / trade
                             </div>
                             <div className="text-xs text-(--e-muted) mt-0.5">
                               RoR {fmtSignedPct(exp.avg_ror_pct ?? 0, 1)}
@@ -981,12 +971,15 @@ export function ExperimentsView() {
                         </div>
                       </td>
 
-                      <td className="py-3.5 pl-2 pr-5 text-right whitespace-nowrap">
+                      <td
+                        className="py-3.5 pl-2 pr-5 text-right whitespace-nowrap cursor-default"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
+                            onClick={() => {
                               setCloneSource(exp)
                               setNewExpOpen(true)
                             }}
@@ -997,14 +990,19 @@ export function ExperimentsView() {
                           </button>
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              deleteMutation.mutate(exp.id)
+                            disabled={isDeletingRow}
+                            onClick={() => {
+                              deleteMutation.reset()
+                              setDeleteTarget(exp)
                             }}
-                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                             title="Delete experiment"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {isDeletingRow ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
                           </button>
                         </div>
                       </td>
@@ -1029,201 +1027,100 @@ export function ExperimentsView() {
         )}
       </div>
 
-      {/* Batch Add Tags Modal */}
-      {batchModal === 'add_tags' && (
-        <Modal
-          title="Add Tags to Selected Experiments"
-          subtitle={`Applies to ${selectedExperiments.length} selected ${selectedExperiments.length === 1 ? 'experiment' : 'experiments'}. Existing tags on each experiment are kept.`}
-          maxWidthClass="max-w-lg"
-          onClose={() => setBatchModal(null)}
-        >
-          <div className="p-6 space-y-5">
-            <TagInput
-              tags={batchTagsDraft}
-              onChange={setBatchTagsDraft}
-              suggestions={allTags}
-              placeholder="Enter tags to add (Enter or comma)..."
-            />
-            {batchTagsMutation.isError && (
-              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
-                {(batchTagsMutation.error as Error).message}
-              </div>
-            )}
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
-              <button
-                type="button"
-                onClick={() => setBatchModal(null)}
-                className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink)"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={batchTagsMutation.isPending || batchTagsDraft.length === 0}
-                onClick={() =>
-                  batchTagsMutation.mutate({
-                    ids: selectedExperiments.map((e) => e.id),
-                    add_tags: batchTagsDraft,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium disabled:opacity-50"
-              >
-                {batchTagsMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Add Tags</span>
-              </button>
+      {/* Single Experiment Delete Confirmation */}
+      {deleteTarget && (
+        <ConfirmModal
+          title={`Delete Experiment #${deleteTarget.id}?`}
+          tone="danger"
+          confirmLabel="Delete Experiment"
+          isPending={deleteMutation.isPending}
+          error={deleteMutation.isError ? (deleteMutation.error as Error).message : null}
+          onConfirm={() => deleteMutation.mutate(deleteTarget.id)}
+          onClose={() => setDeleteTarget(null)}
+          description={
+            <div className="space-y-3">
+              <p>
+                Permanently delete <strong className="text-(--e-ink)">{deleteTarget.name}</strong>{' '}
+                and its simulated orders, signals, ledger, and equity curve. Saved portfolios are
+                snapshotted and unaffected.
+              </p>
+              {(deleteTarget.status === 'running' || deleteTarget.status === 'queued') && (
+                <div className="rounded-(--r-sm) border border-(--e-caution)/40 bg-(--e-caution-fill) px-3 py-2 text-sm text-(--e-caution)">
+                  This experiment is currently {deleteTarget.status} and will be canceled before
+                  deletion.
+                </div>
+              )}
             </div>
-          </div>
-        </Modal>
+          }
+        />
       )}
 
-      {/* Batch Remove Tags Modal */}
-      {batchModal === 'remove_tags' && (
-        <Modal
-          title="Remove Tags from Selected Experiments"
-          subtitle={`Select one or more tags to remove across ${selectedExperiments.length} selected ${selectedExperiments.length === 1 ? 'experiment' : 'experiments'}.`}
-          maxWidthClass="max-w-lg"
+      {/* Unified Batch Add / Remove Tags Modal */}
+      {(batchModal === 'add_tags' || batchModal === 'remove_tags') && (
+        <BatchTagsModal
+          mode={batchModal === 'add_tags' ? 'add' : 'remove'}
+          selectedCount={selectedExperiments.length}
+          suggestions={batchModal === 'add_tags' ? allTags : selectedSharedTags}
+          isPending={batchTagsMutation.isPending}
+          error={batchTagsMutation.isError ? (batchTagsMutation.error as Error).message : null}
+          onSubmit={(tags) =>
+            batchTagsMutation.mutate(
+              batchModal === 'add_tags'
+                ? { ids: selectedExperiments.map((e) => e.id), add_tags: tags }
+                : { ids: selectedExperiments.map((e) => e.id), remove_tags: tags },
+            )
+          }
           onClose={() => setBatchModal(null)}
-        >
-          <div className="p-6 space-y-5">
-            {selectedSharedTags.length > 0 && (
-              <div className="space-y-2">
-                <div className="text-xs text-(--e-muted)">
-                  Tags present on selected experiments (click to mark for removal):
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedSharedTags.map((item) => {
-                    const marked = batchTagsDraft.includes(item.tag)
-                    return (
-                      <button
-                        key={item.tag}
-                        type="button"
-                        onClick={() =>
-                          setBatchTagsDraft((prev) =>
-                            prev.includes(item.tag)
-                              ? prev.filter((t) => t !== item.tag)
-                              : [...prev, item.tag].sort(),
-                          )
-                        }
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border text-xs font-mono-num transition-colors ${
-                          marked
-                            ? 'border-(--e-loss)/50 bg-(--e-loss-fill) text-(--e-loss) font-medium'
-                            : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong)'
-                        }`}
-                      >
-                        <span>{item.tag}</span>
-                        <span className="opacity-75">
-                          {item.count}/{selectedExperiments.length}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            <TagInput
-              tags={batchTagsDraft}
-              onChange={setBatchTagsDraft}
-              placeholder="Or type tags to remove..."
-            />
-
-            {batchTagsMutation.isError && (
-              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
-                {(batchTagsMutation.error as Error).message}
-              </div>
-            )}
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
-              <button
-                type="button"
-                onClick={() => setBatchModal(null)}
-                className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink)"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={batchTagsMutation.isPending || batchTagsDraft.length === 0}
-                onClick={() =>
-                  batchTagsMutation.mutate({
-                    ids: selectedExperiments.map((e) => e.id),
-                    remove_tags: batchTagsDraft,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium disabled:opacity-50"
-              >
-                {batchTagsMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Remove Tags</span>
-              </button>
-            </div>
-          </div>
-        </Modal>
+        />
       )}
 
       {/* Batch Delete Confirmation Modal */}
       {batchModal === 'delete' && (
-        <Modal
+        <ConfirmModal
           title={`Delete ${selectedExperiments.length} ${selectedExperiments.length === 1 ? 'Experiment' : 'Experiments'}?`}
-          subtitle="This permanently deletes the selected experiments and their simulated orders, signals, ledger, and equity curves. Saved portfolios are snapshotted and unaffected."
-          maxWidthClass="max-w-lg"
+          tone="danger"
+          confirmLabel={`Delete ${selectedExperiments.length}`}
+          isPending={batchDeleteMutation.isPending}
+          error={batchDeleteMutation.isError ? (batchDeleteMutation.error as Error).message : null}
+          onConfirm={() => batchDeleteMutation.mutate(selectedExperiments.map((e) => e.id))}
           onClose={() => setBatchModal(null)}
-        >
-          <div className="p-6 space-y-4">
-            {selectedActiveCount > 0 && (
-              <div className="rounded-(--r-sm) border border-(--e-caution)/40 bg-(--e-caution-fill) px-3.5 py-2.5 text-sm text-(--e-caution)">
-                {selectedActiveCount} selected{' '}
-                {selectedActiveCount === 1 ? 'experiment is' : 'experiments are'} currently running
-                or queued and will be canceled before deletion.
-              </div>
-            )}
-
-            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline) text-sm">
-              {selectedExperiments.slice(0, 5).map((exp) => (
-                <div
-                  key={exp.id}
-                  className="flex items-center justify-between gap-2 px-3 py-2 min-w-0"
-                >
-                  <span className="truncate text-(--e-ink)">
-                    <span className="font-mono-num text-(--e-muted) mr-1.5">#{exp.id}</span>
-                    {exp.name}
-                  </span>
-                  <span className="font-mono-num text-xs uppercase text-(--e-muted) shrink-0">
-                    {exp.status}
-                  </span>
-                </div>
-              ))}
-              {selectedExperiments.length > 5 && (
-                <div className="px-3 py-2 text-xs text-(--e-muted) font-mono-num">
-                  +{selectedExperiments.length - 5} more experiments
+          description={
+            <div className="space-y-3">
+              <p>
+                This permanently deletes the selected experiments and their simulated orders,
+                signals, ledger, and equity curves. Saved portfolios are snapshotted and unaffected.
+              </p>
+              {selectedActiveCount > 0 && (
+                <div className="rounded-(--r-sm) border border-(--e-caution)/40 bg-(--e-caution-fill) px-3 py-2 text-sm text-(--e-caution)">
+                  {selectedActiveCount} selected{' '}
+                  {selectedActiveCount === 1 ? 'experiment is' : 'experiments are'} currently
+                  running or queued and will be canceled before deletion.
                 </div>
               )}
-            </div>
-
-            {batchDeleteMutation.isError && (
-              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
-                {(batchDeleteMutation.error as Error).message}
+              <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline) text-sm">
+                {selectedExperiments.slice(0, 5).map((exp) => (
+                  <div
+                    key={exp.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 min-w-0"
+                  >
+                    <span className="truncate text-(--e-ink)">
+                      <span className="font-mono-num text-(--e-muted) mr-1.5">#{exp.id}</span>
+                      {exp.name}
+                    </span>
+                    <span className="font-mono-num text-xs uppercase text-(--e-muted) shrink-0">
+                      {exp.status}
+                    </span>
+                  </div>
+                ))}
+                {selectedExperiments.length > 5 && (
+                  <div className="px-3 py-2 text-xs text-(--e-muted) font-mono-num">
+                    +{selectedExperiments.length - 5} more experiments
+                  </div>
+                )}
               </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
-              <button
-                type="button"
-                onClick={() => setBatchModal(null)}
-                className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink)"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={batchDeleteMutation.isPending}
-                onClick={() => batchDeleteMutation.mutate(selectedExperiments.map((e) => e.id))}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) border border-(--e-loss) bg-(--e-loss-fill) text-(--e-loss) text-sm font-medium hover:opacity-90 disabled:opacity-50"
-              >
-                {batchDeleteMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Delete {selectedExperiments.length}</span>
-              </button>
             </div>
-          </div>
-        </Modal>
+          }
+        />
       )}
 
       {newExpOpen && (

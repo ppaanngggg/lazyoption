@@ -1,40 +1,32 @@
 import { useQuery } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
-import { Loader2 } from 'lucide-react'
 import { useMemo } from 'react'
 import { api } from '../../lib/api'
-import { formatCurrency } from '../../lib/format'
+import {
+  buildAxisLabel,
+  buildAxisLine,
+  buildChartLegend,
+  buildChartTooltip,
+  buildSplitLine,
+  useChartPalette,
+} from '../../lib/chartTheme'
+import {
+  formatETAxis,
+  formatSignedCurrency,
+  formatSignedPct,
+  formatUsdAxisTick,
+  getETDateKey,
+  pnlToneClass,
+} from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
-import { getChartPalette, useTheme } from '../../lib/theme'
+import { formatExitReason } from '../../lib/strategyMeta'
 import { EChart } from '../EChart'
-import { formatExitReason } from './ExperimentOverviewCharts'
+import { StatePanel } from '../ui/StatePanel'
 
 interface PositionLifecycleChartProps {
   experimentId: number
   tradeGroupId: number
   height?: number
-}
-
-const etTimeFmt = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-})
-
-const etDateTimeFmt = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-})
-
-function formatAxisET(iso: string, multiDay: boolean): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return multiDay ? etDateTimeFmt.format(d) : etTimeFmt.format(d)
 }
 
 function niceStep(rawStep: number): number {
@@ -86,8 +78,7 @@ export function PositionLifecycleChart({
   tradeGroupId,
   height = 260,
 }: PositionLifecycleChartProps) {
-  const { theme } = useTheme()
-  const palette = useMemo(() => getChartPalette(theme), [theme])
+  const palette = useChartPalette()
 
   const trackQuery = useQuery({
     queryKey: queryKeys.experimentTradeTrack(experimentId, tradeGroupId),
@@ -100,11 +91,11 @@ export function PositionLifecycleChart({
     if (!track || track.points.length === 0) return {}
 
     const pts = track.points
-    const firstDate = pts[0].timestamp.slice(0, 10)
-    const lastDate = pts[pts.length - 1].timestamp.slice(0, 10)
-    const multiDay = firstDate !== lastDate
+    const firstDate = getETDateKey(pts[0].timestamp)
+    const lastDate = getETDateKey(pts[pts.length - 1].timestamp)
+    const multiDay = firstDate !== '' && lastDate !== '' && firstDate !== lastDate
 
-    const labels = pts.map((p) => formatAxisET(p.timestamp, multiDay))
+    const labels = pts.map((p) => formatETAxis(p.timestamp, multiDay))
     const pnlSeries = pts.map((p) => p.unrealized_pl)
     const spotSeries = pts.map((p) => p.underlying_price)
 
@@ -179,19 +170,12 @@ export function PositionLifecycleChart({
       backgroundColor: 'transparent',
       animationDuration: 240,
       grid: { left: 64, right: 64, top: 36, bottom: 28 },
-      legend: {
-        top: 0,
+      legend: buildChartLegend(palette, {
         left: 'center',
-        textStyle: { color: palette.secondary, fontSize: 12 },
         itemWidth: 14,
         itemHeight: 8,
-      },
-      tooltip: {
-        trigger: 'axis',
-        backgroundColor: palette.surface,
-        borderColor: palette.hairline,
-        borderWidth: 1,
-        textStyle: { color: palette.ink, fontSize: 12 },
+      }),
+      tooltip: buildChartTooltip(palette, {
         axisPointer: {
           type: 'line',
           lineStyle: { color: palette.muted, type: 'dashed', width: 1 },
@@ -202,24 +186,23 @@ export function PositionLifecycleChart({
           const pt = pts[first?.dataIndex ?? -1]
           if (!pt) return ''
           const plColor = pt.unrealized_pl >= 0 ? palette.profit : palette.loss
-          const sign = pt.unrealized_pl >= 0 ? '+' : ''
           return [
             `<div style="font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.55;">`,
-            `<div style="color:${palette.muted};margin-bottom:3px;">${formatAxisET(pt.timestamp, true)} ET</div>`,
-            `<div>P&amp;L: <b style="color:${plColor};">${sign}${formatCurrency(pt.unrealized_pl)}</b> (${(pt.pl_pct * 100).toFixed(1)}%)</div>`,
+            `<div style="color:${palette.muted};margin-bottom:3px;">${formatETAxis(pt.timestamp, true)} ET</div>`,
+            `<div>P&amp;L: <b style="color:${plColor};">${formatSignedCurrency(pt.unrealized_pl)}</b> (${formatSignedPct(pt.pl_pct)})</div>`,
             `<div>${track.symbol} Spot: <b>$${pt.underlying_price.toFixed(2)}</b></div>`,
             `<div>Mark Close: $${pt.mark_close_cost.toFixed(2)} (Entry $${track.entry_credit.toFixed(2)})</div>`,
             `</div>`,
           ].join('')
         },
-      },
+      }),
       xAxis: {
         type: 'category',
         data: labels,
         boundaryGap: false,
-        axisLine: { lineStyle: { color: palette.hairline } },
+        axisLine: buildAxisLine(palette),
         axisTick: { show: false },
-        axisLabel: { color: palette.muted, fontSize: 12 },
+        axisLabel: buildAxisLabel(palette),
       },
       yAxis: [
         {
@@ -228,12 +211,10 @@ export function PositionLifecycleChart({
           nameTextStyle: { color: palette.muted, fontSize: 12 },
           scale: true,
           splitNumber: 4,
-          axisLabel: {
-            color: palette.muted,
-            fontSize: 12,
-            formatter: (v: number) => `$${Math.round(v)}`,
-          },
-          splitLine: { lineStyle: { color: palette.hairline } },
+          axisLabel: buildAxisLabel(palette, {
+            formatter: (v: number) => formatUsdAxisTick(v),
+          }),
+          splitLine: buildSplitLine(palette),
         },
         {
           type: 'value',
@@ -244,11 +225,9 @@ export function PositionLifecycleChart({
           max: spotBounds?.max,
           interval: spotBounds?.interval,
           splitNumber: 4,
-          axisLabel: {
-            color: palette.muted,
-            fontSize: 12,
+          axisLabel: buildAxisLabel(palette, {
             formatter: (v: number) => `$${v.toFixed(spotBounds?.decimals ?? 1)}`,
-          },
+          }),
           splitLine: { show: false },
         },
       ],
@@ -318,26 +297,27 @@ export function PositionLifecycleChart({
                 Short {track.short_strikes.map((k) => `$${k}`).join(' / ')}
               </span>
             )}
-            <span className={track.realized_pl >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
-              Realized {track.realized_pl >= 0 ? '+' : ''}
-              {formatCurrency(track.realized_pl)} ({formatExitReason(track.close_reason)})
+            <span className={pnlToneClass(track.realized_pl)}>
+              Realized {formatSignedCurrency(track.realized_pl)} (
+              {formatExitReason(track.close_reason)})
             </span>
           </div>
         )}
       </div>
 
       {trackQuery.isLoading ? (
-        <div
-          className="flex items-center justify-center gap-2 text-sm text-(--e-muted)"
-          style={{ height }}
-        >
-          <Loader2 className="w-4 h-4 animate-spin" />
-          <span>Reconstructing minute-by-minute P&amp;L &amp; spot trajectory...</span>
-        </div>
+        <StatePanel
+          kind="loading"
+          compact
+          message="Reconstructing minute-by-minute P&L & spot trajectory…"
+        />
       ) : trackQuery.isError ? (
-        <div className="text-sm text-(--e-loss) py-4">
-          Failed to load position track: {(trackQuery.error as Error).message}
-        </div>
+        <StatePanel
+          kind="error"
+          title="Failed to load position track"
+          error={trackQuery.error}
+          onRetry={() => trackQuery.refetch()}
+        />
       ) : !track || track.points.length === 0 ? (
         <div className="text-sm text-(--e-muted) py-6 text-center">
           No cached 1-minute market data available for this position window.

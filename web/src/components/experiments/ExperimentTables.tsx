@@ -1,176 +1,113 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { BookmarkPlus, Check, ChevronLeft, ChevronRight } from 'lucide-react'
-import { useState } from 'react'
-import {
-  api,
-  type Experiment,
-  type LedgerEvent,
-  type Signal,
-  type Strategy,
-  type TradeOrder,
-} from '../../lib/api'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { BookmarkPlus, Check, ChevronRight } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { api, type Experiment, type Strategy } from '../../lib/api'
 import {
   formatCurrency,
+  formatETDateTime,
   formatLegsSummary,
   formatPct,
+  formatSignedCurrency,
   getStrategyMeta,
+  pnlToneClass,
   statusBadgeClass,
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
-import { StrategyDrawer } from '../signals/StrategyDrawer'
 import {
   formatExitChip,
   formatFilterChip,
   formatSpecDTE,
-  formatSpecSchedule,
   formatSpecShortDelta,
-  formatSpecSizing,
-} from '../signals/strategyUtils'
+} from '../../lib/strategyMeta'
+import { StrategyDrawer } from '../signals/StrategyDrawer'
+import { formatSpecSchedule, formatSpecSizing } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
+import { PaginationBar } from '../ui/PaginationBar'
+import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl'
+import { StatePanel } from '../ui/StatePanel'
 
-function QueryErrorBanner({
-  label,
-  error,
-  onRetry,
-}: {
-  label: string
-  error: unknown
-  onRetry?: () => void
-}) {
-  const message = error instanceof Error ? error.message : String(error)
-  return (
-    <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm text-(--e-loss)">
-      <span className="min-w-0 break-words">
-        Failed to load {label}: {message || 'Unknown error'}
-      </span>
-      {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="shrink-0 px-2.5 py-1 rounded-(--r-sm) border border-(--e-loss)/40 text-xs font-medium text-(--e-loss) hover:bg-(--e-loss)/10 transition-colors"
-        >
-          Retry
-        </button>
-      )}
-    </div>
-  )
-}
+const PAGE_SIZE = 50
 
-export function PaginationBar({
-  total,
-  limit,
-  offset,
-  hasMore,
-  itemLabel = 'items',
-  onOffsetChange,
-}: {
-  total: number
-  limit: number
-  offset: number
-  hasMore: boolean
-  itemLabel?: string
-  onOffsetChange: (nextOffset: number) => void
-}) {
-  if (total <= limit && offset === 0) return null
-  const pageSize = Math.max(1, limit)
-  const currentPage = Math.floor(offset / pageSize) + 1
-  const totalPages = Math.max(1, Math.ceil(total / pageSize))
-  const start = total === 0 ? 0 : offset + 1
-  const end = Math.min(total, offset + pageSize)
+const ORDER_STATUS_OPTIONS: readonly SegmentedOption<string>[] = [
+  { value: 'all', label: 'All' },
+  { value: 'filled', label: 'Filled' },
+  { value: 'canceled', label: 'Canceled' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'rejected', label: 'Rejected' },
+]
 
-  return (
-    <div className="mt-4 pt-3 border-t border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-      <span className="font-mono-num text-xs text-(--e-muted)">
-        Showing {start}–{end} of {total} {itemLabel}
-      </span>
-      <div className="inline-flex items-center gap-1.5">
-        <button
-          type="button"
-          disabled={offset <= 0}
-          onClick={() => onOffsetChange(Math.max(0, offset - pageSize))}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-ink) hover:border-(--e-hairline-strong) disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-        >
-          <ChevronLeft className="w-3.5 h-3.5" />
-          <span>Prev</span>
-        </button>
-        <span className="font-mono-num text-xs text-(--e-secondary) px-2">
-          Page {currentPage} / {totalPages}
-        </span>
-        <button
-          type="button"
-          disabled={!hasMore}
-          onClick={() => onOffsetChange(offset + pageSize)}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-ink) hover:border-(--e-hairline-strong) disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-        >
-          <span>Next</span>
-          <ChevronRight className="w-3.5 h-3.5" />
-        </button>
-      </div>
-    </div>
-  )
-}
+const SIGNAL_SORT_OPTIONS: readonly SegmentedOption<'time' | 'annual_return' | 'net_credit'>[] = [
+  { value: 'time', label: 'Time' },
+  { value: 'net_credit', label: 'Credit' },
+  { value: 'annual_return', label: 'Ann. Return' },
+]
+
+const LEDGER_EVENT_OPTIONS: readonly SegmentedOption<string>[] = [
+  { value: 'all', label: 'All' },
+  { value: 'fill', label: 'Fill' },
+  { value: 'spread_settle', label: 'Spread Settle' },
+  { value: 'expire_otm', label: 'Expire OTM' },
+  { value: 'assign_put', label: 'Assign Put' },
+  { value: 'assign_call', label: 'Assign Call' },
+]
 
 export function ExperimentOrdersTable({
-  loading,
-  error,
-  onRetry,
-  orders,
-  total,
-  limit,
-  offset,
-  hasMore,
-  statusFilter,
-  sortDir,
-  onStatusFilterChange,
-  onSortDirChange,
-  onOffsetChange,
+  experimentId,
+  experimentStatus,
 }: {
-  loading: boolean
-  error?: unknown
-  onRetry?: () => void
-  orders: TradeOrder[]
-  total: number
-  limit: number
-  offset: number
-  hasMore: boolean
-  statusFilter: string
-  sortDir: 'asc' | 'desc'
-  onStatusFilterChange: (status: string) => void
-  onSortDirChange: (dir: 'asc' | 'desc') => void
-  onOffsetChange: (offset: number) => void
+  experimentId: number
+  experimentStatus: string
 }) {
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
+  const [offset, setOffset] = useState(0)
+
+  const ordersParams = {
+    status: statusFilter,
+    sort_dir: sortDir,
+    limit: PAGE_SIZE,
+    offset,
+  }
+  const ordersQuery = useQuery({
+    queryKey: queryKeys.experimentOrders(experimentId, experimentStatus, ordersParams),
+    queryFn: () => api.getExperimentOrders(experimentId, ordersParams),
+    enabled: experimentStatus === 'completed',
+    placeholderData: (prev) => prev,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
+  const orders = ordersQuery.data?.items ?? []
+  const total = ordersQuery.data?.total ?? 0
+  const limit = ordersQuery.data?.limit ?? PAGE_SIZE
+  const currentOffset = ordersQuery.data?.offset ?? offset
+  const hasMore = ordersQuery.data?.has_more ?? false
+
   return (
-    <div className="space-y-3">
+    <div
+      className={`space-y-3 ${
+        ordersQuery.isPlaceholderData ? 'opacity-60 transition-opacity' : 'transition-opacity'
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
-          {(
-            [
-              ['all', 'All'],
-              ['filled', 'Filled'],
-              ['canceled', 'Canceled'],
-              ['expired', 'Expired'],
-              ['rejected', 'Rejected'],
-            ] as [string, string][]
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              onClick={() => onStatusFilterChange(val)}
-              className={`px-2.5 py-1 rounded-(--r-sm) text-xs transition-colors ${
-                statusFilter === val
-                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
-                  : 'text-(--e-secondary) hover:text-(--e-ink)'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          value={statusFilter}
+          options={ORDER_STATUS_OPTIONS}
+          onChange={(next) => {
+            setStatusFilter(next)
+            setOffset(0)
+          }}
+          size="xs"
+          ariaLabel="Filter experiment orders by status"
+          className="flex-wrap"
+        />
 
         <div className="inline-flex items-center gap-2">
           <button
             type="button"
-            onClick={() => onSortDirChange(sortDir === 'desc' ? 'asc' : 'desc')}
+            onClick={() => {
+              setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
+              setOffset(0)
+            }}
             className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
           >
             Time: {sortDir === 'desc' ? 'Newest ↓' : 'Oldest ↑'}
@@ -178,10 +115,15 @@ export function ExperimentOrdersTable({
         </div>
       </div>
 
-      {loading ? (
-        <div className="text-sm text-(--e-muted) py-4">Loading orders...</div>
-      ) : error ? (
-        <QueryErrorBanner label="orders" error={error} onRetry={onRetry} />
+      {ordersQuery.isLoading && !ordersQuery.data ? (
+        <StatePanel kind="loading" compact message="Loading orders…" />
+      ) : ordersQuery.isError && !ordersQuery.data ? (
+        <StatePanel
+          kind="error"
+          title="Failed to load orders"
+          error={ordersQuery.error}
+          onRetry={() => void ordersQuery.refetch()}
+        />
       ) : orders.length === 0 ? (
         <div className="text-sm text-(--e-muted) py-4">No orders match this filter.</div>
       ) : (
@@ -189,7 +131,7 @@ export function ExperimentOrdersTable({
           <table className="w-full text-left text-sm border-collapse">
             <thead>
               <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                <th className="py-2 pr-3 font-medium">Time (UTC)</th>
+                <th className="py-2 pr-3 font-medium">Time (ET)</th>
                 <th className="py-2 pr-3 font-medium">Strategy</th>
                 <th className="py-2 pr-3 font-medium">Symbol / Legs</th>
                 <th className="py-2 pr-3 font-medium">Exp</th>
@@ -202,7 +144,7 @@ export function ExperimentOrdersTable({
               {orders.map((o) => (
                 <tr key={o.id} className="hover:bg-(--e-row-active)">
                   <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-                    {o.created_at}
+                    {formatETDateTime(o.created_at)}
                   </td>
                   <td className="py-2 pr-3 text-(--e-ink)">{o.strategy_name || '—'}</td>
                   <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
@@ -249,10 +191,10 @@ export function ExperimentOrdersTable({
           <PaginationBar
             total={total}
             limit={limit}
-            offset={offset}
+            offset={currentOffset}
             hasMore={hasMore}
             itemLabel="orders"
-            onOffsetChange={onOffsetChange}
+            onOffsetChange={setOffset}
           />
         </>
       )}
@@ -261,72 +203,74 @@ export function ExperimentOrdersTable({
 }
 
 export function ExperimentSignalsTable({
-  loading,
-  error,
-  onRetry,
-  signals,
-  total,
-  limit,
-  offset,
-  hasMore,
-  sortBy,
-  sortDir,
-  onSortByChange,
-  onSortDirChange,
-  onOffsetChange,
+  experimentId,
+  experimentStatus,
 }: {
-  loading: boolean
-  error?: unknown
-  onRetry?: () => void
-  signals: Signal[]
-  total: number
-  limit: number
-  offset: number
-  hasMore: boolean
-  sortBy: 'time' | 'annual_return' | 'net_credit'
-  sortDir: 'asc' | 'desc'
-  onSortByChange: (sortBy: 'time' | 'annual_return' | 'net_credit') => void
-  onSortDirChange: (dir: 'asc' | 'desc') => void
-  onOffsetChange: (offset: number) => void
+  experimentId: number
+  experimentStatus: string
 }) {
+  const [sortBy, setSortBy] = useState<'time' | 'annual_return' | 'net_credit'>('time')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
+  const [offset, setOffset] = useState(0)
+
+  const signalsParams = {
+    sort_by: sortBy,
+    sort_dir: sortDir,
+    limit: PAGE_SIZE,
+    offset,
+  }
+  const signalsQuery = useQuery({
+    queryKey: queryKeys.experimentSignals(experimentId, experimentStatus, signalsParams),
+    queryFn: () => api.getExperimentSignals(experimentId, signalsParams),
+    enabled: experimentStatus === 'completed',
+    placeholderData: (prev) => prev,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
+  const signals = signalsQuery.data?.items ?? []
+  const total = signalsQuery.data?.total ?? 0
+  const limit = signalsQuery.data?.limit ?? PAGE_SIZE
+  const currentOffset = signalsQuery.data?.offset ?? offset
+  const hasMore = signalsQuery.data?.has_more ?? false
+
   return (
-    <div className="space-y-3">
+    <div
+      className={`space-y-3 ${
+        signalsQuery.isPlaceholderData ? 'opacity-60 transition-opacity' : 'transition-opacity'
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
-          {(
-            [
-              ['time', 'Time'],
-              ['net_credit', 'Credit'],
-              ['annual_return', 'Ann. Return'],
-            ] as ['time' | 'annual_return' | 'net_credit', string][]
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              onClick={() => onSortByChange(val)}
-              className={`px-2.5 py-1 rounded-(--r-sm) text-xs transition-colors ${
-                sortBy === val
-                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
-                  : 'text-(--e-secondary) hover:text-(--e-ink)'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          value={sortBy}
+          options={SIGNAL_SORT_OPTIONS}
+          onChange={(next) => {
+            setSortBy(next)
+            setOffset(0)
+          }}
+          size="xs"
+          ariaLabel="Sort experiment signals"
+        />
         <button
           type="button"
-          onClick={() => onSortDirChange(sortDir === 'desc' ? 'asc' : 'desc')}
+          onClick={() => {
+            setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
+            setOffset(0)
+          }}
           className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
         >
           {sortDir === 'desc' ? 'Desc ↓' : 'Asc ↑'}
         </button>
       </div>
 
-      {loading ? (
-        <div className="text-sm text-(--e-muted) py-4">Loading signals...</div>
-      ) : error ? (
-        <QueryErrorBanner label="signals" error={error} onRetry={onRetry} />
+      {signalsQuery.isLoading && !signalsQuery.data ? (
+        <StatePanel kind="loading" compact message="Loading signals…" />
+      ) : signalsQuery.isError && !signalsQuery.data ? (
+        <StatePanel
+          kind="error"
+          title="Failed to load signals"
+          error={signalsQuery.error}
+          onRetry={() => void signalsQuery.refetch()}
+        />
       ) : signals.length === 0 ? (
         <div className="text-sm text-(--e-muted) py-4">
           No signals generated in this experiment.
@@ -336,7 +280,7 @@ export function ExperimentSignalsTable({
           <table className="w-full text-left text-sm border-collapse">
             <thead>
               <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                <th className="py-2 pr-3 font-medium">Time (UTC)</th>
+                <th className="py-2 pr-3 font-medium">Time (ET)</th>
                 <th className="py-2 pr-3 font-medium">Symbol</th>
                 <th className="py-2 pr-3 font-medium">Structure</th>
                 <th className="py-2 pr-3 font-medium">Legs</th>
@@ -349,7 +293,7 @@ export function ExperimentSignalsTable({
               {signals.map((sig) => (
                 <tr key={sig.id} className="hover:bg-(--e-row-active)">
                   <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-                    {sig.created_at}
+                    {formatETDateTime(sig.created_at)}
                   </td>
                   <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
                     {sig.symbol}{' '}
@@ -377,10 +321,10 @@ export function ExperimentSignalsTable({
           <PaginationBar
             total={total}
             limit={limit}
-            offset={offset}
+            offset={currentOffset}
             hasMore={hasMore}
             itemLabel="signals"
-            onOffsetChange={onOffsetChange}
+            onOffsetChange={setOffset}
           />
         </>
       )}
@@ -407,6 +351,15 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
     },
   })
+
+  // Reset local state when navigating between experiments.
+  const resetPromote = promoteMutation.reset
+  useEffect(() => {
+    void exp.id
+    setSavedKeys({})
+    setInspectingKey(null)
+    resetPromote()
+  }, [exp.id, resetPromote])
 
   const inspectingStrategy = inspectingKey
     ? (exp.strategies_snapshot.find(
@@ -476,10 +429,23 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
           </div>
         </div>
 
+        {promoteMutation.isError && (
+          <div className="px-4 pt-3">
+            <StatePanel
+              kind="error"
+              title="Failed to save strategy"
+              error={promoteMutation.error}
+            />
+          </div>
+        )}
+
         <div className="divide-y divide-(--e-hairline)">
           {exp.strategies_snapshot.map((st) => {
             const rowKey = `${st.id}-${st.name}-${st.structure}`
             const saved = Boolean(savedKeys[rowKey])
+            const shortDelta = formatSpecShortDelta(st.spec)
+            const deltaLabel =
+              shortDelta === '—' || shortDelta === 'ATM' ? shortDelta : `Δ ${shortDelta}`
             return (
               <div
                 key={rowKey}
@@ -506,7 +472,7 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-num text-xs text-(--e-muted)">
                     <span>{formatSpecDTE(st.spec)}</span>
-                    <span>{formatSpecShortDelta(st.spec)}</span>
+                    <span>{deltaLabel}</span>
                     <span>{formatSpecSizing(st.spec)}</span>
                     <span>{formatSpecSchedule(st.spec)}</span>
                     {(st.spec?.filters ?? []).map((f) => {
@@ -610,34 +576,44 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
 }
 
 export function ExperimentLedgerTable({
-  loading,
-  error,
-  onRetry,
-  events,
-  total,
-  limit,
-  offset,
-  hasMore,
-  eventTypeFilter,
-  sortDir,
-  onEventTypeFilterChange,
-  onSortDirChange,
-  onOffsetChange,
+  experimentId,
+  experimentStatus,
+  onTotalLoaded,
 }: {
-  loading: boolean
-  error?: unknown
-  onRetry?: () => void
-  events: LedgerEvent[]
-  total: number
-  limit: number
-  offset: number
-  hasMore: boolean
-  eventTypeFilter: string
-  sortDir: 'asc' | 'desc'
-  onEventTypeFilterChange: (eventType: string) => void
-  onSortDirChange: (dir: 'asc' | 'desc') => void
-  onOffsetChange: (offset: number) => void
+  experimentId: number
+  experimentStatus: string
+  onTotalLoaded?: (total: number) => void
 }) {
+  const [eventTypeFilter, setEventTypeFilter] = useState('all')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
+  const [offset, setOffset] = useState(0)
+
+  const ledgerParams = {
+    event_type: eventTypeFilter,
+    sort_dir: sortDir,
+    limit: PAGE_SIZE,
+    offset,
+  }
+  const ledgerQuery = useQuery({
+    queryKey: queryKeys.experimentLedger(experimentId, experimentStatus, ledgerParams),
+    queryFn: () => api.getExperimentLedger(experimentId, ledgerParams),
+    enabled: experimentStatus === 'completed',
+    placeholderData: (prev) => prev,
+    staleTime: Number.POSITIVE_INFINITY,
+  })
+
+  const events = ledgerQuery.data?.items ?? []
+  const total = ledgerQuery.data?.total ?? 0
+  const limit = ledgerQuery.data?.limit ?? PAGE_SIZE
+  const currentOffset = ledgerQuery.data?.offset ?? offset
+  const hasMore = ledgerQuery.data?.has_more ?? false
+
+  useEffect(() => {
+    if (eventTypeFilter === 'all' && ledgerQuery.data?.total !== undefined) {
+      onTotalLoaded?.(ledgerQuery.data.total)
+    }
+  }, [eventTypeFilter, ledgerQuery.data?.total, onTotalLoaded])
+
   const eventPill = (eventType: string) => {
     switch (eventType) {
       case 'expire_otm':
@@ -651,53 +627,51 @@ export function ExperimentLedgerTable({
     }
   }
 
-  const formatSignedCurrency = (val: number) => {
+  const formatDelta = (val: number) => {
     if (Math.abs(val) < 0.005) return '—'
-    return `${val > 0 ? '+' : '-'}${formatCurrency(Math.abs(val))}`
+    return formatSignedCurrency(val)
   }
 
   return (
-    <div className="space-y-3">
+    <div
+      className={`space-y-3 ${
+        ledgerQuery.isPlaceholderData ? 'opacity-60 transition-opacity' : 'transition-opacity'
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-0.5">
-          {(
-            [
-              ['all', 'All'],
-              ['fill', 'Fill'],
-              ['spread_settle', 'Spread Settle'],
-              ['expire_otm', 'Expire OTM'],
-              ['assign_put', 'Assign Put'],
-              ['assign_call', 'Assign Call'],
-            ] as [string, string][]
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              onClick={() => onEventTypeFilterChange(val)}
-              className={`px-2.5 py-1 rounded-(--r-sm) text-xs transition-colors ${
-                eventTypeFilter === val
-                  ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
-                  : 'text-(--e-secondary) hover:text-(--e-ink)'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          value={eventTypeFilter}
+          options={LEDGER_EVENT_OPTIONS}
+          onChange={(next) => {
+            setEventTypeFilter(next)
+            setOffset(0)
+          }}
+          size="xs"
+          ariaLabel="Filter ledger events by type"
+          className="flex-wrap"
+        />
 
         <button
           type="button"
-          onClick={() => onSortDirChange(sortDir === 'desc' ? 'asc' : 'desc')}
+          onClick={() => {
+            setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
+            setOffset(0)
+          }}
           className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
         >
           Time: {sortDir === 'desc' ? 'Newest ↓' : 'Oldest ↑'}
         </button>
       </div>
 
-      {loading ? (
-        <div className="text-sm text-(--e-muted) py-4">Loading ledger...</div>
-      ) : error ? (
-        <QueryErrorBanner label="ledger" error={error} onRetry={onRetry} />
+      {ledgerQuery.isLoading && !ledgerQuery.data ? (
+        <StatePanel kind="loading" compact message="Loading ledger…" />
+      ) : ledgerQuery.isError && !ledgerQuery.data ? (
+        <StatePanel
+          kind="error"
+          title="Failed to load ledger"
+          error={ledgerQuery.error}
+          onRetry={() => void ledgerQuery.refetch()}
+        />
       ) : events.length === 0 ? (
         <div className="text-sm text-(--e-muted) py-4">
           No settlement or cashflow events match this filter.
@@ -707,7 +681,7 @@ export function ExperimentLedgerTable({
           <table className="w-full text-left text-sm border-collapse">
             <thead>
               <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                <th className="py-2 pr-3 font-medium">Time (UTC)</th>
+                <th className="py-2 pr-3 font-medium">Time (ET)</th>
                 <th className="py-2 pr-3 font-medium">Event</th>
                 <th className="py-2 pr-3 font-medium">Contract</th>
                 <th className="py-2 pr-3 font-medium text-right">Spot</th>
@@ -721,7 +695,7 @@ export function ExperimentLedgerTable({
               {events.map((ev) => (
                 <tr key={ev.id} className="hover:bg-(--e-row-active)">
                   <td className="py-2.5 pr-3 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-                    {ev.timestamp}
+                    {formatETDateTime(ev.timestamp)}
                   </td>
                   <td className="py-2.5 pr-3">
                     <span
@@ -739,26 +713,14 @@ export function ExperimentLedgerTable({
                     {ev.underlying_price > 0 ? `$${ev.underlying_price.toFixed(2)}` : '—'}
                   </td>
                   <td
-                    className={`py-2 pr-3 font-mono-num text-right ${
-                      ev.cash_delta > 0
-                        ? 'text-(--e-profit)'
-                        : ev.cash_delta < 0
-                          ? 'text-(--e-loss)'
-                          : 'text-(--e-muted)'
-                    }`}
+                    className={`py-2 pr-3 font-mono-num text-right ${pnlToneClass(ev.cash_delta)}`}
                   >
-                    {formatSignedCurrency(ev.cash_delta)}
+                    {formatDelta(ev.cash_delta)}
                   </td>
                   <td
-                    className={`py-2 pr-3 font-mono-num text-right ${
-                      ev.realized_pl_delta > 0
-                        ? 'text-(--e-profit)'
-                        : ev.realized_pl_delta < 0
-                          ? 'text-(--e-loss)'
-                          : 'text-(--e-muted)'
-                    }`}
+                    className={`py-2 pr-3 font-mono-num text-right ${pnlToneClass(ev.realized_pl_delta)}`}
                   >
-                    {formatSignedCurrency(ev.realized_pl_delta)}
+                    {formatDelta(ev.realized_pl_delta)}
                   </td>
                   <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
                     {formatCurrency(ev.cash_after)}
@@ -771,10 +733,10 @@ export function ExperimentLedgerTable({
           <PaginationBar
             total={total}
             limit={limit}
-            offset={offset}
+            offset={currentOffset}
             hasMore={hasMore}
             itemLabel="events"
-            onOffsetChange={onOffsetChange}
+            onOffsetChange={setOffset}
           />
         </>
       )}

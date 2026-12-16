@@ -1,8 +1,19 @@
 import type { EChartsOption } from 'echarts'
 import { useMemo } from 'react'
 import type { EquityPoint } from '../../lib/api'
-import { formatCurrency } from '../../lib/format'
-import { getChartPalette, useTheme } from '../../lib/theme'
+import {
+  buildAxisLabel,
+  buildAxisLine,
+  buildChartTooltip,
+  buildSplitLine,
+  useChartPalette,
+} from '../../lib/chartTheme'
+import {
+  formatCurrency,
+  formatSignedCurrency,
+  formatSignedPct,
+  formatUsdAxisTick,
+} from '../../lib/format'
 import { EChart } from '../EChart'
 
 interface EquityDrawdownChartProps {
@@ -19,8 +30,7 @@ export function EquityDrawdownChart({
   peakCollateral = 0,
 }: EquityDrawdownChartProps) {
   const marginMode = basis === 'margin' && peakCollateral > 0
-  const { theme } = useTheme()
-  const palette = useMemo(() => getChartPalette(theme), [theme])
+  const palette = useChartPalette()
 
   const option = useMemo<EChartsOption>(() => {
     if (!points || points.length === 0) return {}
@@ -51,12 +61,7 @@ export function EquityDrawdownChart({
         { left: 72, right: 20, top: 20, height: '54%' },
         { left: 72, right: 20, top: '72%', height: '20%' },
       ],
-      tooltip: {
-        trigger: 'axis',
-        backgroundColor: palette.surface,
-        borderColor: palette.hairline,
-        borderWidth: 1,
-        textStyle: { color: palette.ink, fontSize: 12 },
+      tooltip: buildChartTooltip(palette, {
         axisPointer: {
           type: 'line',
           lineStyle: { color: palette.muted, type: 'dashed', width: 1 },
@@ -69,31 +74,30 @@ export function EquityDrawdownChart({
           if (!pt) return ''
           const dd = drawdowns[idx] ?? 0
           const delta = pt.total_equity - initialEquity
-          const deltaPct = marginMode
-            ? (delta / peakCollateral) * 100
+          const deltaRatio = marginMode
+            ? delta / peakCollateral
             : initialEquity > 0
-              ? (delta / initialEquity) * 100
+              ? delta / initialEquity
               : 0
-          const sign = delta >= 0 ? '+' : ''
           return [
             `<div style="font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.55;">`,
             `<div style="color:${palette.muted};margin-bottom:4px;">${pt.timestamp.slice(0, 10)}</div>`,
             marginMode
-              ? `<div>Net P&amp;L: <b>${sign}${formatCurrency(delta)}</b> (${sign}${deltaPct.toFixed(1)}% of Peak Margin)</div>`
-              : `<div>Equity: <b>${formatCurrency(pt.total_equity)}</b> (${sign}${deltaPct.toFixed(2)}%)</div>`,
+              ? `<div>Net P&amp;L: <b>${formatSignedCurrency(delta)}</b> (${formatSignedPct(deltaRatio, 1)} of Peak Margin)</div>`
+              : `<div>Equity: <b>${formatCurrency(pt.total_equity)}</b> (${formatSignedPct(deltaRatio, 2)})</div>`,
             `<div>Drawdown: <span style="color:${dd < 0 ? palette.loss : palette.muted};">${dd.toFixed(2)}%${marginMode ? ' of margin' : ''}</span></div>`,
-            `<div>Realized P&amp;L: ${formatCurrency(pt.realized_pl)}</div>`,
+            `<div>Realized P&amp;L: ${formatSignedCurrency(pt.realized_pl)}</div>`,
             `</div>`,
           ].join('')
         },
-      },
+      }),
       xAxis: [
         {
           type: 'category',
           gridIndex: 0,
           data: labels,
           boundaryGap: false,
-          axisLine: { lineStyle: { color: palette.hairline } },
+          axisLine: buildAxisLine(palette),
           axisTick: { show: false },
           axisLabel: { show: false },
         },
@@ -102,9 +106,9 @@ export function EquityDrawdownChart({
           gridIndex: 1,
           data: labels,
           boundaryGap: false,
-          axisLine: { lineStyle: { color: palette.hairline } },
+          axisLine: buildAxisLine(palette),
           axisTick: { show: false },
-          axisLabel: { color: palette.muted, fontSize: 12 },
+          axisLabel: buildAxisLabel(palette),
         },
       ],
       yAxis: [
@@ -113,27 +117,21 @@ export function EquityDrawdownChart({
           gridIndex: 0,
           scale: true,
           splitNumber: 4,
-          axisLabel: {
-            color: palette.muted,
-            fontSize: 12,
+          axisLabel: buildAxisLabel(palette, {
             formatter: (v: number) =>
-              marginMode
-                ? `${v >= 0 ? '+' : '-'}$${Math.abs(Math.round(v)).toLocaleString()}`
-                : `$${Math.round(v).toLocaleString()}`,
-          },
-          splitLine: { lineStyle: { color: palette.hairline } },
+              marginMode && v > 0 ? `+${formatUsdAxisTick(v)}` : formatUsdAxisTick(v),
+          }),
+          splitLine: buildSplitLine(palette),
         },
         {
           type: 'value',
           gridIndex: 1,
           max: 0,
           splitNumber: 2,
-          axisLabel: {
-            color: palette.muted,
-            fontSize: 12,
+          axisLabel: buildAxisLabel(palette, {
             formatter: (v: number) => `${v.toFixed(1)}%`,
-          },
-          splitLine: { lineStyle: { color: palette.hairline } },
+          }),
+          splitLine: buildSplitLine(palette),
         },
       ],
       series: [

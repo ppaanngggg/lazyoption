@@ -1,41 +1,21 @@
 import type { EChartsOption } from 'echarts'
 import { useMemo } from 'react'
 import type { ExperimentChartTrade, ExperimentExitStat } from '../../lib/api'
-import { formatCurrency } from '../../lib/format'
-import { getChartPalette, useTheme } from '../../lib/theme'
+import {
+  buildAxisLabel,
+  buildAxisLine,
+  buildChartTooltip,
+  buildSplitLine,
+  useChartPalette,
+} from '../../lib/chartTheme'
+import {
+  formatSignedCurrency,
+  formatSignedPct,
+  formatUsdAxisTick,
+  pnlToneClass,
+} from '../../lib/format'
+import { formatExitReason, formatHoldMinutes } from '../../lib/strategyMeta'
 import { EChart } from '../EChart'
-
-const EXIT_REASON_LABELS: Record<string, string> = {
-  take_profit: 'Take Profit',
-  stop_loss: 'Stop Loss',
-  trailing_stop: 'Trailing Stop',
-  breakeven: 'Breakeven',
-  underlying_breach: 'Underlying Breach',
-  delta_exit: 'Delta Exit',
-  time_exit: 'Time Exit',
-  dte_exit: 'DTE Exit',
-  expired: 'Expired',
-  assigned: 'Assigned',
-  manual: 'Manual',
-  open: 'Still Open',
-  closed: 'Closed',
-}
-
-export function formatExitReason(reason: string): string {
-  const key = reason.trim().toLowerCase()
-  return EXIT_REASON_LABELS[key] ?? (reason || 'Closed')
-}
-
-export function formatHoldMinutes(mins: number): string {
-  if (!mins || mins <= 0) return '—'
-  if (mins < 60) return `${Math.round(mins)}m`
-  const h = Math.floor(mins / 60)
-  const m = Math.round(mins % 60)
-  if (h < 24) return m > 0 ? `${h}h ${m}m` : `${h}h`
-  const d = Math.floor(h / 24)
-  const remH = h % 24
-  return remH > 0 ? `${d}d ${remH}h` : `${d}d`
-}
 
 interface ExperimentOverviewChartsProps {
   trades: ExperimentChartTrade[]
@@ -48,8 +28,8 @@ export function ExperimentOverviewCharts({
   exitBreakdown,
   onSelectTrade,
 }: ExperimentOverviewChartsProps) {
-  const { theme } = useTheme()
-  const palette = useMemo(() => getChartPalette(theme), [theme])
+  const palette = useChartPalette()
+  const canInspect = Boolean(onSelectTrade)
 
   const pnlBarOption = useMemo<EChartsOption>(() => {
     if (trades.length === 0) return {}
@@ -73,13 +53,8 @@ export function ExperimentOverviewCharts({
       backgroundColor: 'transparent',
       animationDuration: 250,
       grid: { left: 60, right: 16, top: 16, bottom: 28 },
-      tooltip: {
-        trigger: 'axis',
+      tooltip: buildChartTooltip(palette, {
         axisPointer: { type: 'shadow' },
-        backgroundColor: palette.surface,
-        borderColor: palette.hairline,
-        borderWidth: 1,
-        textStyle: { color: palette.ink, fontSize: 12 },
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [params]
           const first = list[0] as { dataIndex?: number } | undefined
@@ -87,33 +62,35 @@ export function ExperimentOverviewCharts({
           if (!item) return ''
           const pl = item.realized_pl
           const color = pl >= 0 ? palette.profit : palette.loss
-          const sign = pl >= 0 ? '+' : ''
-          return [
+          const lines = [
             `<div style="font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.55;">`,
             `<div style="color:${palette.muted};margin-bottom:3px;">${item.expiration} · ${item.symbol} ${item.legs_summary}</div>`,
-            `<div>P&amp;L: <b style="color:${color};">${sign}${formatCurrency(pl)}</b> (${(item.pl_pct * 100).toFixed(1)}%)</div>`,
+            `<div>P&amp;L: <b style="color:${color};">${formatSignedCurrency(pl)}</b> (${formatSignedPct(item.pl_pct)})</div>`,
             `<div>Exit: ${formatExitReason(item.close_reason)} · Hold: ${formatHoldMinutes(item.hold_minutes)}</div>`,
-            `<div style="color:${palette.muted};margin-top:3px;">Click bar to inspect lifecycle</div>`,
-            `</div>`,
-          ].join('')
+          ]
+          if (canInspect) {
+            lines.push(
+              `<div style="color:${palette.muted};margin-top:3px;">Click bar to inspect lifecycle</div>`,
+            )
+          }
+          lines.push(`</div>`)
+          return lines.join('')
         },
-      },
+      }),
       xAxis: {
         type: 'category',
         data: labels,
-        axisLine: { lineStyle: { color: palette.hairline } },
+        axisLine: buildAxisLine(palette),
         axisTick: { show: false },
-        axisLabel: { color: palette.muted, fontSize: 12 },
+        axisLabel: buildAxisLabel(palette),
       },
       yAxis: {
         type: 'value',
         splitNumber: 4,
-        axisLabel: {
-          color: palette.muted,
-          fontSize: 12,
-          formatter: (v: number) => `$${v}`,
-        },
-        splitLine: { lineStyle: { color: palette.hairline } },
+        axisLabel: buildAxisLabel(palette, {
+          formatter: (v: number) => formatUsdAxisTick(v),
+        }),
+        splitLine: buildSplitLine(palette),
       },
       series: [
         {
@@ -130,7 +107,7 @@ export function ExperimentOverviewCharts({
         },
       ],
     }
-  }, [trades, palette])
+  }, [trades, palette, canInspect])
 
   const maxAbsExitPL = useMemo(() => {
     let m = 0
@@ -152,7 +129,8 @@ export function ExperimentOverviewCharts({
         <div className="flex items-center justify-between gap-2 mb-2">
           <span className="text-sm font-medium text-(--e-ink)">Trade-by-Trade P&amp;L</span>
           <span className="font-mono-num text-xs text-(--e-muted)">
-            {trades.length} {trades.length === 1 ? 'trade' : 'trades'} · Click bar to inspect
+            {trades.length} {trades.length === 1 ? 'trade' : 'trades'}
+            {canInspect ? ' · Click bar to inspect' : ''}
           </span>
         </div>
         {trades.length === 0 ? (
@@ -163,11 +141,15 @@ export function ExperimentOverviewCharts({
           <EChart
             option={pnlBarOption}
             height={220}
-            onClick={({ dataIndex }) => {
-              if (dataIndex !== undefined && trades[dataIndex]) {
-                onSelectTrade?.(trades[dataIndex].trade_group_id)
-              }
-            }}
+            onClick={
+              onSelectTrade
+                ? ({ dataIndex }) => {
+                    if (dataIndex !== undefined && trades[dataIndex]) {
+                      onSelectTrade(trades[dataIndex].trade_group_id)
+                    }
+                  }
+                : undefined
+            }
           />
         )}
       </div>
@@ -201,12 +183,9 @@ export function ExperimentOverviewCharts({
                       </span>
                     </div>
                     <span
-                      className={`font-mono-num font-medium shrink-0 ${
-                        isProfit ? 'text-(--e-profit)' : 'text-(--e-loss)'
-                      }`}
+                      className={`font-mono-num font-medium shrink-0 ${pnlToneClass(stat.total_pl)}`}
                     >
-                      {stat.total_pl >= 0 ? '+' : ''}
-                      {formatCurrency(stat.total_pl)}
+                      {formatSignedCurrency(stat.total_pl)}
                     </span>
                   </div>
                   <div className="h-1.5 w-full rounded-(--r-sm) bg-(--e-subtle) overflow-hidden">
