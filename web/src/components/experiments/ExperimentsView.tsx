@@ -13,8 +13,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import {
   api,
   type BatchUpdateExperimentTagsPayload,
@@ -23,13 +23,22 @@ import {
 } from '../../lib/api'
 import { formatCurrency, getStrategyMeta, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import {
+  mergeSearchParams,
+  parseAllowedInt,
+  parseCsvParam,
+  parseEnumParam,
+  saveListSearch,
+} from '../../lib/routing'
 import { formatSpecDTE } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
 import { Modal } from '../ui/Modal'
 import { NewExperimentModal } from './NewExperimentModal'
 import { TagInput } from './TagInput'
 
-type StatusFilter = 'all' | 'completed' | 'running' | 'queued' | 'failed'
+const STATUS_FILTERS = ['all', 'completed', 'running', 'queued', 'failed'] as const
+type StatusFilter = (typeof STATUS_FILTERS)[number]
+const SORT_DIRS = ['asc', 'desc'] as const
 type BatchModalMode = null | 'add_tags' | 'remove_tags' | 'delete'
 
 function formatDuration(ms: number): string {
@@ -54,6 +63,12 @@ const SORT_OPTIONS: [ExperimentListSortBy, string][] = [
   ['closed_trades', 'Trades'],
   ['total_return_pct', 'Account Return'],
 ]
+
+const SORT_FIELDS: readonly ExperimentListSortBy[] = SORT_OPTIONS.map(([field]) => field)
+
+function defaultSortDirFor(field: ExperimentListSortBy): 'asc' | 'desc' {
+  return field === 'max_drawdown_usd' ? 'asc' : 'desc'
+}
 
 function sizingBadge(mode: string | undefined): string | null {
   switch (mode) {
@@ -141,17 +156,81 @@ function summarizeStrategies(exp: Experiment): { symbols: string; detail: string
 export function ExperimentsView() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [newExpOpen, setNewExpOpen] = useState(false)
   const [cloneSource, setCloneSource] = useState<Experiment | null>(null)
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
-  const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [selectedIds, setSelectedIds] = useState<number[]>([])
-  const [sortBy, setSortBy] = useState<ExperimentListSortBy>('created_at')
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
-  const [minTrades, setMinTrades] = useState<(typeof MIN_TRADES_OPTIONS)[number]>(0)
   const [batchModal, setBatchModal] = useState<BatchModalMode>(null)
   const [batchTagsDraft, setBatchTagsDraft] = useState<string[]>([])
+
+  const search = searchParams.get('q') ?? ''
+  const statusFilter = parseEnumParam<StatusFilter>(
+    searchParams.get('status'),
+    STATUS_FILTERS,
+    'all',
+  )
+  const tagsParam = searchParams.get('tags')
+  const selectedTags = useMemo(() => parseCsvParam(tagsParam), [tagsParam])
+  const sortBy = parseEnumParam<ExperimentListSortBy>(
+    searchParams.get('sort'),
+    SORT_FIELDS,
+    'created_at',
+  )
+  const sortDir = parseEnumParam<'asc' | 'desc'>(
+    searchParams.get('dir'),
+    SORT_DIRS,
+    defaultSortDirFor(sortBy),
+  )
+  const minTrades = parseAllowedInt(searchParams.get('min_trades'), MIN_TRADES_OPTIONS, 0)
+
+  useEffect(() => {
+    saveListSearch('experiments', location.search)
+  }, [location.search])
+
+  const detailNavState = useMemo(
+    () => ({ from: `${location.pathname}${location.search}` }),
+    [location.pathname, location.search],
+  )
+
+  const updateSearchParams = (updates: Record<string, string | null | undefined>) => {
+    setSearchParams((prev) => mergeSearchParams(prev, updates), { replace: true })
+  }
+
+  const setSearch = (value: string) => {
+    updateSearchParams({ q: value.trim() === '' ? null : value })
+  }
+
+  const setStatusFilter = (value: StatusFilter) => {
+    updateSearchParams({ status: value === 'all' ? null : value })
+  }
+
+  const setSelectedTags = (tags: string[]) => {
+    const normalized = Array.from(new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean)))
+      .sort()
+      .join(',')
+    updateSearchParams({ tags: normalized || null })
+  }
+
+  const setSort = (field: ExperimentListSortBy, dir: 'asc' | 'desc') => {
+    updateSearchParams({
+      sort: field === 'created_at' ? null : field,
+      dir: dir === defaultSortDirFor(field) ? null : dir,
+    })
+  }
+
+  const setMinTrades = (value: (typeof MIN_TRADES_OPTIONS)[number]) => {
+    updateSearchParams({ min_trades: value === 0 ? null : String(value) })
+  }
+
+  const resetFilters = () => {
+    updateSearchParams({
+      q: null,
+      status: null,
+      tags: null,
+      min_trades: null,
+    })
+  }
 
   const listParams = {
     sort_by: sortBy,
@@ -172,18 +251,18 @@ export function ExperimentsView() {
 
   const handleSort = (field: ExperimentListSortBy) => {
     if (field === sortBy) {
-      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
+      setSort(field, sortDir === 'desc' ? 'asc' : 'desc')
     } else {
-      setSortBy(field)
-      setSortDir(field === 'max_drawdown_usd' ? 'asc' : 'desc')
+      setSort(field, defaultSortDirFor(field))
     }
   }
 
   const toggleTagFilter = (tag: string) => {
-    setSelectedTags((prev) => {
-      if (prev.includes(tag)) return prev.filter((t) => t !== tag)
-      return [...prev, tag].sort()
-    })
+    if (selectedTags.includes(tag)) {
+      setSelectedTags(selectedTags.filter((t) => t !== tag))
+    } else {
+      setSelectedTags([...selectedTags, tag])
+    }
   }
 
   const deleteMutation = useMutation({
@@ -336,8 +415,18 @@ export function ExperimentsView() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filter by name, tag, symbol, or strategy..."
-                className="w-full pl-9 pr-3 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-ink)"
+                className="w-full pl-9 pr-8 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-ink)"
               />
+              {search !== '' && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
@@ -372,8 +461,7 @@ export function ExperimentsView() {
                   value={sortBy}
                   onChange={(e) => {
                     const f = e.target.value as ExperimentListSortBy
-                    setSortBy(f)
-                    setSortDir(f === 'max_drawdown_usd' ? 'asc' : 'desc')
+                    setSort(f, defaultSortDirFor(f))
                   }}
                   className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
                 >
@@ -385,7 +473,7 @@ export function ExperimentsView() {
                 </select>
                 <button
                   type="button"
-                  onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                  onClick={() => setSort(sortBy, sortDir === 'desc' ? 'asc' : 'desc')}
                   className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
                   aria-label="Toggle sort direction"
                 >
@@ -412,6 +500,17 @@ export function ExperimentsView() {
                   ))}
                 </div>
               </div>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-muted) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -567,12 +666,7 @@ export function ExperimentsView() {
             {hasActiveFilters && (
               <button
                 type="button"
-                onClick={() => {
-                  setSearch('')
-                  setStatusFilter('all')
-                  setSelectedTags([])
-                  setMinTrades(0)
-                }}
+                onClick={resetFilters}
                 className="px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
               >
                 Reset filters
@@ -669,12 +763,10 @@ export function ExperimentsView() {
                   const badge = sizingBadge(exp.sizing_mode)
                   const allWins = (exp.losses ?? 0) === 0 && (exp.wins ?? 0) > 0
                   const expTags = exp.tags ?? []
-                  const visibleTags = expTags.slice(0, 3)
-                  const extraTagCount = expTags.length - visibleTags.length
                   return (
                     <tr
                       key={exp.id}
-                      onClick={() => navigate(`/experiments/${exp.id}`)}
+                      onClick={() => navigate(`/experiments/${exp.id}`, { state: detailNavState })}
                       className="cursor-pointer hover:bg-(--e-row-active) transition-colors"
                     >
                       <td className="py-3.5 pl-4 pr-2 w-8">
@@ -690,6 +782,7 @@ export function ExperimentsView() {
                       <td className="py-3.5 pl-2 pr-4 min-w-[220px]">
                         <Link
                           to={`/experiments/${exp.id}`}
+                          state={detailNavState}
                           onClick={(e) => e.stopPropagation()}
                           className="font-medium text-(--e-ink) hover:underline block truncate max-w-xs"
                         >
@@ -698,9 +791,9 @@ export function ExperimentsView() {
                         <div className="font-mono-num text-xs text-(--e-muted) mt-0.5">
                           #{exp.id} · {exp.created_at}
                         </div>
-                        {visibleTags.length > 0 && (
+                        {expTags.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1 mt-1.5">
-                            {visibleTags.map((tag) => {
+                            {expTags.map((tag) => {
                               const active = selectedTags.includes(tag)
                               return (
                                 <button
@@ -723,14 +816,6 @@ export function ExperimentsView() {
                                 </button>
                               )
                             })}
-                            {extraTagCount > 0 && (
-                              <span
-                                className="px-1.5 rounded-(--r-sm) border border-(--e-hairline) text-xs font-mono-num text-(--e-muted)"
-                                title={expTags.slice(3).join(', ')}
-                              >
-                                +{extraTagCount}
-                              </span>
-                            )}
                           </div>
                         )}
                       </td>

@@ -2,11 +2,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
 import { Copy, Loader2, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router'
+import { useLocation, useNavigate, useParams } from 'react-router'
 import { api } from '../../lib/api'
 import { formatCurrency } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
-import { parsePositiveInt } from '../../lib/routing'
+import { parsePositiveInt, resolveParentListTo } from '../../lib/routing'
 import { getChartPalette, useTheme } from '../../lib/theme'
 import { EChart } from '../EChart'
 import { DetailTopBar } from '../ui/DetailTopBar'
@@ -26,6 +26,8 @@ function fmtSignedPct(v: number | null | undefined): string {
 export function PortfolioDetailView() {
   const { portfolioId } = useParams<{ portfolioId: string }>()
   const navigate = useNavigate()
+  const location = useLocation()
+  const parentTo = resolveParentListTo('/portfolios', location.state, 'portfolios')
   const queryClient = useQueryClient()
   const { theme } = useTheme()
   const palette = useMemo(() => getChartPalette(theme), [theme])
@@ -45,7 +47,7 @@ export function PortfolioDetailView() {
     mutationFn: (pid: number) => api.deletePortfolio(pid),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.portfolios })
-      navigate('/portfolios')
+      navigate(parentTo, { replace: true })
     },
   })
 
@@ -173,7 +175,7 @@ export function PortfolioDetailView() {
   if (detailQuery.isError || !data) {
     return (
       <div className="space-y-4">
-        <DetailTopBar parentLabel="Portfolios" parentTo="/portfolios" currentLabel={`#${id}`} />
+        <DetailTopBar parentLabel="Portfolios" parentTo={parentTo} currentLabel={`#${id}`} />
         <div className="rounded-(--r-sm) border border-(--e-loss)/40 bg-(--e-loss)/10 px-4 py-3 text-sm text-(--e-loss)">
           {detailQuery.error instanceof Error ? detailQuery.error.message : 'Portfolio not found'}
         </div>
@@ -193,7 +195,7 @@ export function PortfolioDetailView() {
     <div className="space-y-6">
       <DetailTopBar
         parentLabel="Portfolios"
-        parentTo="/portfolios"
+        parentTo={parentTo}
         currentLabel={`#${data.id} ${data.name}`}
         actions={
           <>

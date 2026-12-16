@@ -9,10 +9,11 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useEffect, useMemo, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { api, type PortfolioListSortBy } from '../../lib/api'
 import { queryKeys } from '../../lib/queryKeys'
+import { mergeSearchParams, parseEnumParam, saveListSearch } from '../../lib/routing'
 import { InfoTip } from '../ui/InfoTip'
 import { NewPortfolioModal } from './NewPortfolioModal'
 import { PortfolioComparePanel } from './PortfolioComparePanel'
@@ -38,15 +39,52 @@ function fmtSignedPct(v: number | null | undefined): string {
   return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
 }
 
+const PORTFOLIO_SORT_FIELDS: readonly PortfolioListSortBy[] = [
+  'created_at',
+  'sharpe_ratio',
+  'total_return_pct',
+  'annualized_return_pct',
+  'max_drawdown_pct',
+  'calmar_ratio',
+  'romad',
+  'alpha_pct',
+  'beta',
+]
+const SORT_DIRS = ['asc', 'desc'] as const
+
+function defaultPortfolioSortDir(field: PortfolioListSortBy): 'asc' | 'desc' {
+  return field === 'max_drawdown_pct' ? 'asc' : 'desc'
+}
+
 export function PortfoliosView() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
 
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [comparing, setComparing] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
-  const [sortBy, setSortBy] = useState<PortfolioListSortBy>('created_at')
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
+
+  const sortBy = parseEnumParam<PortfolioListSortBy>(
+    searchParams.get('sort'),
+    PORTFOLIO_SORT_FIELDS,
+    'created_at',
+  )
+  const sortDir = parseEnumParam<'asc' | 'desc'>(
+    searchParams.get('dir'),
+    SORT_DIRS,
+    defaultPortfolioSortDir(sortBy),
+  )
+
+  useEffect(() => {
+    saveListSearch('portfolios', location.search)
+  }, [location.search])
+
+  const detailNavState = useMemo(
+    () => ({ from: `${location.pathname}${location.search}` }),
+    [location.pathname, location.search],
+  )
 
   const listParams = { sort_by: sortBy, sort_dir: sortDir, limit: 100 }
   const portfoliosQuery = useQuery({
@@ -56,12 +94,16 @@ export function PortfoliosView() {
   })
 
   const handleSort = (field: PortfolioListSortBy) => {
-    if (field === sortBy) {
-      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
-    } else {
-      setSortBy(field)
-      setSortDir(field === 'max_drawdown_pct' ? 'asc' : 'desc')
-    }
+    const nextDir =
+      field === sortBy ? (sortDir === 'desc' ? 'asc' : 'desc') : defaultPortfolioSortDir(field)
+    setSearchParams(
+      (prev) =>
+        mergeSearchParams(prev, {
+          sort: field === 'created_at' ? null : field,
+          dir: nextDir === defaultPortfolioSortDir(field) ? null : nextDir,
+        }),
+      { replace: true },
+    )
   }
 
   const sortTh = (
@@ -124,7 +166,7 @@ export function PortfoliosView() {
       <PortfolioComparePanel
         portfolios={selectedPortfolios}
         onBack={() => setComparing(false)}
-        onOpenPortfolio={(id) => navigate(`/portfolios/${id}`)}
+        onOpenPortfolio={(id) => navigate(`/portfolios/${id}`, { state: detailNavState })}
       />
     )
   }
@@ -214,7 +256,7 @@ export function PortfoliosView() {
                 return (
                   <tr
                     key={p.id}
-                    onClick={() => navigate(`/portfolios/${p.id}`)}
+                    onClick={() => navigate(`/portfolios/${p.id}`, { state: detailNavState })}
                     className={`cursor-pointer transition-colors ${
                       checked ? 'bg-(--e-row-active)' : 'hover:bg-(--e-row-active)'
                     }`}
