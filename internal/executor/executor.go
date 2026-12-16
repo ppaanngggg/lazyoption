@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/alpaca"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/settings"
@@ -98,8 +97,6 @@ func New(st store.Store, cfg *settings.Manager) *Executor {
 		store:               st,
 		liveStore:           st,
 		settings:            cfg,
-		tradingFactory:      selectTradingBroker,
-		marketDataFactory:   selectMarketData,
 		marketHoursOnly:     true,
 		nowFunc:             time.Now,
 		acctLocks:           make(map[int64]*sync.Mutex),
@@ -226,10 +223,6 @@ func (e *Executor) SetCommissionPerContract(fee float64) {
 
 // SetMarketDataFactory overrides how the executor resolves its market data provider.
 func (e *Executor) SetMarketDataFactory(fn broker.MarketDataFactory) {
-	if fn == nil {
-		e.marketDataFactory = selectMarketData
-		return
-	}
 	e.marketDataFactory = fn
 }
 
@@ -238,7 +231,7 @@ func (e *Executor) ResolveMarketData(creds broker.Credentials) (broker.MarketDat
 	if e.marketDataFactory != nil {
 		return e.marketDataFactory(creds)
 	}
-	return selectMarketData(creds)
+	return nil, broker.ErrNotConfigured
 }
 
 // SetClock overrides the clock used for active-order date checks (intended for replay/tests).
@@ -266,18 +259,14 @@ func nextClientTag(now time.Time) string {
 
 // SetTradingBrokerFactory overrides how the executor resolves its trading broker.
 func (e *Executor) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
-	if fn == nil {
-		e.tradingFactory = selectTradingBroker
-		return
-	}
 	e.tradingFactory = fn
 }
 
 // SetBrokerFactory overrides the trading and market data factories from a composite BrokerFactory.
 func (e *Executor) SetBrokerFactory(fn broker.BrokerFactory) {
 	if fn == nil {
-		e.tradingFactory = selectTradingBroker
-		e.marketDataFactory = selectMarketData
+		e.tradingFactory = nil
+		e.marketDataFactory = nil
 		return
 	}
 	e.tradingFactory = func(creds broker.Credentials) (broker.TradingBroker, string, error) {
@@ -294,43 +283,7 @@ func (e *Executor) ResolveTradingBroker(creds broker.Credentials) (broker.Tradin
 	if e.tradingFactory != nil {
 		return e.tradingFactory(creds)
 	}
-	return selectTradingBroker(creds)
-}
-
-func selectTradingBroker(creds broker.Credentials) (broker.TradingBroker, string, error) {
-	token := strings.TrimSpace(creds.Token)
-	accountID := strings.TrimSpace(creds.AccountID)
-	if token == "" || accountID == "" {
-		return nil, "", broker.ErrNotConfigured
-	}
-	env := strings.ToLower(strings.TrimSpace(creds.Env))
-	if env != "production" {
-		env = "sandbox"
-	}
-	switch strings.ToLower(strings.TrimSpace(creds.Provider)) {
-	case "", "alpaca":
-		return alpaca.SharedClient(env, accountID, token), env, nil
-	default:
-		return nil, "", fmt.Errorf("unsupported broker provider %q (supported: 'alpaca')", creds.Provider)
-	}
-}
-
-func selectMarketData(creds broker.Credentials) (broker.MarketDataProvider, error) {
-	token := strings.TrimSpace(creds.Token)
-	accountID := strings.TrimSpace(creds.AccountID)
-	if token == "" || accountID == "" {
-		return nil, broker.ErrNotConfigured
-	}
-	env := strings.ToLower(strings.TrimSpace(creds.Env))
-	if env != "production" {
-		env = "sandbox"
-	}
-	switch strings.ToLower(strings.TrimSpace(creds.Provider)) {
-	case "", "alpaca":
-		return alpaca.SharedClient(env, accountID, token), nil
-	default:
-		return nil, fmt.Errorf("unsupported broker provider %q (supported: 'alpaca')", creds.Provider)
-	}
+	return nil, "", broker.ErrNotConfigured
 }
 
 func resolveAccountCredentials(st store.Store, cfg settings.Config, brokerAccountID *int64) (*store.BrokerAccountRecord, broker.Credentials, error) {

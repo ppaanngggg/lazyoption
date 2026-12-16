@@ -431,3 +431,15 @@ func TestNewReplay_RunsWithoutLiveStoreOrSettings(t *testing.T) {
 		t.Fatalf("unexpected outcome: mode=%q signals=%d errs=%v", out.Mode, out.Run.SignalCount, out.ScanErrors)
 	}
 }
+
+func TestScanner_NilFactoryReturnsErrNotConfigured(t *testing.T) {
+	sc := New(nil, nil)
+	creds := broker.Credentials{Provider: "alpaca", AccountID: "PK1", Token: "SK1"}
+
+	if _, err := sc.ScanStrategy(context.Background(), "manual", store.StrategyRecord{ID: 1, Name: "S1"}, creds, "sandbox", nil, 0, false); err != broker.ErrNotConfigured {
+		t.Fatalf("expected ErrNotConfigured from ScanStrategy without factory, got %v", err)
+	}
+	if _, err := sc.Scan(context.Background(), "manual", nil); err != broker.ErrNotConfigured {
+		t.Fatalf("expected ErrNotConfigured from Scan without factory, got %v", err)
+	}
+}

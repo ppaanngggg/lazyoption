@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/broker/registry"
 	mcpserver "lazyoption/internal/mcp"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
@@ -44,6 +45,8 @@ func main() {
 	}
 
 	svc := app.New(st, cfgMgr, app.Options{DataDir: *dataDir})
+	svc.SetTradingBrokerFactory(registry.ResolveTradingBroker)
+	svc.SetMarketDataFactory(registry.ResolveMarketData)
 	srv, err := server.NewWithService(svc)
 	if err != nil {
 		log.Fatalf("init server: %v", err)

@@ -11,7 +11,6 @@ import (
 	"unicode"
 
 	"lazyoption/internal/broker"
-	"lazyoption/internal/broker/alpaca"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/marketclock"
 	"lazyoption/internal/rates"
@@ -96,13 +95,11 @@ type Scanner struct {
 // New constructs a Scanner backed by the given live store and settings manager.
 func New(st store.Store, cfg *settings.Manager) *Scanner {
 	return &Scanner{
-		store:             st,
-		liveStore:         st,
-		settings:          cfg,
-		marketDataFactory: selectMarketData,
-		tradingFactory:    selectTradingBroker,
-		treasuryBaseURL:   rates.DefaultTreasuryXMLURL,
-		nowFunc:           time.Now,
+		store:           st,
+		liveStore:       st,
+		settings:        cfg,
+		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
+		nowFunc:         time.Now,
 	}
 }
 
@@ -148,27 +145,19 @@ func (sc *Scanner) now() time.Time {
 
 // SetMarketDataFactory overrides how the scanner resolves its market data provider.
 func (sc *Scanner) SetMarketDataFactory(fn broker.MarketDataFactory) {
-	if fn == nil {
-		sc.marketDataFactory = selectMarketData
-		return
-	}
 	sc.marketDataFactory = fn
 }
 
 // SetTradingBrokerFactory overrides how the scanner resolves its trading broker.
 func (sc *Scanner) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
-	if fn == nil {
-		sc.tradingFactory = selectTradingBroker
-		return
-	}
 	sc.tradingFactory = fn
 }
 
 // SetBrokerFactory overrides both market data and trading broker factories from a composite BrokerFactory.
 func (sc *Scanner) SetBrokerFactory(fn broker.BrokerFactory) {
 	if fn == nil {
-		sc.marketDataFactory = selectMarketData
-		sc.tradingFactory = selectTradingBroker
+		sc.marketDataFactory = nil
+		sc.tradingFactory = nil
 		return
 	}
 	sc.marketDataFactory = func(creds broker.Credentials) (broker.MarketDataProvider, error) {
@@ -210,11 +199,10 @@ func (sc *Scanner) ScanStrategy(
 		cfg = sc.settings.Get()
 	}
 
-	mdFactory := sc.marketDataFactory
-	if mdFactory == nil {
-		mdFactory = selectMarketData
+	if sc.marketDataFactory == nil {
+		return nil, broker.ErrNotConfigured
 	}
-	mdClient, err := mdFactory(mdCreds)
+	mdClient, err := sc.marketDataFactory(mdCreds)
 	if err != nil {
 		return nil, err
 	}
@@ -290,14 +278,11 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		cfg = sc.settings.Get()
 	}
 
+	if sc.marketDataFactory == nil || sc.tradingFactory == nil {
+		return nil, broker.ErrNotConfigured
+	}
 	mdFactory := sc.marketDataFactory
-	if mdFactory == nil {
-		mdFactory = selectMarketData
-	}
 	trFactory := sc.tradingFactory
-	if trFactory == nil {
-		trFactory = selectTradingBroker
-	}
 
 	var strategies []store.StrategyRecord
 	if strategyID != nil {
@@ -773,32 +758,6 @@ func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Confi
 	}
 }
 
-func selectBroker(creds broker.Credentials) (broker.Broker, string, error) {
-	token := strings.TrimSpace(creds.Token)
-	accountID := strings.TrimSpace(creds.AccountID)
-	if token == "" || accountID == "" {
-		return nil, "", broker.ErrNotConfigured
-	}
-	env := strings.ToLower(strings.TrimSpace(creds.Env))
-	if env != "production" {
-		env = "sandbox"
-	}
-	switch strings.ToLower(strings.TrimSpace(creds.Provider)) {
-	case "", "alpaca":
-		return alpaca.SharedClient(env, accountID, token), env, nil
-	default:
-		return nil, "", fmt.Errorf("unsupported broker provider %q (supported: 'alpaca')", creds.Provider)
-	}
-}
-
-func selectMarketData(creds broker.Credentials) (broker.MarketDataProvider, error) {
-	b, _, err := selectBroker(creds)
-	return b, err
-}
-
-func selectTradingBroker(creds broker.Credentials) (broker.TradingBroker, string, error) {
-	return selectBroker(creds)
-}
 
 func resolveStrategyTargets(strat store.StrategyRecord, positions []broker.Position) ([]string, map[string]float64) {
 	seen := make(map[string]struct{})

@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -670,5 +671,17 @@ func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
 	}
 	if stub.placed[0].Legs[0].Quantity != 5 {
 		t.Fatalf("expected risk_pct sizing = 5 contracts ($100k*2%%/$400), got %d", stub.placed[0].Legs[0].Quantity)
+	}
+}
+
+func TestExecutor_NilFactoryReturnsErrNotConfigured(t *testing.T) {
+	exec := New(nil, nil)
+	creds := broker.Credentials{Provider: "alpaca", AccountID: "PK1", Token: "SK1"}
+
+	if _, _, err := exec.ResolveTradingBroker(creds); !errors.Is(err, broker.ErrNotConfigured) {
+		t.Fatalf("expected ErrNotConfigured from ResolveTradingBroker without factory, got %v", err)
+	}
+	if _, err := exec.ResolveMarketData(creds); !errors.Is(err, broker.ErrNotConfigured) {
+		t.Fatalf("expected ErrNotConfigured from ResolveMarketData without factory, got %v", err)
 	}
 }
