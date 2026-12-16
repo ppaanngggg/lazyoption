@@ -55,14 +55,12 @@ type listExperimentsOutput struct {
 }
 
 type strategySnapshotInput struct {
-	ID   int64               `json:"id,omitempty" jsonschema:"Optional source strategy ID (omit or <=0 for a backtest-only strategy)"`
 	Name string              `json:"name" jsonschema:"Strategy display name"`
 	Spec engine.StrategySpec `json:"spec" jsonschema:"Declarative StrategySpec (symbols, schedule, filters, legs with per-leg DTE, constraints, sizing, entry, exits, max_open_positions)"`
 }
 
 func (in strategySnapshotInput) toRecord() store.StrategyRecord {
 	return store.StrategyRecord{
-		ID:   in.ID,
 		Name: in.Name,
 		Spec: in.Spec,
 	}
@@ -97,7 +95,7 @@ type experimentOrdersInput struct {
 	ID         int64  `json:"id" jsonschema:"Experiment ID"`
 	Status     string `json:"status,omitempty" jsonschema:"Optional order status filter: all, filled, canceled, expired, rejected, or open"`
 	Symbol     string `json:"symbol,omitempty" jsonschema:"Optional underlying ticker symbol filter (e.g. SPY)"`
-	StrategyID *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID filter"`
+	StrategyID *int64 `json:"strategy_id,omitempty" jsonschema:"Optional experiment-local strategy ID filter (positive integer 1..N from strategies_snapshot)"`
 	SortDir    string `json:"sort_dir,omitempty" jsonschema:"Sort direction by order ID/time: desc (default) or asc"`
 	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum items to return (default 50, max 200)"`
 	Offset     int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
@@ -107,7 +105,7 @@ type experimentSignalsInput struct {
 	ID         int64  `json:"id" jsonschema:"Experiment ID"`
 	Symbol     string `json:"symbol,omitempty" jsonschema:"Optional underlying ticker symbol filter (e.g. SPY)"`
 	Structure  string `json:"structure,omitempty" jsonschema:"Optional option structure filter: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
-	StrategyID *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID filter"`
+	StrategyID *int64 `json:"strategy_id,omitempty" jsonschema:"Optional experiment-local strategy ID filter (positive integer 1..N from strategies_snapshot)"`
 	RunID      *int64 `json:"run_id,omitempty" jsonschema:"Optional scan run ID filter"`
 	SortBy     string `json:"sort_by,omitempty" jsonschema:"Sort field: time (default), annual_return, or net_credit"`
 	SortDir    string `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
@@ -129,7 +127,7 @@ type experimentTimelineInput struct {
 	Filter             string `json:"filter,omitempty" jsonschema:"Optional lifecycle filter: all (default), filled, missed, winners, losers, assignment_risk (any pin/near_pin/full_itm/assigned), pin_risk (strictly pin_risk or assigned), near_pin, full_itm, take_profit, stop_loss, trailing_stop, breakeven, underlying_breach, delta_exit, time_exit, dte_exit, expired, or assigned"`
 	FromDate           string `json:"from_date,omitempty" jsonschema:"Optional inclusive start date YYYY-MM-DD (US Eastern)"`
 	ToDate             string `json:"to_date,omitempty" jsonschema:"Optional inclusive end date YYYY-MM-DD (US Eastern)"`
-	StrategyID         *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID filter"`
+	StrategyID         *int64 `json:"strategy_id,omitempty" jsonschema:"Optional experiment-local strategy ID filter (positive integer 1..N from strategies_snapshot)"`
 	SortBy             string `json:"sort_by,omitempty" jsonschema:"Sort field: time (default), realized_pl, pl_pct, or hold_minutes"`
 	SortDir            string `json:"sort_dir,omitempty" jsonschema:"Sort direction: asc (default for time) or desc (default for realized_pl/pl_pct/hold_minutes)"`
 	TradeGroupID       int64  `json:"trade_group_id,omitempty" jsonschema:"Optional trade group ID to locate its exact lifecycle entry"`

@@ -52,9 +52,23 @@ function deriveInventoryDateRange(
   return { from: latestFrom, to: latestTo }
 }
 
-function payloadToSnapshotStrategy(id: number, payload: StrategyPayload): Strategy {
+interface DraftSnapshotStrategy {
+  localKey: number
+  sourceStrategyId?: number
+  strategy: StrategyPayload
+}
+
+function strategyToPayload(st: Strategy): StrategyPayload {
   return {
-    id,
+    name: st.name,
+    structure: st.structure,
+    spec: st.spec,
+  }
+}
+
+function payloadToDrawerStrategy(payload: StrategyPayload): Strategy {
+  return {
+    id: 0,
     name: payload.name,
     structure: payload.structure ?? 'custom',
     spec: payload.spec,
@@ -88,11 +102,11 @@ export function NewExperimentModal({
     staleTime: 60_000,
   })
 
-  const nextLocalIdRef = useRef(-1)
-  const allocLocalId = () => {
-    const id = nextLocalIdRef.current
-    nextLocalIdRef.current -= 1
-    return id
+  const nextLocalKeyRef = useRef(1)
+  const allocLocalKey = () => {
+    const key = nextLocalKeyRef.current
+    nextLocalKeyRef.current += 1
+    return key
   }
 
   const defaultRangeRef = useRef(getDefaultDateRange())
@@ -124,15 +138,23 @@ export function NewExperimentModal({
   const [maxTradesPerDay, setMaxTradesPerDay] = useState(
     String(initialExperiment?.risk_policy?.max_trades_per_day ?? 0),
   )
-  const [snapshotStrategies, setSnapshotStrategies] = useState<Strategy[]>(() => {
-    const init =
-      initialExperiment?.strategies_snapshot ?? (initialStrategy ? [initialStrategy] : [])
-    let minNeg = 0
-    for (const st of init) {
-      if (st.id < minNeg) minNeg = st.id
+  const [snapshotStrategies, setSnapshotStrategies] = useState<DraftSnapshotStrategy[]>(() => {
+    if (initialExperiment?.strategies_snapshot) {
+      return initialExperiment.strategies_snapshot.map((st) => ({
+        localKey: allocLocalKey(),
+        strategy: strategyToPayload(st),
+      }))
     }
-    nextLocalIdRef.current = minNeg - 1
-    return init.map((st) => ({ ...st }))
+    if (initialStrategy) {
+      return [
+        {
+          localKey: allocLocalKey(),
+          sourceStrategyId: initialStrategy.id,
+          strategy: strategyToPayload(initialStrategy),
+        },
+      ]
+    }
+    return []
   })
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
@@ -150,11 +172,18 @@ export function NewExperimentModal({
 
   const toggleSavedStrategy = (st: Strategy) => {
     setSnapshotStrategies((prev) => {
-      const idx = prev.findIndex((item) => item.id === st.id)
+      const idx = prev.findIndex((item) => item.sourceStrategyId === st.id)
       if (idx >= 0) {
         return prev.filter((_, i) => i !== idx)
       }
-      return [...prev, { ...st }]
+      return [
+        ...prev,
+        {
+          localKey: allocLocalKey(),
+          sourceStrategyId: st.id,
+          strategy: strategyToPayload(st),
+        },
+      ]
     })
   }
 
@@ -162,10 +191,12 @@ export function NewExperimentModal({
     setSnapshotStrategies((prev) => {
       const src = prev[idx]
       if (!src) return prev
-      const copy: Strategy = {
-        ...src,
-        id: allocLocalId(),
-        name: `${src.name} (Copy)`,
+      const copy: DraftSnapshotStrategy = {
+        localKey: allocLocalKey(),
+        strategy: {
+          ...src.strategy,
+          name: `${src.strategy.name} (Copy)`,
+        },
       }
       return [...prev.slice(0, idx + 1), copy, ...prev.slice(idx + 1)]
     })
@@ -179,13 +210,20 @@ export function NewExperimentModal({
     setSnapshotStrategies((prev) => {
       if (editingIndex !== null && editingIndex >= 0 && editingIndex < prev.length) {
         const next = [...prev]
-        // Tweaked snapshot becomes a backtest-only copy if it was edited, preserving uniqueness.
         const current = next[editingIndex]
-        const nextId = current.id > 0 ? allocLocalId() : current.id
-        next[editingIndex] = payloadToSnapshotStrategy(nextId, payload)
+        next[editingIndex] = {
+          localKey: current.localKey,
+          strategy: payload,
+        }
         return next
       }
-      return [...prev, payloadToSnapshotStrategy(allocLocalId(), payload)]
+      return [
+        ...prev,
+        {
+          localKey: allocLocalKey(),
+          strategy: payload,
+        },
+      ]
     })
     setDrawerOpen(false)
     setEditingIndex(null)
@@ -231,14 +269,14 @@ export function NewExperimentModal({
         maxOpen > 0 || maxDaily > 0
           ? { max_open_positions: maxOpen, max_trades_per_day: maxDaily }
           : undefined,
-      strategies_snapshot: snapshotStrategies,
+      strategies_snapshot: snapshotStrategies.map((d) => d.strategy),
     })
   }
 
   const inputClass = INPUT_CLASS
   const editingStrategy =
     editingIndex !== null && editingIndex >= 0 && editingIndex < snapshotStrategies.length
-      ? snapshotStrategies[editingIndex]
+      ? payloadToDrawerStrategy(snapshotStrategies[editingIndex].strategy)
       : null
 
   return (
@@ -346,61 +384,59 @@ export function NewExperimentModal({
                     to create one scoped only to this replay.
                   </div>
                 ) : (
-                  snapshotStrategies.map((st, idx) => (
-                    <div
-                      key={st.id}
-                      className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-(--e-ink) font-medium truncate">{st.name}</span>
-                          {st.id <= 0 && (
-                            <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs text-(--e-secondary) shrink-0">
-                              Backtest-only
+                  snapshotStrategies.map((draft, idx) => {
+                    const st = draft.strategy
+                    return (
+                      <div
+                        key={draft.localKey}
+                        className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-(--e-ink) font-medium truncate">{st.name}</span>
+                            <span className="font-mono-num text-xs text-(--e-muted) uppercase shrink-0">
+                              {st.structure ?? 'custom'}
                             </span>
-                          )}
-                          <span className="font-mono-num text-xs text-(--e-muted) uppercase shrink-0">
-                            {st.structure}
-                          </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-xs text-(--e-muted)">
+                            <span>{(st.spec?.symbols ?? []).join(', ') || 'No symbols'}</span>
+                            <span>·</span>
+                            <span>{formatSpecSchedule(st.spec)}</span>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-num text-xs text-(--e-muted)">
-                          <span>{(st.spec?.symbols ?? []).join(', ') || 'No symbols'}</span>
-                          <span>·</span>
-                          <span>{formatSpecSchedule(st.spec)}</span>
-                        </div>
-                      </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          title="Edit strategy for this backtest"
-                          onClick={() => {
-                            setEditingIndex(idx)
-                            setDrawerOpen(true)
-                          }}
-                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Duplicate & tweak in this backtest"
-                          onClick={() => duplicateSnapshotStrategy(idx)}
-                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Remove from backtest"
-                          onClick={() => removeSnapshotStrategy(idx)}
-                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-subtle) transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            title="Edit strategy for this backtest"
+                            onClick={() => {
+                              setEditingIndex(idx)
+                              setDrawerOpen(true)
+                            }}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Duplicate & tweak in this backtest"
+                            onClick={() => duplicateSnapshotStrategy(idx)}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Remove from backtest"
+                            onClick={() => removeSnapshotStrategy(idx)}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-subtle) transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    )
+                  })
                 )}
               </div>
 
@@ -412,7 +448,9 @@ export function NewExperimentModal({
                   </div>
                   <div className="max-h-32 overflow-y-auto rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline)">
                     {savedStrategies.map((st) => {
-                      const added = snapshotStrategies.some((item) => item.id === st.id)
+                      const added = snapshotStrategies.some(
+                        (item) => item.sourceStrategyId === st.id,
+                      )
                       return (
                         <label
                           key={st.id}

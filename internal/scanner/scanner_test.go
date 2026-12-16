@@ -385,7 +385,7 @@ func TestNewReplay_RunsWithoutLiveStoreOrSettings(t *testing.T) {
 		t.Fatalf("BuildPreset: %v", err)
 	}
 	rs := store.NewReplayStore([]store.StrategyRecord{
-		{ID: -1, Name: "Replay CSP", Structure: "csp", Spec: spec},
+		{ID: 1, Name: "Replay CSP", Structure: "csp", Spec: spec},
 	}, func() time.Time { return now })
 
 	tYears, _ := engine.TimeToExpirationYears("2026-05-04", now)

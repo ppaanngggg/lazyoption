@@ -387,7 +387,6 @@ export interface DeployExperimentResult {
   broker_account_id: number
   account_strategies: AccountStrategy[]
   created_strategies: Strategy[]
-  reused_strategy_ids: number[]
   risk_policy_applied: boolean
 }
 
@@ -842,7 +841,7 @@ export interface CreateExperimentPayload {
   risk_free_rate?: number
   risk_policy?: PortfolioRiskSpec
   strategy_ids?: number[]
-  strategies_snapshot?: (StrategyPayload & { id?: number })[]
+  strategies_snapshot?: StrategyPayload[]
   api_key?: string
   auto_download?: boolean
 }

@@ -1237,7 +1237,7 @@ func (s *SQLiteStore) PersistExperimentRun(experimentID int64, data ExperimentRu
 
 	stratNameByID := make(map[int64]string, len(data.Experiment.StrategiesSnapshot))
 	for _, st := range data.Experiment.StrategiesSnapshot {
-		if st.ID != 0 && st.Name != "" {
+		if st.ID > 0 && st.Name != "" {
 			stratNameByID[st.ID] = st.Name
 		}
 	}
@@ -1247,7 +1247,7 @@ func (s *SQLiteStore) PersistExperimentRun(experimentID int64, data ExperimentRu
 			var cfg experimentConfigPayload
 			if json.Unmarshal([]byte(cfgJSON), &cfg) == nil {
 				for _, st := range cfg.StrategiesSnapshot {
-					if st.ID != 0 && st.Name != "" {
+					if st.ID > 0 && st.Name != "" {
 						stratNameByID[st.ID] = st.Name
 					}
 				}

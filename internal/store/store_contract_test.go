@@ -1011,12 +1011,12 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			Status:             "running",
 			FromDate:           "2026-11-01",
 			ToDate:             "2026-11-02",
-			StrategiesSnapshot: []StrategyRecord{{ID: -1, Name: "Ad-hoc BPS"}},
+			StrategiesSnapshot: []StrategyRecord{{ID: 1, Name: "Ad-hoc BPS"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateExperiment expBatch: %v", err)
 		}
-		stratID := int64(-1)
+		stratID := int64(1)
 		memRunID := int64(10)
 		memSigID := int64(20)
 		memOpenOrdID := int64(30)

@@ -446,6 +446,9 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	if id <= 0 {
 		return ExperimentTimeline{}, invalidInput("invalid experiment id")
 	}
+	if q.StrategyID != nil && *q.StrategyID <= 0 {
+		return ExperimentTimeline{}, invalidInput("invalid strategy_id")
+	}
 	rec, err := s.store.GetExperiment(id)
 	if err != nil {
 		return ExperimentTimeline{}, err

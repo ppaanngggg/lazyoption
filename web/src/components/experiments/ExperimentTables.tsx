@@ -458,11 +458,6 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-medium text-(--e-ink)">{st.name}</span>
-                    {st.id < 0 && (
-                      <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted)">
-                        Backtest-only
-                      </span>
-                    )}
                     <span className="font-mono-num text-xs uppercase text-(--e-secondary)">
                       {getStrategyMeta(st.structure).label}
                     </span>

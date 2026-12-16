@@ -181,8 +181,13 @@ func TestAccountStrategies_DeployExperimentToAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeployExperimentToAccount: %v", err)
 	}
-	if res.BrokerAccountID != acc.ID || len(res.AccountStrategies) != 2 || len(res.ReusedStrategyIDs) != 1 || len(res.CreatedStrategies) != 1 || !res.RiskPolicyApplied {
+	if res.BrokerAccountID != acc.ID || len(res.AccountStrategies) != 2 || len(res.CreatedStrategies) != 2 || !res.RiskPolicyApplied {
 		t.Fatalf("unexpected DeployExperimentResult: %+v", res)
+	}
+	for _, cs := range res.CreatedStrategies {
+		if cs.ID == existingStrat.ID {
+			t.Fatalf("expected deploy to copy snapshot as a new strategy rather than reusing global strategy #%d", existingStrat.ID)
+		}
 	}
 
 	gotAcc, err := svc.GetBrokerAccount(acc.ID)

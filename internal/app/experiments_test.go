@@ -326,10 +326,25 @@ func TestCreateExperiment_BacktestOnlyStrategiesSnapshot(t *testing.T) {
 	if len(created.StrategiesSnapshot) != 2 {
 		t.Fatalf("expected 2 strategies in snapshot, got %d", len(created.StrategiesSnapshot))
 	}
-	if created.StrategiesSnapshot[0].ID >= 0 || created.StrategiesSnapshot[1].ID >= 0 ||
-		created.StrategiesSnapshot[0].ID == created.StrategiesSnapshot[1].ID {
-		t.Fatalf("expected distinct synthetic negative IDs, got %d and %d",
+	if created.StrategiesSnapshot[0].ID != 1 || created.StrategiesSnapshot[1].ID != 2 {
+		t.Fatalf("expected sequential positive experiment-local IDs 1 and 2, got %d and %d",
 			created.StrategiesSnapshot[0].ID, created.StrategiesSnapshot[1].ID)
+	}
+	if len(created.StrategyIDs) != 2 || created.StrategyIDs[0] != 1 || created.StrategyIDs[1] != 2 {
+		t.Fatalf("expected StrategyIDs=[1, 2], got %v", created.StrategyIDs)
+	}
+
+	// Non-positive strategy_id filters on experiment queries must be rejected.
+	negID := int64(-1)
+	zeroID := int64(0)
+	if _, err := svc.ListExperimentOrders(created.ID, ExperimentOrdersQuery{StrategyID: &negID}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ListExperimentOrders(strategy_id=-1) err=%v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.ListExperimentSignals(created.ID, ExperimentSignalsQuery{StrategyID: &zeroID}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ListExperimentSignals(strategy_id=0) err=%v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.GetExperimentTimeline(created.ID, ExperimentTimelineQuery{StrategyID: &negID}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("GetExperimentTimeline(strategy_id=-1) err=%v, want ErrInvalidInput", err)
 	}
 
 	// Global strategies table must remain completely untouched.
@@ -898,7 +913,7 @@ func TestGetExperimentDetailOptions(t *testing.T) {
 		ToDate:      "2026-11-02",
 		InitialCash: 100000,
 		StrategiesSnapshot: []store.StrategyRecord{
-			{ID: -1, Name: "Snap", Spec: cspSpec},
+			{ID: 1, Name: "Snap", Spec: cspSpec},
 		},
 	})
 	if err != nil {

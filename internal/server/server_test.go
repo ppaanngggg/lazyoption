@@ -729,7 +729,7 @@ func TestAccountStrategiesCRUDAndOrderFiltering(t *testing.T) {
 	}
 	var deployRes app.DeployExperimentResult
 	_ = json.Unmarshal(rec.Body.Bytes(), &deployRes)
-	if len(deployRes.AccountStrategies) != 2 || len(deployRes.CreatedStrategies) != 1 || len(deployRes.ReusedStrategyIDs) != 1 || !deployRes.RiskPolicyApplied {
+	if len(deployRes.AccountStrategies) != 2 || len(deployRes.CreatedStrategies) != 2 || !deployRes.RiskPolicyApplied {
 		t.Fatalf("unexpected deploy experiment result: %+v", deployRes)
 	}
 }

@@ -14,7 +14,7 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 
 	strats := []StrategyRecord{
 		{
-			ID:        -1,
+			ID:        1,
 			Name:      "0DTE IC",
 			Structure: "iron_condor",
 			Spec:      engine.StrategySpec{Symbols: []string{"SPY"}},
@@ -28,15 +28,15 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 	if err != nil || len(gotStrats) != 1 {
 		t.Fatalf("ListStrategies = (%+v, %v)", gotStrats, err)
 	}
-	if got, err := rs.GetStrategy(-1); err != nil || got == nil || got.Name != "0DTE IC" {
-		t.Fatalf("GetStrategy(-1) = (%+v, %v)", got, err)
+	if got, err := rs.GetStrategy(1); err != nil || got == nil || got.Name != "0DTE IC" {
+		t.Fatalf("GetStrategy(1) = (%+v, %v)", got, err)
 	}
 	if got, err := rs.GetStrategy(999); err != nil || got != nil {
 		t.Fatalf("GetStrategy(999) = (%+v, %v), want (nil, nil)", got, err)
 	}
 
 	// 2. ScanRuns & Signals
-	sid := int64(-1)
+	sid := int64(1)
 	run, err := rs.CreateScanRun("replay", &sid, "replay")
 	if err != nil || run.ID != 1 || run.Status != "running" {
 		t.Fatalf("CreateScanRun = (%+v, %v)", run, err)

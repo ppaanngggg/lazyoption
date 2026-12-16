@@ -105,7 +105,7 @@ func registerAccountStrategyTools(s *mcp.Server, svc *app.Service, opts Options)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_deploy",
-		Description: "One-click promote an Experiment's frozen strategies directly onto a BrokerAccount. Automatically saves any backtest-only or modified snapshot strategies as new Strategies, reuses identical saved Strategies, attaches all of them to broker_account_id, and optionally applies the Experiment's risk_policy to the account. WARNING: mode='auto' enables automated real order execution — verify broker_account_portfolio first.",
+		Description: "One-click promote an Experiment's frozen strategies directly onto a BrokerAccount. Copies every frozen snapshot strategy from the experiment as a new Strategy in the global library, attaches all of them to broker_account_id, and optionally applies the Experiment's risk_policy to the account. WARNING: mode='auto' enables automated real order execution — verify broker_account_portfolio first.",
 		InputSchema: schemaWithEnums[experimentDeployInput](map[string][]any{
 			"mode": {"signal_only", "auto"},
 		}),

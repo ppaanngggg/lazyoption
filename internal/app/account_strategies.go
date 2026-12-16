@@ -1,8 +1,6 @@
 package app
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -24,12 +22,11 @@ type DeployExperimentInput struct {
 	ApplyRiskPolicy bool   `json:"apply_risk_policy,omitempty"`
 }
 
-// DeployExperimentResult reports the attached account-strategy bindings along with which strategies were newly saved vs reused.
+// DeployExperimentResult reports the attached account-strategy bindings along with the newly copied strategies.
 type DeployExperimentResult struct {
 	BrokerAccountID   int64                         `json:"broker_account_id"`
 	AccountStrategies []store.AccountStrategyRecord `json:"account_strategies"`
 	CreatedStrategies []store.StrategyRecord        `json:"created_strategies"`
-	ReusedStrategyIDs []int64                       `json:"reused_strategy_ids"`
 	RiskPolicyApplied bool                          `json:"risk_policy_applied"`
 }
 
@@ -163,21 +160,8 @@ func (s *Service) DeleteAccountStrategy(brokerAccountID, strategyID int64) error
 	return nil
 }
 
-func strategiesMatchSpec(a, b store.StrategyRecord) bool {
-	if !strings.EqualFold(strings.TrimSpace(a.Structure), strings.TrimSpace(b.Structure)) {
-		return false
-	}
-	ab, errA := json.Marshal(a.Spec)
-	bb, errB := json.Marshal(b.Spec)
-	if errA != nil || errB != nil {
-		return false
-	}
-	return bytes.Equal(ab, bb)
-}
-
 // DeployExperimentToAccount promotes an Experiment's frozen strategies directly onto a BrokerAccount in one call.
-// Any snapshot strategy that matches an existing saved Strategy (by ID, structure, and spec) is reused;
-// backtest-only or diverged snapshots are automatically saved as new Strategies first.
+// Every frozen snapshot strategy is copied as a new Strategy record and attached to the target BrokerAccount.
 func (s *Service) DeployExperimentToAccount(experimentID int64, in DeployExperimentInput) (DeployExperimentResult, error) {
 	if experimentID <= 0 {
 		return DeployExperimentResult{}, invalidInput("invalid experiment id")
@@ -218,38 +202,23 @@ func (s *Service) DeployExperimentToAccount(experimentID int64, in DeployExperim
 	}
 
 	strategyIDs := make([]int64, 0, len(exp.StrategiesSnapshot))
-	createdStrategies := []store.StrategyRecord{}
-	reusedStrategyIDs := []int64{}
+	createdStrategies := make([]store.StrategyRecord, 0, len(exp.StrategiesSnapshot))
 
 	for i, snap := range exp.StrategiesSnapshot {
-		reused := false
-		if snap.ID > 0 {
-			existing, gErr := s.store.GetStrategy(snap.ID)
-			if gErr != nil {
-				return DeployExperimentResult{}, gErr
-			}
-			if existing != nil && strategiesMatchSpec(*existing, snap) {
-				strategyIDs = append(strategyIDs, existing.ID)
-				reusedStrategyIDs = append(reusedStrategyIDs, existing.ID)
-				reused = true
-			}
+		stratName := strings.TrimSpace(snap.Name)
+		if stratName == "" {
+			stratName = fmt.Sprintf("%s #%d", strings.TrimSpace(exp.Name), i+1)
 		}
-		if !reused {
-			stratName := strings.TrimSpace(snap.Name)
-			if stratName == "" {
-				stratName = fmt.Sprintf("%s #%d", strings.TrimSpace(exp.Name), i+1)
-			}
-			created, cErr := s.CreateStrategy(store.StrategyRecord{
-				Name:      stratName,
-				Structure: snap.Structure,
-				Spec:      snap.Spec,
-			})
-			if cErr != nil {
-				return DeployExperimentResult{}, fmt.Errorf("save snapshot strategy %q: %w", stratName, cErr)
-			}
-			strategyIDs = append(strategyIDs, created.ID)
-			createdStrategies = append(createdStrategies, created)
+		created, cErr := s.CreateStrategy(store.StrategyRecord{
+			Name:      stratName,
+			Structure: snap.Structure,
+			Spec:      snap.Spec,
+		})
+		if cErr != nil {
+			return DeployExperimentResult{}, fmt.Errorf("save snapshot strategy %q: %w", stratName, cErr)
 		}
+		strategyIDs = append(strategyIDs, created.ID)
+		createdStrategies = append(createdStrategies, created)
 	}
 
 	bindings := make([]store.AccountStrategyRecord, 0, len(strategyIDs))
@@ -284,7 +253,6 @@ func (s *Service) DeployExperimentToAccount(experimentID int64, in DeployExperim
 		BrokerAccountID:   acc.ID,
 		AccountStrategies: bindings,
 		CreatedStrategies: createdStrategies,
-		ReusedStrategyIDs: reusedStrategyIDs,
 		RiskPolicyApplied: riskApplied,
 	}, nil
 }

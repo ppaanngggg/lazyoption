@@ -538,9 +538,7 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	}
 
 	var snapshots []store.StrategyRecord
-	resolvedIDs := make([]int64, 0, len(req.StrategyIDs))
-	usedIDs := make(map[int64]bool)
-	nextSyntheticID := int64(-1)
+	usedGlobalIDs := make(map[int64]bool)
 	symSet := make(map[string]struct{})
 
 	if len(req.StrategyIDs) > 0 {
@@ -557,12 +555,11 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 			if !ok {
 				return ExperimentDetail{}, invalidInput(fmt.Sprintf("strategy %d not found", id))
 			}
-			if usedIDs[st.ID] {
+			if usedGlobalIDs[st.ID] {
 				continue
 			}
 			snapshots = append(snapshots, st)
-			resolvedIDs = append(resolvedIDs, st.ID)
-			usedIDs[st.ID] = true
+			usedGlobalIDs[st.ID] = true
 		}
 	}
 
@@ -571,17 +568,13 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 			return ExperimentDetail{}, invalidInput(fmt.Sprintf("strategies_snapshot[%d]: %s", i, msg))
 		}
 		st = store.NormalizeStrategyRecord(st)
-		if st.ID <= 0 || usedIDs[st.ID] {
-			for usedIDs[nextSyntheticID] {
-				nextSyntheticID--
-			}
-			st.ID = nextSyntheticID
-			nextSyntheticID--
-		} else {
-			resolvedIDs = append(resolvedIDs, st.ID)
-		}
-		usedIDs[st.ID] = true
 		snapshots = append(snapshots, st)
+	}
+
+	resolvedIDs := make([]int64, len(snapshots))
+	for i := range snapshots {
+		snapshots[i].ID = int64(i + 1)
+		resolvedIDs[i] = snapshots[i].ID
 	}
 
 	if err := engine.ValidatePortfolioRisk(req.RiskPolicy); err != nil {
@@ -939,6 +932,9 @@ func (s *Service) ListExperimentOrders(id int64, q ExperimentOrdersQuery) (Exper
 	if id <= 0 {
 		return ExperimentOrdersPage{}, invalidInput("invalid experiment id")
 	}
+	if q.StrategyID != nil && *q.StrategyID <= 0 {
+		return ExperimentOrdersPage{}, invalidInput("invalid strategy_id")
+	}
 	rec, err := s.store.GetExperiment(id)
 	if err != nil {
 		return ExperimentOrdersPage{}, err
@@ -975,6 +971,9 @@ func (s *Service) ListExperimentOrders(id int64, q ExperimentOrdersQuery) (Exper
 func (s *Service) ListExperimentSignals(id int64, q ExperimentSignalsQuery) (ExperimentSignalsPage, error) {
 	if id <= 0 {
 		return ExperimentSignalsPage{}, invalidInput("invalid experiment id")
+	}
+	if q.StrategyID != nil && *q.StrategyID <= 0 {
+		return ExperimentSignalsPage{}, invalidInput("invalid strategy_id")
 	}
 	rec, err := s.store.GetExperiment(id)
 	if err != nil {
