@@ -283,6 +283,9 @@ func EvaluateFilters(filters []FilterSpec, snap *MarketSnapshot) (bool, string) 
 			if f.Metric == "expected_move_pct" {
 				val = emPct
 			}
+			if val <= 0 {
+				return false, fmt.Sprintf("vol_regime %s unavailable", f.Metric)
+			}
 			if f.HasMin && val < f.Min {
 				return false, fmt.Sprintf("%s %.4f < min %.4f", f.Metric, val, f.Min)
 			}

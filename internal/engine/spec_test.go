@@ -278,6 +278,33 @@ func TestMarketSnapshot_AndEvaluateFilters(t *testing.T) {
 	}
 }
 
+func TestEvaluateFilters_VolRegimeZeroMetricFailsMax(t *testing.T) {
+	loc := nyLocation()
+	now := time.Date(2026, 6, 10, 15, 55, 0, 0, loc)
+
+	// Case 1: emPct > 0 (valid call+put mid prices), but atmIV == 0 (deep-ITM/zero-time IV solver failure).
+	// A max atm_iv filter must fail (metric unavailable), not silently pass with val=0.
+	snapZeroIV := NewMarketSnapshot("SPY", now, 600.0, 599.0, now, nil, nil, 0.045)
+	snapZeroIV.ivReady = true
+	snapZeroIV.atmIV = 0
+	snapZeroIV.emPct = 0.01
+
+	if ok, _ := EvaluateFilters([]FilterSpec{{Type: "vol_regime", Metric: "atm_iv", Max: 0.30, HasMax: true}}, snapZeroIV); ok {
+		t.Fatal("expected vol_regime atm_iv max filter to fail when atmIV == 0")
+	}
+
+	// Case 2: atmIV > 0, but emPct == 0 (e.g. only one side quoted).
+	// A max expected_move_pct filter must fail (metric unavailable), not silently pass with val=0.
+	snapZeroEM := NewMarketSnapshot("SPY", now, 600.0, 599.0, now, nil, nil, 0.045)
+	snapZeroEM.ivReady = true
+	snapZeroEM.atmIV = 0.20
+	snapZeroEM.emPct = 0
+
+	if ok, _ := EvaluateFilters([]FilterSpec{{Type: "vol_regime", Metric: "expected_move_pct", Max: 0.02, HasMax: true}}, snapZeroEM); ok {
+		t.Fatal("expected vol_regime expected_move_pct max filter to fail when emPct == 0")
+	}
+}
+
 func TestEvaluateExitRules_AllTriggersAndFastSkip(t *testing.T) {
 	rules := []ExitRuleSpec{
 		{Name: "TP", Trigger: ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
