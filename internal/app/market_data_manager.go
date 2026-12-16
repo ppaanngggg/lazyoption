@@ -290,12 +290,8 @@ func (m *MarketDataManager) CheckDeleteSafe(symbol, fromDate, toDate string) err
 	}
 	m.mu.Unlock()
 
-	if exps, err := m.svc.store.ListExperiments(50); err == nil {
-		for _, exp := range exps {
-			if exp.Status == "running" {
-				return invalidInput(fmt.Sprintf("cannot delete market data while experiment #%d (%s) is running", exp.ID, exp.Name))
-			}
-		}
+	if exps, _, err := m.svc.store.QueryExperiments(store.ExperimentListQuery{Status: "running", Limit: 1}); err == nil && len(exps) > 0 {
+		return invalidInput(fmt.Sprintf("cannot delete market data while experiment #%d (%s) is running", exps[0].ID, exps[0].Name))
 	}
 	return nil
 }

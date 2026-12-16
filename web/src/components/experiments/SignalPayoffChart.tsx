@@ -7,13 +7,20 @@ import { StatePanel } from '../ui/StatePanel'
 
 interface SignalPayoffChartProps {
   signal: Signal
+  experimentId?: number
   height?: number
 }
 
-export function SignalPayoffChart({ signal, height = 220 }: SignalPayoffChartProps) {
+export function SignalPayoffChart({ signal, experimentId, height = 220 }: SignalPayoffChartProps) {
   const payoffQuery = useQuery({
-    queryKey: queryKeys.signalPayoff(signal.id),
-    queryFn: () => api.getSignalPayoff(signal.id),
+    queryKey:
+      experimentId != null
+        ? queryKeys.experimentSignalPayoff(experimentId, signal.id)
+        : queryKeys.signalPayoff(signal.id),
+    queryFn: () =>
+      experimentId != null
+        ? api.getExperimentSignalPayoff(experimentId, signal.id)
+        : api.getSignalPayoff(signal.id),
   })
 
   const payoff = payoffQuery.data

@@ -705,12 +705,10 @@ func TestCreateExperiment_ZeroSQLiteWritesDuringRunAndIsolatedFromLiveAccounts(t
 	}
 
 	// Mid-run: ZERO rows should have been written to SQLite for this experiment yet!
-	sq := st.(*store.SQLiteStore)
-	view := sq.ForExperiment(created.ID, nil, created.StrategiesSnapshot)
-	if orders, err := view.ListTradeOrders(store.TradeOrderFilter{Limit: 10}); err != nil || len(orders) != 0 {
+	if orders, _, err := st.QueryExperimentOrders(created.ID, store.TradeOrderFilter{Limit: 10}); err != nil || len(orders) != 0 {
 		t.Fatalf("expected 0 SQLite orders mid-run, got %d (err=%v)", len(orders), err)
 	}
-	if groups, err := view.ListTradeGroups(store.TradeGroupFilter{Limit: 10}); err != nil || len(groups) != 0 {
+	if groups, err := st.ListExperimentTradeGroups(created.ID, store.TradeGroupFilter{Limit: 10}); err != nil || len(groups) != 0 {
 		t.Fatalf("expected 0 SQLite trade_groups mid-run, got %d (err=%v)", len(groups), err)
 	}
 
@@ -732,9 +730,9 @@ func TestCreateExperiment_ZeroSQLiteWritesDuringRunAndIsolatedFromLiveAccounts(t
 		t.Fatalf("expected completed experiment, got status=%q err=%q", detail.Status, detail.ErrorMsg)
 	}
 	// Persisted orders must have broker_account_id == nil (never bound to liveAcc.ID).
-	postOrders, err := view.ListTradeOrders(store.TradeOrderFilter{Limit: 10})
+	postOrders, _, err := st.QueryExperimentOrders(created.ID, store.TradeOrderFilter{Limit: 10})
 	if err != nil {
-		t.Fatalf("ListTradeOrders post-run: %v", err)
+		t.Fatalf("QueryExperimentOrders post-run: %v", err)
 	}
 	for _, o := range postOrders {
 		if o.BrokerAccountID != nil {
@@ -760,24 +758,28 @@ func TestExperimentSummary_MonthlyBreakdownUsesClosedAtNotExpiration(t *testing.
 		t.Fatalf("CreateExperiment: %v", err)
 	}
 
-	sq := st.(*store.SQLiteStore)
-	view := sq.ForExperiment(expRec.ID, nil, nil)
 	stratID := int64(-1)
 	closedAt := "2026-11-30T14:30:00Z"
-	if _, err := view.CreateTradeGroup(store.TradeGroupRecord{
-		StrategyID:   &stratID,
-		StrategyName: "Weekly BPS",
-		Symbol:       "SPY",
-		Structure:    "bull_put_spread",
-		Expiration:   "2026-12-02",
-		EntryCredit:  1.75,
-		RealizedPL:   94.6,
-		Status:       "closed",
-		CloseReason:  "auto_tp",
-		OpenedAt:     "2026-11-27T15:30:00Z",
-		ClosedAt:     &closedAt,
+	if err := st.PersistExperimentRun(expRec.ID, store.ExperimentRunData{
+		Experiment: expRec,
+		TradeGroups: []store.TradeGroupRecord{
+			{
+				ID:           1,
+				StrategyID:   &stratID,
+				StrategyName: "Weekly BPS",
+				Symbol:       "SPY",
+				Structure:    "bull_put_spread",
+				Expiration:   "2026-12-02",
+				EntryCredit:  1.75,
+				RealizedPL:   94.6,
+				Status:       "closed",
+				CloseReason:  "auto_tp",
+				OpenedAt:     "2026-11-27T15:30:00Z",
+				ClosedAt:     &closedAt,
+			},
+		},
 	}); err != nil {
-		t.Fatalf("CreateTradeGroup: %v", err)
+		t.Fatalf("PersistExperimentRun: %v", err)
 	}
 
 	tl, err := svc.GetExperimentTimeline(expRec.ID, ExperimentTimelineQuery{})
@@ -789,5 +791,73 @@ func TestExperimentSummary_MonthlyBreakdownUsesClosedAtNotExpiration(t *testing.
 	}
 	if tl.Summary.MonthlyBreakdown[0].Month != "2026-11" {
 		t.Fatalf("expected closed trade with Dec expiration to bucket under 2026-11, got %q", tl.Summary.MonthlyBreakdown[0].Month)
+	}
+}
+
+func TestGetExperimentSignalPayoff_StrictIsolation(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	expRec, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:        "Payoff Isolation",
+		Status:      "completed",
+		FromDate:    "2026-11-01",
+		ToDate:      "2026-11-02",
+		InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+	stratID := int64(-1)
+	if err := st.PersistExperimentRun(expRec.ID, store.ExperimentRunData{
+		Experiment: expRec,
+		ScanRuns: []store.ScanRunRecord{
+			{ID: 1, TriggerType: "replay", StrategyID: &stratID, Mode: "replay", Status: "completed", SignalCount: 1},
+		},
+		Signals: []store.SignalRecord{
+			{
+				ID:              1,
+				StrategyID:      &stratID,
+				RunID:           1,
+				Symbol:          "SPY",
+				Structure:       "csp",
+				UnderlyingPrice: 500,
+				Strike:          490,
+				Expiration:      "2026-11-20",
+				DTE:             19,
+				NetCredit:       2.50,
+				MaxProfit:       250,
+				MaxLoss:         48750,
+				Breakevens:      []float64{487.5},
+				Legs: []store.SignalLegRecord{
+					{LegIndex: 0, Action: "sell", OptionType: "put", Strike: 490, Expiration: "2026-11-20", ContractSymbol: "SPY261120P00490000", Quantity: 1, Mid: 2.50},
+				},
+				SufficientBP: true,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("PersistExperimentRun: %v", err)
+	}
+
+	sigs, _, err := st.QueryExperimentSignals(expRec.ID, store.SignalFilter{})
+	if err != nil || len(sigs) != 1 {
+		t.Fatalf("QueryExperimentSignals = (%d, %v)", len(sigs), err)
+	}
+	expSigID := sigs[0].ID
+
+	payoff, err := svc.GetExperimentSignalPayoff(expRec.ID, expSigID)
+	if err != nil {
+		t.Fatalf("GetExperimentSignalPayoff: %v", err)
+	}
+	if payoff.SignalID != expSigID || payoff.Symbol != "SPY" || len(payoff.Series) < 20 {
+		t.Fatalf("unexpected experiment signal payoff: %+v", payoff)
+	}
+
+	// Live GetSignalPayoff must NOT see experiment signals.
+	if _, err := svc.GetSignalPayoff(expSigID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound from live GetSignalPayoff, got %v", err)
+	}
+	// Cross-experiment lookup must return ErrNotFound.
+	if _, err := svc.GetExperimentSignalPayoff(expRec.ID+999, expSigID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for wrong experiment ID, got %v", err)
 	}
 }

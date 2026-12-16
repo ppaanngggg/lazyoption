@@ -165,9 +165,22 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("UpsertAccountStrategy(update) = (%+v, %v)", updBind, err)
 		}
 
-		// Delete acc2 -> cleans up acc2's bindings, keeps acc1's bindings.
+		// Seed an equity snapshot on acc2 so we verify DeleteBrokerAccount cleans it up.
+		if err := st.UpsertAccountEquitySnapshot(AccountEquitySnapshotRecord{
+			BrokerAccountID: acc2.ID,
+			TradingDate:     "2026-11-10",
+			Timestamp:       "2026-11-10T21:00:00Z",
+			TotalEquity:     50000,
+		}); err != nil {
+			t.Fatalf("UpsertAccountEquitySnapshot(acc2): %v", err)
+		}
+
+		// Delete acc2 -> cleans up acc2's bindings and equity snapshots, keeps acc1's bindings.
 		if err := st.DeleteBrokerAccount(acc2.ID); err != nil {
 			t.Fatalf("DeleteBrokerAccount: %v", err)
+		}
+		if snaps, err := st.ListAccountEquitySnapshots(acc2.ID, "", "", 10); err != nil || len(snaps) != 0 {
+			t.Fatalf("expected acc2 equity snapshots deleted with acc2, got (%+v, %v)", snaps, err)
 		}
 		if err := st.DeleteBrokerAccount(9999); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("DeleteBrokerAccount missing err = %v, want ErrNotFound", err)
@@ -1034,6 +1047,45 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if pts, err := st.ListExperimentEquityPoints(expBatch.ID); err != nil || len(pts) != 1 {
 			t.Fatalf("ListExperimentEquityPoints = (%d, %v), want 1", len(pts), err)
 		}
+
+		// Verify all explicit experiment artifact query methods directly on Store.
+		expRuns, err := st.ListExperimentScanRuns(expBatch.ID, 10)
+		if err != nil || len(expRuns) != 1 {
+			t.Fatalf("ListExperimentScanRuns = (%d, %v), want 1", len(expRuns), err)
+		}
+		expSigs, expSigTotal, err := st.QueryExperimentSignals(expBatch.ID, SignalFilter{Symbol: "SPY"})
+		if err != nil || len(expSigs) != 1 || expSigTotal != 1 {
+			t.Fatalf("QueryExperimentSignals = (%d, total=%d, %v), want 1", len(expSigs), expSigTotal, err)
+		}
+		gotExpSig, err := st.GetExperimentSignal(expBatch.ID, expSigs[0].ID)
+		if err != nil || gotExpSig == nil || gotExpSig.ID != expSigs[0].ID {
+			t.Fatalf("GetExperimentSignal = (%+v, %v)", gotExpSig, err)
+		}
+		if wrongExpSig, err := st.GetExperimentSignal(expBatch.ID+999, expSigs[0].ID); err != nil || wrongExpSig != nil {
+			t.Fatalf("GetExperimentSignal cross-exp = (%+v, %v), want (nil, nil)", wrongExpSig, err)
+		}
+		expOrders, expOrdTotal, err := st.QueryExperimentOrders(expBatch.ID, TradeOrderFilter{Limit: 10})
+		if err != nil || len(expOrders) != 2 || expOrdTotal != 2 {
+			t.Fatalf("QueryExperimentOrders = (%d, total=%d, %v), want 2", len(expOrders), expOrdTotal, err)
+		}
+		gotExpOrd, err := st.GetExperimentOrder(expBatch.ID, expOrders[0].ID)
+		if err != nil || gotExpOrd == nil || gotExpOrd.ID != expOrders[0].ID {
+			t.Fatalf("GetExperimentOrder = (%+v, %v)", gotExpOrd, err)
+		}
+		if wrongExpOrd, err := st.GetExperimentOrder(expBatch.ID+999, expOrders[0].ID); err != nil || wrongExpOrd != nil {
+			t.Fatalf("GetExperimentOrder cross-exp = (%+v, %v), want (nil, nil)", wrongExpOrd, err)
+		}
+		expGroups, err := st.ListExperimentTradeGroups(expBatch.ID, TradeGroupFilter{Limit: 10})
+		if err != nil || len(expGroups) != 1 {
+			t.Fatalf("ListExperimentTradeGroups = (%d, %v), want 1", len(expGroups), err)
+		}
+		gotExpGrp, err := st.GetExperimentTradeGroup(expBatch.ID, expGroups[0].ID)
+		if err != nil || gotExpGrp == nil || gotExpGrp.ID != expGroups[0].ID {
+			t.Fatalf("GetExperimentTradeGroup = (%+v, %v)", gotExpGrp, err)
+		}
+		if wrongExpGrp, err := st.GetExperimentTradeGroup(expBatch.ID+999, expGroups[0].ID); err != nil || wrongExpGrp != nil {
+			t.Fatalf("GetExperimentTradeGroup cross-exp = (%+v, %v), want (nil, nil)", wrongExpGrp, err)
+		}
 	})
 
 	t.Run("TreasuryYieldCurves", func(t *testing.T) {
@@ -1366,91 +1418,56 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 	snap := []StrategyRecord{
 		{ID: 77, Name: "Frozen Strategy", Structure: "cc", Spec: engine.StrategySpec{Symbols: []string{"AAPL"}}},
 	}
-	expView := st.ForExperiment(exp.ID, func() time.Time { return fixedNow }, snap)
+	_ = liveStrat
 
-	// Close() on scoped view is a no-op and does not close parent DB.
-	if err := expView.Close(); err != nil {
-		t.Fatalf("expView.Close: %v", err)
-	}
-
-	// Frozen strategy snapshot isolation.
-	strats, err := expView.ListStrategies()
-	if err != nil || len(strats) != 1 || strats[0].ID != 77 {
-		t.Fatalf("expView.ListStrategies = %+v (err=%v)", strats, err)
-	}
-	if got, err := expView.GetStrategy(liveStrat.ID); err != nil || got != nil {
-		t.Fatalf("expView.GetStrategy(liveStrat) = (%+v, %v), want (nil, nil)", got, err)
-	}
-	if got, err := expView.GetStrategy(77); err != nil || got == nil || got.Name != "Frozen Strategy" {
-		t.Fatalf("expView.GetStrategy(77) = %+v (err=%v)", got, err)
-	}
-
-	// Settings isolation in memSettings.
-	if err := expView.SetSetting(KeyRiskFreeRateMode, "manual"); err != nil {
-		t.Fatalf("expView.SetSetting: %v", err)
-	}
-	if v, err := expView.GetSetting(KeyRiskFreeRateMode); err != nil || v != "manual" {
-		t.Fatalf("expView.GetSetting = (%q, %v), want manual", v, err)
-	}
-	if all, err := expView.GetAllSettings(); err != nil || all[KeyRiskFreeRateMode] != "manual" {
-		t.Fatalf("expView.GetAllSettings = %+v (err=%v)", all, err)
-	}
-	if v, err := st.GetSetting(KeyRiskFreeRateMode); err != nil || v != "auto" {
-		t.Fatalf("parent GetSetting mutated to %q (err=%v), want auto", v, err)
-	}
-
-	// Treasury curves: SaveTreasuryCurves is a no-op on scoped views, reads still see parent curves.
-	if err := expView.SaveTreasuryCurves([]TreasuryCurveRecord{
-		{AsOf: "2026-11-15", Source: "us_treasury", PointsJSON: `[{"days":30,"rate":0.05}]`},
+	// Persist experiment artifacts into dedicated experiment_* tables and verify physical isolation from live tables.
+	if err := st.PersistExperimentRun(exp.ID, ExperimentRunData{
+		Experiment: ExperimentRecord{
+			ID:                 exp.ID,
+			Status:             "completed",
+			StrategiesSnapshot: snap,
+		},
+		ScanRuns: []ScanRunRecord{
+			{ID: 1, TriggerType: "replay", StrategyID: &snap[0].ID, Mode: "sim", Status: "completed", SignalCount: 1, StartedAt: fixedNow.Format(time.RFC3339)},
+		},
+		Signals: []SignalRecord{
+			{ID: 1, StrategyID: &snap[0].ID, RunID: 1, Symbol: "AAPL", Structure: "cc", Expiration: "2026-12-18", DTE: 33, Strike: 230, Premium: 2.0, NetCredit: 2.0, AnnualReturn: 0.2, SufficientBP: true},
+		},
+		TradeOrders: []TradeOrderRecord{
+			{ID: 1, StrategyID: &snap[0].ID, StrategyName: "Frozen Strategy", Symbol: "AAPL", Structure: "cc", Expiration: "2026-12-18", ContractKey: "sell:AAPL261218C00230000", Status: "open"},
+		},
 	}); err != nil {
-		t.Fatalf("expView.SaveTreasuryCurves: %v", err)
-	}
-	if latest, err := st.GetLatestTreasuryCurve(); err != nil || latest == nil || latest.AsOf != "2026-11-14" {
-		t.Fatalf("parent treasury curve unexpectedly mutated: %+v (err=%v)", latest, err)
+		t.Fatalf("PersistExperimentRun: %v", err)
 	}
 
-	// Scan runs, signals, and orders are isolated by experiment_id.
-	expRun, err := expView.CreateScanRun("replay", &snap[0].ID, "sim")
-	if err != nil {
-		t.Fatalf("expView.CreateScanRun: %v", err)
-	}
-	if err := expView.FinishScanRun(expRun.ID, "completed", 1, 0, ""); err != nil {
-		t.Fatalf("expView.FinishScanRun: %v", err)
-	}
-	if err := expView.SaveScanSignals(expRun.ID, []SignalRecord{
-		{StrategyID: &snap[0].ID, Symbol: "AAPL", Structure: "cc", Expiration: "2026-12-18", DTE: 33, Strike: 230, Premium: 2.0, NetCredit: 2.0, AnnualReturn: 0.2, SufficientBP: true},
-	}); err != nil {
-		t.Fatalf("expView.SaveScanSignals: %v", err)
-	}
-	if _, err := expView.CreateTradeOrder(TradeOrderRecord{
-		StrategyID:   &snap[0].ID,
-		StrategyName: "Frozen Strategy",
-		Symbol:       "AAPL",
-		Structure:    "cc",
-		Expiration:   "2026-12-18",
-		ContractKey:  "sell:AAPL261218C00230000",
-		Status:       "open",
-	}); err != nil {
-		t.Fatalf("expView.CreateTradeOrder: %v", err)
-	}
-
-	// Parent store must not see experiment-scoped runs/signals/orders.
+	// Live tables must not see experiment runs/signals/orders.
 	if liveRuns, err := st.ListScanRuns(10); err != nil || len(liveRuns) != 1 || liveRuns[0].ID != liveRun.ID {
-		t.Fatalf("parent ListScanRuns leaked experiment run: %+v (err=%v)", liveRuns, err)
+		t.Fatalf("live ListScanRuns leaked experiment run: %+v (err=%v)", liveRuns, err)
 	}
 	if liveSigs, err := st.ListSignals(SignalFilter{}); err != nil || len(liveSigs) != 0 {
-		t.Fatalf("parent ListSignals leaked experiment signal: %+v (err=%v)", liveSigs, err)
+		t.Fatalf("live ListSignals leaked experiment signal: %+v (err=%v)", liveSigs, err)
 	}
 	if liveOrds, err := st.ListTradeOrders(TradeOrderFilter{Limit: 10}); err != nil || len(liveOrds) != 0 {
-		t.Fatalf("parent ListTradeOrders leaked experiment order: %+v (err=%v)", liveOrds, err)
+		t.Fatalf("live ListTradeOrders leaked experiment order: %+v (err=%v)", liveOrds, err)
 	}
 
-	// DeleteExperiment removes scoped rows while keeping live rows intact.
+	// Experiment query methods return persisted artifacts with strategy_name from snapshot.
+	if expRuns, err := st.ListExperimentScanRuns(exp.ID, 10); err != nil || len(expRuns) != 1 || expRuns[0].StrategyName != "Frozen Strategy" {
+		t.Fatalf("ListExperimentScanRuns = (%+v, %v), want 1 with Frozen Strategy", expRuns, err)
+	}
+	if expSigs, total, err := st.QueryExperimentSignals(exp.ID, SignalFilter{}); err != nil || len(expSigs) != 1 || total != 1 || expSigs[0].StrategyName != "Frozen Strategy" {
+		t.Fatalf("QueryExperimentSignals = (%+v, total=%d, %v), want 1 with Frozen Strategy", expSigs, total, err)
+	}
+
+	// DeleteExperiment removes experiment_* rows while keeping live rows intact.
 	if err := st.DeleteExperiment(exp.ID); err != nil {
 		t.Fatalf("DeleteExperiment: %v", err)
 	}
-	if expRuns, err := expView.ListScanRuns(10); err != nil || len(expRuns) != 0 {
+	if expRuns, err := st.ListExperimentScanRuns(exp.ID, 10); err != nil || len(expRuns) != 0 {
 		t.Fatalf("expected 0 exp runs after DeleteExperiment, got %+v (err=%v)", expRuns, err)
+	}
+	if expSigs, total, err := st.QueryExperimentSignals(exp.ID, SignalFilter{}); err != nil || len(expSigs) != 0 || total != 0 {
+		t.Fatalf("expected 0 exp signals after DeleteExperiment, got (%d, total=%d, err=%v)", len(expSigs), total, err)
 	}
 	if liveRuns, err := st.ListScanRuns(10); err != nil || len(liveRuns) != 1 {
 		t.Fatalf("expected live run intact after DeleteExperiment, got %+v (err=%v)", liveRuns, err)

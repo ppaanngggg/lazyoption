@@ -40,8 +40,9 @@ type listSignalsOutput struct {
 	HasMore bool                 `json:"has_more"`
 }
 
-type signalIDInput struct {
-	ID int64 `json:"id" jsonschema:"Signal ID"`
+type signalPayoffInput struct {
+	ID           int64  `json:"id" jsonschema:"Signal ID"`
+	ExperimentID *int64 `json:"experiment_id,omitempty" jsonschema:"Optional experiment ID when querying a signal persisted inside an experiment (omit for live/paper signals)"`
 }
 
 func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
@@ -118,10 +119,18 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "signal_payoff",
-		Description: "Compute the expiration payoff curve, breakevens, max profit, and max loss (in total USD per contract) for a persisted signal.",
+		Description: "Compute the expiration payoff curve, breakevens, max profit, and max loss (in total USD per contract) for a persisted live signal, or an experiment signal when experiment_id is provided.",
 		Annotations: readOnlyAnn("Signal Payoff", false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in signalIDInput) (*mcp.CallToolResult, app.SignalPayoff, error) {
-		payoff, err := svc.GetSignalPayoff(in.ID)
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in signalPayoffInput) (*mcp.CallToolResult, app.SignalPayoff, error) {
+		var (
+			payoff app.SignalPayoff
+			err    error
+		)
+		if in.ExperimentID != nil && *in.ExperimentID > 0 {
+			payoff, err = svc.GetExperimentSignalPayoff(*in.ExperimentID, in.ID)
+		} else {
+			payoff, err = svc.GetSignalPayoff(in.ID)
+		}
 		if err != nil {
 			return nil, app.SignalPayoff{}, wrapToolError("signal_payoff", err)
 		}

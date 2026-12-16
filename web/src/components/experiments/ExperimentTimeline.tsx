@@ -607,7 +607,11 @@ export function ExperimentTimeline({
                         {/* Right: Signal Expiration Payoff Curve */}
                         <div className="xl:col-span-5">
                           {activeSignal ? (
-                            <SignalPayoffChart signal={activeSignal} height={240} />
+                            <SignalPayoffChart
+                              signal={activeSignal}
+                              experimentId={experimentId}
+                              height={240}
+                            />
                           ) : (
                             <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-6 text-center text-sm text-(--e-muted)">
                               No signal available to plot payoff.

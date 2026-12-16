@@ -1572,6 +1572,8 @@ export const api = {
     return request<SignalsResponse>(`/api/signals?${query.toString()}`)
   },
   getSignalPayoff: (id: number) => request<SignalPayoffResponse>(`/api/signals/${id}/payoff`),
+  getExperimentSignalPayoff: (experimentId: number, signalId: number) =>
+    request<SignalPayoffResponse>(`/api/experiments/${experimentId}/signals/${signalId}/payoff`),
 
   // Orders
   getOrders: (

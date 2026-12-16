@@ -621,3 +621,49 @@ func TestExperimentMetadataTagsAndBatchViaMCP(t *testing.T) {
 		t.Fatalf("unexpected experiment_batch_delete: %+v", batchDelRes)
 	}
 }
+
+func TestSignalPayoff_ExperimentScopeViaMCP(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("settings.NewManager: %v", err)
+	}
+	svc := app.New(st, cfgMgr)
+	session := connectInMemory(t, svc, mcpserver.Options{})
+
+	exp, err := st.CreateExperiment(store.ExperimentRecord{
+		Name: "MCP Payoff Exp", Status: "completed", FromDate: "2026-05-04", ToDate: "2026-05-04", InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+	stratID := int64(-1)
+	if err := st.PersistExperimentRun(exp.ID, store.ExperimentRunData{
+		Experiment: exp,
+		ScanRuns:   []store.ScanRunRecord{{ID: 1, TriggerType: "replay", StrategyID: &stratID, Mode: "replay", Status: "completed", SignalCount: 1}},
+		Signals: []store.SignalRecord{{
+			ID: 1, StrategyID: &stratID, RunID: 1, Symbol: "SPY", Structure: "csp", UnderlyingPrice: 500, Strike: 490,
+			Expiration: "2026-05-15", DTE: 11, NetCredit: 2.0, MaxProfit: 200, MaxLoss: 48800, Breakevens: []float64{488},
+			Legs:         []store.SignalLegRecord{{LegIndex: 0, Action: "sell", OptionType: "put", Strike: 490, Expiration: "2026-05-15", ContractSymbol: "SPY260515P00490000", Quantity: 1, Mid: 2.0}},
+			SufficientBP: true,
+		}},
+	}); err != nil {
+		t.Fatalf("PersistExperimentRun: %v", err)
+	}
+	sigs, _, err := st.QueryExperimentSignals(exp.ID, store.SignalFilter{})
+	if err != nil || len(sigs) != 1 {
+		t.Fatalf("QueryExperimentSignals = (%d, %v)", len(sigs), err)
+	}
+
+	payoff := callToolJSON[app.SignalPayoff](t, session, "signal_payoff", map[string]any{
+		"id":            sigs[0].ID,
+		"experiment_id": exp.ID,
+	})
+	if payoff.SignalID != sigs[0].ID || payoff.Symbol != "SPY" || len(payoff.Series) < 20 {
+		t.Fatalf("unexpected MCP experiment signal_payoff: %+v", payoff)
+	}
+}

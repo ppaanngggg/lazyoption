@@ -62,11 +62,16 @@ type Service struct {
 	driftByAccount map[int64]AccountDriftStatus
 }
 
+// Options configures optional Service settings.
+type Options struct {
+	DataDir string
+}
+
 // New constructs a configured Service.
-func New(st store.Store, cfg *settings.Manager) *Service {
+func New(st store.Store, cfg *settings.Manager, opts ...Options) *Service {
 	dataDir := "./data"
-	if sq, ok := st.(*store.SQLiteStore); ok && strings.TrimSpace(sq.DataDir()) != "" {
-		dataDir = sq.DataDir()
+	if len(opts) > 0 && strings.TrimSpace(opts[0].DataDir) != "" {
+		dataDir = strings.TrimSpace(opts[0].DataDir)
 	}
 
 	exec := executor.New(st, cfg)
@@ -290,14 +295,6 @@ func (s *Service) resolveHistoricalSource(provider, apiKey string) (marketdata.H
 
 func (s *Service) marketLakeDir() string {
 	return filepath.Join(s.dataDir, "market")
-}
-
-func (s *Service) sqliteStore() (*store.SQLiteStore, error) {
-	sq, ok := s.store.(*store.SQLiteStore)
-	if !ok {
-		return nil, fmt.Errorf("experiments require SQLiteStore")
-	}
-	return sq, nil
 }
 
 func invalidInput(msg string) error {

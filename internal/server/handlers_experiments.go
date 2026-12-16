@@ -394,6 +394,25 @@ func (s *Server) handleGetExperimentTimeline(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, tl)
 }
 
+func (s *Server) handleGetExperimentSignalPayoff(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid experiment id")
+		return
+	}
+	signalID, err := parseIDParam(r, "signal_id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid signal id")
+		return
+	}
+	payoff, err := s.svc.GetExperimentSignalPayoff(id, signalID)
+	if err != nil {
+		writeAppError(w, err, "signal not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, payoff)
+}
+
 func (s *Server) handleGetExperimentTradeGroupTrack(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {

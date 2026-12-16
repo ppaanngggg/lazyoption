@@ -671,7 +671,7 @@ func canPushdownTimelineSQL(q ExperimentTimelineQuery, wantSummary bool) bool {
 	}
 }
 
-func hydrateTimelineSignals(scoped *store.SQLiteStore, items []ExperimentLifecycleEntry) error {
+func (s *Service) hydrateTimelineSignals(experimentID int64, items []ExperimentLifecycleEntry) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -687,7 +687,7 @@ func hydrateTimelineSignals(scoped *store.SQLiteStore, items []ExperimentLifecyc
 	}
 	sigsByRun := make(map[int64][]store.SignalRecord, len(runIDs))
 	if len(runIDs) > 0 {
-		pageSignals, err := scoped.ListSignals(store.SignalFilter{RunIDs: runIDs})
+		pageSignals, _, err := s.store.QueryExperimentSignals(experimentID, store.SignalFilter{RunIDs: runIDs})
 		if err != nil {
 			return err
 		}
@@ -711,7 +711,7 @@ func hydrateTimelineSignals(scoped *store.SQLiteStore, items []ExperimentLifecyc
 			for j := range items[i].TradeGroups {
 				eo := items[i].TradeGroups[j].EntryOrder
 				if eo != nil && eo.SignalID != nil && items[i].TradeGroups[j].Signal == nil {
-					if sig, err := scoped.GetSignalByID(*eo.SignalID); err == nil && sig != nil {
+					if sig, err := s.store.GetExperimentSignal(experimentID, *eo.SignalID); err == nil && sig != nil {
 						sigCopy := *sig
 						items[i].TradeGroups[j].Signal = &sigCopy
 					}
@@ -735,11 +735,6 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	if rec == nil {
 		return ExperimentTimeline{}, ErrNotFound
 	}
-	sq, err := s.sqliteStore()
-	if err != nil {
-		return ExperimentTimeline{}, err
-	}
-	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
 
 	wantSummary := q.IncludeSummary == nil || *q.IncludeSummary
 	limit := q.Limit
@@ -781,11 +776,11 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 					HasMore:      false,
 				}, nil
 			}
-			pageItems, err := s.buildPageTimelineEntries(id, rec, scoped, pageRuns)
+			pageItems, err := s.buildPageTimelineEntries(id, rec, pageRuns)
 			if err != nil {
 				return ExperimentTimeline{}, err
 			}
-			if err := hydrateTimelineSignals(scoped, pageItems); err != nil {
+			if err := s.hydrateTimelineSignals(id, pageItems); err != nil {
 				return ExperimentTimeline{}, err
 			}
 			return ExperimentTimeline{
@@ -800,19 +795,19 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		}
 	}
 
-	runs, err := scoped.ListScanRuns(maxExperimentInternalFetch)
+	runs, err := s.store.ListExperimentScanRuns(id, maxExperimentInternalFetch)
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
-	totalSignals, err := scoped.CountSignals(store.SignalFilter{})
+	_, totalSignals, err := s.store.QueryExperimentSignals(id, store.SignalFilter{Limit: 1})
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
-	orders, err := scoped.ListTradeOrders(store.TradeOrderFilter{Limit: maxExperimentInternalFetch})
+	orders, _, err := s.store.QueryExperimentOrders(id, store.TradeOrderFilter{Limit: maxExperimentInternalFetch})
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
-	groups, err := scoped.ListTradeGroups(store.TradeGroupFilter{Limit: maxExperimentInternalFetch})
+	groups, err := s.store.ListExperimentTradeGroups(id, store.TradeGroupFilter{Limit: maxExperimentInternalFetch})
 	if err != nil {
 		return ExperimentTimeline{}, err
 	}
@@ -1341,7 +1336,7 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	})
 
 	pageItems, total, pageLimit, pageOffset, hasMore := paginateExperimentSlice(filteredEntries, q.Limit, q.Offset)
-	if err := hydrateTimelineSignals(scoped, pageItems); err != nil {
+	if err := s.hydrateTimelineSignals(id, pageItems); err != nil {
 		return ExperimentTimeline{}, err
 	}
 
@@ -1391,7 +1386,6 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 func (s *Service) buildPageTimelineEntries(
 	id int64,
 	rec *store.ExperimentRecord,
-	scoped *store.SQLiteStore,
 	pageRuns []store.ScanRunRecord,
 ) ([]ExperimentLifecycleEntry, error) {
 	if len(pageRuns) == 0 {
@@ -1402,7 +1396,7 @@ func (s *Service) buildPageTimelineEntries(
 		pageRunIDs = append(pageRunIDs, r.ID)
 	}
 
-	entryOrders, err := scoped.ListTradeOrders(store.TradeOrderFilter{
+	entryOrders, _, err := s.store.QueryExperimentOrders(id, store.TradeOrderFilter{
 		RunIDs:      pageRunIDs,
 		OrderIntent: "open",
 		Limit:       maxExperimentInternalFetch,
@@ -1429,7 +1423,7 @@ func (s *Service) buildPageTimelineEntries(
 
 	var groups []store.TradeGroupRecord
 	if len(pageOpenOrderIDs) > 0 {
-		groups, err = scoped.ListTradeGroups(store.TradeGroupFilter{
+		groups, err = s.store.ListExperimentTradeGroups(id, store.TradeGroupFilter{
 			OpenOrderIDs: pageOpenOrderIDs,
 			Limit:        maxExperimentInternalFetch,
 		})
@@ -1474,7 +1468,7 @@ func (s *Service) buildPageTimelineEntries(
 			}
 		}
 
-		closeOrders, err := scoped.ListTradeOrders(store.TradeOrderFilter{
+		closeOrders, _, err := s.store.QueryExperimentOrders(id, store.TradeOrderFilter{
 			TradeGroupIDs: pageGroupIDs,
 			OrderIntent:   "close",
 			Limit:         maxExperimentInternalFetch,
@@ -1690,12 +1684,7 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64, opts ...Tra
 	if rec == nil {
 		return TradeGroupTrack{}, ErrNotFound
 	}
-	sq, err := s.sqliteStore()
-	if err != nil {
-		return TradeGroupTrack{}, err
-	}
-	scoped := sq.ForExperiment(expID, nil, rec.StrategiesSnapshot)
-	tg, err := scoped.GetTradeGroup(groupID)
+	tg, err := s.store.GetExperimentTradeGroup(expID, groupID)
 	if err != nil {
 		return TradeGroupTrack{}, err
 	}
@@ -1726,8 +1715,8 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64, opts ...Tra
 
 	var breakevens []float64
 	if tg.OpenOrderID != nil {
-		if eo, oErr := scoped.GetTradeOrder(*tg.OpenOrderID); oErr == nil && eo != nil && eo.SignalID != nil {
-			if sig, sErr := scoped.GetSignalByID(*eo.SignalID); sErr == nil && sig != nil {
+		if eo, oErr := s.store.GetExperimentOrder(expID, *tg.OpenOrderID); oErr == nil && eo != nil && eo.SignalID != nil {
+			if sig, sErr := s.store.GetExperimentSignal(expID, *eo.SignalID); sErr == nil && sig != nil {
 				breakevens = sig.Breakevens
 			}
 		}
@@ -1794,12 +1783,12 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64, opts ...Tra
 	groupOrders := make([]store.TradeOrderRecord, 0, 4)
 	seenOrderIDs := make(map[int64]bool, 4)
 	if tg.OpenOrderID != nil {
-		if eo, oErr := scoped.GetTradeOrder(*tg.OpenOrderID); oErr == nil && eo != nil {
+		if eo, oErr := s.store.GetExperimentOrder(expID, *tg.OpenOrderID); oErr == nil && eo != nil {
 			groupOrders = append(groupOrders, *eo)
 			seenOrderIDs[eo.ID] = true
 		}
 	}
-	if linkedOrders, oErr := scoped.ListTradeOrders(store.TradeOrderFilter{TradeGroupID: &tg.ID, Limit: 200}); oErr == nil {
+	if linkedOrders, _, oErr := s.store.QueryExperimentOrders(expID, store.TradeOrderFilter{TradeGroupID: &tg.ID, Limit: 200}); oErr == nil {
 		for _, ord := range linkedOrders {
 			if !seenOrderIDs[ord.ID] {
 				groupOrders = append(groupOrders, ord)

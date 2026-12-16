@@ -418,7 +418,7 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 	}, nil
 }
 
-// GetSignalPayoff computes the expiration payoff curve and breakevens for a persisted signal.
+// GetSignalPayoff computes the expiration payoff curve and breakevens for a persisted live signal.
 func (s *Service) GetSignalPayoff(signalID int64) (SignalPayoff, error) {
 	if signalID <= 0 {
 		return SignalPayoff{}, invalidInput("invalid signal id")
@@ -430,7 +430,28 @@ func (s *Service) GetSignalPayoff(signalID int64) (SignalPayoff, error) {
 	if sig == nil {
 		return SignalPayoff{}, ErrNotFound
 	}
+	return buildSignalPayoff(sig), nil
+}
 
+// GetExperimentSignalPayoff computes the expiration payoff curve and breakevens for a persisted experiment signal.
+func (s *Service) GetExperimentSignalPayoff(experimentID, signalID int64) (SignalPayoff, error) {
+	if experimentID <= 0 {
+		return SignalPayoff{}, invalidInput("invalid experiment id")
+	}
+	if signalID <= 0 {
+		return SignalPayoff{}, invalidInput("invalid signal id")
+	}
+	sig, err := s.store.GetExperimentSignal(experimentID, signalID)
+	if err != nil {
+		return SignalPayoff{}, err
+	}
+	if sig == nil {
+		return SignalPayoff{}, ErrNotFound
+	}
+	return buildSignalPayoff(sig), nil
+}
+
+func buildSignalPayoff(sig *store.SignalRecord) SignalPayoff {
 	legs := make([]engine.Leg, 0, len(sig.Legs))
 	for _, l := range sig.Legs {
 		legs = append(legs, engine.Leg{
@@ -476,7 +497,7 @@ func (s *Service) GetSignalPayoff(signalID int64) (SignalPayoff, error) {
 		MaxLoss:         sig.MaxLoss,
 		Breakevens:      breakevens,
 		Series:          series,
-	}, nil
+	}
 }
 
 func usEasternLocation() *time.Location {

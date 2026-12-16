@@ -43,7 +43,7 @@ func main() {
 		log.Fatalf("init settings: %v", err)
 	}
 
-	svc := app.New(st, cfgMgr)
+	svc := app.New(st, cfgMgr, app.Options{DataDir: *dataDir})
 	srv, err := server.NewWithService(svc)
 	if err != nil {
 		log.Fatalf("init server: %v", err)

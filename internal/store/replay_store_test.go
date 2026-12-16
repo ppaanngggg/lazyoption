@@ -201,9 +201,16 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 	}
 	defer sqlSt.Close()
 
-	// Seed a dummy live order first so SQLite IDs != ReplayStore IDs (forces real remapping!).
-	if _, err := sqlSt.CreateTradeOrder(TradeOrderRecord{Symbol: "AAPL", Structure: "csp", Status: "open"}); err != nil {
-		t.Fatalf("seed live order: %v", err)
+	// Seed a prior experiment with a dummy order so experiment_trade_orders IDs != ReplayStore IDs (forces real remapping!).
+	seedExp, err := sqlSt.CreateExperiment(ExperimentRecord{Name: "Seed", Status: "completed", FromDate: "2026-05-04", ToDate: "2026-05-04"})
+	if err != nil {
+		t.Fatalf("seed experiment: %v", err)
+	}
+	if err := sqlSt.PersistExperimentRun(seedExp.ID, ExperimentRunData{
+		Experiment:  ExperimentRecord{ID: seedExp.ID, Status: "completed"},
+		TradeOrders: []TradeOrderRecord{{ID: 1, Symbol: "AAPL", Structure: "csp", Status: "open"}},
+	}); err != nil {
+		t.Fatalf("seed experiment order: %v", err)
 	}
 	exp, err := sqlSt.CreateExperiment(ExperimentRecord{Name: "RoundTrip", Status: "running", FromDate: "2026-05-04", ToDate: "2026-05-04"})
 	if err != nil {
@@ -216,12 +223,11 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 		t.Fatalf("PersistExperimentRun: %v", err)
 	}
 
-	view := sqlSt.ForExperiment(exp.ID, nil, strats)
-	sqlOrders, err := view.ListTradeOrders(TradeOrderFilter{Limit: 10})
-	if err != nil || len(sqlOrders) != 2 {
-		t.Fatalf("persisted orders = (%d, %v), want 2", len(sqlOrders), err)
+	sqlOrders, totalOrders, err := sqlSt.QueryExperimentOrders(exp.ID, TradeOrderFilter{Limit: 10})
+	if err != nil || len(sqlOrders) != 2 || totalOrders != 2 {
+		t.Fatalf("persisted orders = (%d, total=%d, %v), want 2", len(sqlOrders), totalOrders, err)
 	}
-	sqlGroups, err := view.ListTradeGroups(TradeGroupFilter{Limit: 10})
+	sqlGroups, err := sqlSt.ListExperimentTradeGroups(exp.ID, TradeGroupFilter{Limit: 10})
 	if err != nil || len(sqlGroups) != 1 {
 		t.Fatalf("persisted groups = (%d, %v), want 1", len(sqlGroups), err)
 	}

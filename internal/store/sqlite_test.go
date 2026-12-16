@@ -33,7 +33,10 @@ func TestSchemaInitIdempotency(t *testing.T) {
 	}
 	defer checkDB.Close()
 
-	expectedTables := []string{"settings", "strategies", "scan_runs", "signals", "trade_orders"}
+	expectedTables := []string{
+		"settings", "strategies", "scan_runs", "signals", "trade_orders", "trade_groups",
+		"experiment_scan_runs", "experiment_signals", "experiment_trade_orders", "experiment_trade_groups",
+	}
 	for _, tbl := range expectedTables {
 		var c int
 		if err := checkDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, tbl).Scan(&c); err != nil {
@@ -406,50 +409,64 @@ func TestGetStrategyPerformance_UncappedOver1000Orders(t *testing.T) {
 	}
 }
 
-func TestForExperiment_IsolatesBrokerAccounts(t *testing.T) {
+func TestExperimentTables_PhysicalIsolation(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer st.Close()
-	sq := st.(*SQLiteStore)
 
+	stratID := int64(77)
 	exp, err := st.CreateExperiment(ExperimentRecord{
-		Name: "Isolation Test", FromDate: "2026-05-04", ToDate: "2026-05-04", Status: "running", InitialCash: 100000,
+		Name: "Physical Isolation Test", FromDate: "2026-05-04", ToDate: "2026-05-04", Status: "running", InitialCash: 100000,
+		StrategiesSnapshot: []StrategyRecord{
+			{ID: stratID, Name: "Frozen Replay Strat", Structure: "iron_condor"},
+		},
 	})
 	if err != nil {
 		t.Fatalf("CreateExperiment: %v", err)
 	}
 
-	// Live broker account created before/mid-experiment must never leak into scoped experiment view.
-	acc, err := st.CreateBrokerAccount(BrokerAccountRecord{
-		Name:      "Alpaca Paper #1",
-		Provider:  "alpaca",
-		Env:       "sandbox",
-		AccountID: "PA123",
-		Token:     "tok",
-	})
-	if err != nil {
-		t.Fatalf("CreateBrokerAccount: %v", err)
+	if err := st.PersistExperimentRun(exp.ID, ExperimentRunData{
+		Experiment: ExperimentRecord{ID: exp.ID, Status: "completed"},
+		ScanRuns: []ScanRunRecord{
+			{ID: 1, TriggerType: "replay", StrategyID: &stratID, Mode: "replay", Status: "completed", SignalCount: 1},
+		},
+		Signals: []SignalRecord{
+			{ID: 1, StrategyID: &stratID, RunID: 1, Symbol: "SPY", Structure: "iron_condor", Expiration: "2026-06-19", Strike: 500, SufficientBP: true},
+		},
+		TradeOrders: []TradeOrderRecord{
+			{ID: 1, StrategyID: &stratID, Symbol: "SPY", Structure: "iron_condor", Status: "filled", OrderIntent: "open"},
+		},
+		TradeGroups: []TradeGroupRecord{
+			{ID: 1, StrategyID: &stratID, Symbol: "SPY", Structure: "iron_condor", Status: "open"},
+		},
+	}); err != nil {
+		t.Fatalf("PersistExperimentRun: %v", err)
 	}
 
-	expView := sq.ForExperiment(exp.ID, nil, []StrategyRecord{
-		{ID: -1, Name: "Replay Strat", Structure: "iron_condor"},
-	})
+	// Live tables must remain completely empty.
+	if liveRuns, err := st.ListScanRuns(10); err != nil || len(liveRuns) != 0 {
+		t.Fatalf("live scan_runs leaked: %+v (err=%v)", liveRuns, err)
+	}
+	if liveSigs, err := st.ListSignals(SignalFilter{}); err != nil || len(liveSigs) != 0 {
+		t.Fatalf("live signals leaked: %+v (err=%v)", liveSigs, err)
+	}
+	if liveOrders, err := st.ListTradeOrders(TradeOrderFilter{Limit: 10}); err != nil || len(liveOrders) != 0 {
+		t.Fatalf("live trade_orders leaked: %+v (err=%v)", liveOrders, err)
+	}
+	if liveGroups, err := st.ListTradeGroups(TradeGroupFilter{Limit: 10}); err != nil || len(liveGroups) != 0 {
+		t.Fatalf("live trade_groups leaked: %+v (err=%v)", liveGroups, err)
+	}
 
-	if accs, err := expView.ListBrokerAccounts(); err != nil || len(accs) != 0 {
-		t.Fatalf("expView.ListBrokerAccounts() = (%+v, %v), want empty slice", accs, err)
+	// Experiment tables contain the persisted records with strategy_name populated from StrategiesSnapshot.
+	expRuns, err := st.ListExperimentScanRuns(exp.ID, 10)
+	if err != nil || len(expRuns) != 1 || expRuns[0].StrategyName != "Frozen Replay Strat" {
+		t.Fatalf("ListExperimentScanRuns = (%+v, %v), want 1 with Frozen Replay Strat", expRuns, err)
 	}
-	if got, err := expView.GetBrokerAccount(acc.ID); err != nil || got != nil {
-		t.Fatalf("expView.GetBrokerAccount(%d) = (%+v, %v), want (nil, nil)", acc.ID, got, err)
-	}
-	strats, err := expView.ListStrategies()
-	if err != nil || len(strats) != 1 {
-		t.Fatalf("expView.ListStrategies() = (%+v, %v)", strats, err)
-	}
-	// Live store still sees the live broker account unaffected.
-	if liveAccs, err := st.ListBrokerAccounts(); err != nil || len(liveAccs) != 1 {
-		t.Fatalf("live ListBrokerAccounts = (%+v, %v), want 1 account", liveAccs, err)
+	expSigs, totalSigs, err := st.QueryExperimentSignals(exp.ID, SignalFilter{})
+	if err != nil || len(expSigs) != 1 || totalSigs != 1 || expSigs[0].StrategyName != "Frozen Replay Strat" {
+		t.Fatalf("QueryExperimentSignals = (%+v, total=%d, %v), want 1 with Frozen Replay Strat", expSigs, totalSigs, err)
 	}
 }
 

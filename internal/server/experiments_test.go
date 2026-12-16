@@ -209,6 +209,21 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		t.Fatalf("expected 1 signal page, got %+v err=%v", sigPage, err)
 	}
 
+	// Experiment signal payoff endpoint reads strictly from experiment_signals, while live /api/signals/{id}/payoff returns 404.
+	expSigID := sigPage.Items[0].ID
+	expPayoffRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/signals/%d/payoff", created.ID, expSigID), nil)
+	if expPayoffRec.Code != http.StatusOK {
+		t.Fatalf("GET experiment signal payoff: %d %s", expPayoffRec.Code, expPayoffRec.Body.String())
+	}
+	var expPayoff app.SignalPayoff
+	if err := json.Unmarshal(expPayoffRec.Body.Bytes(), &expPayoff); err != nil || expPayoff.SignalID != expSigID || len(expPayoff.Series) < 20 {
+		t.Fatalf("unexpected experiment signal payoff: %+v err=%v", expPayoff, err)
+	}
+	livePayoffRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/signals/%d/payoff", expSigID), nil)
+	if livePayoffRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 from live /api/signals/%d/payoff for experiment signal, got %d", expSigID, livePayoffRec.Code)
+	}
+
 	tRec := doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/experiments/%d/timeline?limit=50&offset=0&include_chart_trades=true", created.ID), nil)
 	if tRec.Code != http.StatusOK {
 		t.Fatalf("GET timeline: %d", tRec.Code)

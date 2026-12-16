@@ -137,7 +137,14 @@ type Store interface {
 	FailInterruptedExperiments() (int64, error)
 	PersistExperimentRun(experimentID int64, data ExperimentRunData) error
 
-	// Experiment Ledger & Equity Curve
+	// Experiment Artifacts, Ledger & Equity Curve
+	ListExperimentScanRuns(experimentID int64, limit int) ([]ScanRunRecord, error)
+	QueryExperimentOrders(experimentID int64, f TradeOrderFilter) ([]TradeOrderRecord, int, error)
+	GetExperimentOrder(experimentID, orderID int64) (*TradeOrderRecord, error)
+	QueryExperimentSignals(experimentID int64, f SignalFilter) ([]SignalRecord, int, error)
+	GetExperimentSignal(experimentID, signalID int64) (*SignalRecord, error)
+	ListExperimentTradeGroups(experimentID int64, f TradeGroupFilter) ([]TradeGroupRecord, error)
+	GetExperimentTradeGroup(experimentID, groupID int64) (*TradeGroupRecord, error)
 	QueryExperimentTimelineRuns(experimentID int64, q ExperimentTimelineRunQuery) (runs []ScanRunRecord, total int, totalAll int, err error)
 	SaveExperimentLedger(experimentID int64, events []LedgerEventRecord) error
 	ListExperimentLedger(experimentID int64) ([]LedgerEventRecord, error)

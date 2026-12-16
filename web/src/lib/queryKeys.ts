@@ -36,6 +36,8 @@ export const queryKeys = {
   ) => ['signals', 'account', accountId, runId, onlyAffordable, strategyId] as const,
   signalsAll: ['signals'] as const,
   signalPayoff: (id: number) => ['signal-payoff', id] as const,
+  experimentSignalPayoff: (experimentId: number, signalId: number) =>
+    ['experiment-signal-payoff', experimentId, signalId] as const,
   orders: (accountId: number | null, strategyId: number | null, status?: string) =>
     ['orders', accountId, strategyId, status ?? ''] as const,
   ordersAll: ['orders'] as const,

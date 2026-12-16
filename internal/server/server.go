@@ -120,6 +120,7 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Post("/experiments/{id}/deploy", s.handleDeployExperiment)
 		r.Get("/experiments/{id}/orders", s.handleListExperimentOrders)
 		r.Get("/experiments/{id}/signals", s.handleListExperimentSignals)
+		r.Get("/experiments/{id}/signals/{signal_id}/payoff", s.handleGetExperimentSignalPayoff)
 		r.Get("/experiments/{id}/ledger", s.handleListExperimentLedger)
 		r.Get("/experiments/{id}/timeline", s.handleGetExperimentTimeline)
 		r.Get("/experiments/{id}/trade-groups/{groupId}/track", s.handleGetExperimentTradeGroupTrack)

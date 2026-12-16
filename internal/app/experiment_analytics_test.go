@@ -67,89 +67,95 @@ func TestExperimentTimelineAndTradeGroupTrack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sq := st.(*store.SQLiteStore)
-	scoped := sq.ForExperiment(expRec.ID, func() time.Time { return t1000 }, expRec.StrategiesSnapshot)
-
-	run, err := scoped.CreateScanRun("replay", &stratID, "replay")
-	if err != nil {
-		t.Fatal(err)
-	}
 	legs := []store.SignalLegRecord{
 		{LegIndex: 0, Action: "buy", OptionType: "put", ContractSymbol: "SPY   260504P00500000", Strike: 500, Expiration: "2026-05-04", Quantity: 1},
 		{LegIndex: 1, Action: "sell", OptionType: "put", ContractSymbol: "SPY   260504P00505000", Strike: 505, Expiration: "2026-05-04", Quantity: 1},
 	}
-	if err := scoped.SaveScanSignals(run.ID, []store.SignalRecord{
-		{StrategyID: &stratID, Symbol: "SPY", Structure: "bull_put_spread", Strike: 505, Expiration: "2026-05-04", NetCredit: 0.50, Breakevens: []float64{504.5}, Legs: legs},
-		{StrategyID: &stratID, Symbol: "SPY", Structure: "bull_put_spread", Strike: 504, Expiration: "2026-05-04", NetCredit: 0.35, Breakevens: []float64{503.65}, Legs: legs},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	sigs, err := scoped.ListSignals(store.SignalFilter{RunID: &run.ID})
-	if err != nil || len(sigs) != 2 {
-		t.Fatalf("ListSignals = (%d, %v)", len(sigs), err)
-	}
-
-	openOrd, err := scoped.CreateTradeOrder(store.TradeOrderRecord{
-		StrategyID:     &stratID,
-		StrategyName:   "SPY 0DTE BPS",
-		SignalID:       &sigs[0].ID,
-		RunID:          &run.ID,
-		Symbol:         "SPY",
-		Structure:      "bull_put_spread",
-		Expiration:     "2026-05-04",
-		Legs:           legs,
-		Quantity:       1,
-		FilledQuantity: 1,
-		OrderType:      "credit",
-		LimitPrice:     0.50,
-		AvgFillPrice:   0.50,
-		Status:         "filled",
-		OrderIntent:    "open",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	memRunID := int64(1)
+	memSig1ID := int64(1)
+	memOpenOrdID := int64(1)
+	memTGID := int64(1)
 	closedAtStr := t1020.UTC().Format(time.RFC3339)
-	tg, err := scoped.CreateTradeGroup(store.TradeGroupRecord{
-		StrategyID:        &stratID,
-		StrategyName:      "SPY 0DTE BPS",
-		OpenOrderID:       &openOrd.ID,
-		Symbol:            "SPY",
-		Structure:         "bull_put_spread",
-		Expiration:        "2026-05-04",
-		Legs:              legs,
-		OpenQuantity:      1,
-		RemainingQuantity: 0,
-		EntryCredit:       0.50,
-		RealizedPL:        30.0,
-		Status:            "closed",
-		CloseReason:       "take_profit",
-		OpenedAt:          t1000.UTC().Format(time.RFC3339),
-		ClosedAt:          &closedAtStr,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := scoped.CreateTradeOrder(store.TradeOrderRecord{
-		StrategyID:     &stratID,
-		StrategyName:   "SPY 0DTE BPS",
-		TradeGroupID:   &tg.ID,
-		Symbol:         "SPY",
-		Structure:      "bull_put_spread",
-		Expiration:     "2026-05-04",
-		Legs:           legs,
-		Quantity:       1,
-		FilledQuantity: 1,
-		OrderType:      "market",
-		AvgFillPrice:   0.20,
-		Status:         "filled",
-		TriggerSource:  "auto_tp",
-		OrderIntent:    "close",
+	if err := st.PersistExperimentRun(expRec.ID, store.ExperimentRunData{
+		Experiment: expRec,
+		ScanRuns: []store.ScanRunRecord{
+			{ID: memRunID, TriggerType: "replay", StrategyID: &stratID, Mode: "replay", Status: "completed", SignalCount: 2, OrderCount: 1, StartedAt: t1000.UTC().Format(time.RFC3339)},
+		},
+		Signals: []store.SignalRecord{
+			{ID: memSig1ID, StrategyID: &stratID, RunID: memRunID, Symbol: "SPY", Structure: "bull_put_spread", Strike: 505, Expiration: "2026-05-04", NetCredit: 0.50, Breakevens: []float64{504.5}, Legs: legs, CreatedAt: t1000.UTC().Format(time.RFC3339)},
+			{ID: 2, StrategyID: &stratID, RunID: memRunID, Symbol: "SPY", Structure: "bull_put_spread", Strike: 504, Expiration: "2026-05-04", NetCredit: 0.35, Breakevens: []float64{503.65}, Legs: legs, CreatedAt: t1000.UTC().Format(time.RFC3339)},
+		},
+		TradeOrders: []store.TradeOrderRecord{
+			{
+				ID:             memOpenOrdID,
+				StrategyID:     &stratID,
+				StrategyName:   "SPY 0DTE BPS",
+				SignalID:       &memSig1ID,
+				RunID:          &memRunID,
+				Symbol:         "SPY",
+				Structure:      "bull_put_spread",
+				Expiration:     "2026-05-04",
+				Legs:           legs,
+				Quantity:       1,
+				FilledQuantity: 1,
+				OrderType:      "credit",
+				LimitPrice:     0.50,
+				AvgFillPrice:   0.50,
+				Status:         "filled",
+				OrderIntent:    "open",
+				CreatedAt:      t1000.UTC().Format(time.RFC3339),
+			},
+			{
+				ID:             2,
+				StrategyID:     &stratID,
+				StrategyName:   "SPY 0DTE BPS",
+				TradeGroupID:   &memTGID,
+				Symbol:         "SPY",
+				Structure:      "bull_put_spread",
+				Expiration:     "2026-05-04",
+				Legs:           legs,
+				Quantity:       1,
+				FilledQuantity: 1,
+				OrderType:      "market",
+				AvgFillPrice:   0.20,
+				Status:         "filled",
+				TriggerSource:  "auto_tp",
+				OrderIntent:    "close",
+				CreatedAt:      t1020.UTC().Format(time.RFC3339),
+			},
+		},
+		TradeGroups: []store.TradeGroupRecord{
+			{
+				ID:                memTGID,
+				StrategyID:        &stratID,
+				StrategyName:      "SPY 0DTE BPS",
+				OpenOrderID:       &memOpenOrdID,
+				Symbol:            "SPY",
+				Structure:         "bull_put_spread",
+				Expiration:        "2026-05-04",
+				Legs:              legs,
+				OpenQuantity:      1,
+				RemainingQuantity: 0,
+				EntryCredit:       0.50,
+				RealizedPL:        30.0,
+				Status:            "closed",
+				CloseReason:       "take_profit",
+				OpenedAt:          t1000.UTC().Format(time.RFC3339),
+				ClosedAt:          &closedAtStr,
+			},
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
+	sigs, _, err := st.QueryExperimentSignals(expRec.ID, store.SignalFilter{SortDir: "asc"})
+	if err != nil || len(sigs) != 2 {
+		t.Fatalf("QueryExperimentSignals = (%d, %v)", len(sigs), err)
+	}
+	tgs, err := st.ListExperimentTradeGroups(expRec.ID, store.TradeGroupFilter{Limit: 10})
+	if err != nil || len(tgs) != 1 {
+		t.Fatalf("ListExperimentTradeGroups = (%d, %v)", len(tgs), err)
+	}
+	tg := tgs[0]
 
 	tl, err := svc.GetExperimentTimeline(expRec.ID, ExperimentTimelineQuery{IncludeChartTrades: true})
 	if err != nil {
@@ -230,53 +236,54 @@ func TestExperimentTimeline_ExpiredAssignedAndMultiLegLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sq := st.(*store.SQLiteStore)
-	scoped := sq.ForExperiment(expRec.ID, func() time.Time { return tOpen }, expRec.StrategiesSnapshot)
-
 	legs1 := []store.SignalLegRecord{
 		{LegIndex: 0, Action: "sell", OptionType: "put", ContractSymbol: "SPY   260504P00505000", Strike: 505, Expiration: "2026-05-04", Quantity: 1},
 		{LegIndex: 1, Action: "buy", OptionType: "put", ContractSymbol: "SPY   260504P00500000", Strike: 500, Expiration: "2026-05-04", Quantity: 1},
 	}
-	if _, err := scoped.CreateTradeGroup(store.TradeGroupRecord{
-		StrategyID:        &stratID,
-		StrategyName:      "SPY 0DTE",
-		Symbol:            "SPY",
-		Structure:         "bull_put_spread",
-		Expiration:        "2026-05-04",
-		Legs:              legs1,
-		OpenQuantity:      1,
-		RemainingQuantity: 0,
-		EntryCredit:       0.60,
-		RealizedPL:        60.0,
-		Status:            "expired",
-		CloseReason:       "expired",
-		OpenedAt:          tOpen.UTC().Format(time.RFC3339),
-		ClosedAt:          &closedAtStr,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	legs2 := []store.SignalLegRecord{
 		{LegIndex: 0, Action: "sell", OptionType: "put", ContractSymbol: "SPY   260505P00505000", Strike: 505, Expiration: "2026-05-05", Quantity: 1},
 	}
 	tOpen2 := time.Date(2026, 5, 5, 10, 0, 0, 0, loc)
 	tClose2 := time.Date(2026, 5, 5, 16, 0, 0, 0, loc)
 	closedAtStr2 := tClose2.UTC().Format(time.RFC3339)
-	if _, err := scoped.CreateTradeGroup(store.TradeGroupRecord{
-		StrategyID:        &stratID,
-		StrategyName:      "SPY 0DTE",
-		Symbol:            "SPY",
-		Structure:         "csp",
-		Expiration:        "2026-05-05",
-		Legs:              legs2,
-		OpenQuantity:      1,
-		RemainingQuantity: 0,
-		EntryCredit:       1.00,
-		RealizedPL:        -200.0,
-		Status:            "assigned",
-		CloseReason:       "assigned",
-		OpenedAt:          tOpen2.UTC().Format(time.RFC3339),
-		ClosedAt:          &closedAtStr2,
+	if err := st.PersistExperimentRun(expRec.ID, store.ExperimentRunData{
+		Experiment: expRec,
+		TradeGroups: []store.TradeGroupRecord{
+			{
+				ID:                1,
+				StrategyID:        &stratID,
+				StrategyName:      "SPY 0DTE",
+				Symbol:            "SPY",
+				Structure:         "bull_put_spread",
+				Expiration:        "2026-05-04",
+				Legs:              legs1,
+				OpenQuantity:      1,
+				RemainingQuantity: 0,
+				EntryCredit:       0.60,
+				RealizedPL:        60.0,
+				Status:            "expired",
+				CloseReason:       "expired",
+				OpenedAt:          tOpen.UTC().Format(time.RFC3339),
+				ClosedAt:          &closedAtStr,
+			},
+			{
+				ID:                2,
+				StrategyID:        &stratID,
+				StrategyName:      "SPY 0DTE",
+				Symbol:            "SPY",
+				Structure:         "csp",
+				Expiration:        "2026-05-05",
+				Legs:              legs2,
+				OpenQuantity:      1,
+				RemainingQuantity: 0,
+				EntryCredit:       1.00,
+				RealizedPL:        -200.0,
+				Status:            "assigned",
+				CloseReason:       "assigned",
+				OpenedAt:          tOpen2.UTC().Format(time.RFC3339),
+				ClosedAt:          &closedAtStr2,
+			},
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -627,27 +634,31 @@ func TestExperimentTimeline_DebitTradePLPct(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sq := st.(*store.SQLiteStore)
-	scoped := sq.ForExperiment(exp.ID, func() time.Time { return t1000 }, nil)
 	stratID := int64(-1)
 	closedAt := "2026-05-04T15:00:00Z"
-	_, err = scoped.CreateTradeGroup(store.TradeGroupRecord{
-		StrategyID:        &stratID,
-		StrategyName:      "SPY Debit BCS",
-		Symbol:            "SPY",
-		Structure:         "bull_call_spread",
-		Expiration:        "2026-05-04",
-		Legs:              []store.SignalLegRecord{{Action: "buy", OptionType: "call", Strike: 500, ContractSymbol: "SPY260504C00500000", Quantity: 1}},
-		OpenQuantity:      1,
-		RemainingQuantity: 0,
-		EntryCredit:       -2.00,
-		RealizedPL:        100.0,
-		Status:            "closed",
-		CloseReason:       "take_profit",
-		OpenedAt:          "2026-05-04T14:00:00Z",
-		ClosedAt:          &closedAt,
-	})
-	if err != nil {
+	_ = t1000
+	if err := st.PersistExperimentRun(exp.ID, store.ExperimentRunData{
+		Experiment: exp,
+		TradeGroups: []store.TradeGroupRecord{
+			{
+				ID:                1,
+				StrategyID:        &stratID,
+				StrategyName:      "SPY Debit BCS",
+				Symbol:            "SPY",
+				Structure:         "bull_call_spread",
+				Expiration:        "2026-05-04",
+				Legs:              []store.SignalLegRecord{{Action: "buy", OptionType: "call", Strike: 500, ContractSymbol: "SPY260504C00500000", Quantity: 1}},
+				OpenQuantity:      1,
+				RemainingQuantity: 0,
+				EntryCredit:       -2.00,
+				RealizedPL:        100.0,
+				Status:            "closed",
+				CloseReason:       "take_profit",
+				OpenedAt:          "2026-05-04T14:00:00Z",
+				ClosedAt:          &closedAt,
+			},
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -711,27 +722,29 @@ func TestGetExperimentTimeline_CrossStrategySpreadSettlePreservesPinRisk(t *test
 	tOpen := time.Date(2026, 5, 4, 14, 0, 0, 0, time.UTC)
 	tClose := time.Date(2026, 5, 4, 20, 0, 0, 0, time.UTC)
 	closedTS := tClose.Format(time.RFC3339)
-	sq := st.(*store.SQLiteStore)
-	scoped := sq.ForExperiment(exp.ID, func() time.Time { return tOpen }, nil)
-
 	// Strategy A holds 500P/490P ($10 wide); Strategy B holds 498P/495P ($3 wide).
 	// sim/broker.go pairs globally by descending strike -> emits cross-paired spread_settle:
 	// "SPY260504P00500000 / SPY260504P00495000" and "SPY260504P00498000 / SPY260504P00490000" at spot 497.0.
 	stratA := int64(-1)
-	_, err = scoped.CreateTradeGroup(store.TradeGroupRecord{
-		StrategyID:   &stratA,
-		StrategyName: "Strat A 10-wide",
-		Symbol:       "SPY",
-		Structure:    "bull_put_spread",
-		Expiration:   "2026-05-04",
-		Legs: []store.SignalLegRecord{
-			{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY260504P00500000", Quantity: 1},
-			{Action: "buy", OptionType: "put", Strike: 490, ContractSymbol: "SPY260504P00490000", Quantity: 1},
+	if err := st.PersistExperimentRun(exp.ID, store.ExperimentRunData{
+		Experiment: exp,
+		TradeGroups: []store.TradeGroupRecord{
+			{
+				ID:           1,
+				StrategyID:   &stratA,
+				StrategyName: "Strat A 10-wide",
+				Symbol:       "SPY",
+				Structure:    "bull_put_spread",
+				Expiration:   "2026-05-04",
+				Legs: []store.SignalLegRecord{
+					{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY260504P00500000", Quantity: 1},
+					{Action: "buy", OptionType: "put", Strike: 490, ContractSymbol: "SPY260504P00490000", Quantity: 1},
+				},
+				OpenQuantity: 1, RemainingQuantity: 0, EntryCredit: 1.00, RealizedPL: -200.0,
+				Status: "expired", CloseReason: "expired", OpenedAt: tOpen.Format(time.RFC3339), ClosedAt: &closedTS,
+			},
 		},
-		OpenQuantity: 1, RemainingQuantity: 0, EntryCredit: 1.00, RealizedPL: -200.0,
-		Status: "expired", CloseReason: "expired", OpenedAt: tOpen.Format(time.RFC3339), ClosedAt: &closedTS,
-	})
-	if err != nil {
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.SaveExperimentLedger(exp.ID, []store.LedgerEventRecord{

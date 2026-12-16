@@ -833,12 +833,7 @@ func (s *Service) ListExperimentOrders(id int64, q ExperimentOrdersQuery) (Exper
 	if rec == nil {
 		return ExperimentOrdersPage{}, ErrNotFound
 	}
-	sq, err := s.sqliteStore()
-	if err != nil {
-		return ExperimentOrdersPage{}, err
-	}
 	limit, offset := normalizeExperimentPage(q.Limit, q.Offset)
-	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
 	filter := store.TradeOrderFilter{
 		StrategyID: q.StrategyID,
 		Status:     q.Status,
@@ -847,11 +842,7 @@ func (s *Service) ListExperimentOrders(id int64, q ExperimentOrdersQuery) (Exper
 		Limit:      limit,
 		Offset:     offset,
 	}
-	total, err := scoped.CountTradeOrders(filter)
-	if err != nil {
-		return ExperimentOrdersPage{}, err
-	}
-	items, err := scoped.ListTradeOrders(filter)
+	items, total, err := s.store.QueryExperimentOrders(id, filter)
 	if err != nil {
 		return ExperimentOrdersPage{}, err
 	}
@@ -879,10 +870,6 @@ func (s *Service) ListExperimentSignals(id int64, q ExperimentSignalsQuery) (Exp
 	if rec == nil {
 		return ExperimentSignalsPage{}, ErrNotFound
 	}
-	sq, err := s.sqliteStore()
-	if err != nil {
-		return ExperimentSignalsPage{}, err
-	}
 	limit, offset := normalizeExperimentPage(q.Limit, q.Offset)
 	sortBy := strings.ToLower(strings.TrimSpace(q.SortBy))
 	if sortBy == "" {
@@ -892,7 +879,6 @@ func (s *Service) ListExperimentSignals(id int64, q ExperimentSignalsQuery) (Exp
 	if sortDir != "asc" && sortDir != "desc" {
 		sortDir = "desc"
 	}
-	scoped := sq.ForExperiment(id, nil, rec.StrategiesSnapshot)
 	filter := store.SignalFilter{
 		RunID:      q.RunID,
 		StrategyID: q.StrategyID,
@@ -903,11 +889,7 @@ func (s *Service) ListExperimentSignals(id int64, q ExperimentSignalsQuery) (Exp
 		Limit:      limit,
 		Offset:     offset,
 	}
-	total, err := scoped.CountSignals(filter)
-	if err != nil {
-		return ExperimentSignalsPage{}, err
-	}
-	items, err := scoped.ListSignals(filter)
+	items, total, err := s.store.QueryExperimentSignals(id, filter)
 	if err != nil {
 		return ExperimentSignalsPage{}, err
 	}
