@@ -31,6 +31,14 @@
 - **Tailwind CSS v4 Syntax**: Use `utility-(--token)` shorthand (e.g. `bg-(--e-canvas)`, `text-(--e-ink)`, `border-(--e-hairline)`, `rounded-(--r-sm)`, `border-(--e-profit)/35`) instead of v3 `utility-[var(--token)]` arbitrary brackets, and avoid deprecated v3 utility names.
 - **Self-Explanatory Terminology & Controls**: Every financial abbreviation, technical metric, and non-obvious configuration option MUST use human-readable labels (never raw snake_case enums) and attach a concise English `<InfoTip />` backed by `web/src/lib/glossary.ts`.
 
+### Frontend Architecture & UX
+- **Colocated State & Lazy Queries**: Keep tab/modal state and `useQuery` hooks inside their owning sub-components with `enabled` guards for inactive tabs; key entity detail views by `key={id}` to auto-reset local state on route changes.
+- **Single Source of Truth (No Cross-Module Duplication)**: Centralize formatters, status/enum labels, strategy metadata, chart theming, `queryKeys`, and shared modals/charts in `web/src/lib/` or `web/src/components/{ui,charts}/`—promote shared pieces upward instead of cross-importing between feature folders.
+- **Resilient Form Editing**: Never use mutable field values as React `key`s; keep string drafts for numeric inputs so users can clear/edit before blur/submit validation; never let background SSE/query refetches overwrite dirty form state.
+- **Unified Overlay Stack & Destructive Guards**: Never use native `window.confirm` or `window.alert`; route all modals, drawers, dropdowns, and tooltips through `overlayStack` (LIFO `Escape` closes only the topmost layer), guard destructive/high-risk actions with `ConfirmModal`, and set `preventClose` while submitting.
+- **Honest Errors & Row-Scoped Feedback**: Never mask `isError` as an empty state; scope batch actions strictly to currently visible rows; track row-level `isPending` IDs so one row's mutation never freezes the entire table.
+- **Unambiguous Formatting & Safe Hit Targets**: Format signed currency/axis ticks cleanly (`-$150`, never `$-150`), stop click propagation on entire checkbox/action `<td>` cells in clickable rows, and never let embedded charts hijack page wheel scrolling.
+
 ## 5. Verification, Testing & Build Rule
 After **every** frontend change, run Biome lint + format (`cd web && npm run lint:fix`) before building. After **every** backend or frontend code change, verify and rebuild the single binary:
 
