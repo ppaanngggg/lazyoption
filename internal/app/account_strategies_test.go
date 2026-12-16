@@ -97,11 +97,16 @@ func TestAccountStrategies_ScanOnceFanOutAndAccountIsolation(t *testing.T) {
 		t.Fatalf("order counts = (acc1=%d, acc2=%d, acc3=%d), want (1, 1, 0)", ord1, ord2, ord3)
 	}
 
-	// All three accounts (auto + signal_only) should see the scan run and signals via account_scan_runs.
+	// All three accounts (auto + signal_only) should see the scan run and signals via account_scan_runs,
+	// with per-account isolated order_count (acc1=1, acc2=1, acc3=0).
+	wantOrderCount := map[int64]int{acc1.ID: 1, acc2.ID: 1, acc3.ID: 0}
 	for _, accID := range []int64{acc1.ID, acc2.ID, acc3.ID} {
 		runs, rErr := svc.ListScanRunsForAccount(accID, 10)
 		if rErr != nil || len(runs) != 1 || runs[0].ID != run.ID {
 			t.Fatalf("ListScanRunsForAccount(%d) = (%+v, %v), want 1 run", accID, runs, rErr)
+		}
+		if runs[0].OrderCount != wantOrderCount[accID] {
+			t.Fatalf("ListScanRunsForAccount(%d).OrderCount = %d, want %d", accID, runs[0].OrderCount, wantOrderCount[accID])
 		}
 		sigs, sErr := svc.ListSignals(app.ListSignalsInput{BrokerAccountID: &accID})
 		if sErr != nil || sigs.Run == nil || len(sigs.Signals) == 0 {
@@ -294,5 +299,157 @@ func TestBrokerAccountLiveOrdersAndReconciliationDriftSummary(t *testing.T) {
 		}
 	default:
 		t.Fatalf("expected TopicReconciliation synced SSE event")
+	}
+}
+
+func TestGetStrategyPerformance_PerAccountIsolation(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+
+	accA, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "Perf Account A", Provider: "alpaca", Env: "sandbox", AccountID: "PA-PERF-A", Token: "tok-a",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount(A): %v", err)
+	}
+	accB, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "Perf Account B", Provider: "alpaca", Env: "sandbox", AccountID: "PA-PERF-B", Token: "tok-b",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount(B): %v", err)
+	}
+
+	s1, err := svc.CreateStrategy(validCSPStrategy("Shared Strategy", nil))
+	if err != nil {
+		t.Fatalf("CreateStrategy(s1): %v", err)
+	}
+	s2, err := svc.CreateStrategy(validCSPStrategy("Account B Only", nil))
+	if err != nil {
+		t.Fatalf("CreateStrategy(s2): %v", err)
+	}
+
+	_, _ = svc.UpsertAccountStrategy(accA.ID, s1.ID, app.UpsertAccountStrategyInput{Mode: store.AccountStrategyModeAuto, Enabled: boolPtr(true)})
+	_, _ = svc.UpsertAccountStrategy(accB.ID, s1.ID, app.UpsertAccountStrategyInput{Mode: store.AccountStrategyModeAuto, Enabled: boolPtr(true)})
+	_, _ = svc.UpsertAccountStrategy(accB.ID, s2.ID, app.UpsertAccountStrategyInput{Mode: store.AccountStrategyModeAuto, Enabled: boolPtr(true)})
+
+	// Account A: 1 filled order on s1 ($250 credit, $5000 collateral).
+	_, _ = env.store.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accA.ID, StrategyID: &s1.ID, StrategyName: s1.Name,
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19", Quantity: 1,
+		OrderType: "credit", LimitPrice: 2.50, AvgFillPrice: 2.50, Collateral: 5000, Status: "filled",
+	})
+	// Account B: 2 filled orders on s1 ($600 credit, $10000 collateral) and 1 filled order on s2 ($400 credit, $8000 collateral).
+	_, _ = env.store.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accB.ID, StrategyID: &s1.ID, StrategyName: s1.Name,
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19", Quantity: 2,
+		OrderType: "credit", LimitPrice: 3.00, AvgFillPrice: 3.00, Collateral: 10000, Status: "filled",
+	})
+	_, _ = env.store.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accB.ID, StrategyID: &s2.ID, StrategyName: s2.Name,
+		Symbol: "AAPL", Structure: "csp", Expiration: "2026-06-19", Quantity: 1,
+		OrderType: "credit", LimitPrice: 4.00, AvgFillPrice: 4.00, Collateral: 8000, Status: "filled",
+	})
+
+	perfA, err := svc.GetStrategyPerformance(&accA.ID)
+	if err != nil {
+		t.Fatalf("GetStrategyPerformance(accA): %v", err)
+	}
+	if len(perfA) != 1 || perfA[0].StrategyID != s1.ID || perfA[0].FilledOrders != 1 || perfA[0].CreditCollected != 250 {
+		t.Fatalf("Account A performance = %+v, want only s1 with 1 filled / $250 credit", perfA)
+	}
+
+	perfB, err := svc.GetStrategyPerformance(&accB.ID)
+	if err != nil {
+		t.Fatalf("GetStrategyPerformance(accB): %v", err)
+	}
+	if len(perfB) != 2 {
+		t.Fatalf("Account B performance = %+v, want 2 strategies (s1 + s2)", perfB)
+	}
+	byStratB := map[int64]store.StrategyPerformance{}
+	for _, p := range perfB {
+		byStratB[p.StrategyID] = p
+	}
+	if byStratB[s1.ID].FilledOrders != 1 || byStratB[s1.ID].CreditCollected != 600 {
+		t.Fatalf("Account B s1 performance = %+v, want 1 filled / $600 credit", byStratB[s1.ID])
+	}
+	if byStratB[s2.ID].FilledOrders != 1 || byStratB[s2.ID].CreditCollected != 400 {
+		t.Fatalf("Account B s2 performance = %+v, want 1 filled / $400 credit", byStratB[s2.ID])
+	}
+
+	// Global aggregation (nil) sums both accounts.
+	perfAll, err := svc.GetStrategyPerformance(nil)
+	if err != nil || len(perfAll) != 2 {
+		t.Fatalf("GetStrategyPerformance(nil) = (%+v, %v), want 2 strategies", perfAll, err)
+	}
+	for _, p := range perfAll {
+		if p.StrategyID == s1.ID && (p.FilledOrders != 2 || p.CreditCollected != 850) {
+			t.Fatalf("global s1 performance = %+v, want 2 filled / $850 credit", p)
+		}
+	}
+}
+
+func TestListSignals_DynamicOnlyAffordablePerAccount(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+
+	accSmall, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "Small BP", Provider: "alpaca", Env: "sandbox", AccountID: "PA-SMALL", Token: "tok-s",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount(small): %v", err)
+	}
+	accLarge, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "Large BP", Provider: "alpaca", Env: "sandbox", AccountID: "PA-LARGE", Token: "tok-l",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount(large): %v", err)
+	}
+
+	fbSmall := newFakeBroker("small")
+	fbSmall.balances = broker.Balance{TotalEquity: 25000, TotalCash: 25000, OptionBP: 25000}
+	fbLarge := newFakeBroker("large")
+	fbLarge.balances = broker.Balance{TotalEquity: 60000, TotalCash: 60000, OptionBP: 60000}
+
+	svc.SetBrokerFactory(func(creds broker.Credentials) (broker.Broker, string, error) {
+		if creds.AccountID == "PA-SMALL" {
+			return fbSmall, "sandbox", nil
+		}
+		return fbLarge, "sandbox", nil
+	})
+
+	strat, err := svc.CreateStrategy(validCSPStrategy("Dynamic BP CSP", nil))
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+	run, err := env.store.CreateScanRun("scheduled", &strat.ID, "sandbox")
+	if err != nil {
+		t.Fatalf("CreateScanRun: %v", err)
+	}
+	// Pure market signals both stored with SufficientBP=true (no account BP baked at scan time).
+	if err := env.store.SaveScanSignals(run.ID, []store.SignalRecord{
+		{RunID: run.ID, StrategyID: &strat.ID, Symbol: "AAPL", ContractSymbol: "AAPL260619P00190000", Structure: "csp", Strike: 190, Expiration: "2026-06-19", DTE: 14, NetCredit: 2.0, Collateral: 19000, SufficientBP: true},
+		{RunID: run.ID, StrategyID: &strat.ID, Symbol: "SPY", ContractSymbol: "SPY260619P00500000", Structure: "csp", Strike: 500, Expiration: "2026-06-19", DTE: 14, NetCredit: 3.0, Collateral: 50000, SufficientBP: true},
+	}); err != nil {
+		t.Fatalf("SaveScanSignals: %v", err)
+	}
+	_ = env.store.FinishScanRun(run.ID, "completed", 2, 0, "")
+	_ = env.store.RecordAccountScanRuns(run.ID, strat.Name, []int64{accSmall.ID, accLarge.ID})
+
+	// Small account ($25k BP) with only_affordable=true sees only AAPL ($19k).
+	smallRes, err := svc.ListSignals(app.ListSignalsInput{BrokerAccountID: &accSmall.ID, OnlyAffordable: true})
+	if err != nil {
+		t.Fatalf("ListSignals(small, only_affordable): %v", err)
+	}
+	if smallRes.Total != 1 || len(smallRes.Signals) != 1 || smallRes.Signals[0].Symbol != "AAPL" {
+		t.Fatalf("Small account affordable signals = %+v (total=%d), want only AAPL", smallRes.Signals, smallRes.Total)
+	}
+
+	// Large account ($60k BP) with only_affordable=true sees both AAPL ($19k) and SPY ($50k).
+	largeRes, err := svc.ListSignals(app.ListSignalsInput{BrokerAccountID: &accLarge.ID, OnlyAffordable: true})
+	if err != nil {
+		t.Fatalf("ListSignals(large, only_affordable): %v", err)
+	}
+	if largeRes.Total != 2 || len(largeRes.Signals) != 2 {
+		t.Fatalf("Large account affordable signals = %+v (total=%d), want 2 signals", largeRes.Signals, largeRes.Total)
 	}
 }

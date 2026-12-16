@@ -231,8 +231,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err := st.FinishScanRun(runDelivered.ID, "completed", 1, 0, ""); err != nil {
 			t.Fatalf("FinishScanRun: %v", err)
 		}
-		if err := st.RecordAccountScanRuns(runDelivered.ID, strat.Name, []int64{acc1.ID}); err != nil {
+		if err := st.RecordAccountScanRuns(runDelivered.ID, strat.Name, []int64{acc1.ID, acc2.ID}); err != nil {
 			t.Fatalf("RecordAccountScanRuns: %v", err)
+		}
+		if err := st.UpdateAccountScanRunOutcome(acc1.ID, runDelivered.ID, 2, "acc1-warning"); err != nil {
+			t.Fatalf("UpdateAccountScanRunOutcome(acc1): %v", err)
+		}
+		if err := st.UpdateAccountScanRunOutcome(acc2.ID, runDelivered.ID, 0, ""); err != nil {
+			t.Fatalf("UpdateAccountScanRunOutcome(acc2): %v", err)
 		}
 		if err := st.DeleteStrategy(strat.ID); err != nil {
 			t.Fatalf("DeleteStrategy(strat): %v", err)
@@ -244,8 +250,12 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("expected strat2 binding preserved after deleting strat, got (%+v, %v)", got2, err)
 		}
 		accRuns, err := st.ListScanRunsForAccount(acc1.ID, 10)
-		if err != nil || len(accRuns) != 1 || accRuns[0].ID != runDelivered.ID || accRuns[0].StrategyName != strat.Name {
-			t.Fatalf("ListScanRunsForAccount after strategy delete = (%+v, %v), want 1 run with StrategyName=%q", accRuns, err, strat.Name)
+		if err != nil || len(accRuns) != 1 || accRuns[0].ID != runDelivered.ID || accRuns[0].StrategyName != strat.Name || accRuns[0].OrderCount != 2 || accRuns[0].ErrorMsg != "acc1-warning" {
+			t.Fatalf("ListScanRunsForAccount(acc1) = (%+v, %v), want 1 run with StrategyName=%q OrderCount=2 ErrorMsg=acc1-warning", accRuns, err, strat.Name)
+		}
+		acc2Runs, err := st.ListScanRunsForAccount(acc2.ID, 10)
+		if err != nil || len(acc2Runs) != 1 || acc2Runs[0].OrderCount != 0 || acc2Runs[0].ErrorMsg != "" {
+			t.Fatalf("ListScanRunsForAccount(acc2) = (%+v, %v), want isolated OrderCount=0 ErrorMsg=''", acc2Runs, err)
 		}
 		accSigs, err := st.ListSignals(SignalFilter{BrokerAccountID: &acc1.ID})
 		if err != nil || len(accSigs) != 1 || accSigs[0].StrategyName != strat.Name {
@@ -607,9 +617,18 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("HasActiveOrderForAccountStrategyContracts(other strat) = (%v, %v), want (false, nil)", dupOther, err)
 		}
 
-		perfs, err := st.GetStrategyPerformance()
+		perfs, err := st.GetStrategyPerformance(nil)
 		if err != nil || len(perfs) != 1 || perfs[0].FilledOrders != 1 || math.Abs(perfs[0].CreditCollected-500) > 1e-6 {
-			t.Fatalf("GetStrategyPerformance = %+v (err=%v)", perfs, err)
+			t.Fatalf("GetStrategyPerformance(nil) = %+v (err=%v)", perfs, err)
+		}
+		perfsAcc, err := st.GetStrategyPerformance(&acc.ID)
+		if err != nil || len(perfsAcc) != 1 || perfsAcc[0].FilledOrders != 1 || math.Abs(perfsAcc[0].CreditCollected-500) > 1e-6 {
+			t.Fatalf("GetStrategyPerformance(&acc.ID) = %+v (err=%v)", perfsAcc, err)
+		}
+		otherAccID := acc.ID + 999
+		perfsOther, err := st.GetStrategyPerformance(&otherAccID)
+		if err != nil || len(perfsOther) != 0 {
+			t.Fatalf("GetStrategyPerformance(other) = %+v (err=%v), want empty", perfsOther, err)
 		}
 	})
 

@@ -313,6 +313,12 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     enabled: selectedAccountId !== null,
   })
 
+  const accountStrategyPerformanceQuery = useQuery({
+    queryKey: queryKeys.accountStrategyPerformance(selectedAccountId),
+    queryFn: () => api.getAccountStrategyPerformance(selectedAccountId as number),
+    enabled: selectedAccountId !== null,
+  })
+
   // Only run live per-account reconciliation when viewing the Reconciliation sub-tab
   const reconciliationQuery = useQuery({
     queryKey: queryKeys.accountReconciliation(selectedAccountId ?? 0),
@@ -631,13 +637,19 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     return new Map((strategiesQuery.data ?? []).map((s) => [s.id, s]))
   }, [strategiesQuery.data])
 
-  // Per-strategy stats scoped strictly to the selected account's tradeGroups and orders
+  // Per-strategy stats scoped strictly to the selected account using uncapped SQL performance aggregation
   const accountStrategyStatsById = useMemo(() => {
     const map = new Map<number, AccountStrategyStats>()
     const ensure = (strategyId: number) => {
       let cur = map.get(strategyId)
       if (!cur) {
-        cur = { openPositions: 0, filledOrders: 0, creditCollected: 0 }
+        cur = {
+          openPositions: 0,
+          filledOrders: 0,
+          creditCollected: 0,
+          collateralDeployed: 0,
+          estimatedROC: 0,
+        }
         map.set(strategyId, cur)
       }
       return cur
@@ -650,17 +662,16 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
       }
     }
 
-    for (const ord of accountAllOrdersQuery.data ?? []) {
-      if (ord.strategy_id == null) continue
-      const stats = ensure(ord.strategy_id)
-      if (ord.status.trim().toLowerCase() === 'filled' || (ord.filled_quantity ?? 0) > 0) {
-        stats.filledOrders += 1
-      }
-      stats.creditCollected += openingOrderCreditCollected(ord)
+    for (const perf of accountStrategyPerformanceQuery.data ?? []) {
+      const stats = ensure(perf.strategy_id)
+      stats.filledOrders = perf.filled_orders
+      stats.creditCollected = perf.credit_collected
+      stats.collateralDeployed = perf.collateral_deployed
+      stats.estimatedROC = perf.estimated_roc
     }
 
     return map
-  }, [accountAllTradeGroupsQuery.data, accountAllOrdersQuery.data])
+  }, [accountAllTradeGroupsQuery.data, accountStrategyPerformanceQuery.data])
 
   const runById = useMemo(() => {
     const map = new Map<number, ScanRun>()

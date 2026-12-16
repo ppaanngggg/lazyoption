@@ -162,6 +162,106 @@ func TestExecuteAuto_CoveredCallRejectsAccountWithoutUnderlyingShares(t *testing
 	}
 }
 
+func TestExecuteAuto_CoveredCallAboveCostBasisMultiAccountIsolation(t *testing.T) {
+	exec, st, _ := setupExecutorUnitTest(t)
+	ctx := context.Background()
+
+	accA, _ := st.CreateBrokerAccount(store.BrokerAccountRecord{Name: "HighBasis", Provider: "alpaca", Env: "sandbox", AccountID: "PA-A", Token: "tok-a"})
+	accB, _ := st.CreateBrokerAccount(store.BrokerAccountRecord{Name: "LowBasis", Provider: "alpaca", Env: "sandbox", AccountID: "PA-B", Token: "tok-b"})
+
+	ccSpec, err := engine.BuildPreset("cc", engine.PresetOptions{Symbols: []string{"AAPL"}, MinDTE: 7, MaxDTE: 45, MinDelta: 0.15, MaxDelta: 0.35})
+	if err != nil {
+		t.Fatalf("BuildPreset(cc): %v", err)
+	}
+	ccSpec.Constraints.AboveCostBasis = true
+	ccSpec.MaxOpenPositions = 5
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name: "AAPL CC Above Cost", Structure: "cc", Spec: ccSpec,
+	})
+	run, _ := st.CreateScanRun("scheduled", &strat.ID, "sandbox")
+	// Pure market signal: AAPL $190 Call (no cost basis baked into signal).
+	_ = st.SaveScanSignals(run.ID, []store.SignalRecord{
+		{
+			RunID: run.ID, StrategyID: &strat.ID, Symbol: "AAPL", ContractSymbol: "AAPL260619C00190000",
+			Structure: "cc", Strike: 190, Expiration: "2026-06-19", DTE: 14, NetCredit: 2.50, SufficientBP: true,
+			Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "call", ContractSymbol: "AAPL260619C00190000", Strike: 190, Expiration: "2026-06-19", Quantity: 1, Mid: 2.50}},
+		},
+	})
+
+	stubA := &stubTradingBroker{}
+	stubB := &stubTradingBroker{}
+	exec.SetTradingBrokerFactory(func(creds broker.Credentials) (broker.TradingBroker, string, error) {
+		if creds.AccountID == "PA-A" {
+			return stubA, "sandbox", nil
+		}
+		return stubB, "sandbox", nil
+	})
+
+	// Account A holds 100 AAPL at $220/share ($22,000 total cost basis) -> $190 CC MUST be rejected.
+	placedA, _ := exec.ExecuteAuto(ctx, AutoExecuteInput{
+		RunID: run.ID, BrokerAccountID: &accA.ID, Mode: "sandbox", AccountID: "PA-A",
+		Strategies: []store.StrategyRecord{strat},
+		StrategyAccounts: map[int64]AccountContext{
+			strat.ID: {
+				BrokerAccountID: &accA.ID, BrokerAccountName: accA.Name, AccountID: "PA-A", Mode: "sandbox",
+				Credentials: broker.Credentials{AccountID: "PA-A"},
+				Positions:   []broker.Position{{Symbol: "AAPL", Quantity: 100, CostBasis: 22000}},
+				OptionBP:    50000, HasAccountBP: true,
+			},
+		},
+	})
+	if placedA != 0 || len(stubA.placed) != 0 {
+		t.Fatalf("Account A (cost $220) should reject $190 CC, got placed=%d len=%d", placedA, len(stubA.placed))
+	}
+
+	// Account B holds 100 AAPL at $180/share ($18,000 total cost basis) -> $190 CC MUST execute.
+	placedB, _ := exec.ExecuteAuto(ctx, AutoExecuteInput{
+		RunID: run.ID, BrokerAccountID: &accB.ID, Mode: "sandbox", AccountID: "PA-B",
+		Strategies: []store.StrategyRecord{strat},
+		StrategyAccounts: map[int64]AccountContext{
+			strat.ID: {
+				BrokerAccountID: &accB.ID, BrokerAccountName: accB.Name, AccountID: "PA-B", Mode: "sandbox",
+				Credentials: broker.Credentials{AccountID: "PA-B"},
+				Positions:   []broker.Position{{Symbol: "AAPL", Quantity: 100, CostBasis: 18000}},
+				OptionBP:    50000, HasAccountBP: true,
+			},
+		},
+	})
+	if placedB != 1 || len(stubB.placed) != 1 {
+		t.Fatalf("Account B (cost $180) should execute $190 CC, got placed=%d len=%d", placedB, len(stubB.placed))
+	}
+
+	// Replay mode (isolated ReplayStore + NewReplay) must also enforce above_cost_basis against sim positions.
+	rs := store.NewReplayStore([]store.StrategyRecord{strat}, nil)
+	rRun, _ := rs.CreateScanRun("replay", &strat.ID, "replay")
+	_ = rs.SaveScanSignals(rRun.ID, []store.SignalRecord{
+		{
+			RunID: rRun.ID, StrategyID: &strat.ID, Symbol: "AAPL", ContractSymbol: "AAPL260619C00190000",
+			Structure: "cc", Strike: 190, Expiration: "2026-06-19", DTE: 14, NetCredit: 2.50, SufficientBP: true,
+			Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "call", ContractSymbol: "AAPL260619C00190000", Strike: 190, Expiration: "2026-06-19", Quantity: 1, Mid: 2.50}},
+		},
+	})
+	replayStub := &stubTradingBroker{}
+	replayExec := NewReplay(rs, ReplayEnv{TradingBroker: replayStub})
+
+	replayRejected, _ := replayExec.ExecuteAuto(ctx, AutoExecuteInput{
+		RunID: rRun.ID, Mode: "replay", Strategies: []store.StrategyRecord{strat},
+		Positions: []broker.Position{{Symbol: "AAPL", Quantity: 100, CostBasis: 22000}},
+		OptionBP:  50000, HasAccountBP: true,
+	})
+	if replayRejected != 0 || len(replayStub.placed) != 0 {
+		t.Fatalf("replay with $220 cost basis should reject $190 CC, got placed=%d", replayRejected)
+	}
+	replayAllowed, _ := replayExec.ExecuteAuto(ctx, AutoExecuteInput{
+		RunID: rRun.ID, Mode: "replay", Strategies: []store.StrategyRecord{strat},
+		Positions: []broker.Position{{Symbol: "AAPL", Quantity: 100, CostBasis: 18000}},
+		OptionBP:  50000, HasAccountBP: true,
+	})
+	if replayAllowed != 1 || len(replayStub.placed) != 1 {
+		t.Fatalf("replay with $180 cost basis should execute $190 CC, got placed=%d", replayAllowed)
+	}
+}
+
 func TestPartialCloseCollateralLinearReduction(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {

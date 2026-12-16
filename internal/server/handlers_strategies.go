@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"lazyoption/internal/store"
 )
@@ -70,9 +72,32 @@ func (s *Server) handleDeleteStrategy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStrategyPerformance(w http.ResponseWriter, r *http.Request) {
-	perf, err := s.svc.GetStrategyPerformance()
+	var brokerAccountID *int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("broker_account_id")); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid broker_account_id")
+			return
+		}
+		brokerAccountID = &parsed
+	}
+	perf, err := s.svc.GetStrategyPerformance(brokerAccountID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load strategy performance")
+		writeAppError(w, err, "failed to load strategy performance")
+		return
+	}
+	writeJSON(w, http.StatusOK, perf)
+}
+
+func (s *Server) handleBrokerAccountStrategyPerformance(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid broker account id")
+		return
+	}
+	perf, err := s.svc.GetStrategyPerformance(&id)
+	if err != nil {
+		writeAppError(w, err, "failed to load account strategy performance")
 		return
 	}
 	writeJSON(w, http.StatusOK, perf)

@@ -134,9 +134,6 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 		err      error
 	}
 	accountStates := make(map[int64]*autoAccountState, len(autoBindings))
-	var unionPositions []broker.Position
-	var firstOptionBP float64
-	var firstHasBP bool
 	runMode := "signal_only"
 
 	for _, b := range autoBindings {
@@ -171,16 +168,11 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 			optBP = bal.TotalCash
 		}
 		hasBP := bal.TotalEquity > 0 || bal.TotalCash > 0 || bal.OptionBP > 0
-		if !firstHasBP && hasBP {
-			firstOptionBP = optBP
-			firstHasBP = true
-		}
 		if runMode == "signal_only" {
 			runMode = mode
 		} else if runMode != mode {
 			runMode = "multi"
 		}
-		unionPositions = append(unionPositions, pos...)
 		accountStates[accID] = &autoAccountState{
 			acc:      *acc,
 			creds:    creds,
@@ -192,8 +184,8 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 		}
 	}
 
-	// Scan market data ONCE and persist 1 ScanRun + 1 set of signals.
-	outcome, err := s.scanner.ScanStrategy(ctx, "scheduled", *strat, mdCreds, runMode, unionPositions, firstOptionBP, firstHasBP)
+	// Scan market data ONCE purely without account positions/BP and persist 1 ScanRun + 1 set of signals.
+	outcome, err := s.scanner.ScanStrategy(ctx, "scheduled", *strat, mdCreds, runMode)
 	if err != nil {
 		return store.ScanRunRecord{}, err
 	}
@@ -207,8 +199,14 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 	if err := s.store.RecordAccountScanRuns(outcome.Run.ID, strat.Name, accountIDs); err != nil {
 		return store.ScanRunRecord{}, fmt.Errorf("record account scan runs: %w", err)
 	}
+	scanErrMsg := strings.Join(outcome.ScanErrors, "; ")
+	if scanErrMsg != "" {
+		for _, accID := range accountIDs {
+			_ = s.store.UpdateAccountScanRunOutcome(accID, outcome.Run.ID, 0, scanErrMsg)
+		}
+	}
 
-	// Fan out execution ONLY to enabled "auto" accounts.
+	// Fan out execution ONLY to enabled "auto" accounts, recording each account's isolated outcome.
 	totalOrders := 0
 	var execWarnings []string
 	for _, b := range autoBindings {
@@ -216,7 +214,10 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 		st := accountStates[accID]
 		if st == nil || st.err != nil {
 			if st != nil && st.err != nil {
-				execWarnings = append(execWarnings, fmt.Sprintf("account %d: %v", accID, st.err))
+				acctErr := fmt.Sprintf("account %d: %v", accID, st.err)
+				execWarnings = append(execWarnings, acctErr)
+				perAcctErrs := append(append([]string{}, outcome.ScanErrors...), st.err.Error())
+				_ = s.store.UpdateAccountScanRunOutcome(accID, outcome.Run.ID, 0, strings.Join(perAcctErrs, "; "))
 			}
 			continue
 		}
@@ -245,6 +246,8 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 				},
 			},
 		})
+		perAcctErrs := append(append([]string{}, outcome.ScanErrors...), warns...)
+		_ = s.store.UpdateAccountScanRunOutcome(accID, outcome.Run.ID, placed, strings.Join(perAcctErrs, "; "))
 		totalOrders += placed
 		execWarnings = append(execWarnings, warns...)
 	}
@@ -389,6 +392,7 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 	if offset < 0 {
 		offset = 0
 	}
+
 	sigFilter := store.SignalFilter{
 		RunID:           runID,
 		BrokerAccountID: input.BrokerAccountID,
@@ -399,6 +403,27 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 		Limit:           limit,
 		Offset:          offset,
 	}
+
+	// Dynamic per-account affordability filtering: when both broker_account_id and only_affordable
+	// are specified, evaluate affordability against that account's live OptionBP via SQL pushdown
+	// (collateral <= optionBP) rather than a stale signals.sufficient_bp baked at scan time.
+	usedDynamicBP := false
+	if input.OnlyAffordable && input.BrokerAccountID != nil {
+		bpCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		portfolio, pErr := s.executor.GetAccountPortfolio(bpCtx, *input.BrokerAccountID)
+		cancel()
+		if pErr == nil {
+			bal := portfolio.Balance
+			optionBP := bal.OptionBP
+			if bal.TotalEquity == 0 && bal.OptionBP == 0 && bal.TotalCash > 0 {
+				optionBP = bal.TotalCash
+			}
+			sigFilter.OnlyAffordable = false
+			sigFilter.MaxCollateral = &optionBP
+			usedDynamicBP = true
+		}
+	}
+
 	total, err := s.store.CountSignals(sigFilter)
 	if err != nil {
 		return SignalsResult{}, err
@@ -409,6 +434,11 @@ func (s *Service) ListSignals(input ListSignalsInput) (SignalsResult, error) {
 	}
 	if signals == nil {
 		signals = []store.SignalRecord{}
+	}
+	if usedDynamicBP {
+		for i := range signals {
+			signals[i].SufficientBP = true
+		}
 	}
 
 	return SignalsResult{

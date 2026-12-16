@@ -219,15 +219,15 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 		t.Fatalf("ListSignals: %v", err)
 	}
 
-	// Expect SPY CSP marked SufficientBP=false (scanner never hides unaffordable signals), AAPL CSP SufficientBP=true, and NVDA Auto-CC.
-	var gotAAPLCSP, gotNVDACC, gotSPYUnaffordable bool
+	// Expect pure market-driven signals for SPY CSP, AAPL CSP, and NVDA CC (no account BP or cost basis baked into signals).
+	var gotAAPLCSP, gotNVDACC, gotSPYCSP bool
 	for _, s := range sigs {
 		switch {
 		case s.Symbol == "SPY":
-			if s.SufficientBP {
-				t.Fatalf("expected SPY 500P ($50k collateral > $25k BP) to be marked SufficientBP=false")
+			gotSPYCSP = true
+			if !s.SufficientBP {
+				t.Fatalf("expected pure market-driven SPY CSP signal to have SufficientBP=true (account BP is evaluated per account at execution/query time)")
 			}
-			gotSPYUnaffordable = true
 		case s.Symbol == "AAPL" && s.Structure == "csp":
 			gotAAPLCSP = true
 			if !s.SufficientBP {
@@ -235,13 +235,13 @@ func TestScanner_Scan_FilterByBP_AutoCC_PartialError_AndScoping(t *testing.T) {
 			}
 		case s.Symbol == "NVDA" && s.Structure == "cc":
 			gotNVDACC = true
-			if math.Abs(s.CostBasis-120.0) > 0.01 {
-				t.Fatalf("expected NVDA CC cost basis 120.0, got %.2f", s.CostBasis)
+			if s.CostBasis != 0 {
+				t.Fatalf("expected pure market-driven NVDA CC signal to have CostBasis=0 (cost basis is evaluated per account in executor), got %.2f", s.CostBasis)
 			}
 		}
 	}
-	if !gotSPYUnaffordable || !gotAAPLCSP || !gotNVDACC {
-		t.Fatalf("expected SPY(SufficientBP=false), AAPL CSP, and NVDA Auto-CC signals, got %+v", sigs)
+	if !gotSPYCSP || !gotAAPLCSP || !gotNVDACC {
+		t.Fatalf("expected SPY CSP, AAPL CSP, and NVDA CC signals, got %+v", sigs)
 	}
 
 	// Strategy-scoped scan only evaluates ccStrat.

@@ -3,7 +3,7 @@ import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { type AccountStrategy, api, type Strategy, type StrategyPayload } from '../../lib/api'
-import { formatCurrency, formatPct, getStrategyMeta } from '../../lib/format'
+import { formatPct, getStrategyMeta } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { formatSpecDTE, formatSpecShortDelta } from '../../lib/strategyMeta'
 import { ConfirmModal } from '../ui/ConfirmModal'
@@ -33,16 +33,6 @@ export function StrategiesView() {
   const accountsQuery = useQuery({
     queryKey: queryKeys.brokerAccounts,
     queryFn: api.getBrokerAccounts,
-  })
-
-  const perfQuery = useQuery({
-    queryKey: queryKeys.strategyPerformance,
-    queryFn: api.getStrategyPerformance,
-  })
-
-  const tradeGroupsQuery = useQuery({
-    queryKey: queryKeys.tradeGroups(null, null, 'open'),
-    queryFn: () => api.getTradeGroups({ status: 'open' }),
   })
 
   const saveStrategyMutation = useMutation({
@@ -88,24 +78,6 @@ export function StrategiesView() {
     }
     return map
   }, [accountStrategiesQuery.data])
-
-  const perfByStrategyId = useMemo(() => {
-    const map = new Map<number, typeof perfQuery.data extends (infer T)[] | undefined ? T : never>()
-    for (const p of perfQuery.data ?? []) {
-      map.set(p.strategy_id, p)
-    }
-    return map
-  }, [perfQuery.data])
-
-  const openPositionsByStrategyId = useMemo(() => {
-    const map = new Map<number, number>()
-    for (const tg of tradeGroupsQuery.data ?? []) {
-      if (tg.strategy_id != null) {
-        map.set(tg.strategy_id, (map.get(tg.strategy_id) ?? 0) + 1)
-      }
-    }
-    return map
-  }, [tradeGroupsQuery.data])
 
   const openCreateDrawer = () => {
     setEditingStrategy(null)
@@ -186,9 +158,6 @@ export function StrategiesView() {
                   <th className="px-3 py-2.5 font-medium">Structure</th>
                   <th className="px-3 py-2.5 font-medium">Rules &amp; Schedule</th>
                   <th className="px-3 py-2.5 font-medium">Attached Accounts</th>
-                  <th className="px-3 py-2.5 font-medium text-right">Open</th>
-                  <th className="px-3 py-2.5 font-medium text-right">Filled</th>
-                  <th className="px-3 py-2.5 font-medium text-right">Credit</th>
                   <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
@@ -196,8 +165,6 @@ export function StrategiesView() {
                 {strategies.map((strat) => {
                   const meta = getStrategyMeta(strat.structure)
                   const spec = strat.spec
-                  const perf = perfByStrategyId.get(strat.id)
-                  const openPosCount = openPositionsByStrategyId.get(strat.id) ?? 0
                   const symbols = spec?.symbols ?? []
                   const bindings = bindingsByStrategyId.get(strat.id) ?? []
                   const shortDelta = formatSpecShortDelta(spec)
@@ -279,18 +246,6 @@ export function StrategiesView() {
                             })}
                           </div>
                         )}
-                      </td>
-
-                      <td className="px-3 py-3 align-middle text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                        {openPosCount}
-                      </td>
-
-                      <td className="px-3 py-3 align-middle text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                        {perf?.filled_orders ?? 0}
-                      </td>
-
-                      <td className="px-3 py-3 align-middle text-right font-mono-num text-(--e-profit) whitespace-nowrap">
-                        {formatCurrency(perf?.credit_collected ?? 0, 0)}
                       </td>
 
                       <td className="pl-3 pr-4 py-3 align-middle whitespace-nowrap">

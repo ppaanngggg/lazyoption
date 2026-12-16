@@ -70,6 +70,8 @@ export interface AccountStrategyStats {
   openPositions: number
   filledOrders: number
   creditCollected: number
+  collateralDeployed: number
+  estimatedROC: number
 }
 
 export function isOptionSymbol(symbol: string): boolean {

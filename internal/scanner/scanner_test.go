@@ -38,31 +38,17 @@ func TestIsEquitySymbol(t *testing.T) {
 }
 
 func TestResolveStrategyTargets(t *testing.T) {
-	positions := []broker.Position{
-		{Symbol: "AAPL", Quantity: 200, CostBasis: 36400},              // 182.0/share, >=100
-		{Symbol: "MSFT", Quantity: 50, CostBasis: 20500},               // odd lot <100 -> ignored for auto-CC
-		{Symbol: "NVDA", Quantity: 100, CostBasis: 13000},              // 130.0/share, >=100
-		{Symbol: "SPY261218P00570000", Quantity: -1, CostBasis: -250},  // option -> ignored
-		{Symbol: "TSLA261218C00260000", Quantity: 100, CostBasis: 500}, // option -> ignored even with qty>=100
-	}
-
-	t.Run("CC keeps only strategy symbols and populates costBasis for >=100 equity positions", func(t *testing.T) {
+	t.Run("CC normalizes and deduplicates strategy symbols without account positions", func(t *testing.T) {
 		strat := store.StrategyRecord{
 			Structure: "cc",
-			Spec:      engine.StrategySpec{Symbols: []string{"aapl", "QQQ"}},
+			Spec:      engine.StrategySpec{Symbols: []string{"aapl", "QQQ", " AAPL ", ""}},
 		}
-		syms, cb := resolveStrategyTargets(strat, positions)
+		syms := resolveStrategyTargets(strat)
 		if len(syms) != 2 {
 			t.Fatalf("expected 2 symbols, got %v", syms)
 		}
 		if syms[0] != "AAPL" || syms[1] != "QQQ" {
 			t.Fatalf("unexpected symbol list: %v", syms)
-		}
-		if math.Abs(cb["AAPL"]-182.0) > 1e-6 || math.Abs(cb["NVDA"]-130.0) > 1e-6 {
-			t.Fatalf("unexpected cost basis map: %+v", cb)
-		}
-		if _, ok := cb["MSFT"]; ok {
-			t.Fatalf("expected odd-lot MSFT not to be in cost basis map: %+v", cb)
 		}
 	})
 
@@ -71,7 +57,7 @@ func TestResolveStrategyTargets(t *testing.T) {
 			Structure: "iron_condor",
 			Spec:      engine.StrategySpec{Symbols: []string{"SPY", "QQQ"}},
 		}
-		syms, _ := resolveStrategyTargets(strat, positions)
+		syms := resolveStrategyTargets(strat)
 		if len(syms) != 2 || syms[0] != "SPY" || syms[1] != "QQQ" {
 			t.Fatalf("expected [SPY QQQ], got %v", syms)
 		}
@@ -436,7 +422,7 @@ func TestScanner_NilFactoryReturnsErrNotConfigured(t *testing.T) {
 	sc := New(nil, nil)
 	creds := broker.Credentials{Provider: "alpaca", AccountID: "PK1", Token: "SK1"}
 
-	if _, err := sc.ScanStrategy(context.Background(), "manual", store.StrategyRecord{ID: 1, Name: "S1"}, creds, "sandbox", nil, 0, false); err != broker.ErrNotConfigured {
+	if _, err := sc.ScanStrategy(context.Background(), "manual", store.StrategyRecord{ID: 1, Name: "S1"}, creds, "sandbox"); err != broker.ErrNotConfigured {
 		t.Fatalf("expected ErrNotConfigured from ScanStrategy without factory, got %v", err)
 	}
 	if _, err := sc.Scan(context.Background(), "manual", nil); err != broker.ErrNotConfigured {

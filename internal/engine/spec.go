@@ -99,6 +99,7 @@ type CandidatePolicy struct {
 	MinCreditToWidth float64 `json:"min_credit_to_width,omitempty"` // net_credit / max_wing_width
 	MinAnnualReturn  float64 `json:"min_annual_return,omitempty"`
 	MinPOP           float64 `json:"min_pop,omitempty"`
+	AboveCostBasis   bool    `json:"above_cost_basis,omitempty" jsonschema:"Covered Call only: require call strike >= the target account's average share cost basis (enforced per account in executor)."`
 	RankBy           RankBy  `json:"rank_by,omitempty"`
 }
 

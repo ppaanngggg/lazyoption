@@ -61,7 +61,7 @@ type ExecutionStore interface {
 	CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error)
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
 	HasActiveOrderForAccountStrategyContracts(brokerAccountID, strategyID int64, contractKey string, today string) (bool, error)
-	GetStrategyPerformance() ([]StrategyPerformance, error)
+	GetStrategyPerformance(brokerAccountID *int64) ([]StrategyPerformance, error)
 
 	// Trade groups (virtual sub-ledger)
 	CreateTradeGroup(g TradeGroupRecord) (TradeGroupRecord, error)
@@ -104,6 +104,7 @@ type Store interface {
 	ListScanRuns(limit int) ([]ScanRunRecord, error)
 	ListScanRunsForAccount(brokerAccountID int64, limit int) ([]ScanRunRecord, error)
 	RecordAccountScanRuns(runID int64, strategyName string, brokerAccountIDs []int64) error
+	UpdateAccountScanRunOutcome(brokerAccountID, runID int64, orderCount int, errorMsg string) error
 	GetLatestCompletedScanRun() (*ScanRunRecord, error)
 
 	// Signals (counts)

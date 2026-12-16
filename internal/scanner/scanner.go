@@ -186,17 +186,15 @@ func (sc *Scanner) SetTreasuryBaseURL(url string) {
 }
 
 // ScanStrategy evaluates a single strategy once using explicit market-data credentials,
-// persists one ScanRun and one set of SignalRecords, and returns the outcome for downstream
-// fan-out to enabled auto account strategies.
+// persists one ScanRun and one set of pure market-driven SignalRecords (independent of
+// any account's positions, cost basis, or buying power), and returns the outcome for
+// downstream fan-out to enabled auto account strategies.
 func (sc *Scanner) ScanStrategy(
 	ctx context.Context,
 	triggerType string,
 	strat store.StrategyRecord,
 	mdCreds broker.Credentials,
 	mode string,
-	heldPositions []broker.Position,
-	optionBP float64,
-	hasAccountBP bool,
 ) (*ScanOutcome, error) {
 	if triggerType == "" {
 		triggerType = "scheduled"
@@ -230,7 +228,7 @@ func (sc *Scanner) ScanStrategy(
 		EvaluatedAt: now.UTC().Format(time.RFC3339),
 	}
 
-	stratSignals, stratDiags, evalErr := sc.evaluateStrategy(ctx, mdClient, strat, heldPositions, optionBP, hasAccountBP, now, run.ID, rateForDTE)
+	stratSignals, stratDiags, evalErr := sc.evaluateStrategy(ctx, mdClient, strat, now, run.ID, rateForDTE)
 	diag.Symbols = append(diag.Symbols, stratDiags...)
 	var scanErrors []string
 	if evalErr != nil {
@@ -263,14 +261,11 @@ func (sc *Scanner) ScanStrategy(
 	}
 
 	return &ScanOutcome{
-		Run:          run,
-		Strategies:   []store.StrategyRecord{strat},
-		Positions:    heldPositions,
-		OptionBP:     optionBP,
-		HasAccountBP: hasAccountBP,
-		Mode:         runMode,
-		ScanErrors:   scanErrors,
-		Diagnostics:  diag,
+		Run:         run,
+		Strategies:  []store.StrategyRecord{strat},
+		Mode:        runMode,
+		ScanErrors:  scanErrors,
+		Diagnostics: diag,
 	}, nil
 }
 
@@ -352,7 +347,7 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 	}
 
 	for _, strat := range strategies {
-		stratSignals, stratDiags, err := sc.evaluateStrategy(ctx, mdClient, strat, accCtx.Positions, accCtx.OptionBP, accCtx.HasAccountBP, now, run.ID, rateForDTE)
+		stratSignals, stratDiags, err := sc.evaluateStrategy(ctx, mdClient, strat, now, run.ID, rateForDTE)
 		diag.Symbols = append(diag.Symbols, stratDiags...)
 		if err != nil {
 			scanErrors = append(scanErrors, fmt.Sprintf("strategy %d (%s): %v", strat.ID, strat.Name, err))
@@ -407,14 +402,11 @@ func (sc *Scanner) evaluateStrategy(
 	ctx context.Context,
 	client broker.MarketDataProvider,
 	strat store.StrategyRecord,
-	positions []broker.Position,
-	optionBP float64,
-	hasAccountBP bool,
 	now time.Time,
 	runID int64,
 	rateForDTE func(dte int) float64,
 ) ([]store.SignalRecord, []SymbolDiagnostic, error) {
-	symbols, costBasisBySym := resolveStrategyTargets(strat, positions)
+	symbols := resolveStrategyTargets(strat)
 	if len(symbols) == 0 {
 		return nil, nil, nil
 	}
@@ -627,9 +619,6 @@ func (sc *Scanner) evaluateStrategy(
 
 		mktCtx := engine.MarketContext{
 			UnderlyingPrice: quotes[sym],
-			CostBasis:       costBasisBySym[sym],
-			OptionBP:        optionBP,
-			HasAccountBP:    hasAccountBP,
 			RiskFreeRate:    lastRate,
 			Now:             now,
 		}
@@ -767,35 +756,22 @@ func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Confi
 }
 
 
-func resolveStrategyTargets(strat store.StrategyRecord, positions []broker.Position) ([]string, map[string]float64) {
+func resolveStrategyTargets(strat store.StrategyRecord) []string {
 	seen := make(map[string]struct{})
 	var symbols []string
-	costBasis := make(map[string]float64)
 
-	addSymbol := func(raw string) string {
+	for _, raw := range strat.Spec.Symbols {
 		sym := strings.ToUpper(strings.TrimSpace(raw))
 		if sym == "" {
-			return ""
+			continue
 		}
 		if _, ok := seen[sym]; !ok {
 			seen[sym] = struct{}{}
 			symbols = append(symbols, sym)
 		}
-		return sym
 	}
 
-	for _, s := range strat.Spec.Symbols {
-		addSymbol(s)
-	}
-
-	for _, pos := range positions {
-		if pos.Quantity >= 100 && isEquitySymbol(pos.Symbol) && pos.CostBasis > 0 {
-			sym := strings.ToUpper(strings.TrimSpace(pos.Symbol))
-			costBasis[sym] = pos.CostBasis / pos.Quantity
-		}
-	}
-
-	return symbols, costBasis
+	return symbols
 }
 
 func isEquitySymbol(sym string) bool {

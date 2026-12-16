@@ -745,7 +745,7 @@ func (s *Service) executeExperimentAsync(
 		})
 	}
 
-	perf, err := memStore.GetStrategyPerformance()
+	perf, err := memStore.GetStrategyPerformance(nil)
 	if err != nil || perf == nil {
 		perf = []store.StrategyPerformance{}
 	}

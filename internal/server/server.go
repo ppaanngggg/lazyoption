@@ -74,6 +74,7 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Post("/broker-accounts/{id}/broker-orders/{brokerOrderId}/cancel", s.handleCancelBrokerAccountOrder)
 		r.Post("/broker-accounts/{id}/trade-groups/claim", s.handleClaimBrokerPosition)
 		r.Get("/broker-accounts/{id}/strategies", s.handleListBrokerAccountStrategies)
+		r.Get("/broker-accounts/{id}/strategies/performance", s.handleBrokerAccountStrategyPerformance)
 		r.Put("/broker-accounts/{id}/strategies/{strategyId}", s.handleUpsertAccountStrategy)
 		r.Delete("/broker-accounts/{id}/strategies/{strategyId}", s.handleDeleteAccountStrategy)
 		r.Get("/account-strategies", s.handleListAccountStrategies)

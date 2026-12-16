@@ -276,6 +276,7 @@ export interface CandidatePolicy {
   min_credit_to_width?: number
   min_annual_return?: number
   min_pop?: number
+  above_cost_basis?: boolean
   rank_by?: RankBy
 }
 
@@ -1494,7 +1495,14 @@ export const api = {
     request<void>(`/api/strategies/${id}`, {
       method: 'DELETE',
     }),
-  getStrategyPerformance: () => request<StrategyPerformance[]>('/api/strategies/performance'),
+  getStrategyPerformance: (brokerAccountId?: number | null) =>
+    brokerAccountId != null
+      ? request<StrategyPerformance[]>(
+          `/api/broker-accounts/${brokerAccountId}/strategies/performance`,
+        )
+      : request<StrategyPerformance[]>('/api/strategies/performance'),
+  getAccountStrategyPerformance: (accountId: number) =>
+    request<StrategyPerformance[]>(`/api/broker-accounts/${accountId}/strategies/performance`),
 
   // Account-Strategy Bindings
   getAccountStrategies: (

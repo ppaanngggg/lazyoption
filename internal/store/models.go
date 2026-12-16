@@ -139,7 +139,8 @@ type SignalFilter struct {
 	Structure       string
 	Symbol          string
 	OnlyAffordable  bool
-	SortBy          string // "annual_return", "net_credit", "time" (default preserves rank order)
+	MaxCollateral   *float64 // optional SQL pushdown cap (collateral <= MaxCollateral) for dynamic per-account affordability
+	SortBy          string   // "annual_return", "net_credit", "time" (default preserves rank order)
 	SortDir         string // "asc" or "desc"
 	Limit           int
 	Offset          int

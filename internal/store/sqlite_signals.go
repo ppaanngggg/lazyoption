@@ -140,13 +140,27 @@ func (s *SQLiteStore) RecordAccountScanRuns(runID int64, strategyName string, br
 	return tx.Commit()
 }
 
+// UpdateAccountScanRunOutcome persists per-account execution outcome (order count and error message)
+// for a scan run delivered to brokerAccountID so accounts never see another account's errors or order counts.
+func (s *SQLiteStore) UpdateAccountScanRunOutcome(brokerAccountID, runID int64, orderCount int, errorMsg string) error {
+	if brokerAccountID <= 0 || runID <= 0 {
+		return nil
+	}
+	_, err := s.db.Exec(
+		`UPDATE account_scan_runs SET order_count = ?, error_msg = ? WHERE broker_account_id = ? AND run_id = ?`,
+		orderCount, errorMsg, brokerAccountID, runID,
+	)
+	return err
+}
+
 // ListScanRunsForAccount returns recent scan runs delivered to a specific broker account, newest first.
+// OrderCount and ErrorMsg reflect this account's own execution outcome from account_scan_runs.
 func (s *SQLiteStore) ListScanRunsForAccount(brokerAccountID int64, limit int) ([]ScanRunRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := s.db.Query(
-		`SELECT sr.id, sr.trigger_type, sr.strategy_id, COALESCE(NULLIF(asr.strategy_name, ''), st.name, ''), sr.mode, sr.status, sr.signal_count, sr.order_count, sr.error_msg, sr.diagnostics_json, sr.started_at, sr.finished_at
+		`SELECT sr.id, sr.trigger_type, sr.strategy_id, COALESCE(NULLIF(asr.strategy_name, ''), st.name, ''), sr.mode, sr.status, sr.signal_count, asr.order_count, asr.error_msg, sr.diagnostics_json, sr.started_at, sr.finished_at
 		 FROM scan_runs sr
 		 INNER JOIN account_scan_runs asr ON asr.run_id = sr.id
 		 LEFT JOIN strategies st ON st.id = sr.strategy_id
@@ -387,6 +401,10 @@ func appendSignalFilterClauses(clauses []string, args []any, f SignalFilter) ([]
 	}
 	if f.OnlyAffordable {
 		clauses = append(clauses, "s.sufficient_bp = 1")
+	}
+	if f.MaxCollateral != nil {
+		clauses = append(clauses, "s.collateral <= ?")
+		args = append(args, *f.MaxCollateral+1e-9)
 	}
 	return clauses, args
 }

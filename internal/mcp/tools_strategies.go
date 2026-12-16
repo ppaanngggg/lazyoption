@@ -25,6 +25,10 @@ type strategyPerformanceOutput struct {
 	Count       int                         `json:"count"`
 }
 
+type strategyPerformanceInput struct {
+	BrokerAccountID *int64 `json:"broker_account_id,omitempty" jsonschema:"Optional broker account ID to scope strategy performance metrics to a single account. Omit to aggregate across all accounts."`
+}
+
 type strategyIDInput struct {
 	ID int64 `json:"id" jsonschema:"Strategy ID"`
 }
@@ -66,12 +70,12 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_performance",
-		Description: "Get aggregated order counts, credit collected, collateral deployed, and estimated ROC per strategy.",
+		Description: "Get aggregated order counts, credit collected, collateral deployed, and estimated ROC per strategy. Pass broker_account_id to scope performance metrics to a single broker account.",
 		Annotations: readOnlyAnn("Strategy Performance", false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, strategyPerformanceOutput, error) {
-		perf, err := svc.GetStrategyPerformance()
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in strategyPerformanceInput) (*mcp.CallToolResult, strategyPerformanceOutput, error) {
+		perf, err := svc.GetStrategyPerformance(in.BrokerAccountID)
 		if err != nil {
-			return nil, strategyPerformanceOutput{}, err
+			return nil, strategyPerformanceOutput{}, wrapToolError("strategy_performance", err)
 		}
 		if perf == nil {
 			perf = []store.StrategyPerformance{}

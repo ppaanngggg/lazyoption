@@ -17,6 +17,7 @@ import type {
 } from '../../lib/api'
 import {
   formatCurrency,
+  formatPct,
   formatSignedCurrency,
   getStrategyMeta,
   pnlToneClass,
@@ -431,6 +432,11 @@ export function AccountDetailView({
                   <th className="px-3 py-2.5 font-medium text-right">Open</th>
                   <th className="px-3 py-2.5 font-medium text-right">Filled</th>
                   <th className="px-3 py-2.5 font-medium text-right">Credit</th>
+                  <th className="px-3 py-2.5 font-medium text-right">
+                    <span className="inline-flex items-center justify-end gap-1">
+                      Est. ROC <InfoTip term="est_roc" />
+                    </span>
+                  </th>
                   <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
@@ -524,6 +530,11 @@ export function AccountDetailView({
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
                         {formatCurrency(stats?.creditCollected ?? 0)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary)">
+                        {stats && stats.collateralDeployed > 0
+                          ? formatPct(stats.estimatedROC)
+                          : '—'}
                       </td>
                       <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
                         <button

@@ -116,7 +116,11 @@ func (s *Service) DeleteStrategy(id int64) error {
 	return nil
 }
 
-// GetStrategyPerformance returns aggregated execution metrics per strategy.
-func (s *Service) GetStrategyPerformance() ([]store.StrategyPerformance, error) {
-	return s.store.GetStrategyPerformance()
+// GetStrategyPerformance returns aggregated execution metrics per strategy,
+// optionally scoped to a single brokerAccountID.
+func (s *Service) GetStrategyPerformance(brokerAccountID *int64) ([]store.StrategyPerformance, error) {
+	if brokerAccountID != nil && *brokerAccountID <= 0 {
+		return nil, invalidInput("invalid broker_account_id")
+	}
+	return s.store.GetStrategyPerformance(brokerAccountID)
 }

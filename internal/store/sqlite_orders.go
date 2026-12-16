@@ -524,22 +524,50 @@ func (s *SQLiteStore) HasActiveOrderForAccountStrategyContracts(brokerAccountID,
 }
 
 // GetStrategyPerformance aggregates order metrics per strategy directly in SQL without row-limit truncation.
-func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
-	strategies, err := s.ListStrategies()
-	if err != nil {
-		return nil, err
+// When brokerAccountID is non-nil, metrics are scoped strictly to that broker account (seeding strategies
+// currently bound to the account plus any strategies with historical orders on that account).
+func (s *SQLiteStore) GetStrategyPerformance(brokerAccountID *int64) ([]StrategyPerformance, error) {
+	byID := make(map[int64]*StrategyPerformance)
+	var ordered []*StrategyPerformance
+
+	if brokerAccountID != nil {
+		bindings, err := s.ListAccountStrategies(AccountStrategyFilter{BrokerAccountID: brokerAccountID})
+		if err != nil {
+			return nil, err
+		}
+		for _, b := range bindings {
+			if _, exists := byID[b.StrategyID]; exists {
+				continue
+			}
+			perf := &StrategyPerformance{
+				StrategyID:   b.StrategyID,
+				StrategyName: b.StrategyName,
+				Structure:    b.StrategyStructure,
+			}
+			byID[b.StrategyID] = perf
+			ordered = append(ordered, perf)
+		}
+	} else {
+		strategies, err := s.ListStrategies()
+		if err != nil {
+			return nil, err
+		}
+		for _, st := range strategies {
+			perf := &StrategyPerformance{
+				StrategyID:   st.ID,
+				StrategyName: st.Name,
+				Structure:    st.Structure,
+			}
+			byID[st.ID] = perf
+			ordered = append(ordered, perf)
+		}
 	}
 
-	byID := make(map[int64]*StrategyPerformance, len(strategies))
-	ordered := make([]*StrategyPerformance, 0, len(strategies))
-	for _, st := range strategies {
-		perf := &StrategyPerformance{
-			StrategyID:   st.ID,
-			StrategyName: st.Name,
-			Structure:    st.Structure,
-		}
-		byID[st.ID] = perf
-		ordered = append(ordered, perf)
+	whereClause := "WHERE strategy_id IS NOT NULL"
+	var args []any
+	if brokerAccountID != nil {
+		whereClause += " AND broker_account_id = ?"
+		args = append(args, *brokerAccountID)
 	}
 
 	query := `SELECT
@@ -559,11 +587,11 @@ func (s *SQLiteStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
 			WHEN LOWER(status) IN ('filled', 'open', 'pending', 'partially_filled') AND LOWER(order_intent) != 'close' THEN collateral
 			ELSE 0 END), 0) AS collateral_deployed
 	FROM trade_orders
-	WHERE strategy_id IS NOT NULL
+	` + whereClause + `
 	GROUP BY strategy_id
 	ORDER BY strategy_id ASC`
 
-	rows, err := s.db.Query(query)
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

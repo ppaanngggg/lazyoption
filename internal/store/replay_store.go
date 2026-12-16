@@ -784,7 +784,7 @@ func (r *ReplayStore) HasActiveOrderForAccountStrategyContracts(brokerAccountID,
 	return false, nil
 }
 
-func (r *ReplayStore) GetStrategyPerformance() ([]StrategyPerformance, error) {
+func (r *ReplayStore) GetStrategyPerformance(_ *int64) ([]StrategyPerformance, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 

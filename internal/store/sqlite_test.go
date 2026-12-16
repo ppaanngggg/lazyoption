@@ -350,7 +350,7 @@ func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
 		t.Fatalf("update trade order status: %v", err)
 	}
 
-	perfs, err := st.GetStrategyPerformance()
+	perfs, err := st.GetStrategyPerformance(nil)
 	if err != nil || len(perfs) != 1 {
 		t.Fatalf("get strategy performance: %+v err=%v", perfs, err)
 	}
@@ -396,7 +396,7 @@ func TestGetStrategyPerformance_UncappedOver1000Orders(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 
-	perfs, err := st.GetStrategyPerformance()
+	perfs, err := st.GetStrategyPerformance(nil)
 	if err != nil || len(perfs) != 1 {
 		t.Fatalf("GetStrategyPerformance: %+v err=%v", perfs, err)
 	}

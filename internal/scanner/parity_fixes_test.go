@@ -148,8 +148,8 @@ func TestScanner_ExhaustedOptionBP_PriorCloseRegularBound_And_Replay0930GapAndMi
 	if err != nil || len(sigs) != 1 {
 		t.Fatalf("expected 1 signal passing 09:30:00 +1.0%% gap filter, got len=%d err=%v (diags=%+v)", len(sigs), err, outcome.Diagnostics)
 	}
-	if sigs[0].SufficientBP {
-		t.Fatal("expected SufficientBP=false when OptionBP is exhausted (0)")
+	if !sigs[0].SufficientBP {
+		t.Fatal("expected pure market-driven signal to have SufficientBP=true (account BP is evaluated in Executor/ListSignals)")
 	}
 	if len(sigs[0].Legs) != 1 || math.Abs(sigs[0].Legs[0].MinPriceIncrement-0.05) > 1e-9 {
 		t.Fatalf("expected SignalLegRecord.MinPriceIncrement=0.05 from OptionDefinition, got %+v", sigs[0].Legs)

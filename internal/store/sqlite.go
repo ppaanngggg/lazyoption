@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS account_scan_runs (
 	broker_account_id INTEGER NOT NULL,
 	run_id INTEGER NOT NULL,
 	strategy_name TEXT NOT NULL DEFAULT '',
+	order_count INTEGER NOT NULL DEFAULT 0,
+	error_msg TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (broker_account_id, run_id)
 );
 

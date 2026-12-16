@@ -19,6 +19,8 @@ export const queryKeys = {
   strategies: ['strategies'] as const,
   strategyPresets: ['strategy-presets'] as const,
   strategyPerformance: ['strategy-performance'] as const,
+  accountStrategyPerformance: (accountId: number | null) =>
+    ['strategy-performance', 'account', accountId] as const,
   scanRuns: ['scan-runs'] as const,
   accountScanRuns: (accountId: number | null) => ['scan-runs', 'account', accountId] as const,
   signals: (

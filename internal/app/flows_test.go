@@ -185,7 +185,7 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 		t.Fatalf("unexpected created trade group: %+v", group)
 	}
 
-	perf, err := svc.GetStrategyPerformance()
+	perf, err := svc.GetStrategyPerformance(nil)
 	if err != nil {
 		t.Fatalf("GetStrategyPerformance: %v", err)
 	}

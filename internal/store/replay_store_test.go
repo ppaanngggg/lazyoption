@@ -186,7 +186,7 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 	}
 
 	// Strategy performance aggregation
-	perfs, err := rs.GetStrategyPerformance()
+	perfs, err := rs.GetStrategyPerformance(nil)
 	if err != nil || len(perfs) != 1 {
 		t.Fatalf("GetStrategyPerformance = (%+v, %v)", perfs, err)
 	}

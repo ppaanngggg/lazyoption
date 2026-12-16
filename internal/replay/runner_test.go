@@ -257,7 +257,7 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 	}
 
 	// Verify persisted orders & strategy performance in SQLite store.
-	perf, err := st.GetStrategyPerformance()
+	perf, err := st.GetStrategyPerformance(nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -553,17 +553,31 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 					continue
 				}
 
-				// Covered Call per-account guard: prevent cross-account unionPositions contamination
-				// from writing naked calls on accounts that don't actually hold the underlying shares.
+				// Covered Call per-account guard: validate share ownership and optional above_cost_basis
+				// strictly against this target account's own real positions (both live and replay).
 				if strings.EqualFold(strat.Structure, "cc") || strings.EqualFold(sig.Structure, "cc") {
 					ownedShares := 0.0
+					totalCostBasis := 0.0
 					for _, pos := range rt.acct.Positions {
 						if strings.EqualFold(strings.TrimSpace(pos.Symbol), strings.TrimSpace(sig.Symbol)) && pos.Quantity > 0 {
 							ownedShares += pos.Quantity
+							if pos.CostBasis > 0 {
+								totalCostBasis += pos.CostBasis
+							}
 						}
 					}
 					if ownedShares < float64(100*qty) {
 						continue
+					}
+					if strat.Spec.Constraints.AboveCostBasis && totalCostBasis > 0 {
+						avgCostBasis := totalCostBasis / ownedShares
+						callStrike := sig.Strike
+						if callStrike <= 0 && len(sig.Legs) > 0 {
+							callStrike = sig.Legs[0].Strike
+						}
+						if callStrike > 0 && callStrike < avgCostBasis-1e-9 {
+							continue
+						}
 					}
 				}
 
