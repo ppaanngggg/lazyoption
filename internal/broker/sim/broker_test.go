@@ -1733,6 +1733,72 @@ func TestMarketCloseOrder_MissingDeadFarOTMWingQuoteStillFills(t *testing.T) {
 	}
 }
 
+func TestMarketCloseOrder_MissingShortLegQuoteDoesNotStripExtrinsicBeforeClose(t *testing.T) {
+	ctx := context.Background()
+	loc, _ := time.LoadLocation("America/New_York")
+	// 2025-01-30 09:30:00 ET: 1 full DTE remaining before 2025-01-31 expiration.
+	tOpen := time.Date(2025, 1, 30, 9, 30, 0, 0, loc)
+	clock := NewClock(tOpen)
+
+	shortPut := "SPY   250131P00603000"
+	shortCall := "SPY   250131C00603000"
+	longPut := "SPY   250131P00593000"
+	longCall := "SPY   250131C00613000"
+
+	// At 09:30:00 ET, OPRA quotes for 1DTE options have not arrived yet (empty chain).
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 603.98},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2025-01-31": {},
+		},
+	}
+	b := New(clock, md, Config{InitialCash: 100000})
+
+	closeResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+			{Action: "buy_to_close", OptionSymbol: shortCall, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longCall, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder(IB close): %v", err)
+	}
+
+	if _, err := b.Step(ctx, tOpen); err != nil {
+		t.Fatalf("Step(09:30): %v", err)
+	}
+	orders, _ := b.GetOrders(ctx, "sim")
+	if len(orders) != 1 || orders[0].ID != closeResp.ID {
+		t.Fatalf("unexpected orders: %+v", orders)
+	}
+	if orders[0].Status != "open" {
+		t.Fatalf("1DTE market close at 09:30 ET with missing short-leg quotes must stay open (not fill at intrinsic), got status=%q net=%v", orders[0].Status, orders[0].NetFillCredit)
+	}
+
+	// Next tick (09:31 ET): OPRA quotes arrive -> order fills at real market quotes.
+	tNext := time.Date(2025, 1, 30, 9, 31, 0, 0, loc)
+	md.chains["SPY|2025-01-31"] = []broker.OptionContract{
+		{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 603, ExpirationDate: "2025-01-31", Bid: 4.10, Ask: 4.20},
+		{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 593, ExpirationDate: "2025-01-31", Bid: 0.45, Ask: 0.55},
+		{Symbol: shortCall, Underlying: "SPY", OptionType: "call", Strike: 603, ExpirationDate: "2025-01-31", Bid: 2.75, Ask: 2.85},
+		{Symbol: longCall, Underlying: "SPY", OptionType: "call", Strike: 613, ExpirationDate: "2025-01-31", Bid: 0.50, Ask: 0.60},
+	}
+	if _, err := b.Step(ctx, tNext); err != nil {
+		t.Fatalf("Step(09:31): %v", err)
+	}
+	orders, _ = b.GetOrders(ctx, "sim")
+	// Natural close debit = (4.20 + 2.85) - (0.45 + 0.50) = 6.10 -> NetFillCredit = -6.10
+	if orders[0].Status != "filled" || orders[0].NetFillCredit == nil || math.Abs(*orders[0].NetFillCredit-(-6.10)) > 1e-6 {
+		t.Fatalf("1DTE market close at 09:31 ET: got status=%q net=%v, want filled / -6.10", orders[0].Status, orders[0].NetFillCredit)
+	}
+}
+
 func TestSimBroker_GetOrder(t *testing.T) {
 	t0 := time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
 	clk := NewClock(t0)

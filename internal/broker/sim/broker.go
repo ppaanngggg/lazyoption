@@ -1447,8 +1447,12 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 						px = math.Max(0, intrinsic)
 						ok = true
 					} else if isBuyAction(l.Action) {
-						px = math.Max(0.01, intrinsic)
-						ok = true
+						// Never strip extrinsic value from a short leg while meaningful time remains;
+						// only fall back to intrinsic on expiration day within 15 minutes of close.
+						if expClose, err := expirationCloseTime(occ.Expiration, nyLocation()); err == nil && expClose.Sub(t) <= 15*time.Minute {
+							px = math.Max(0.01, intrinsic)
+							ok = true
+						}
 					}
 				}
 			}
