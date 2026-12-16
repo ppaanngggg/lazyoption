@@ -1007,10 +1007,11 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 
 		// PersistExperimentRun atomically persists in-memory replay artifacts with FK ID remapping.
 		expBatch, err := st.CreateExperiment(ExperimentRecord{
-			Name:     "Atomic Persist",
-			Status:   "running",
-			FromDate: "2026-11-01",
-			ToDate:   "2026-11-02",
+			Name:               "Atomic Persist",
+			Status:             "running",
+			FromDate:           "2026-11-01",
+			ToDate:             "2026-11-02",
+			StrategiesSnapshot: []StrategyRecord{{ID: -1, Name: "Ad-hoc BPS"}},
 		})
 		if err != nil {
 			t.Fatalf("CreateExperiment expBatch: %v", err)
@@ -1069,12 +1070,12 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 
 		// Verify all explicit experiment artifact query methods directly on Store.
 		expRuns, err := st.ListExperimentScanRuns(expBatch.ID, 10)
-		if err != nil || len(expRuns) != 1 {
-			t.Fatalf("ListExperimentScanRuns = (%d, %v), want 1", len(expRuns), err)
+		if err != nil || len(expRuns) != 1 || expRuns[0].StrategyName != "Ad-hoc BPS" {
+			t.Fatalf("ListExperimentScanRuns = (%+v, %v), want 1 with StrategyName=Ad-hoc BPS", expRuns, err)
 		}
 		expSigs, expSigTotal, err := st.QueryExperimentSignals(expBatch.ID, SignalFilter{Symbol: "SPY"})
-		if err != nil || len(expSigs) != 1 || expSigTotal != 1 {
-			t.Fatalf("QueryExperimentSignals = (%d, total=%d, %v), want 1", len(expSigs), expSigTotal, err)
+		if err != nil || len(expSigs) != 1 || expSigTotal != 1 || expSigs[0].StrategyName != "Ad-hoc BPS" {
+			t.Fatalf("QueryExperimentSignals = (%+v, total=%d, %v), want 1 with StrategyName=Ad-hoc BPS", expSigs, expSigTotal, err)
 		}
 		gotExpSig, err := st.GetExperimentSignal(expBatch.ID, expSigs[0].ID)
 		if err != nil || gotExpSig == nil || gotExpSig.ID != expSigs[0].ID {
