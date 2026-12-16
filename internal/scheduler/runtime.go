@@ -53,17 +53,17 @@ type workerHandle struct {
 type Runtime struct {
 	cfg RuntimeConfig
 
-	reconcileMu     sync.Mutex
-	mu              sync.Mutex
-	rootCtx         context.Context
-	rootCancel      context.CancelFunc
-	coordDone       chan struct{}
-	strategyWorkers map[int64]*workerHandle
-	positionWorkers map[int64]*workerHandle
+	reconcileMu         sync.Mutex
+	mu                  sync.Mutex
+	rootCtx             context.Context
+	rootCancel          context.CancelFunc
+	coordDone           chan struct{}
+	strategyWorkers     map[int64]*workerHandle
+	positionWorkers     map[int64]*workerHandle
 	lastEODDay          string
 	lastSettlementCheck time.Time
 	lastDriftCheck      time.Time
-	wg              sync.WaitGroup
+	wg                  sync.WaitGroup
 }
 
 // NewRuntime creates a new Runtime coordinator.

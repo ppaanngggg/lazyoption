@@ -52,8 +52,8 @@ type comparePortfoliosInput struct {
 
 var (
 	allocationModeEnums = []any{app.AllocationModeMarginNormalized, app.AllocationModeLotMultipliers, app.AllocationModeAccountEquity}
-	dateAlignmentEnums = []any{app.DateAlignmentOverlap, app.DateAlignmentUnion}
-	weightingModeEnums = []any{app.WeightingModeManual, app.WeightingModeEqual, app.WeightingModeInverseVol}
+	dateAlignmentEnums  = []any{app.DateAlignmentOverlap, app.DateAlignmentUnion}
+	weightingModeEnums  = []any{app.WeightingModeManual, app.WeightingModeEqual, app.WeightingModeInverseVol}
 )
 
 func registerPortfolioTools(s *mcp.Server, svc *app.Service, opts Options) {
@@ -117,8 +117,8 @@ func registerPortfolioTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "portfolio_create",
 		Description: "Create and persist an immutable saved strategy portfolio from 2 to 10 completed backtest experiments. Computes aligned blended equity curve (overlap default or union), manual/equal/inverse_vol weights, constituent return & variance risk contributions, correlation matrix, monthly returns, and offline benchmark Beta/Downside Beta/Alpha/Stress-Day metrics.",
 		InputSchema: schemaWithEnums[createPortfolioInput](map[string][]any{
-			"date_alignment": dateAlignmentEnums,
-			"weighting_mode": weightingModeEnums,
+			"date_alignment":  dateAlignmentEnums,
+			"weighting_mode":  weightingModeEnums,
 			"allocation_mode": allocationModeEnums,
 		}),
 		Annotations: writeAnn("Create Portfolio", false, false),

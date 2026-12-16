@@ -586,116 +586,116 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 					continue
 				}
 
-			sigKey := contractSignature(sig.Legs)
-			var dup bool
-			var err error
-			if rt.acct.BrokerAccountID != nil {
-				dup, err = e.store.HasActiveOrderForAccountStrategyContracts(*rt.acct.BrokerAccountID, strat.ID, sigKey, today)
-			} else {
-				dup, err = e.store.HasActiveOrderForContracts(strat.ID, sigKey, today)
-			}
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("strategy %d (%s): dedupe check: %v", strat.ID, strat.Name, err))
-				continue
-			}
-			if dup {
-				continue
-			}
-			if _, hasOpenGroup := openGroupKeys[sigKey]; hasOpenGroup {
-				continue
-			}
-
-			hasOppositeConflict := false
-			for _, leg := range sig.Legs {
-				contract := normalizeOCCContract(leg.ContractSymbol)
-				if contract == "" {
+				sigKey := contractSignature(sig.Legs)
+				var dup bool
+				var err error
+				if rt.acct.BrokerAccountID != nil {
+					dup, err = e.store.HasActiveOrderForAccountStrategyContracts(*rt.acct.BrokerAccountID, strat.ID, sigKey, today)
+				} else {
+					dup, err = e.store.HasActiveOrderForContracts(strat.ID, sigKey, today)
+				}
+				if err != nil {
+					warnings = append(warnings, fmt.Sprintf("strategy %d (%s): dedupe check: %v", strat.ID, strat.Name, err))
 					continue
 				}
-				newSide := legOpenSide(leg.Action)
-				if existingSide, ok := rt.contractSides[contract]; ok && existingSide != 0 && newSide != 0 && existingSide != newSide {
-					hasOppositeConflict = true
-					break
+				if dup {
+					continue
 				}
-			}
-			if hasOppositeConflict {
-				continue
-			}
-
-			isPenny := true
-			if pp, ok := rt.client.(broker.PennyProgramProvider); ok {
-				if v, known := pp.IsPennyProgram(sig.Symbol); known {
-					isPenny = v
+				if _, hasOpenGroup := openGroupKeys[sigKey]; hasOpenGroup {
+					continue
 				}
-			}
-			req := buildOrderRequestWithTick(sig, qty, strat.Spec.Entry.OrderType, "day", strat.ID, isPenny)
-			clientTag := nextClientTag(e.now())
-			req.Tag = clientTag
-			sigID := sig.ID
-			runIDCopy := in.RunID
-			stratID := strat.ID
 
-			orderRec := store.TradeOrderRecord{
-				StrategyID:        &stratID,
-				StrategyName:      strat.Name,
-				BrokerAccountID:   rt.acct.BrokerAccountID,
-				BrokerAccountName: rt.acct.BrokerAccountName,
-				SignalID:          &sigID,
-				RunID:             &runIDCopy,
-				ClientTag:         clientTag,
-				Mode:              rt.acct.Mode,
-				Symbol:            sig.Symbol,
-				Structure:         sig.Structure,
-				Expiration:        sig.Expiration,
-				Legs:              sig.Legs,
-				ContractKey:       sigKey,
-				Quantity:          qty,
-				OrderType:         req.OrderType,
-				Duration:          req.Duration,
-				LimitPrice:        req.Price,
-				InitialLimitPrice: req.Price,
-				Collateral:        requiredBP,
-				MaxProfit:         sig.MaxProfit * float64(qty),
-				MaxLoss:           sig.MaxLoss * float64(qty),
-				Status:            "submitting",
-				TriggerSource:     "auto",
-			}
-
-			createdOrder, cErr := e.store.CreateTradeOrder(orderRec)
-			if cErr != nil {
-				warnings = append(warnings, fmt.Sprintf("strategy %d (%s) persist submitting order failed: %v", strat.ID, strat.Name, cErr))
-				continue
-			}
-
-			resp, err := rt.client.PlaceOrder(ctx, rt.acct.AccountID, req)
-			if err != nil {
-				if uErr := e.store.UpdateTradeOrderSubmission(createdOrder.ID, "", "rejected", err.Error()); uErr != nil {
-					log.Printf("executor: failed to mark order #%d rejected: %v", createdOrder.ID, uErr)
+				hasOppositeConflict := false
+				for _, leg := range sig.Legs {
+					contract := normalizeOCCContract(leg.ContractSymbol)
+					if contract == "" {
+						continue
+					}
+					newSide := legOpenSide(leg.Action)
+					if existingSide, ok := rt.contractSides[contract]; ok && existingSide != 0 && newSide != 0 && existingSide != newSide {
+						hasOppositeConflict = true
+						break
+					}
 				}
-				warnings = append(warnings, fmt.Sprintf("strategy %d (%s) order rejected: %v", strat.ID, strat.Name, err))
-				if strings.Contains(strings.ToLower(err.Error()), "insufficient") && strings.Contains(strings.ToLower(err.Error()), "buying power") {
-					break
+				if hasOppositeConflict {
+					continue
 				}
-				continue
-			}
 
-			if uErr := e.store.UpdateTradeOrderSubmission(createdOrder.ID, resp.ID, "open", ""); uErr != nil {
-				log.Printf("executor: failed to record placed order #%d (%s): %v", createdOrder.ID, resp.ID, uErr)
-			}
-
-			if rt.acct.HasAccountBP {
-				rt.remainingBP -= requiredBP
-			}
-			openGroupKeys[sigKey] = struct{}{}
-			for _, leg := range sig.Legs {
-				contract := normalizeOCCContract(leg.ContractSymbol)
-				newSide := legOpenSide(leg.Action)
-				if contract != "" && newSide != 0 {
-					rt.contractSides[contract] = newSide
+				isPenny := true
+				if pp, ok := rt.client.(broker.PennyProgramProvider); ok {
+					if v, known := pp.IsPennyProgram(sig.Symbol); known {
+						isPenny = v
+					}
 				}
+				req := buildOrderRequestWithTick(sig, qty, strat.Spec.Entry.OrderType, "day", strat.ID, isPenny)
+				clientTag := nextClientTag(e.now())
+				req.Tag = clientTag
+				sigID := sig.ID
+				runIDCopy := in.RunID
+				stratID := strat.ID
+
+				orderRec := store.TradeOrderRecord{
+					StrategyID:        &stratID,
+					StrategyName:      strat.Name,
+					BrokerAccountID:   rt.acct.BrokerAccountID,
+					BrokerAccountName: rt.acct.BrokerAccountName,
+					SignalID:          &sigID,
+					RunID:             &runIDCopy,
+					ClientTag:         clientTag,
+					Mode:              rt.acct.Mode,
+					Symbol:            sig.Symbol,
+					Structure:         sig.Structure,
+					Expiration:        sig.Expiration,
+					Legs:              sig.Legs,
+					ContractKey:       sigKey,
+					Quantity:          qty,
+					OrderType:         req.OrderType,
+					Duration:          req.Duration,
+					LimitPrice:        req.Price,
+					InitialLimitPrice: req.Price,
+					Collateral:        requiredBP,
+					MaxProfit:         sig.MaxProfit * float64(qty),
+					MaxLoss:           sig.MaxLoss * float64(qty),
+					Status:            "submitting",
+					TriggerSource:     "auto",
+				}
+
+				createdOrder, cErr := e.store.CreateTradeOrder(orderRec)
+				if cErr != nil {
+					warnings = append(warnings, fmt.Sprintf("strategy %d (%s) persist submitting order failed: %v", strat.ID, strat.Name, cErr))
+					continue
+				}
+
+				resp, err := rt.client.PlaceOrder(ctx, rt.acct.AccountID, req)
+				if err != nil {
+					if uErr := e.store.UpdateTradeOrderSubmission(createdOrder.ID, "", "rejected", err.Error()); uErr != nil {
+						log.Printf("executor: failed to mark order #%d rejected: %v", createdOrder.ID, uErr)
+					}
+					warnings = append(warnings, fmt.Sprintf("strategy %d (%s) order rejected: %v", strat.ID, strat.Name, err))
+					if strings.Contains(strings.ToLower(err.Error()), "insufficient") && strings.Contains(strings.ToLower(err.Error()), "buying power") {
+						break
+					}
+					continue
+				}
+
+				if uErr := e.store.UpdateTradeOrderSubmission(createdOrder.ID, resp.ID, "open", ""); uErr != nil {
+					log.Printf("executor: failed to record placed order #%d (%s): %v", createdOrder.ID, resp.ID, uErr)
+				}
+
+				if rt.acct.HasAccountBP {
+					rt.remainingBP -= requiredBP
+				}
+				openGroupKeys[sigKey] = struct{}{}
+				for _, leg := range sig.Legs {
+					contract := normalizeOCCContract(leg.ContractSymbol)
+					newSide := legOpenSide(leg.Action)
+					if contract != "" && newSide != 0 {
+						rt.contractSides[contract] = newSide
+					}
+				}
+				placedForStrategy++
+				totalPlaced++
 			}
-			placedForStrategy++
-			totalPlaced++
-		}
 		}()
 	}
 

@@ -162,7 +162,6 @@ func TestReplayRunner_EndToEndWheelCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-
 	loc := nyLocation()
 	// Day 1 (May 4, 2026): SPY=510, 500P expiring 2026-05-15 (11 DTE), ~25-30 delta.
 	d1 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
@@ -290,13 +289,12 @@ func TestRunner_0DTE_ORBAndForcedExitTime(t *testing.T) {
 	orbSpec.Filters = []engine.FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_up"}}
 	orbSpec.Exits = []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:        "0DTE ORB Bull Put",
-		Spec:        orbSpec,
+		Name: "0DTE ORB Bull Put",
+		Spec: orbSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-
 
 	loc := nyLocation()
 	t0935 := time.Date(2026, 5, 4, 9, 35, 0, 0, loc)
@@ -495,8 +493,8 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	tpSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	tpSpec.Exits = []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "market"}}
 	s1, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "Target CSP TP",
-		Spec:        tpSpec,
+		Name: "Target CSP TP",
+		Spec: tpSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -507,12 +505,11 @@ func TestRunner_TakeProfitExit_StrategyIDFilter_And_InitialPositions(t *testing.
 	ignSpec.Entry.OrderType = "market"
 	ignSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "Ignored CSP",
-		Spec:        ignSpec,
+		Name: "Ignored CSP",
+		Spec: ignSpec,
 	}); err != nil {
 		t.Fatal(err)
 	}
-
 
 	loc := nyLocation()
 	t1000 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
@@ -584,7 +581,6 @@ func TestRunner_PerStrategySchedules(t *testing.T) {
 		t.Fatalf("open store: %v", err)
 	}
 	defer st.Close()
-
 
 	// 1. Fixed-times strategy: triggers at 09:45 and 14:30 ET (2 scans; offsets ignored in replay).
 	fixedSpec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 1, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.45})
@@ -660,10 +656,10 @@ func TestRunnerCancelAfterMin(t *testing.T) {
 	clock := domain.NewClock(time.Date(2026, 5, 4, 10, 0, 0, 0, loc))
 	st := store.NewReplayStore([]store.StrategyRecord{
 		{
-			ID:          1,
-			Name:        "TTL Cancel CSP",
-			Structure:   "csp",
-			Spec:        ttlSpec,
+			ID:        1,
+			Name:      "TTL Cancel CSP",
+			Structure: "csp",
+			Spec:      ttlSpec,
 		},
 	}, clock.Now)
 
@@ -757,13 +753,12 @@ func TestRunner_0DTE_HoldToExpiration_ClosesTradeGroupsAndReusesSlots(t *testing
 	holdSpec.Legs[0].Liquidity.MaxSpreadPct = 0.50
 	holdSpec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:        "SPY 0DTE CSP Hold",
-		Spec:        holdSpec,
+		Name: "SPY 0DTE CSP Hold",
+		Spec: holdSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-
 
 	loc := nyLocation()
 	// Day 1 (2026-05-04): 0DTE 495P sells @ $1.00, expires OTM at 16:00 ET (spot 502).
@@ -872,13 +867,12 @@ func TestRunner_IntervalSchedule_NoScanAtOrAfterExitMinutesBeforeClose(t *testin
 	intExitSpec.Entry.OrderType = "market"
 	intExitSpec.Exits = []engine.ExitRuleSpec{{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 15}, OrderType: "market"}}
 	_, err = st.CreateStrategy(store.StrategyRecord{
-		Name:        "SPY 0DTE Interval",
-		Spec:        intExitSpec,
+		Name: "SPY 0DTE Interval",
+		Spec: intExitSpec,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-
 
 	loc := nyLocation()
 	// Restrict replay window to 15:30..16:00 ET on 2026-05-04.
@@ -933,8 +927,8 @@ func TestRunner_OnProgress_ReportsStartAndCompletion(t *testing.T) {
 	}
 	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "Progress Test",
-		Spec:        spec,
+		Name: "Progress Test",
+		Spec: spec,
 	}); err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
 	}
@@ -993,8 +987,8 @@ func TestRunner_EarlyCloseSkipsExactCloseTrigger(t *testing.T) {
 	spec, _ := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0, MinDelta: 0.10, MaxDelta: 0.30})
 	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"13:00"}}
 	if _, err := st.CreateStrategy(store.StrategyRecord{
-		Name:        "13:00 Fixed",
-		Spec:        spec,
+		Name: "13:00 Fixed",
+		Spec: spec,
 	}); err != nil {
 		t.Fatal(err)
 	}

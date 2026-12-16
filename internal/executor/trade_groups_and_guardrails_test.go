@@ -133,10 +133,10 @@ func TestClassifyReconciliationStatus_AndReconcileAccount(t *testing.T) {
 
 	tb := &tgTestBroker{
 		positions: []broker.Position{
-			{Symbol: "SPY", Quantity: 100},                 // Equity: must be ignored by option reconciliation
-			{Symbol: "SPY260619P00500000", Quantity: -3},   // Matches 2 local groups (-1 and -2)
-			{Symbol: "SPY260619P00490000", Quantity: -1},   // Untracked on local -> broker_excess
-			{Symbol: "AAPL260619C00220000", Quantity: 1},   // Local has -1 -> mismatch (opposite sign)
+			{Symbol: "SPY", Quantity: 100},               // Equity: must be ignored by option reconciliation
+			{Symbol: "SPY260619P00500000", Quantity: -3}, // Matches 2 local groups (-1 and -2)
+			{Symbol: "SPY260619P00490000", Quantity: -1}, // Untracked on local -> broker_excess
+			{Symbol: "AAPL260619C00220000", Quantity: 1}, // Local has -1 -> mismatch (opposite sign)
 		},
 	}
 	exec.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
@@ -147,18 +147,18 @@ func TestClassifyReconciliationStatus_AndReconcileAccount(t *testing.T) {
 	for _, tg := range []store.TradeGroupRecord{
 		{
 			BrokerAccountID: &acc.ID, Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19",
-			Legs:              []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY   260619P00500000"}},
-			OpenQuantity:      1, RemainingQuantity: 1, Status: "open",
+			Legs:         []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY   260619P00500000"}},
+			OpenQuantity: 1, RemainingQuantity: 1, Status: "open",
 		},
 		{
 			BrokerAccountID: &acc.ID, Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19",
-			Legs:              []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY260619P00500000"}},
-			OpenQuantity:      2, RemainingQuantity: 2, Status: "open",
+			Legs:         []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY260619P00500000"}},
+			OpenQuantity: 2, RemainingQuantity: 2, Status: "open",
 		},
 		{
 			BrokerAccountID: &acc.ID, Symbol: "AAPL", Structure: "cc", Expiration: "2026-06-19",
-			Legs:              []store.SignalLegRecord{{Action: "sell", OptionType: "call", Strike: 220, ContractSymbol: "AAPL260619C00220000"}},
-			OpenQuantity:      1, RemainingQuantity: 1, Status: "open",
+			Legs:         []store.SignalLegRecord{{Action: "sell", OptionType: "call", Strike: 220, ContractSymbol: "AAPL260619C00220000"}},
+			OpenQuantity: 1, RemainingQuantity: 1, Status: "open",
 		},
 	} {
 		if _, err := st.CreateTradeGroup(tg); err != nil {
@@ -549,16 +549,16 @@ func TestSyncTradeGroupOnFill_DeductsCommission(t *testing.T) {
 
 	// Open 2-contract vertical spread (4 option contracts total) @ $1.00 credit, $0.65/contract commission -> openComm = $2.60.
 	openOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
-		Symbol:       "SPY",
-		Structure:    "bull_put_spread",
-		Expiration:   "2026-05-04",
-		Legs:         legs,
-		Quantity:     2,
-		LimitPrice:   1.00,
-		Collateral:   800,
-		OrderIntent:  "open",
-		Status:       "open",
-		CreatedAt:    nowTS,
+		Symbol:      "SPY",
+		Structure:   "bull_put_spread",
+		Expiration:  "2026-05-04",
+		Legs:        legs,
+		Quantity:    2,
+		LimitPrice:  1.00,
+		Collateral:  800,
+		OrderIntent: "open",
+		Status:      "open",
+		CreatedAt:   nowTS,
 	})
 	if err != nil {
 		t.Fatalf("CreateTradeOrder(open): %v", err)

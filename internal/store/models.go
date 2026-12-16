@@ -142,7 +142,7 @@ type SignalFilter struct {
 	OnlyAffordable  bool
 	MaxCollateral   *float64 // optional SQL pushdown cap (collateral <= MaxCollateral) for dynamic per-account affordability
 	SortBy          string   // "annual_return", "net_credit", "time" (default preserves rank order)
-	SortDir         string // "asc" or "desc"
+	SortDir         string   // "asc" or "desc"
 	Limit           int
 	Offset          int
 }
@@ -171,30 +171,30 @@ type TradeOrderRecord struct {
 	BrokerOrderID     string            `json:"broker_order_id"`
 	ClientTag         string            `json:"client_tag"`
 	Mode              string            `json:"mode"`
-	Symbol        string            `json:"symbol"`
-	Structure     string            `json:"structure"`
-	Expiration    string            `json:"expiration"`
-	Legs          []SignalLegRecord `json:"legs"`
+	Symbol            string            `json:"symbol"`
+	Structure         string            `json:"structure"`
+	Expiration        string            `json:"expiration"`
+	Legs              []SignalLegRecord `json:"legs"`
 	ContractKey       string            `json:"contract_key"`
 	Quantity          int               `json:"quantity"`
 	FilledQuantity    int               `json:"filled_quantity"`
 	OrderType         string            `json:"order_type"`
-	Duration      string            `json:"duration"`
+	Duration          string            `json:"duration"`
 	LimitPrice        float64           `json:"limit_price"`
 	InitialLimitPrice float64           `json:"initial_limit_price"`
 	AvgFillPrice      float64           `json:"avg_fill_price"`
-	Collateral    float64           `json:"collateral"`
-	MaxProfit     float64           `json:"max_profit"`
-	MaxLoss       float64           `json:"max_loss"`
-	Status        string            `json:"status"`
-	TriggerSource string            `json:"trigger_source"`
-	OrderIntent   string            `json:"order_intent"`
-	TradeGroupID  *int64            `json:"trade_group_id"`
-	ErrorMsg      string  `json:"error_msg"`
-	ChaseCount    int     `json:"chase_count"`
-	FilledAt      *string `json:"filled_at"`
-	CreatedAt     string  `json:"created_at"`
-	UpdatedAt     string  `json:"updated_at"`
+	Collateral        float64           `json:"collateral"`
+	MaxProfit         float64           `json:"max_profit"`
+	MaxLoss           float64           `json:"max_loss"`
+	Status            string            `json:"status"`
+	TriggerSource     string            `json:"trigger_source"`
+	OrderIntent       string            `json:"order_intent"`
+	TradeGroupID      *int64            `json:"trade_group_id"`
+	ErrorMsg          string            `json:"error_msg"`
+	ChaseCount        int               `json:"chase_count"`
+	FilledAt          *string           `json:"filled_at"`
+	CreatedAt         string            `json:"created_at"`
+	UpdatedAt         string            `json:"updated_at"`
 }
 
 // TradeGroupRecord represents a strategy-level virtual position (lot) created from an opening fill or claimed broker position.
@@ -280,62 +280,62 @@ type StrategyPerformance struct {
 
 // ExperimentRecord persists the configuration, strategy snapshot, metrics, and results of an offline replay experiment.
 type ExperimentRecord struct {
-	ID                  int64            `json:"id"`
-	Name                string           `json:"name"`
-	Tags                []string         `json:"tags"`
-	Status              string           `json:"status"` // "running", "completed", "failed"
-	ErrorMsg            string           `json:"error_msg"`
-	FromDate            string           `json:"from_date"`
-	ToDate              string           `json:"to_date"`
-	InitialCash         float64          `json:"initial_cash"`
-	Commission          float64          `json:"commission"`
-	Slippage            float64          `json:"slippage"`
-	RiskFreeRate        float64          `json:"risk_free_rate"`
-	StrategiesSnapshot  []StrategyRecord         `json:"strategies_snapshot"`
-	RiskPolicy          engine.PortfolioRiskSpec `json:"risk_policy"`
-	ElapsedMs           int64            `json:"elapsed_ms"`
-	ScanRuns            int              `json:"scan_runs"`
-	TotalSignals        int              `json:"total_signals"`
-	OrdersPlaced        int              `json:"orders_placed"`
-	OrdersFilled        int              `json:"orders_filled"`
-	OrdersExpired       int              `json:"orders_expired"`
-	Assignments         int              `json:"assignments"`
-	Expirations         int              `json:"expirations"`
-	InitialEquity       float64          `json:"initial_equity"`
-	FinalEquity         float64          `json:"final_equity"`
-	TotalReturnPct      float64          `json:"total_return_pct"`
-	AnnualizedReturnPct float64          `json:"annualized_return_pct"`
-	MaxDrawdownPct      float64          `json:"max_drawdown_pct"`
-	RealizedPL          float64          `json:"realized_pl"`
-	UnrealizedPL        float64          `json:"unrealized_pl"`
-	TotalCommissions    float64          `json:"total_commissions"`
-	SizingMode          string           `json:"sizing_mode,omitempty"` // "fixed", "risk_pct", "mixed"
-	PeakCollateral      float64          `json:"peak_collateral"`
-	MaxDrawdownUSD      float64          `json:"max_drawdown_usd"`
-	RequiredCapital     float64          `json:"required_capital"`
-	RoMCPct             float64          `json:"romc_pct"`
-	AnnRoMCPct          float64          `json:"ann_romc_pct"`
-	RoRCPct             float64          `json:"rorc_pct"`
-	MaxDDMarginPct      float64          `json:"max_dd_margin_pct"`
-	RoMaD               float64          `json:"romad"`
-	ClosedTrades        int              `json:"closed_trades"`
-	Wins                int              `json:"wins"`
-	Losses              int              `json:"losses"`
-	WinRate              float64               `json:"win_rate"`
-	ProfitFactor         *float64              `json:"profit_factor"`
-	ProfitFactorInfinite bool                  `json:"profit_factor_infinite,omitempty"`
-	Expectancy           float64               `json:"expectancy"`
-	AvgRoRPct            float64               `json:"avg_ror_pct"`
-	SharpeRatio          float64               `json:"sharpe_ratio"`
-	SortinoRatio         float64               `json:"sortino_ratio"`
-	CalmarRatio          float64               `json:"calmar_ratio"`
-	LongestDrawdownDays  int                   `json:"longest_drawdown_days"`
-	WorstDayPL           float64               `json:"worst_day_pl"`
-	CVaR95               float64               `json:"cvar_95"`
-	FinalPositions       []domain.Position     `json:"-"`
-	Performance          []StrategyPerformance `json:"-"`
-	CreatedAt           string           `json:"created_at"`
-	FinishedAt          *string          `json:"finished_at"`
+	ID                   int64                    `json:"id"`
+	Name                 string                   `json:"name"`
+	Tags                 []string                 `json:"tags"`
+	Status               string                   `json:"status"` // "running", "completed", "failed"
+	ErrorMsg             string                   `json:"error_msg"`
+	FromDate             string                   `json:"from_date"`
+	ToDate               string                   `json:"to_date"`
+	InitialCash          float64                  `json:"initial_cash"`
+	Commission           float64                  `json:"commission"`
+	Slippage             float64                  `json:"slippage"`
+	RiskFreeRate         float64                  `json:"risk_free_rate"`
+	StrategiesSnapshot   []StrategyRecord         `json:"strategies_snapshot"`
+	RiskPolicy           engine.PortfolioRiskSpec `json:"risk_policy"`
+	ElapsedMs            int64                    `json:"elapsed_ms"`
+	ScanRuns             int                      `json:"scan_runs"`
+	TotalSignals         int                      `json:"total_signals"`
+	OrdersPlaced         int                      `json:"orders_placed"`
+	OrdersFilled         int                      `json:"orders_filled"`
+	OrdersExpired        int                      `json:"orders_expired"`
+	Assignments          int                      `json:"assignments"`
+	Expirations          int                      `json:"expirations"`
+	InitialEquity        float64                  `json:"initial_equity"`
+	FinalEquity          float64                  `json:"final_equity"`
+	TotalReturnPct       float64                  `json:"total_return_pct"`
+	AnnualizedReturnPct  float64                  `json:"annualized_return_pct"`
+	MaxDrawdownPct       float64                  `json:"max_drawdown_pct"`
+	RealizedPL           float64                  `json:"realized_pl"`
+	UnrealizedPL         float64                  `json:"unrealized_pl"`
+	TotalCommissions     float64                  `json:"total_commissions"`
+	SizingMode           string                   `json:"sizing_mode,omitempty"` // "fixed", "risk_pct", "mixed"
+	PeakCollateral       float64                  `json:"peak_collateral"`
+	MaxDrawdownUSD       float64                  `json:"max_drawdown_usd"`
+	RequiredCapital      float64                  `json:"required_capital"`
+	RoMCPct              float64                  `json:"romc_pct"`
+	AnnRoMCPct           float64                  `json:"ann_romc_pct"`
+	RoRCPct              float64                  `json:"rorc_pct"`
+	MaxDDMarginPct       float64                  `json:"max_dd_margin_pct"`
+	RoMaD                float64                  `json:"romad"`
+	ClosedTrades         int                      `json:"closed_trades"`
+	Wins                 int                      `json:"wins"`
+	Losses               int                      `json:"losses"`
+	WinRate              float64                  `json:"win_rate"`
+	ProfitFactor         *float64                 `json:"profit_factor"`
+	ProfitFactorInfinite bool                     `json:"profit_factor_infinite,omitempty"`
+	Expectancy           float64                  `json:"expectancy"`
+	AvgRoRPct            float64                  `json:"avg_ror_pct"`
+	SharpeRatio          float64                  `json:"sharpe_ratio"`
+	SortinoRatio         float64                  `json:"sortino_ratio"`
+	CalmarRatio          float64                  `json:"calmar_ratio"`
+	LongestDrawdownDays  int                      `json:"longest_drawdown_days"`
+	WorstDayPL           float64                  `json:"worst_day_pl"`
+	CVaR95               float64                  `json:"cvar_95"`
+	FinalPositions       []domain.Position        `json:"-"`
+	Performance          []StrategyPerformance    `json:"-"`
+	CreatedAt            string                   `json:"created_at"`
+	FinishedAt           *string                  `json:"finished_at"`
 }
 
 // ExperimentListQuery configures SQL-pushed filtering, sorting, and pagination for experiments.

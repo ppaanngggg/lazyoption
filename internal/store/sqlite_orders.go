@@ -655,4 +655,3 @@ func (s *SQLiteStore) GetStrategyPerformance(brokerAccountID *int64) ([]Strategy
 	}
 	return out, nil
 }
-

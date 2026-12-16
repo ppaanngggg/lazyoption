@@ -94,8 +94,8 @@ type LegSpec struct {
 
 // CandidatePolicy defines combination-level filtering and ranking in internal/engine.
 type CandidatePolicy struct {
-	MinNetCredit     float64 `json:"min_net_credit,omitempty"`     // per-share USD (credit strategies)
-	MaxNetDebit      float64 `json:"max_net_debit,omitempty"`      // per-share USD (debit strategies, positive)
+	MinNetCredit     float64 `json:"min_net_credit,omitempty"`      // per-share USD (credit strategies)
+	MaxNetDebit      float64 `json:"max_net_debit,omitempty"`       // per-share USD (debit strategies, positive)
 	MinCreditToWidth float64 `json:"min_credit_to_width,omitempty"` // net_credit / max_wing_width
 	MinAnnualReturn  float64 `json:"min_annual_return,omitempty"`
 	MinPOP           float64 `json:"min_pop,omitempty"`
@@ -114,8 +114,8 @@ type SizingSpec struct {
 
 // EntrySpec defines entry order parameters evaluated in internal/executor.
 type EntrySpec struct {
-	OrderType        string      `json:"order_type"`                   // "limit" | "market"
-	PricingMode      PricingMode `json:"pricing_mode"`                 // "mid" | "natural"
+	OrderType        string      `json:"order_type"`   // "limit" | "market"
+	PricingMode      PricingMode `json:"pricing_mode"` // "mid" | "natural"
 	PriceConcession  float64     `json:"price_concession,omitempty" jsonschema:"Optional fraction in [0, 1] shifting a limit+mid entry price toward natural (0 = exact mid, 0.5 = halfway between mid and natural, 1 = natural). Requires order_type=limit and pricing_mode=mid."`
 	CancelAfterMin   int         `json:"cancel_after_min,omitempty"`
 	FallbackToMarket bool        `json:"fallback_to_market,omitempty" jsonschema:"When true and a limit entry order expires at cancel_after_min, automatically cancel the resting order and submit a market order for any remaining unfilled quantity. Requires order_type=limit and cancel_after_min > 0."`
@@ -125,8 +125,8 @@ type EntrySpec struct {
 type ExitTrigger struct {
 	Type                 string  `json:"type"` // "profit_pct" | "loss_pct" | "trailing_stop" | "breakeven" | "underlying_breach" | "short_delta_gte" | "time_before_close" | "dte_lte"
 	Value                float64 `json:"value"`
-	ArmAt                float64 `json:"arm_at,omitempty"`                   // profit_pct threshold to arm trailing_stop / breakeven
-	Buffer               float64 `json:"buffer,omitempty"`                   // USD buffer for underlying_breach (positive = trigger before strike)
+	ArmAt                float64 `json:"arm_at,omitempty"` // profit_pct threshold to arm trailing_stop / breakeven
+	Buffer               float64 `json:"buffer,omitempty"` // USD buffer for underlying_breach (positive = trigger before strike)
 	OnlyWithinMinOfClose float64 `json:"only_within_min_of_close,omitempty" jsonschema:"Optional EOD gate (1..389 minutes before NYSE session close on expiration day): when > 0, this exit rule is only evaluated during the final N minutes before close (e.g. conditional pin-risk guard). Cannot be combined with type=time_before_close."`
 }
 

@@ -395,4 +395,3 @@ func (s *SQLiteStore) GetAccountRealizedPL(brokerAccountID int64) (float64, erro
 	).Scan(&sum)
 	return sum, err
 }
-

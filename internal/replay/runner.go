@@ -49,29 +49,29 @@ type Config struct {
 
 // Result summarizes an executed historical replay.
 type Result struct {
-	From                time.Time         `json:"from"`
-	To                  time.Time         `json:"to"`
-	ElapsedMs           int64             `json:"elapsed_ms"`
-	ScanRuns            int               `json:"scan_runs"`
-	TotalSignals        int               `json:"total_signals"`
-	OrdersPlaced        int               `json:"orders_placed"`
-	OrdersFilled        int               `json:"orders_filled"`
-	OrdersExpired       int               `json:"orders_expired"`
-	Assignments         int               `json:"assignments"`
-	Expirations         int               `json:"expirations"`
-	InitialEquity       float64           `json:"initial_equity"`
-	FinalEquity         float64           `json:"final_equity"`
-	TotalReturnPct      float64           `json:"total_return_pct"`
-	AnnualizedReturnPct float64           `json:"annualized_return_pct"`
-	MaxDrawdownPct      float64           `json:"max_drawdown_pct"`
-	MaxDrawdownUSD      float64           `json:"max_drawdown_usd"`
-	PeakCollateral      float64           `json:"peak_collateral"`
-	RealizedPL          float64           `json:"realized_pl"`
-	UnrealizedPL        float64           `json:"unrealized_pl"`
-	TotalCommissions    float64           `json:"total_commissions"`
+	From                time.Time            `json:"from"`
+	To                  time.Time            `json:"to"`
+	ElapsedMs           int64                `json:"elapsed_ms"`
+	ScanRuns            int                  `json:"scan_runs"`
+	TotalSignals        int                  `json:"total_signals"`
+	OrdersPlaced        int                  `json:"orders_placed"`
+	OrdersFilled        int                  `json:"orders_filled"`
+	OrdersExpired       int                  `json:"orders_expired"`
+	Assignments         int                  `json:"assignments"`
+	Expirations         int                  `json:"expirations"`
+	InitialEquity       float64              `json:"initial_equity"`
+	FinalEquity         float64              `json:"final_equity"`
+	TotalReturnPct      float64              `json:"total_return_pct"`
+	AnnualizedReturnPct float64              `json:"annualized_return_pct"`
+	MaxDrawdownPct      float64              `json:"max_drawdown_pct"`
+	MaxDrawdownUSD      float64              `json:"max_drawdown_usd"`
+	PeakCollateral      float64              `json:"peak_collateral"`
+	RealizedPL          float64              `json:"realized_pl"`
+	UnrealizedPL        float64              `json:"unrealized_pl"`
+	TotalCommissions    float64              `json:"total_commissions"`
 	EquityCurve         []domain.EquityPoint `json:"equity_curve"`
-	FinalPositions      []broker.Position `json:"final_positions"`
-	Ledger              []sim.LedgerEvent `json:"ledger"`
+	FinalPositions      []broker.Position    `json:"final_positions"`
+	Ledger              []sim.LedgerEvent    `json:"ledger"`
 }
 
 // Runner drives Scanner and Executor over historical market data using a virtual Clock.

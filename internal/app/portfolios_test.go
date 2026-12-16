@@ -51,14 +51,18 @@ func (f *fakeBenchmarkCacheStore) ReadOptionExpirationQuotes(symbol, date, expir
 func (f *fakeBenchmarkCacheStore) ListOptionExpirations(symbol, date string) ([]string, error) {
 	return nil, nil
 }
-func (f *fakeBenchmarkCacheStore) ListSymbols() ([]string, error)                   { return nil, nil }
-func (f *fakeBenchmarkCacheStore) ListTimestamps(from, to time.Time) ([]time.Time, error) { return nil, nil }
-func (f *fakeBenchmarkCacheStore) Stats() (marketdata.Stats, error)                { return marketdata.Stats{}, nil }
-func (f *fakeBenchmarkCacheStore) Inventory() (marketdata.Inventory, error)        { return marketdata.Inventory{}, nil }
+func (f *fakeBenchmarkCacheStore) ListSymbols() ([]string, error) { return nil, nil }
+func (f *fakeBenchmarkCacheStore) ListTimestamps(from, to time.Time) ([]time.Time, error) {
+	return nil, nil
+}
+func (f *fakeBenchmarkCacheStore) Stats() (marketdata.Stats, error) { return marketdata.Stats{}, nil }
+func (f *fakeBenchmarkCacheStore) Inventory() (marketdata.Inventory, error) {
+	return marketdata.Inventory{}, nil
+}
 func (f *fakeBenchmarkCacheStore) DeletePartitions(symbol, fromDate, toDate string) (marketdata.DeleteResult, error) {
 	return marketdata.DeleteResult{}, nil
 }
-func (f *fakeBenchmarkCacheStore) Clear() error                { return nil }
+func (f *fakeBenchmarkCacheStore) Clear() error                      { return nil }
 func (f *fakeBenchmarkCacheStore) CleanStaleTempFiles() (int, error) { return 0, nil }
 
 func seedBenchmarkDay(cache *fakeBenchmarkCacheStore, symbol, date string, openPx, closePx float64) {
@@ -77,14 +81,14 @@ func seedBenchmarkDay(cache *fakeBenchmarkCacheStore, symbol, date string, openP
 func seedCompletedExp(t *testing.T, st store.Store, name string, initial float64, dates []string, equities []float64) store.ExperimentRecord {
 	t.Helper()
 	rec, err := st.CreateExperiment(store.ExperimentRecord{
-		Name:          name,
-		Status:        "completed",
-		FromDate:      dates[0],
-		ToDate:        dates[len(dates)-1],
-		InitialCash:   initial,
-		InitialEquity: initial,
-		FinalEquity:   equities[len(equities)-1],
-		RealizedPL:    equities[len(equities)-1] - initial,
+		Name:           name,
+		Status:         "completed",
+		FromDate:       dates[0],
+		ToDate:         dates[len(dates)-1],
+		InitialCash:    initial,
+		InitialEquity:  initial,
+		FinalEquity:    equities[len(equities)-1],
+		RealizedPL:     equities[len(equities)-1] - initial,
 		TotalReturnPct: ((equities[len(equities)-1] - initial) / initial) * 100,
 	})
 	if err != nil {

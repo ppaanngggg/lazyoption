@@ -177,10 +177,10 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 		tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
 			BrokerAccountID: &accID,
 			StrategyID:      &strat.ID,
-			StrategyName: strat.Name,
-			Symbol:       "SPY",
-			Structure:    "csp",
-			Expiration:   "2026-05-01",
+			StrategyName:    strat.Name,
+			Symbol:          "SPY",
+			Structure:       "csp",
+			Expiration:      "2026-05-01",
 			Legs: []store.SignalLegRecord{
 				{
 					LegIndex:       0,
@@ -512,17 +512,17 @@ func TestDebitSpread_Lifecycle_OpenLimit_CloseCost_TPClose_AndExpiration(t *test
 	}
 
 	closeOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
-		TradeGroupID: &createdTG.ID,
-		Symbol:       "SPY",
-		Structure:    "bull_call_spread",
-		Expiration:   exp,
-		Legs:         sig.Legs,
-		Quantity:     1,
-		OrderType:    "credit",
-		Duration:     "day",
-		LimitPrice:   3.00,
-		Status:       "open",
-		OrderIntent:  "close",
+		TradeGroupID:  &createdTG.ID,
+		Symbol:        "SPY",
+		Structure:     "bull_call_spread",
+		Expiration:    exp,
+		Legs:          sig.Legs,
+		Quantity:      1,
+		OrderType:     "credit",
+		Duration:      "day",
+		LimitPrice:    3.00,
+		Status:        "open",
+		OrderIntent:   "close",
 		TriggerSource: "auto_tp",
 	})
 	if err != nil {

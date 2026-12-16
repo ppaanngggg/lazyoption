@@ -20,11 +20,11 @@ import (
 	"lazyoption/internal/store"
 )
 
-func strPtr(v string) *string    { return &v }
-func intPtr(v int) *int          { return &v }
-func int64Ptr(v int64) *int64    { return &v }
+func strPtr(v string) *string     { return &v }
+func intPtr(v int) *int           { return &v }
+func int64Ptr(v int64) *int64     { return &v }
 func floatPtr(v float64) *float64 { return &v }
-func boolPtr(v bool) *bool       { return &v }
+func boolPtr(v bool) *bool        { return &v }
 
 const mockTreasuryXML = `<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">

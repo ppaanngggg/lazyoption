@@ -113,13 +113,13 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 
 	// 4. Launch experiment via POST /api/experiments.
 	rec = doJSON(t, h, http.MethodPost, "/api/experiments", map[string]any{
-		"name":          "May Replay",
-		"from_date":     "2026-05-04",
-		"to_date":       "2026-05-15",
-		"initial_cash":  100000,
-		"commission":    0.65,
+		"name":           "May Replay",
+		"from_date":      "2026-05-04",
+		"to_date":        "2026-05-15",
+		"initial_cash":   100000,
+		"commission":     0.65,
 		"risk_free_rate": 0.045,
-		"strategy_ids":  []int64{strat.ID},
+		"strategy_ids":   []int64{strat.ID},
 	})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/experiments: %d %s", rec.Code, rec.Body.String())
@@ -135,14 +135,14 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 
 	// 5. Poll until completed.
 	var detail struct {
-		ID                 int64                   `json:"id"`
-		Status             string                  `json:"status"`
-		ErrorMsg           string                  `json:"error_msg"`
-		OrdersFilled       int                     `json:"orders_filled"`
-		TotalSignals       int                     `json:"total_signals"`
-		FinalEquity        float64                 `json:"final_equity"`
-		StrategiesSnapshot []store.StrategyRecord  `json:"strategies_snapshot"`
-		EquityCurve        []json.RawMessage       `json:"equity_curve"`
+		ID                 int64                  `json:"id"`
+		Status             string                 `json:"status"`
+		ErrorMsg           string                 `json:"error_msg"`
+		OrdersFilled       int                    `json:"orders_filled"`
+		TotalSignals       int                    `json:"total_signals"`
+		FinalEquity        float64                `json:"final_equity"`
+		StrategiesSnapshot []store.StrategyRecord `json:"strategies_snapshot"`
+		EquityCurve        []json.RawMessage      `json:"equity_curve"`
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {

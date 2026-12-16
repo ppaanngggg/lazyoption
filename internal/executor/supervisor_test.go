@@ -14,11 +14,11 @@ import (
 )
 
 type supervisorMockBroker struct {
-	mu                sync.Mutex
-	orders            map[string]broker.BrokerOrder
-	modifyCalls       []broker.ModifyOrderRequest
-	cancelCalls       []string
-	nextBrokerID      int
+	mu                 sync.Mutex
+	orders             map[string]broker.BrokerOrder
+	modifyCalls        []broker.ModifyOrderRequest
+	cancelCalls        []string
+	nextBrokerID       int
 	replaceIDs         bool
 	pendingCancelMode  bool
 	pendingCancelPolls int

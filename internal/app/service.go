@@ -77,21 +77,21 @@ type CacheStoreFactory func(dir string) (marketdata.CacheStore, error)
 // Service is the transport-agnostic application service shared by both the HTTP REST
 // server (internal/server) and the MCP server (internal/mcp).
 type Service struct {
-	store             store.Store
-	settings          *settings.Manager
-	rates             *rates.Manager
-	runtime           *scheduler.Runtime
-	scanner           *scanner.Scanner
-	executor          *executor.Executor
-	supervisor        *executor.OrderSupervisor
-	events            *EventBus
-	mdManager         *MarketDataManager
+	store               store.Store
+	settings            *settings.Manager
+	rates               *rates.Manager
+	runtime             *scheduler.Runtime
+	scanner             *scanner.Scanner
+	executor            *executor.Executor
+	supervisor          *executor.OrderSupervisor
+	events              *EventBus
+	mdManager           *MarketDataManager
 	cacheStore          marketdata.CacheStore
 	cacheStoreFactory   CacheStoreFactory
 	sourceFactory       marketdata.SourceFactory
 	customSourceFactory bool
 	databentoBaseURL    string
-	dataDir           string
+	dataDir             string
 
 	expMu       sync.Mutex
 	expSem      chan struct{}

@@ -45,7 +45,6 @@ func splitSymbols(csv string) []string {
 	return out
 }
 
-
 // to a StrategyRecord without persisting it.
 func NormalizeStrategyRecord(r StrategyRecord) StrategyRecord {
 	normalizeStrategyDefaults(&r)
@@ -303,4 +302,3 @@ func (s *SQLiteStore) DeleteStrategy(id int64) error {
 	}
 	return tx.Commit()
 }
-

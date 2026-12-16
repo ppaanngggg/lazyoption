@@ -453,14 +453,14 @@ func buildMarginDailyReturns(points []store.EquityPointRecord, initialEquity, pe
 }
 
 type tradeGroupScalarSummary struct {
-	closedTrades int
-	wins         int
-	losses       int
+	closedTrades         int
+	wins                 int
+	losses               int
 	winRate              float64
 	profitFactor         *float64
 	profitFactorInfinite bool
 	expectancy           float64
-	avgRoRPct    float64
+	avgRoRPct            float64
 }
 
 func computeTradeGroupScalarSummary(groups []store.TradeGroupRecord, orders []store.TradeOrderRecord) tradeGroupScalarSummary {

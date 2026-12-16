@@ -370,4 +370,3 @@ func (s *SQLiteStore) CancelInterruptedMarketDataJobs() (int64, error) {
 	}
 	return res.RowsAffected()
 }
-

@@ -13,11 +13,11 @@ var ErrNotConfigured = errors.New("broker is not configured; please configure Al
 
 // Balance represents account equity and buying power.
 type Balance struct {
-	TotalEquity   float64 `json:"total_equity"`
-	TotalCash     float64 `json:"total_cash"`
-	OptionBP      float64 `json:"option_buying_power"`
-	MarketValue   float64 `json:"market_value"`
-	UnrealizedPL  float64 `json:"unrealized_pl"`
+	TotalEquity  float64 `json:"total_equity"`
+	TotalCash    float64 `json:"total_cash"`
+	OptionBP     float64 `json:"option_buying_power"`
+	MarketValue  float64 `json:"market_value"`
+	UnrealizedPL float64 `json:"unrealized_pl"`
 }
 
 // Position represents an open equity or option position (aliased from domain.Position).

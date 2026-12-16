@@ -46,4 +46,3 @@ func (s *SQLiteStore) GetAllSettings() (map[string]string, error) {
 	}
 	return out, nil
 }
-

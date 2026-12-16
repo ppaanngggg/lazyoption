@@ -10,7 +10,6 @@ import (
 	"lazyoption/internal/engine"
 )
 
-
 const expScanRunSelectCols = `sr.id, sr.trigger_type, sr.strategy_id, sr.strategy_name, sr.mode, sr.status, sr.signal_count, sr.order_count, sr.error_msg, sr.diagnostics_json, sr.started_at, sr.finished_at`
 
 // ListExperimentScanRuns returns scan runs persisted for an experiment, newest first.
@@ -413,15 +412,14 @@ func (s *SQLiteStore) QueryExperimentTimelineRuns(experimentID int64, q Experime
 	return out, total, totalAll, rows.Err()
 }
 
-
 // --- Experiments CRUD ---
 
 type experimentConfigPayload struct {
-	FromDate           string           `json:"from_date"`
-	ToDate             string           `json:"to_date"`
-	InitialCash        float64          `json:"initial_cash"`
-	Commission         float64          `json:"commission"`
-	Slippage           float64          `json:"slippage"`
+	FromDate           string                   `json:"from_date"`
+	ToDate             string                   `json:"to_date"`
+	InitialCash        float64                  `json:"initial_cash"`
+	Commission         float64                  `json:"commission"`
+	Slippage           float64                  `json:"slippage"`
 	RiskFreeRate       float64                  `json:"risk_free_rate"`
 	StrategiesSnapshot []StrategyRecord         `json:"strategies_snapshot"`
 	RiskPolicy         engine.PortfolioRiskSpec `json:"risk_policy"`
@@ -907,8 +905,6 @@ func (s *SQLiteStore) ListExperimentTags() ([]ExperimentTagCount, error) {
 	}
 	return out, rows.Err()
 }
-
-
 
 func queryExistingExperimentIDs(tx *sql.Tx, ids []int64) ([]int64, error) {
 	args := make([]any, len(ids))
@@ -1626,7 +1622,6 @@ func (s *SQLiteStore) SaveExperimentLedger(experimentID int64, events []LedgerEv
 	return tx.Commit()
 }
 
-
 // ListExperimentLedger returns chronological ledger events for an experiment.
 func (s *SQLiteStore) ListExperimentLedger(experimentID int64) ([]LedgerEventRecord, error) {
 	rows, err := s.db.Query(
@@ -1826,4 +1821,3 @@ func (s *SQLiteStore) FailInterruptedExperiments() (int64, error) {
 	}
 	return res.RowsAffected()
 }
-

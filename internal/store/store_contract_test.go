@@ -797,8 +797,8 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		}
 
 		exp1, err := st.CreateExperiment(ExperimentRecord{
-			Name:        "Run 1",
-			Status:      "running",
+			Name:         "Run 1",
+			Status:       "running",
 			FromDate:     "2026-11-01",
 			ToDate:       "2026-11-30",
 			InitialCash:  100000,
@@ -1024,15 +1024,15 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		closedTS := "2026-11-01T19:00:00Z"
 		if err := st.PersistExperimentRun(expBatch.ID, ExperimentRunData{
 			Experiment: ExperimentRecord{
-				ID:             expBatch.ID,
-				Status:         "completed",
-				ScanRuns:       1,
-				TotalSignals:   1,
-				OrdersPlaced:   2,
-				OrdersFilled:   2,
-				InitialEquity:  100000,
-				FinalEquity:    100050,
-				RealizedPL:     50,
+				ID:            expBatch.ID,
+				Status:        "completed",
+				ScanRuns:      1,
+				TotalSignals:  1,
+				OrdersPlaced:  2,
+				OrdersFilled:  2,
+				InitialEquity: 100000,
+				FinalEquity:   100050,
+				RealizedPL:    50,
 			},
 			ScanRuns: []ScanRunRecord{
 				{ID: memRunID, TriggerType: "replay", StrategyID: &stratID, Mode: "replay", Status: "completed", SignalCount: 1, OrderCount: 1, DiagnosticsJSON: `{"ok":true}`, StartedAt: "2026-11-01 14:30:00", FinishedAt: &finTS},

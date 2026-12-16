@@ -187,7 +187,7 @@ func (s *SQLiteStore) ListScanRunsForAccount(brokerAccountID int64, limit int) (
 // GetLatestCompletedScanRun returns the newest scan run with status = 'completed', or nil if none exists.
 func (s *SQLiteStore) GetLatestCompletedScanRun() (*ScanRunRecord, error) {
 	row := s.db.QueryRow(
-		`SELECT `+scanRunSelectCols+`
+		`SELECT ` + scanRunSelectCols + `
 		 FROM scan_runs sr
 		 LEFT JOIN strategies st ON st.id = sr.strategy_id
 		 WHERE sr.status = 'completed'
@@ -518,4 +518,3 @@ func (s *SQLiteStore) GetSignalByID(id int64) (*SignalRecord, error) {
 	}
 	return &sig, nil
 }
-

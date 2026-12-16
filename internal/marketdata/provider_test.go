@@ -50,12 +50,14 @@ func (m *memCacheStore) ListOptionExpirations(string, string) ([]string, error) 
 func (m *memCacheStore) ListTimestamps(time.Time, time.Time) ([]time.Time, error) {
 	return nil, nil
 }
-func (m *memCacheStore) Stats() (Stats, error)                                       { return Stats{}, nil }
-func (m *memCacheStore) Inventory() (Inventory, error)                               { return Inventory{}, nil }
-func (m *memCacheStore) DeletePartitions(string, string, string) (DeleteResult, error) { return DeleteResult{}, nil }
-func (m *memCacheStore) ListSymbols() ([]string, error)                              { return nil, nil }
-func (m *memCacheStore) Clear() error                                                { return nil }
-func (m *memCacheStore) CleanStaleTempFiles() (int, error)                           { return 0, nil }
+func (m *memCacheStore) Stats() (Stats, error)         { return Stats{}, nil }
+func (m *memCacheStore) Inventory() (Inventory, error) { return Inventory{}, nil }
+func (m *memCacheStore) DeletePartitions(string, string, string) (DeleteResult, error) {
+	return DeleteResult{}, nil
+}
+func (m *memCacheStore) ListSymbols() ([]string, error)    { return nil, nil }
+func (m *memCacheStore) Clear() error                      { return nil }
+func (m *memCacheStore) CleanStaleTempFiles() (int, error) { return 0, nil }
 
 func TestReplayProvider_GetQuotes_NoLookahead(t *testing.T) {
 	loc := NYLocation()

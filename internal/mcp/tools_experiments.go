@@ -424,8 +424,8 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "experiment_compare",
 		Description: "Compare 2 to 10 completed backtest experiments using their daily equity curves: computes side-by-side risk metrics (return, MaxDD, Sharpe, Sortino, Calmar, CVaR 95% in USD, Beta, Downside Beta, Alpha vs benchmark), return & risk contributions, an N×N daily simple-return Pearson correlation matrix, and a weighted virtual portfolio blend (overlap default or union; manual, equal, or inverse_vol weights). Set include_series=true to include aligned daily curves (default false to save context).",
 		InputSchema: schemaWithEnums[compareExperimentsInput](map[string][]any{
-		"date_alignment": dateAlignmentEnums,
-			"weighting_mode": weightingModeEnums,
+			"date_alignment":  dateAlignmentEnums,
+			"weighting_mode":  weightingModeEnums,
 			"allocation_mode": allocationModeEnums,
 		}),
 		Annotations: readOnlyAnn("Compare Experiments", false),

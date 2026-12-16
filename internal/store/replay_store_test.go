@@ -153,18 +153,18 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 
 	// Close order + close TradeGroup -> CountActiveOrdersForStrategy drops to 0.
 	closeOrd, err := rs.CreateTradeOrder(TradeOrderRecord{
-		StrategyID:    &sid,
-		TradeGroupID:  &tg.ID,
-		Symbol:        "SPY",
-		Structure:     "iron_condor",
-		Expiration:    "2026-05-04",
-		Quantity:      1,
+		StrategyID:     &sid,
+		TradeGroupID:   &tg.ID,
+		Symbol:         "SPY",
+		Structure:      "iron_condor",
+		Expiration:     "2026-05-04",
+		Quantity:       1,
 		FilledQuantity: 1,
-		OrderType:     "market",
-		AvgFillPrice:  0.50,
-		Status:        "filled",
-		OrderIntent:   "close",
-		TriggerSource: "auto_tp",
+		OrderType:      "market",
+		AvgFillPrice:   0.50,
+		Status:         "filled",
+		OrderIntent:    "close",
+		TriggerSource:  "auto_tp",
 	})
 	if err != nil {
 		t.Fatalf("CreateTradeOrder(close): %v", err)

@@ -10,14 +10,14 @@ const (
 	TopicStrategies        = "strategies"
 	TopicAccountStrategies = "account_strategies"
 	TopicSignals           = "signals"
-	TopicOrders         = "orders"
-	TopicTradeGroups    = "trade_groups"
-	TopicReconciliation = "reconciliation"
-	TopicBrokerAccounts = "broker_accounts"
-	TopicExperiments    = "experiments"
-	TopicPortfolios     = "portfolios"
-	TopicMarketData     = "market_data"
-	TopicSettings       = "settings"
+	TopicOrders            = "orders"
+	TopicTradeGroups       = "trade_groups"
+	TopicReconciliation    = "reconciliation"
+	TopicBrokerAccounts    = "broker_accounts"
+	TopicExperiments       = "experiments"
+	TopicPortfolios        = "portfolios"
+	TopicMarketData        = "market_data"
+	TopicSettings          = "settings"
 )
 
 // Event represents a state-change notification broadcast to live UI subscribers via SSE.

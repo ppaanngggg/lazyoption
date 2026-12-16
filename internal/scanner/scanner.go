@@ -755,7 +755,6 @@ func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Confi
 	}
 }
 
-
 func resolveStrategyTargets(strat store.StrategyRecord) []string {
 	seen := make(map[string]struct{})
 	var symbols []string
