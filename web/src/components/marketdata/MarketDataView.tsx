@@ -1,19 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Database, Download, Loader2, RotateCcw, Square, Trash2, X } from 'lucide-react'
+import { Download, Loader2, RotateCcw, Square, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
-import {
-  api,
-  type CreateMarketDataJobPayload,
-  type MarketDataJob,
-  type MarketDataSource,
-  type MonthInventory,
-} from '../../lib/api'
+import { api, type DTEBucket, type MarketDataJob, type MonthInventory } from '../../lib/api'
+import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import { ConfirmModal } from '../ui/ConfirmModal'
+import { BTN_PRIMARY_CLASS } from '../ui/formStyles'
 import { InfoTip } from '../ui/InfoTip'
-import { INPUT_CLASS } from '../ui/Modal'
-
-type DtePreset = '0dte' | 'weekly' | 'monthly' | 'full'
+import { KpiCard } from '../ui/KpiCard'
+import { StatePanel } from '../ui/StatePanel'
+import { DownloadJobModal } from './DownloadJobModal'
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B'
@@ -27,10 +24,9 @@ function formatBytes(bytes: number): string {
   return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(2)} ${units[idx]}`
 }
 
-function formatUSD(cost: number): string {
-  if (!cost || cost <= 0) return '$0.00'
-  if (cost < 1) return `$${cost.toFixed(4)}`
-  return `$${cost.toFixed(2)}`
+function formatCostUSD(cost: number): string {
+  if (!cost || cost <= 0) return formatCurrency(0, 2)
+  return cost < 1 ? formatCurrency(cost, 4) : formatCurrency(cost, 2)
 }
 
 function formatDteScope(minDte: number, maxDte: number): string {
@@ -50,24 +46,88 @@ function monthDateBounds(month: string): { from_date: string; to_date: string } 
   }
 }
 
-function statusBadgeClass(status: MarketDataJob['status']): string {
-  switch (status) {
-    case 'running':
-    case 'queued':
-      return 'border-(--e-caution)/40 bg-(--e-caution-fill) text-(--e-caution)'
-    case 'completed':
-      return 'border-(--e-profit)/40 bg-(--e-profit-fill) text-(--e-profit)'
-    case 'failed':
-      return 'border-(--e-loss)/40 bg-(--e-loss-fill) text-(--e-loss)'
-    default:
-      return 'border-(--e-hairline) bg-(--e-canvas) text-(--e-muted)'
-  }
+interface DteBucketPillsProps {
+  buckets: DTEBucket[] | undefined
+  completeDays: number
+  mode: 'symbol' | 'month'
+  monthSpan?: { minDte: number; maxDte: number }
 }
+
+function DteBucketPills({ buckets, completeDays, mode, monthSpan }: DteBucketPillsProps) {
+  if (!buckets || buckets.length === 0) {
+    return mode === 'month' ? (
+      <span className="text-xs font-mono-num text-(--e-muted)">—</span>
+    ) : null
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {buckets.map((b) => {
+        const isPartial = completeDays > 0 && b.days < completeDays
+        const title =
+          mode === 'symbol'
+            ? `${b.label}: ${b.days}/${completeDays} complete days (${b.exp_files} expiration files)`
+            : `${b.label}: ${b.days}/${completeDays} days · ${b.exp_files} exp files${
+                monthSpan ? ` (month span ${monthSpan.minDte}–${monthSpan.maxDte} DTE)` : ''
+              }`
+
+        return (
+          <span
+            key={b.key}
+            title={title}
+            className={`inline-flex items-center gap-1 ${
+              mode === 'symbol' ? 'px-2' : 'px-1.5'
+            } py-0.5 rounded-(--r-sm) border text-xs font-mono-num ${
+              isPartial
+                ? 'border-(--e-caution)/45 bg-(--e-caution-fill) text-(--e-caution)'
+                : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-ink)'
+            }`}
+          >
+            <span>{b.label}</span>
+            {mode === 'symbol' ? (
+              <span className={isPartial ? 'text-(--e-caution)' : 'text-(--e-muted)'}>
+                {b.days}d
+              </span>
+            ) : (
+              isPartial && (
+                <span>
+                  {b.days}/{completeDays}d
+                </span>
+              )
+            )}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+type DeleteTarget =
+  | {
+      kind: 'symbol'
+      key: string
+      symbol: string
+      completeDays: number
+      bytes: number
+    }
+  | {
+      kind: 'month'
+      key: string
+      symbol: string
+      month: string
+      fromDate: string
+      toDate: string
+      bytes: number
+    }
 
 export function MarketDataView() {
   const queryClient = useQueryClient()
   const [downloadOpen, setDownloadOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [cancelingJobId, setCancelingJobId] = useState<number | null>(null)
+  const [retryingJobId, setRetryingJobId] = useState<number | null>(null)
+  const [deletingKey, setDeletingKey] = useState<string | null>(null)
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<DeleteTarget | null>(null)
 
   const inventoryQuery = useQuery({
     queryKey: queryKeys.marketDataInventory,
@@ -86,11 +146,17 @@ export function MarketDataView() {
 
   const cancelMutation = useMutation({
     mutationFn: (id: number) => api.cancelMarketDataJob(id),
+    onMutate: (id) => {
+      setCancelingJobId(id)
+    },
     onSuccess: () => {
       setActionError(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.marketDataJobs })
     },
     onError: (err: Error) => setActionError(err.message),
+    onSettled: () => {
+      setCancelingJobId(null)
+    },
   })
 
   const retryMutation = useMutation({
@@ -103,22 +169,38 @@ export function MarketDataView() {
         max_dte: job.max_dte,
         force: false,
       }),
+    onMutate: (job) => {
+      setRetryingJobId(job.id)
+    },
     onSuccess: () => {
       setActionError(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.marketDataJobs })
     },
     onError: (err: Error) => setActionError(err.message),
+    onSettled: () => {
+      setRetryingJobId(null)
+    },
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (payload: { symbol?: string; from_date?: string; to_date?: string }) =>
-      api.deleteMarketDataPartitions(payload),
+    mutationFn: (target: DeleteTarget) =>
+      api.deleteMarketDataPartitions(
+        target.kind === 'symbol'
+          ? { symbol: target.symbol }
+          : { symbol: target.symbol, from_date: target.fromDate, to_date: target.toDate },
+      ),
+    onMutate: (target) => {
+      setDeletingKey(target.key)
+    },
     onSuccess: () => {
       setActionError(null)
+      setConfirmDeleteTarget(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.marketDataInventory })
       queryClient.invalidateQueries({ queryKey: queryKeys.marketDataStatus })
     },
-    onError: (err: Error) => setActionError(err.message),
+    onSettled: () => {
+      setDeletingKey(null)
+    },
   })
 
   const inv = inventoryQuery.data
@@ -140,11 +222,7 @@ export function MarketDataView() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setDownloadOpen(true)}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
-        >
+        <button type="button" onClick={() => setDownloadOpen(true)} className={BTN_PRIMARY_CLASS}>
           <Download className="w-4 h-4" />
           <span>Download Data</span>
         </button>
@@ -152,41 +230,33 @@ export function MarketDataView() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
-          <div className="text-xs uppercase tracking-wider text-(--e-muted)">Cached Symbols</div>
-          <div className="font-mono-num text-2xl text-(--e-ink) mt-1">
-            {inv?.total_symbols ?? 0}
-          </div>
-        </div>
-        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
-          <div className="text-xs uppercase tracking-wider text-(--e-muted)">Complete Days</div>
-          <div className="font-mono-num text-2xl text-(--e-ink) mt-1">
-            {inv?.total_complete_days ?? 0}
-          </div>
-        </div>
-        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
-          <div className="text-xs uppercase tracking-wider text-(--e-muted)">Disk Usage</div>
-          <div className="font-mono-num text-2xl text-(--e-ink) mt-1">
-            {formatBytes(inv?.total_bytes ?? 0)}
-          </div>
-        </div>
-        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
-          <div className="text-xs uppercase tracking-wider text-(--e-muted)">Active Jobs</div>
-          <div className="font-mono-num text-2xl text-(--e-ink) mt-1 flex items-center gap-2">
-            <span>{activeJobs.length}</span>
-            {activeJobs.length > 0 && (
-              <Loader2 className="w-4 h-4 animate-spin text-(--e-caution)" />
-            )}
-          </div>
-        </div>
+        <KpiCard label="Cached Symbols" value={inv?.total_symbols ?? 0} />
+        <KpiCard label="Complete Days" value={inv?.total_complete_days ?? 0} />
+        <KpiCard label="Disk Usage" value={formatBytes(inv?.total_bytes ?? 0)} />
+        <KpiCard
+          label="Active Jobs"
+          value={
+            <span className="inline-flex items-center gap-2">
+              <span>{activeJobs.length}</span>
+              {activeJobs.length > 0 && (
+                <Loader2 className="w-4 h-4 animate-spin text-(--e-caution)" />
+              )}
+            </span>
+          }
+          tone={activeJobs.length > 0 ? 'caution' : 'default'}
+        />
       </div>
 
       {actionError && (
-        <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-4 py-3 flex items-center justify-between gap-3 text-sm text-(--e-loss)">
+        <div
+          role="alert"
+          className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-4 py-3 flex items-center justify-between gap-3 text-sm text-(--e-loss)"
+        >
           <span>{actionError}</span>
           <button
             type="button"
             onClick={() => setActionError(null)}
+            aria-label="Dismiss error"
             className="text-(--e-loss) hover:opacity-75 shrink-0"
           >
             <X className="w-4 h-4" />
@@ -195,7 +265,7 @@ export function MarketDataView() {
       )}
 
       {/* Section 1: Download Jobs */}
-      <section className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface)">
+      <section className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface)">
         <div className="px-5 py-3.5 border-b border-(--e-hairline) flex items-center justify-between gap-3">
           <h3 className="text-base font-medium text-(--e-ink)">Download Jobs</h3>
           <span className="text-xs text-(--e-muted) font-mono-num">
@@ -203,15 +273,21 @@ export function MarketDataView() {
           </span>
         </div>
 
-        {jobsQuery.isLoading ? (
-          <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Loading download jobs...</span>
+        {jobsQuery.isError ? (
+          <div className="p-4">
+            <StatePanel
+              kind="error"
+              title="Failed to load download jobs"
+              error={jobsQuery.error}
+              onRetry={() => jobsQuery.refetch()}
+            />
           </div>
+        ) : jobsQuery.isLoading ? (
+          <StatePanel kind="loading" compact message="Loading download jobs…" />
         ) : jobs.length === 0 ? (
           <div className="p-8 text-center text-sm text-(--e-muted)">
             No download jobs yet. Click <strong>Download Data</strong> to fetch DTE-filtered
-            1-minute partitions from Databento.
+            1-minute partitions from your configured market data provider.
           </div>
         ) : (
           <div className="divide-y divide-(--e-hairline)">
@@ -220,6 +296,8 @@ export function MarketDataView() {
               const pct =
                 job.total_units > 0 ? Math.min(100, Math.round((done / job.total_units) * 100)) : 0
               const isActive = job.status === 'running' || job.status === 'queued'
+              const isCanceling = cancelingJobId === job.id
+              const isRetrying = retryingJobId === job.id
 
               return (
                 <div key={job.id} className="px-5 py-4 space-y-2.5">
@@ -249,7 +327,7 @@ export function MarketDataView() {
                         {formatDteScope(job.min_dte, job.max_dte)}
                       </span>
                       <span className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-mono-num text-(--e-ink)">
-                        {formatUSD(job.cost_usd)}
+                        {formatCostUSD(job.cost_usd)}
                       </span>
                       <span className="text-sm font-mono-num text-(--e-ink)">
                         {job.symbols.join(', ')} · {job.from_date} → {job.to_date}
@@ -260,23 +338,31 @@ export function MarketDataView() {
                       {isActive && (
                         <button
                           type="button"
-                          disabled={cancelMutation.isPending}
+                          disabled={isCanceling}
                           onClick={() => cancelMutation.mutate(job.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border border-(--e-loss)/40 text-xs font-medium text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border border-(--e-loss)/40 text-xs font-medium text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-50 transition-colors"
                         >
-                          <Square className="w-3 h-3" />
-                          <span>Cancel</span>
+                          {isCanceling ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Square className="w-3 h-3" />
+                          )}
+                          <span>{isCanceling ? 'Canceling…' : 'Cancel'}</span>
                         </button>
                       )}
                       {(job.status === 'failed' || job.status === 'canceled') && (
                         <button
                           type="button"
-                          disabled={retryMutation.isPending}
+                          disabled={isRetrying}
                           onClick={() => retryMutation.mutate(job)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-ink) hover:border-(--e-hairline-strong) disabled:opacity-50 transition-colors"
                         >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Retry</span>
+                          {isRetrying ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RotateCcw className="w-3 h-3" />
+                          )}
+                          <span>{isRetrying ? 'Retrying…' : 'Retry'}</span>
                         </button>
                       )}
                     </div>
@@ -300,7 +386,7 @@ export function MarketDataView() {
                       <span>
                         {done} / {job.total_units} days ({pct}%) · {job.completed_units} downloaded
                         · {job.skipped_units} cached · {formatBytes(job.bytes_written)} ·{' '}
-                        {formatUSD(job.cost_usd)}
+                        {formatCostUSD(job.cost_usd)}
                       </span>
                       {job.current_item && (
                         <span className="text-(--e-secondary) truncate">{job.current_item}</span>
@@ -329,178 +415,223 @@ export function MarketDataView() {
           </span>
         </div>
 
-        {inventoryQuery.isLoading ? (
-          <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>Scanning local Parquet cache...</span>
+        {inventoryQuery.isError ? (
+          <StatePanel
+            kind="error"
+            title="Failed to scan local Parquet cache"
+            error={inventoryQuery.error}
+            onRetry={() => inventoryQuery.refetch()}
+          />
+        ) : inventoryQuery.isLoading ? (
+          <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface)">
+            <StatePanel kind="loading" compact message="Scanning local Parquet cache…" />
           </div>
         ) : !inv || inv.symbols.length === 0 ? (
-          <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-10 text-center space-y-2">
-            <Database className="w-6 h-6 text-(--e-muted) mx-auto" />
-            <p className="text-sm text-(--e-ink) font-medium">No cached market data</p>
-            <p className="text-sm text-(--e-muted)">
-              Download 0DTE or multi-DTE 1-minute data once; partitions are reused across all
-              experiments.
-            </p>
-          </div>
+          <StatePanel
+            kind="empty"
+            title="No cached market data"
+            message="Download 0DTE or multi-DTE 1-minute data once; partitions are reused across all experiments."
+          />
         ) : (
-          inv.symbols.map((sym) => (
-            <div
-              key={sym.symbol}
-              className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden"
-            >
-              <div className="px-5 py-4 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="font-serif-editorial text-xl text-(--e-ink)">
-                      {sym.symbol}
-                    </span>
-                    <span className="text-xs font-mono-num text-(--e-muted)">
-                      {sym.complete_days} complete days · {sym.option_exp_files} exp files ·{' '}
-                      {formatBytes(sym.total_bytes)}
-                      {sym.min_dte !== undefined && sym.max_dte !== undefined
-                        ? ` · ${sym.min_dte === sym.max_dte ? `${sym.min_dte}D` : `${sym.min_dte}–${sym.max_dte}D`}`
-                        : ''}
-                    </span>
-                  </div>
-                  {sym.dte_buckets && sym.dte_buckets.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {sym.dte_buckets.map((b) => {
-                        const isPartial = sym.complete_days > 0 && b.days < sym.complete_days
-                        return (
-                          <span
-                            key={b.key}
-                            title={`${b.label}: ${b.days}/${sym.complete_days} complete days (${b.exp_files} expiration files)`}
-                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border text-xs font-mono-num ${
-                              isPartial
-                                ? 'border-(--e-caution)/45 bg-(--e-caution)/10 text-(--e-caution)'
-                                : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-ink)'
-                            }`}
-                          >
-                            <span>{b.label}</span>
-                            <span className={isPartial ? 'text-(--e-caution)' : 'text-(--e-muted)'}>
-                              {b.days}d
-                            </span>
-                          </span>
-                        )
-                      })}
+          inv.symbols.map((sym) => {
+            const symDeleting = deletingKey === sym.symbol
+            return (
+              <div
+                key={sym.symbol}
+                className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) overflow-hidden"
+              >
+                <div className="px-5 py-4 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-serif-editorial text-xl text-(--e-ink)">
+                        {sym.symbol}
+                      </span>
+                      <span className="text-xs font-mono-num text-(--e-muted)">
+                        {sym.complete_days} complete days · {sym.option_exp_files} exp files ·{' '}
+                        {formatBytes(sym.total_bytes)}
+                        {sym.min_dte !== undefined && sym.max_dte !== undefined
+                          ? ` · ${sym.min_dte === sym.max_dte ? `${sym.min_dte}D` : `${sym.min_dte}–${sym.max_dte}D`}`
+                          : ''}
+                      </span>
                     </div>
-                  )}
+                    <DteBucketPills
+                      buckets={sym.dte_buckets}
+                      completeDays={sym.complete_days}
+                      mode="symbol"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={symDeleting}
+                    onClick={() => {
+                      deleteMutation.reset()
+                      setConfirmDeleteTarget({
+                        kind: 'symbol',
+                        key: sym.symbol,
+                        symbol: sym.symbol,
+                        completeDays: sym.complete_days,
+                        bytes: sym.total_bytes,
+                      })
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-loss) hover:border-(--e-loss)/50 disabled:opacity-50 transition-colors"
+                  >
+                    {symDeleting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>Delete {sym.symbol}</span>
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={deleteMutation.isPending}
-                  onClick={() => deleteMutation.mutate({ symbol: sym.symbol })}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-loss) hover:border-(--e-loss)/50 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete {sym.symbol}</span>
-                </button>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted) uppercase tracking-wider">
-                      <th className="text-left px-5 py-2.5 font-medium">Month</th>
-                      <th className="text-left px-4 py-2.5 font-medium">Date Span</th>
-                      <th className="text-right px-4 py-2.5 font-medium">Complete Days</th>
-                      <th className="text-left px-4 py-2.5 font-medium">
-                        <span className="inline-flex items-center gap-1">
-                          DTE Coverage <InfoTip term="dte_coverage" />
-                        </span>
-                      </th>
-                      <th className="text-right px-4 py-2.5 font-medium">Exp Files</th>
-                      <th className="text-right px-4 py-2.5 font-medium">Disk Size</th>
-                      <th className="text-right px-5 py-2.5 font-medium">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-(--e-hairline)">
-                    {sym.months.map((m: MonthInventory) => (
-                      <tr key={m.month} className="hover:bg-(--e-subtle)/40">
-                        <td className="px-5 py-2.5 font-mono-num font-medium text-(--e-ink)">
-                          {m.month}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono-num text-(--e-secondary)">
-                          {m.min_date} → {m.max_date}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
-                          {m.complete_days} / {m.total_days}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          {m.dte_buckets && m.dte_buckets.length > 0 ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {m.dte_buckets.map((b) => {
-                                const isPartial = m.complete_days > 0 && b.days < m.complete_days
-                                return (
-                                  <span
-                                    key={b.key}
-                                    title={`${b.label}: ${b.days}/${m.complete_days} days · ${b.exp_files} exp files${
-                                      m.min_dte !== undefined && m.max_dte !== undefined
-                                        ? ` (month span ${m.min_dte}–${m.max_dte} DTE)`
-                                        : ''
-                                    }`}
-                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border text-xs font-mono-num ${
-                                      isPartial
-                                        ? 'border-(--e-caution)/45 bg-(--e-caution)/10 text-(--e-caution)'
-                                        : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-ink)'
-                                    }`}
-                                  >
-                                    <span>{b.label}</span>
-                                    {isPartial && (
-                                      <span>
-                                        {b.days}/{m.complete_days}d
-                                      </span>
-                                    )}
-                                  </span>
-                                )
-                              })}
-                            </div>
-                          ) : (
-                            <span className="text-xs font-mono-num text-(--e-muted)">—</span>
-                          )}
-                        </td>
-                        <td
-                          className="px-4 py-2.5 text-right font-mono-num text-(--e-secondary)"
-                          title={
-                            m.min_dte !== undefined && m.max_dte !== undefined
-                              ? `DTE range: ${m.min_dte}–${m.max_dte} DTE`
-                              : undefined
-                          }
-                        >
-                          {m.option_exp_files}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
-                          {formatBytes(m.bytes)}
-                        </td>
-                        <td className="px-5 py-2.5 text-right">
-                          <button
-                            type="button"
-                            disabled={deleteMutation.isPending}
-                            onClick={() => {
-                              const bounds = monthDateBounds(m.month)
-                              deleteMutation.mutate({
-                                symbol: sym.symbol,
-                                from_date: bounds.from_date,
-                                to_date: bounds.to_date,
-                              })
-                            }}
-                            className="inline-flex items-center gap-1 text-xs text-(--e-loss) hover:underline"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
-                          </button>
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted) uppercase tracking-wider">
+                        <th className="text-left px-5 py-2.5 font-medium">Month</th>
+                        <th className="text-left px-4 py-2.5 font-medium">Date Span</th>
+                        <th className="text-right px-4 py-2.5 font-medium">Complete Days</th>
+                        <th className="text-left px-4 py-2.5 font-medium">
+                          <span className="inline-flex items-center gap-1">
+                            DTE Coverage <InfoTip term="dte_coverage" />
+                          </span>
+                        </th>
+                        <th className="text-right px-4 py-2.5 font-medium">Exp Files</th>
+                        <th className="text-right px-4 py-2.5 font-medium">Disk Size</th>
+                        <th className="text-right px-5 py-2.5 font-medium">Action</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-(--e-hairline)">
+                      {sym.months.map((m: MonthInventory) => {
+                        const rowKey = `${sym.symbol}:${m.month}`
+                        const rowDeleting = deletingKey === rowKey || symDeleting
+                        return (
+                          <tr key={m.month} className="hover:bg-(--e-subtle)/40">
+                            <td className="px-5 py-2.5 font-mono-num font-medium text-(--e-ink)">
+                              {m.month}
+                            </td>
+                            <td className="px-4 py-2.5 font-mono-num text-(--e-secondary)">
+                              {m.min_date} → {m.max_date}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
+                              {m.complete_days} / {m.total_days}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <DteBucketPills
+                                buckets={m.dte_buckets}
+                                completeDays={m.complete_days}
+                                mode="month"
+                                monthSpan={
+                                  m.min_dte !== undefined && m.max_dte !== undefined
+                                    ? { minDte: m.min_dte, maxDte: m.max_dte }
+                                    : undefined
+                                }
+                              />
+                            </td>
+                            <td
+                              className="px-4 py-2.5 text-right font-mono-num text-(--e-secondary)"
+                              title={
+                                m.min_dte !== undefined && m.max_dte !== undefined
+                                  ? `DTE range: ${m.min_dte}–${m.max_dte} DTE`
+                                  : undefined
+                              }
+                            >
+                              {m.option_exp_files}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
+                              {formatBytes(m.bytes)}
+                            </td>
+                            <td className="px-5 py-2.5 text-right">
+                              <button
+                                type="button"
+                                disabled={rowDeleting}
+                                onClick={() => {
+                                  const bounds = monthDateBounds(m.month)
+                                  deleteMutation.reset()
+                                  setConfirmDeleteTarget({
+                                    kind: 'month',
+                                    key: rowKey,
+                                    symbol: sym.symbol,
+                                    month: m.month,
+                                    fromDate: bounds.from_date,
+                                    toDate: bounds.to_date,
+                                    bytes: m.bytes,
+                                  })
+                                }}
+                                className="inline-flex items-center gap-1 text-xs text-(--e-loss) hover:underline disabled:opacity-50"
+                              >
+                                {rowDeleting ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                                <span>Delete</span>
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
-          ))
+            )
+          })
         )}
       </section>
+
+      {confirmDeleteTarget && (
+        <ConfirmModal
+          title={
+            confirmDeleteTarget.kind === 'symbol'
+              ? `Delete All ${confirmDeleteTarget.symbol} Cache`
+              : `Delete ${confirmDeleteTarget.symbol} (${confirmDeleteTarget.month})`
+          }
+          description={
+            confirmDeleteTarget.kind === 'symbol' ? (
+              <>
+                Permanently remove all cached Parquet partitions for{' '}
+                <span className="font-mono-num font-medium text-(--e-ink)">
+                  {confirmDeleteTarget.symbol}
+                </span>{' '}
+                ({confirmDeleteTarget.completeDays} complete days,{' '}
+                {formatBytes(confirmDeleteTarget.bytes)})? Re-downloading from your data provider
+                may incur additional API cost.
+              </>
+            ) : (
+              <>
+                Permanently remove cached partitions for{' '}
+                <span className="font-mono-num font-medium text-(--e-ink)">
+                  {confirmDeleteTarget.symbol}
+                </span>{' '}
+                in <span className="font-mono-num text-(--e-ink)">{confirmDeleteTarget.month}</span>{' '}
+                ({formatBytes(confirmDeleteTarget.bytes)})? Re-downloading may incur additional API
+                cost.
+              </>
+            )
+          }
+          confirmLabel={
+            confirmDeleteTarget.kind === 'symbol'
+              ? `Delete ${confirmDeleteTarget.symbol}`
+              : `Delete ${confirmDeleteTarget.month}`
+          }
+          tone="danger"
+          isPending={deleteMutation.isPending}
+          error={
+            deleteMutation.error instanceof Error
+              ? deleteMutation.error.message
+              : deleteMutation.error
+                ? String(deleteMutation.error)
+                : null
+          }
+          onConfirm={() => deleteMutation.mutate(confirmDeleteTarget)}
+          onClose={() => {
+            deleteMutation.reset()
+            setConfirmDeleteTarget(null)
+          }}
+        />
+      )}
 
       {downloadOpen && (
         <DownloadJobModal
@@ -512,228 +643,6 @@ export function MarketDataView() {
           }}
         />
       )}
-    </div>
-  )
-}
-
-function DownloadJobModal({
-  sources,
-  onClose,
-  onCreated,
-}: {
-  sources: MarketDataSource[]
-  onClose: () => void
-  onCreated: () => void
-}) {
-  const configuredSources = sources.filter((s) => s.configured)
-  const [provider, setProvider] = useState(configuredSources[0]?.provider ?? '')
-  const [symbolsText, setSymbolsText] = useState('SPY')
-  const [fromDate, setFromDate] = useState('2026-11-01')
-  const [toDate, setToDate] = useState('2026-11-30')
-  const [preset, setPreset] = useState<DtePreset>('0dte')
-  const [force, setForce] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const effectiveProvider = configuredSources.some((s) => s.provider === provider)
-    ? provider
-    : (configuredSources[0]?.provider ?? '')
-
-  const createMutation = useMutation({
-    mutationFn: (payload: CreateMarketDataJobPayload) => api.createMarketDataJob(payload),
-    onSuccess: () => onCreated(),
-    onError: (err: Error) => setError(err.message),
-  })
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    setError(null)
-    if (!effectiveProvider) {
-      setError(
-        'No market data source is configured. Configure one in Settings → Market Data first.',
-      )
-      return
-    }
-    const symbols = symbolsText
-      .split(/[\s,]+/)
-      .map((s) => s.trim().toUpperCase())
-      .filter(Boolean)
-    if (symbols.length === 0) {
-      setError('Enter at least one ticker symbol.')
-      return
-    }
-
-    let minDte = 0
-    let maxDte = 0
-    if (preset === 'weekly') {
-      minDte = 0
-      maxDte = 7
-    } else if (preset === 'monthly') {
-      minDte = 0
-      maxDte = 45
-    } else if (preset === 'full') {
-      minDte = 0
-      maxDte = -1
-    }
-
-    createMutation.mutate({
-      provider: effectiveProvider,
-      symbols,
-      from_date: fromDate,
-      to_date: toDate,
-      min_dte: minDte,
-      max_dte: maxDte,
-      force,
-    })
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
-      <div className="w-full max-w-lg rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-        <div className="px-6 py-4 border-b border-(--e-hairline) flex items-center justify-between">
-          <div>
-            <h3 className="font-serif-editorial text-xl text-(--e-ink)">Download Market Data</h3>
-            <p className="text-xs text-(--e-muted) mt-0.5">
-              Concurrent, singleflight-deduplicated, Zstd-compressed Parquet partitions.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle)"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <div className="space-y-1.5">
-            <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">Data Source</span>
-              <select
-                value={effectiveProvider}
-                onChange={(e) => setProvider(e.target.value)}
-                disabled={configuredSources.length === 0}
-                className={`${INPUT_CLASS} disabled:opacity-50 disabled:cursor-not-allowed`}
-              >
-                {configuredSources.length === 0 ? (
-                  <option value="">No market data source configured</option>
-                ) : (
-                  configuredSources.map((src) => (
-                    <option key={src.provider} value={src.provider}>
-                      {src.label} ({src.key_set ? 'SQLite' : src.env_var})
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
-            {configuredSources.length === 0 && (
-              <div className="rounded-(--r-sm) border border-(--e-caution)/40 bg-(--e-caution-fill) px-3.5 py-2.5 text-xs text-(--e-caution)">
-                No historical market data source is configured yet. Open{' '}
-                <strong>Settings → Market Data</strong> to add a data source before downloading.
-              </div>
-            )}
-          </div>
-
-          <label className="block text-sm">
-            <span className="text-(--e-secondary) font-medium">Symbols (comma-separated)</span>
-            <input
-              type="text"
-              value={symbolsText}
-              onChange={(e) => setSymbolsText(e.target.value)}
-              placeholder="SPY, QQQ"
-              className={`${INPUT_CLASS} font-mono-num`}
-            />
-          </label>
-
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">From Date</span>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className={`${INPUT_CLASS} font-mono-num`}
-              />
-            </label>
-            <label className="block text-sm">
-              <span className="text-(--e-secondary) font-medium">To Date</span>
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className={`${INPUT_CLASS} font-mono-num`}
-              />
-            </label>
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="inline-flex items-center gap-1 text-sm text-(--e-secondary) font-medium">
-              Expiration DTE Scope <InfoTip term="dte_scope" />
-            </span>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {(
-                [
-                  { id: '0dte', label: '0DTE Only' },
-                  { id: 'weekly', label: '0–7 DTE' },
-                  { id: 'monthly', label: '0–45 DTE' },
-                  { id: 'full', label: 'Full Chain' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setPreset(opt.id)}
-                  className={`px-3 py-2 rounded-(--r-sm) border text-xs font-medium transition-colors ${
-                    preset === opt.id
-                      ? 'border-(--e-ink) bg-(--e-btn-bg) text-(--e-btn-text)'
-                      : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-secondary) hover:border-(--e-hairline-strong)'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            <p className="text-xs text-(--e-muted)">
-              0DTE Only fetches only same-day expirations (~0.36 MB/day Zstd, ~95% lower Databento
-              cost).
-            </p>
-          </div>
-
-          <label className="flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer">
-            <input
-              type="checkbox"
-              checked={force}
-              onChange={(e) => setForce(e.target.checked)}
-              className="accent-(--e-ink)"
-            />
-            <span>Force re-download existing partitions</span>
-          </label>
-
-          {error && (
-            <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">
-              {error}
-            </div>
-          )}
-
-          <div className="pt-3 border-t border-(--e-hairline) flex items-center justify-end gap-2.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) hover:border-(--e-hairline-strong)"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={createMutation.isPending || configuredSources.length === 0}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-50"
-            >
-              {createMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>Start Download</span>
-            </button>
-          </div>
-        </form>
-      </div>
     </div>
   )
 }

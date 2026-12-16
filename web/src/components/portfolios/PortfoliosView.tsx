@@ -5,39 +5,24 @@ import {
   ArrowUpDown,
   GitCompareArrows,
   Layers,
-  Loader2,
   Plus,
   Trash2,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
-import { api, type PortfolioListSortBy } from '../../lib/api'
+import { api, type PortfolioListItem, type PortfolioListSortBy } from '../../lib/api'
+import { formatOptNum } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, saveListSearch } from '../../lib/routing'
+import { ConfirmModal } from '../ui/ConfirmModal'
+import { BTN_PRIMARY_CLASS } from '../ui/formStyles'
 import { InfoTip } from '../ui/InfoTip'
+import { StatePanel } from '../ui/StatePanel'
 import { NewPortfolioModal } from './NewPortfolioModal'
 import { PortfolioComparePanel } from './PortfolioComparePanel'
+import { alignmentLabel, allocationLabel, formatPctPoints, weightingLabel } from './portfolioLabels'
 
-function fmtOptNum(v: number | null | undefined, digits = 2): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—'
-  return v.toFixed(digits)
-}
-
-function allocationLabel(mode: string | undefined): string {
-  switch (mode) {
-    case 'margin_normalized':
-      return 'Margin-Normalized'
-    case 'lot_multipliers':
-      return 'Lot Multipliers'
-    default:
-      return 'Account Equity'
-  }
-}
-
-function fmtSignedPct(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—'
-  return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
-}
+const MAX_COMPARE_PORTFOLIOS = 10
 
 const PORTFOLIO_SORT_FIELDS: readonly PortfolioListSortBy[] = [
   'created_at',
@@ -56,15 +41,32 @@ function defaultPortfolioSortDir(field: PortfolioListSortBy): 'asc' | 'desc' {
   return field === 'max_drawdown_pct' ? 'asc' : 'desc'
 }
 
+function parseSelectedIds(raw: string | null): number[] {
+  if (!raw) return []
+  const seen = new Set<number>()
+  const out: number[] = []
+  for (const part of raw.split(',')) {
+    const n = Number(part.trim())
+    if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+      seen.add(n)
+      out.push(n)
+      if (out.length >= MAX_COMPARE_PORTFOLIOS) break
+    }
+  }
+  return out
+}
+
 export function PortfoliosView() {
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const queryClient = useQueryClient()
 
-  const [selectedIds, setSelectedIds] = useState<number[]>([])
-  const [comparing, setComparing] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
+  const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<PortfolioListItem | null>(null)
+
+  const selectedIds = useMemo(() => parseSelectedIds(searchParams.get('selected')), [searchParams])
+  const comparing = searchParams.get('compare') === '1'
 
   const sortBy = parseEnumParam<PortfolioListSortBy>(
     searchParams.get('sort'),
@@ -92,6 +94,19 @@ export function PortfoliosView() {
     queryFn: () => api.listPortfolios(listParams),
     placeholderData: (prev) => prev,
   })
+
+  const updateSelectionParams = (nextIds: number[], nextComparing?: boolean) => {
+    const clamped = nextIds.slice(0, MAX_COMPARE_PORTFOLIOS)
+    const effectiveComparing = nextComparing ?? comparing
+    setSearchParams(
+      (prev) =>
+        mergeSearchParams(prev, {
+          selected: clamped.length > 0 ? clamped.join(',') : null,
+          compare: effectiveComparing && clamped.length >= 2 ? '1' : null,
+        }),
+      { replace: true },
+    )
+  }
 
   const handleSort = (field: PortfolioListSortBy) => {
     const nextDir =
@@ -141,7 +156,10 @@ export function PortfoliosView() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.deletePortfolio(id),
     onSuccess: (_data, id) => {
-      setSelectedIds((prev) => prev.filter((x) => x !== id))
+      setConfirmDeleteTarget(null)
+      if (selectedIds.includes(id)) {
+        updateSelectionParams(selectedIds.filter((x) => x !== id))
+      }
       queryClient.invalidateQueries({ queryKey: queryKeys.portfolios })
     },
   })
@@ -153,19 +171,22 @@ export function PortfoliosView() {
     [portfolios, selectedIds],
   )
 
+  const atCap = selectedIds.length >= MAX_COMPARE_PORTFOLIOS
+
   const toggleSelect = (id: number) => {
-    setSelectedIds((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id)
-      if (prev.length >= 10) return prev
-      return [...prev, id]
-    })
+    if (selectedIds.includes(id)) {
+      updateSelectionParams(selectedIds.filter((x) => x !== id))
+      return
+    }
+    if (selectedIds.length >= MAX_COMPARE_PORTFOLIOS) return
+    updateSelectionParams([...selectedIds, id])
   }
 
   if (comparing && selectedPortfolios.length >= 2) {
     return (
       <PortfolioComparePanel
         portfolios={selectedPortfolios}
-        onBack={() => setComparing(false)}
+        onBack={() => updateSelectionParams(selectedIds, false)}
         onOpenPortfolio={(id) => navigate(`/portfolios/${id}`, { state: detailNavState })}
       />
     )
@@ -184,33 +205,42 @@ export function PortfoliosView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {selectedIds.length > 0 && (
+            <span className="text-xs font-mono-num text-(--e-muted) px-1">
+              {selectedIds.length} / {MAX_COMPARE_PORTFOLIOS} selected
+              {atCap ? ' (max)' : ''}
+            </span>
+          )}
           {selectedIds.length >= 2 && (
             <button
               type="button"
-              onClick={() => setComparing(true)}
+              onClick={() => updateSelectionParams(selectedIds, true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-ink) bg-(--e-row-active) text-sm font-medium text-(--e-ink) transition-colors"
             >
               <GitCompareArrows className="w-4 h-4" />
               Compare Selected ({selectedIds.length})
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
-          >
+          <button type="button" onClick={() => setCreateOpen(true)} className={BTN_PRIMARY_CLASS}>
             <Plus className="w-4 h-4" />
             New Portfolio
           </button>
         </div>
       </div>
 
+      {portfoliosQuery.isError && (
+        <StatePanel
+          kind="error"
+          title="Failed to load portfolios"
+          error={portfoliosQuery.error}
+          onRetry={() => portfoliosQuery.refetch()}
+        />
+      )}
+
       {/* List */}
       {portfoliosQuery.isLoading ? (
-        <div className="py-16 flex items-center justify-center gap-2 text-sm text-(--e-muted)">
-          <Loader2 className="w-4 h-4 animate-spin" /> Loading portfolios…
-        </div>
-      ) : portfolios.length === 0 ? (
+        <StatePanel kind="loading" message="Loading portfolios…" />
+      ) : portfolios.length === 0 && !portfoliosQuery.isError ? (
         <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-10 text-center space-y-3">
           <Layers className="w-7 h-7 text-(--e-muted) mx-auto" />
           <div className="text-base font-medium text-(--e-ink)">No saved portfolios yet</div>
@@ -218,16 +248,12 @@ export function PortfoliosView() {
             Combine 2 to 10 completed backtest experiments into an immutable portfolio record to
             evaluate Beta/Alpha, risk contribution, and compare portfolio allocations side-by-side.
           </p>
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium"
-          >
+          <button type="button" onClick={() => setCreateOpen(true)} className={BTN_PRIMARY_CLASS}>
             <Plus className="w-4 h-4" />
             Create First Portfolio
           </button>
         </div>
-      ) : (
+      ) : portfolios.length > 0 ? (
         <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -251,6 +277,7 @@ export function PortfoliosView() {
             <tbody className="divide-y divide-(--e-hairline)">
               {portfolios.map((p) => {
                 const checked = selectedIds.includes(p.id)
+                const checkDisabled = !checked && atCap
                 const s = p.summary
                 const bm = s.benchmark
                 return (
@@ -265,10 +292,16 @@ export function PortfoliosView() {
                       <input
                         type="checkbox"
                         checked={checked}
+                        disabled={checkDisabled}
                         onClick={(e) => e.stopPropagation()}
                         onChange={() => toggleSelect(p.id)}
+                        title={
+                          checkDisabled
+                            ? `Maximum of ${MAX_COMPARE_PORTFOLIOS} portfolios can be compared`
+                            : undefined
+                        }
                         aria-label={`Select portfolio ${p.name}`}
-                        className="rounded-(--r-sm) accent-(--e-ink)"
+                        className="rounded-(--r-sm) accent-(--e-ink) disabled:opacity-40 disabled:cursor-not-allowed"
                       />
                     </td>
                     <td className="px-3 py-3">
@@ -279,12 +312,12 @@ export function PortfoliosView() {
                       <div className="text-xs text-(--e-muted) mt-0.5 flex flex-wrap items-center gap-1.5">
                         <span className="font-mono-num">
                           {p.constituent_count} runs · {allocationLabel(p.allocation_mode)} ·{' '}
-                          {p.weighting_mode} · {p.date_alignment}
+                          {weightingLabel(p.weighting_mode)} · {alignmentLabel(p.date_alignment)}
                         </span>
                         {p.constituents.slice(0, 3).map((c) => (
                           <span
                             key={c.experiment_id}
-                            className="px-1.5 py-0.2 rounded-(--r-sm) border border-(--e-hairline) font-mono-num text-(--e-secondary)"
+                            className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) font-mono-num text-(--e-secondary)"
                           >
                             #{c.experiment_id} {(c.weight * 100).toFixed(0)}%
                           </span>
@@ -307,10 +340,10 @@ export function PortfoliosView() {
                         s.total_return_pct >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
                       }`}
                     >
-                      {fmtSignedPct(s.total_return_pct)}
+                      {formatPctPoints(s.total_return_pct)}
                     </td>
                     <td className="px-3 py-3 text-right font-mono-num text-(--e-ink)">
-                      {fmtSignedPct(s.annualized_return_pct)}
+                      {formatPctPoints(s.annualized_return_pct)}
                     </td>
                     <td className="px-3 py-3 text-right font-mono-num text-(--e-loss)">
                       −{s.max_drawdown_pct.toFixed(2)}%
@@ -322,7 +355,7 @@ export function PortfoliosView() {
                       </div>
                     </td>
                     <td className="px-3 py-3 text-right font-mono-num text-(--e-ink)">
-                      {bm?.available ? fmtOptNum(bm.beta, 2) : '—'}
+                      {bm?.available ? formatOptNum(bm.beta, 2) : '—'}
                     </td>
                     <td
                       className={`px-3 py-3 text-right font-mono-num ${
@@ -333,7 +366,7 @@ export function PortfoliosView() {
                             : 'text-(--e-muted)'
                       }`}
                     >
-                      {bm?.available ? fmtSignedPct(bm.alpha_pct) : '—'}
+                      {bm?.available ? formatPctPoints(bm.alpha_pct) : '—'}
                     </td>
                     <td className="px-3 py-3 text-right">
                       <button
@@ -341,11 +374,11 @@ export function PortfoliosView() {
                         disabled={deleteMutation.isPending}
                         onClick={(e) => {
                           e.stopPropagation()
-                          if (window.confirm(`Delete saved portfolio #${p.id} (${p.name})?`)) {
-                            deleteMutation.mutate(p.id)
-                          }
+                          deleteMutation.reset()
+                          setConfirmDeleteTarget(p)
                         }}
                         title="Delete portfolio"
+                        aria-label={`Delete portfolio ${p.name}`}
                         className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -357,6 +390,35 @@ export function PortfoliosView() {
             </tbody>
           </table>
         </div>
+      ) : null}
+
+      {confirmDeleteTarget && (
+        <ConfirmModal
+          title="Delete Saved Portfolio"
+          description={
+            <>
+              Permanently delete saved portfolio{' '}
+              <span className="font-mono-num text-(--e-ink)">#{confirmDeleteTarget.id}</span> (
+              <span className="text-(--e-ink) font-medium">{confirmDeleteTarget.name}</span>)? The
+              underlying backtest experiments will not be affected.
+            </>
+          }
+          confirmLabel="Delete Portfolio"
+          tone="danger"
+          isPending={deleteMutation.isPending}
+          error={
+            deleteMutation.error instanceof Error
+              ? deleteMutation.error.message
+              : deleteMutation.error
+                ? String(deleteMutation.error)
+                : null
+          }
+          onConfirm={() => deleteMutation.mutate(confirmDeleteTarget.id)}
+          onClose={() => {
+            deleteMutation.reset()
+            setConfirmDeleteTarget(null)
+          }}
+        />
       )}
 
       {createOpen && (

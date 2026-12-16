@@ -1,41 +1,37 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { EChartsOption } from 'echarts'
-import { Copy, Loader2, Trash2 } from 'lucide-react'
+import { Copy, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { api } from '../../lib/api'
-import { formatCurrency } from '../../lib/format'
+import { formatCurrency, formatOptNum } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { parsePositiveInt, resolveParentListTo } from '../../lib/routing'
-import { getChartPalette, useTheme } from '../../lib/theme'
-import { EChart } from '../EChart'
+import { CorrelationMatrix } from '../charts/CorrelationMatrix'
+import { PortfolioReturnChart, type PortfolioReturnSeries } from '../charts/PortfolioReturnChart'
+import { ConfirmModal } from '../ui/ConfirmModal'
 import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
+import { KpiCard } from '../ui/KpiCard'
+import { StatePanel } from '../ui/StatePanel'
 import { NewPortfolioModal } from './NewPortfolioModal'
-
-function fmtOptNum(v: number | null | undefined, digits = 2, suffix = ''): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—'
-  return `${v.toFixed(digits)}${suffix}`
-}
-
-function fmtSignedPct(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—'
-  return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
-}
+import { alignmentLabel, allocationLabel, formatPctPoints, weightingLabel } from './portfolioLabels'
 
 export function PortfolioDetailView() {
   const { portfolioId } = useParams<{ portfolioId: string }>()
+  return <PortfolioDetailContent key={portfolioId ?? 'invalid'} portfolioId={portfolioId} />
+}
+
+function PortfolioDetailContent({ portfolioId }: { portfolioId: string | undefined }) {
   const navigate = useNavigate()
   const location = useLocation()
   const parentTo = resolveParentListTo('/portfolios', location.state, 'portfolios')
   const queryClient = useQueryClient()
-  const { theme } = useTheme()
-  const palette = useMemo(() => getChartPalette(theme), [theme])
 
   const id = parsePositiveInt(portfolioId)
   const [benchmarkOverride, setBenchmarkOverride] = useState('')
   const [appliedBenchmark, setAppliedBenchmark] = useState('')
   const [cloneOpen, setCloneOpen] = useState(false)
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
 
   const detailQuery = useQuery({
     queryKey: queryKeys.portfolio(id ?? 0, appliedBenchmark),
@@ -46,6 +42,7 @@ export function PortfolioDetailView() {
   const deleteMutation = useMutation({
     mutationFn: (pid: number) => api.deletePortfolio(pid),
     onSuccess: () => {
+      setConfirmDeleteOpen(false)
       queryClient.invalidateQueries({ queryKey: queryKeys.portfolios })
       navigate(parentTo, { replace: true })
     },
@@ -53,132 +50,47 @@ export function PortfolioDetailView() {
 
   const data = detailQuery.data
 
-  const chartOption = useMemo<EChartsOption>(() => {
+  const chartData = useMemo(() => {
     const pts = data?.equity_curve ?? []
-    if (!data || pts.length === 0) return {}
-
-    const dates = pts.map((p) => p.trading_date)
-    const cumRets = pts.map((p) => p.cum_return_pct)
-    const dds = pts.map((p) => p.drawdown_pct)
-    const hasBench = pts.some(
-      (p) => p.benchmark_cum_return_pct !== null && p.benchmark_cum_return_pct !== undefined,
-    )
-
-    return {
-      animation: false,
-      tooltip: {
-        trigger: 'axis',
-        backgroundColor: palette.surface,
-        borderColor: palette.hairline,
-        textStyle: { color: palette.ink, fontSize: 12 },
-        axisPointer: { type: 'cross', lineStyle: { color: palette.muted } },
-      },
-      legend: {
-        top: 0,
-        left: 0,
-        textStyle: { color: palette.secondary, fontSize: 12 },
-        data: [
-          'Portfolio Return',
-          ...(hasBench ? [`${data.benchmark_symbol} (Benchmark)`] : []),
-          'Drawdown',
-        ],
-      },
-      axisPointer: { link: [{ xAxisIndex: 'all' }] },
-      grid: [
-        { left: 56, right: 20, top: 40, height: '54%' },
-        { left: 56, right: 20, top: '71%', height: '21%' },
-      ],
-      xAxis: [
-        {
-          type: 'category',
-          gridIndex: 0,
-          data: dates,
-          axisLine: { lineStyle: { color: palette.hairline } },
-          axisLabel: { show: false },
-          axisTick: { show: false },
-        },
-        {
-          type: 'category',
-          gridIndex: 1,
-          data: dates,
-          axisLine: { lineStyle: { color: palette.hairline } },
-          axisLabel: { color: palette.muted, fontSize: 12 },
-        },
-      ],
-      yAxis: [
-        {
-          type: 'value',
-          gridIndex: 0,
-          axisLabel: { color: palette.muted, fontSize: 12, formatter: '{value}%' },
-          splitLine: { lineStyle: { color: palette.hairline } },
-        },
-        {
-          type: 'value',
-          gridIndex: 1,
-          max: 0,
-          axisLabel: { color: palette.muted, fontSize: 12, formatter: '{value}%' },
-          splitLine: { lineStyle: { color: palette.hairline } },
-        },
-      ],
-      series: [
-        {
-          name: 'Portfolio Return',
-          type: 'line',
-          xAxisIndex: 0,
-          yAxisIndex: 0,
-          data: cumRets,
-          showSymbol: false,
-          lineStyle: { color: palette.ink, width: 2.2 },
-          itemStyle: { color: palette.ink },
-        },
-        ...(hasBench
-          ? [
-              {
-                name: `${data.benchmark_symbol} (Benchmark)`,
-                type: 'line' as const,
-                xAxisIndex: 0,
-                yAxisIndex: 0,
-                data: pts.map((p) => p.benchmark_cum_return_pct ?? null),
-                showSymbol: false,
-                lineStyle: { color: palette.muted, width: 1.5, type: 'dashed' as const },
-                itemStyle: { color: palette.muted },
-              },
-            ]
-          : []),
-        {
-          name: 'Drawdown',
-          type: 'line',
-          xAxisIndex: 1,
-          yAxisIndex: 1,
-          data: dds,
-          showSymbol: false,
-          lineStyle: { color: palette.loss, width: 1.5 },
-          itemStyle: { color: palette.loss },
-          areaStyle: { color: palette.loss, opacity: 0.14 },
-        },
-      ],
+    if (!data || pts.length === 0) {
+      return { dates: [] as string[], series: [] as PortfolioReturnSeries[], benchmark: undefined }
     }
-  }, [data, palette])
+    const dates = pts.map((p) => p.trading_date)
+    const series: PortfolioReturnSeries[] = [
+      {
+        name: 'Portfolio Return',
+        drawdownName: 'Drawdown',
+        returnsPct: pts.map((p) => p.cum_return_pct),
+        drawdownsPct: pts.map((p) => p.drawdown_pct),
+        fillDrawdown: true,
+      },
+    ]
+    const benchmark = {
+      symbol: data.benchmark_symbol,
+      returnsPct: pts.map((p) => p.benchmark_cum_return_pct ?? null),
+    }
+    return { dates, series, benchmark }
+  }, [data])
 
   if (id === null) {
-    return <div className="text-sm text-(--e-loss)">Invalid portfolio ID.</div>
+    return <StatePanel kind="error" message="Invalid portfolio ID." />
   }
 
   if (detailQuery.isLoading) {
-    return (
-      <div className="py-16 flex items-center justify-center gap-2 text-sm text-(--e-muted)">
-        <Loader2 className="w-4 h-4 animate-spin" /> Loading portfolio…
-      </div>
-    )
+    return <StatePanel kind="loading" message="Loading portfolio…" />
   }
 
   if (detailQuery.isError || !data) {
     return (
       <div className="space-y-4">
         <DetailTopBar parentLabel="Portfolios" parentTo={parentTo} currentLabel={`#${id}`} />
-        <div className="rounded-(--r-sm) border border-(--e-loss)/40 bg-(--e-loss)/10 px-4 py-3 text-sm text-(--e-loss)">
-          {detailQuery.error instanceof Error ? detailQuery.error.message : 'Portfolio not found'}
-        </div>
+        <StatePanel
+          kind="error"
+          message={
+            detailQuery.error instanceof Error ? detailQuery.error.message : 'Portfolio not found'
+          }
+          onRetry={() => detailQuery.refetch()}
+        />
       </div>
     )
   }
@@ -215,7 +127,7 @@ export function PortfolioDetailView() {
                 value={benchmarkOverride}
                 onChange={(e) => setBenchmarkOverride(e.target.value.toUpperCase())}
                 placeholder={data.benchmark_symbol}
-                className="w-20 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm font-mono-num uppercase text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
+                className="w-20 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm font-mono-num uppercase text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
               />
               <button
                 type="submit"
@@ -238,9 +150,8 @@ export function PortfolioDetailView() {
               type="button"
               disabled={deleteMutation.isPending}
               onClick={() => {
-                if (window.confirm(`Delete saved portfolio #${data.id} (${data.name})?`)) {
-                  deleteMutation.mutate(data.id)
-                }
+                deleteMutation.reset()
+                setConfirmDeleteOpen(true)
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) text-sm text-(--e-loss) hover:border-(--e-loss)/50 transition-colors"
             >
@@ -256,24 +167,16 @@ export function PortfolioDetailView() {
         <div className="flex flex-wrap items-baseline gap-3">
           <h1 className="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink)">{data.name}</h1>
           <span className="text-xs font-mono-num px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary)">
-            {data.weighting_mode === 'inverse_vol'
-              ? 'Inverse Vol'
-              : data.weighting_mode === 'equal'
-                ? 'Equal Weight'
-                : data.weighting_mode === 'lots'
-                  ? 'Lot Multipliers'
-                  : 'Manual Weights'}
+            {weightingLabel(data.weighting_mode)}
           </span>
           <span className="inline-flex items-center gap-1 text-xs font-mono-num px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary)">
-            {data.allocation_mode === 'margin_normalized'
-              ? 'Margin-Normalized'
-              : data.allocation_mode === 'lot_multipliers'
-                ? 'Lot Multipliers Basis'
-                : 'Account Equity'}
+            {data.allocation_mode === 'lot_multipliers'
+              ? 'Lot Multipliers Basis'
+              : allocationLabel(data.allocation_mode)}
             <InfoTip term="allocation_mode" />
           </span>
           <span className="text-xs font-mono-num px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary)">
-            {data.date_alignment === 'overlap' ? 'Overlap Window' : 'Union Window'}
+            {alignmentLabel(data.date_alignment)} Window
           </span>
         </div>
         {data.notes && <p className="text-sm text-(--e-secondary) mt-1.5">{data.notes}</p>}
@@ -288,100 +191,70 @@ export function PortfolioDetailView() {
 
       {/* Primary KPI Strip */}
       <section className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-3.5">
-          <div className="text-xs text-(--e-muted)">Total Return</div>
-          <div
-            className={`mt-1 text-xl font-mono-num font-medium ${
-              s.total_return_pct >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
-            }`}
-          >
-            {fmtSignedPct(s.total_return_pct)}
-          </div>
-          <div className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            CAGR {fmtSignedPct(s.annualized_return_pct)}
-          </div>
-        </div>
+        <KpiCard
+          label="Total Return"
+          value={formatPctPoints(s.total_return_pct)}
+          subValue={`CAGR ${formatPctPoints(s.annualized_return_pct)}`}
+          tone={s.total_return_pct >= 0 ? 'profit' : 'loss'}
+        />
 
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-3.5">
-          <div className="text-xs text-(--e-muted)">Max Drawdown</div>
-          <div className="mt-1 text-xl font-mono-num font-medium text-(--e-loss)">
-            −{s.max_drawdown_pct.toFixed(2)}%
-          </div>
-          <div className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            {formatCurrency(s.max_drawdown_usd ?? 0)} · RoMaD {(s.romad ?? 0).toFixed(1)}x ·{' '}
-            {s.longest_drawdown_days}d
-          </div>
-        </div>
+        <KpiCard
+          label="Max Drawdown"
+          value={`−${s.max_drawdown_pct.toFixed(2)}%`}
+          subValue={`${formatCurrency(s.max_drawdown_usd ?? 0)} · RoMaD ${(s.romad ?? 0).toFixed(1)}x · ${s.longest_drawdown_days}d`}
+          tone="loss"
+        />
 
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-3.5">
-          <div className="text-xs text-(--e-muted)">Sharpe / Calmar</div>
-          <div className="mt-1 text-xl font-mono-num font-medium text-(--e-ink)">
-            {s.sharpe_ratio.toFixed(2)} / {s.calmar_ratio.toFixed(2)}
-          </div>
-          <div className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            Sortino {s.sortino_ratio.toFixed(2)}
-          </div>
-        </div>
+        <KpiCard
+          label="Sharpe / Calmar"
+          value={`${s.sharpe_ratio.toFixed(2)} / ${s.calmar_ratio.toFixed(2)}`}
+          subValue={`Sortino ${s.sortino_ratio.toFixed(2)}`}
+        />
 
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-3.5">
-          <div className="text-xs text-(--e-muted) inline-flex items-center gap-1">
-            Beta vs {data.benchmark_symbol} <InfoTip term="beta" />
-          </div>
-          <div className="mt-1 text-xl font-mono-num font-medium text-(--e-ink)">
-            {bm?.available ? fmtOptNum(bm.beta, 2) : 'N/A'}
-          </div>
-          <div className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            {bm?.available
-              ? `Down β ${fmtOptNum(bm.downside_beta, 2)} · Corr ${fmtOptNum(bm.correlation, 2)}`
-              : `No local ${data.benchmark_symbol} bars`}
-          </div>
-        </div>
+        <KpiCard
+          label={`Beta vs ${data.benchmark_symbol}`}
+          tipTerm="beta"
+          value={bm?.available ? formatOptNum(bm.beta, 2) : 'N/A'}
+          subValue={
+            bm?.available
+              ? `Down β ${formatOptNum(bm.downside_beta, 2)} · Corr ${formatOptNum(bm.correlation, 2)}`
+              : `No local ${data.benchmark_symbol} bars`
+          }
+        />
 
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-3.5">
-          <div className="text-xs text-(--e-muted) inline-flex items-center gap-1">
-            Annualized Alpha <InfoTip term="alpha" />
-          </div>
-          <div
-            className={`mt-1 text-xl font-mono-num font-medium ${
-              bm?.available && (bm.alpha_pct ?? 0) >= 0
-                ? 'text-(--e-profit)'
-                : bm?.available
-                  ? 'text-(--e-loss)'
-                  : 'text-(--e-muted)'
-            }`}
-          >
-            {bm?.available ? fmtSignedPct(bm.alpha_pct) : 'N/A'}
-          </div>
-          <div className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            {bm?.available
-              ? `${data.benchmark_symbol} ${fmtSignedPct(bm.total_return_pct)}`
-              : 'Requires benchmark cache'}
-          </div>
-        </div>
+        <KpiCard
+          label="Annualized Alpha"
+          tipTerm="alpha"
+          value={bm?.available ? formatPctPoints(bm.alpha_pct) : 'N/A'}
+          subValue={
+            bm?.available
+              ? `${data.benchmark_symbol} ${formatPctPoints(bm.total_return_pct)}`
+              : 'Requires benchmark cache'
+          }
+          tone={bm?.available ? ((bm.alpha_pct ?? 0) >= 0 ? 'profit' : 'loss') : 'muted'}
+        />
 
-        <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-3.5">
-          <div className="text-xs text-(--e-muted) inline-flex items-center gap-1">
-            Stress Days (≤ −1%) <InfoTip term="stress_day" />
-          </div>
-          <div
-            className={`mt-1 text-xl font-mono-num font-medium ${
-              bm?.available && bm.stress_day_count > 0
-                ? (bm.stress_day_avg_return_pct ?? 0) >= 0
-                  ? 'text-(--e-profit)'
-                  : 'text-(--e-loss)'
-                : 'text-(--e-muted)'
-            }`}
-          >
-            {bm?.available && bm.stress_day_count > 0
-              ? fmtSignedPct(bm.stress_day_avg_return_pct)
-              : '—'}
-          </div>
-          <div className="text-xs font-mono-num text-(--e-muted) mt-0.5">
-            {bm?.available && bm.stress_day_count > 0
-              ? `${bm.stress_day_count}d (${data.benchmark_symbol} ${fmtSignedPct(bm.stress_day_bench_avg_pct)})`
-              : `CVaR95 ${formatCurrency(s.cvar_95)}`}
-          </div>
-        </div>
+        <KpiCard
+          label="Stress Days (≤ −1%)"
+          tipTerm="stress_day"
+          value={
+            bm?.available && bm.stress_day_count > 0
+              ? formatPctPoints(bm.stress_day_avg_return_pct)
+              : '—'
+          }
+          subValue={
+            bm?.available && bm.stress_day_count > 0
+              ? `${bm.stress_day_count}d (${data.benchmark_symbol} ${formatPctPoints(bm.stress_day_bench_avg_pct)})`
+              : `CVaR95 ${formatCurrency(s.cvar_95)}`
+          }
+          tone={
+            bm?.available && bm.stress_day_count > 0
+              ? (bm.stress_day_avg_return_pct ?? 0) >= 0
+                ? 'profit'
+                : 'loss'
+              : 'muted'
+          }
+        />
       </section>
 
       {/* Equity & Drawdown Chart */}
@@ -395,8 +268,14 @@ export function PortfolioDetailView() {
             {formatCurrency(s.net_pl)})
           </span>
         </div>
-        <div className="h-[360px] w-full">
-          <EChart option={chartOption} className="h-full w-full" />
+        <div className="h-96 w-full">
+          <PortfolioReturnChart
+            dates={chartData.dates}
+            series={chartData.series}
+            benchmark={chartData.benchmark}
+            height="100%"
+            className="h-full w-full"
+          />
         </div>
       </section>
 
@@ -463,7 +342,7 @@ export function PortfolioDetailView() {
                     item.total_return_pct >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
                   }`}
                 >
-                  {fmtSignedPct(item.total_return_pct)}
+                  {formatPctPoints(item.total_return_pct)}
                 </td>
                 <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary)">
                   {item.annualized_vol_pct.toFixed(2)}%
@@ -475,7 +354,7 @@ export function PortfolioDetailView() {
                   {item.sharpe_ratio.toFixed(2)}
                 </td>
                 <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
-                  {item.benchmark?.available ? fmtOptNum(item.benchmark.beta, 2) : '—'}
+                  {item.benchmark?.available ? formatOptNum(item.benchmark.beta, 2) : '—'}
                 </td>
                 <td
                   className={`px-3 py-2.5 text-right font-mono-num ${
@@ -496,61 +375,11 @@ export function PortfolioDetailView() {
 
       {/* Bottom Grid: Correlation Matrix & Monthly Returns */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <section className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-4 overflow-x-auto">
+        <section className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-4">
           <h2 className="text-base font-medium text-(--e-ink) mb-3">
             Constituent Correlation Matrix
           </h2>
-          {data.correlation.labels && data.correlation.labels.length > 0 ? (
-            <table className="text-sm font-mono-num">
-              <thead>
-                <tr>
-                  <th className="text-left pr-3 py-1.5 text-xs text-(--e-muted) font-sans">
-                    Experiment
-                  </th>
-                  {data.correlation.labels.map((lbl) => (
-                    <th
-                      key={lbl}
-                      className="px-2.5 py-1.5 text-xs text-(--e-muted) font-normal text-center max-w-[110px] truncate"
-                      title={lbl}
-                    >
-                      {lbl}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {data.correlation.labels.map((rowLbl, i) => (
-                  <tr key={rowLbl} className="border-t border-(--e-hairline)">
-                    <td className="pr-3 py-2 text-xs text-(--e-ink) font-sans max-w-[160px] truncate">
-                      {rowLbl}
-                    </td>
-                    {data.correlation.matrix[i].map((val, j) => {
-                      const abs = Math.abs(val)
-                      const tone =
-                        i === j
-                          ? 'text-(--e-muted)'
-                          : abs >= 0.7
-                            ? 'text-(--e-caution) font-medium'
-                            : val <= 0.2
-                              ? 'text-(--e-profit)'
-                              : 'text-(--e-ink)'
-                      return (
-                        <td
-                          key={data.correlation.labels[j]}
-                          className={`px-2.5 py-2 text-center ${tone}`}
-                          title={`${data.correlation.overlap_days[i][j]} overlapping days`}
-                        >
-                          {val.toFixed(2)}
-                        </td>
-                      )
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <p className="text-sm text-(--e-muted)">No correlation data.</p>
-          )}
+          <CorrelationMatrix data={data.correlation} entityLabel="Experiment" />
         </section>
 
         <section className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-4 overflow-x-auto">
@@ -574,7 +403,7 @@ export function PortfolioDetailView() {
                         m.return_pct >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
                       }`}
                     >
-                      {fmtSignedPct(m.return_pct)}
+                      {formatPctPoints(m.return_pct)}
                     </td>
                     <td className="py-1.5 text-right text-(--e-secondary)">
                       {m.win_days} ({Math.round((m.win_days / Math.max(1, m.trading_days)) * 100)}%)
@@ -589,6 +418,35 @@ export function PortfolioDetailView() {
           )}
         </section>
       </div>
+
+      {confirmDeleteOpen && (
+        <ConfirmModal
+          title="Delete Saved Portfolio"
+          description={
+            <>
+              Permanently delete saved portfolio{' '}
+              <span className="font-mono-num text-(--e-ink)">#{data.id}</span> (
+              <span className="text-(--e-ink) font-medium">{data.name}</span>)? The underlying
+              backtest experiments will not be affected.
+            </>
+          }
+          confirmLabel="Delete Portfolio"
+          tone="danger"
+          isPending={deleteMutation.isPending}
+          error={
+            deleteMutation.error instanceof Error
+              ? deleteMutation.error.message
+              : deleteMutation.error
+                ? String(deleteMutation.error)
+                : null
+          }
+          onConfirm={() => deleteMutation.mutate(data.id)}
+          onClose={() => {
+            deleteMutation.reset()
+            setConfirmDeleteOpen(false)
+          }}
+        />
+      )}
 
       {cloneOpen && (
         <NewPortfolioModal
