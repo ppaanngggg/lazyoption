@@ -15,6 +15,7 @@ import (
 	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
+	databentosrc "lazyoption/internal/marketdata/sources/databento"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -68,8 +69,23 @@ func setupTestService(t *testing.T) *testEnv {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
 
-	svc := app.New(st, cfgMgr)
-	svc.SetDataDir(dataDir)
+	svc := app.New(st, cfgMgr, app.Options{
+		DataDir: dataDir,
+		CacheStoreFactory: func(dir string) (marketdata.CacheStore, error) {
+			return parquet.Open(dir)
+		},
+		HistoricalSourceFactory: func(cfg marketdata.SourceConfig) (marketdata.HistoricalSource, error) {
+			switch cfg.Provider {
+			case "", "databento":
+				return databentosrc.New(databentosrc.Config{
+					APIKey:  cfg.APIKey,
+					BaseURL: cfg.BaseURL,
+				}), nil
+			default:
+				return nil, fmt.Errorf("%w: unsupported historical market data source %q", app.ErrInvalidInput, cfg.Provider)
+			}
+		},
+	})
 
 	mockTreasury := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/xml")

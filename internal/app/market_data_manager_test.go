@@ -85,8 +85,7 @@ func TestMarketDataManager_SingleflightDTEFilterAndDeleteGuard(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc := New(st, cfgMgr)
-	svc.SetDataDir(t.TempDir())
+	svc := New(st, cfgMgr, defaultTestServiceOptions(t.TempDir()))
 	svc.SetDatabentoBaseURL(srv.URL)
 
 	req := CreateMarketDataJobInput{
@@ -227,8 +226,7 @@ func TestMarketDataManager_HolidayCancelAndRecoverOnStartup(t *testing.T) {
 	}))
 	defer holidaySrv.Close()
 
-	svc := New(st, cfgMgr)
-	svc.SetDataDir(t.TempDir())
+	svc := New(st, cfgMgr, defaultTestServiceOptions(t.TempDir()))
 	svc.SetDatabentoBaseURL(holidaySrv.URL)
 
 	holJob, err := svc.mdManager.EnsureRangeBlocking(context.Background(), CreateMarketDataJobInput{
@@ -341,8 +339,7 @@ func TestMarketDataManager_RejectsUnconfiguredOrUnsupportedProvider(t *testing.T
 		t.Fatalf("settings.NewManager: %v", err)
 	}
 
-	svc := New(st, cfgMgr)
-	svc.SetDataDir(t.TempDir())
+	svc := New(st, cfgMgr, defaultTestServiceOptions(t.TempDir()))
 
 	if _, err := svc.CreateMarketDataJob(CreateMarketDataJobInput{
 		Symbols:  []string{"SPY"},

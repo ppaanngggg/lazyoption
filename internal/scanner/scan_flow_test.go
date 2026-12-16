@@ -333,7 +333,7 @@ func TestScanner_Scan_ORBFilterIntegration(t *testing.T) {
 }
 
 func TestScanner_ResolveRateForDTE_ModesAndFallback(t *testing.T) {
-	sc, _, cfgMgr := setupScannerTest(t)
+	sc, st, _ := setupScannerTest(t)
 	ctx := context.Background()
 	now := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
 
@@ -364,21 +364,34 @@ func TestScanner_ResolveRateForDTE_ModesAndFallback(t *testing.T) {
 	}
 
 	// 2. Auto mode with fresh cached curve uses cache without HTTP fetch.
-	freshCurve := &rates.YieldCurve{
+	freshRates, err := rates.NewManager(nil)
+	if err != nil {
+		t.Fatalf("rates.NewManager: %v", err)
+	}
+	if err := freshRates.SetCurve(rates.YieldCurve{
 		AsOf:      "2026-12-07",
 		FetchedAt: now.Add(-2 * time.Hour).Format(time.RFC3339),
 		Points:    []rates.YieldPoint{{Days: 30, Rate: 0.041}, {Days: 90, Rate: 0.047}},
+	}); err != nil {
+		t.Fatalf("SetCurve: %v", err)
 	}
+	freshRates.SetBaseURL(mockTreasury.URL)
+	sc.SetRatesManager(freshRates)
 	fnCached := sc.resolveRateForDTEFunc(ctx, settings.Config{
 		RiskFreeRateMode:   "auto",
 		RiskFreeRateManual: 0.045,
-		TreasuryCurve:      freshCurve,
 	}, now)
 	if got := fnCached(60); math.Abs(got-0.044) > 1e-6 || atomic.LoadInt32(&xmlHits) != 0 {
 		t.Fatalf("fresh cache mode: got=%.6f hits=%d", got, xmlHits)
 	}
 
 	// 3. Auto mode with stale/empty cache fetches Treasury XML and persists it.
+	persistedRates, err := rates.NewManager(st)
+	if err != nil {
+		t.Fatalf("rates.NewManager(st): %v", err)
+	}
+	persistedRates.SetBaseURL(mockTreasury.URL)
+	sc.SetRatesManager(persistedRates)
 	fnFetched := sc.resolveRateForDTEFunc(ctx, settings.Config{
 		RiskFreeRateMode:   "auto",
 		RiskFreeRateManual: 0.045,
@@ -386,8 +399,8 @@ func TestScanner_ResolveRateForDTE_ModesAndFallback(t *testing.T) {
 	if got := fnFetched(30); math.Abs(got-0.042) > 1e-6 || atomic.LoadInt32(&xmlHits) != 1 {
 		t.Fatalf("fetched mode: got=%.6f hits=%d", got, xmlHits)
 	}
-	if cfgMgr.Get().TreasuryCurve == nil {
-		t.Fatalf("expected fetched Treasury curve to be cached in settings")
+	if persistedRates.GetCurve() == nil {
+		t.Fatalf("expected fetched Treasury curve to be cached in rates.Manager")
 	}
 
 	// 4. Auto mode with broken Treasury endpoint falls back to manual rate.
@@ -395,7 +408,12 @@ func TestScanner_ResolveRateForDTE_ModesAndFallback(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer broken.Close()
-	sc.SetTreasuryBaseURL(broken.URL)
+	emptyRates, err := rates.NewManager(nil)
+	if err != nil {
+		t.Fatalf("rates.NewManager(nil): %v", err)
+	}
+	emptyRates.SetBaseURL(broken.URL)
+	sc.SetRatesManager(emptyRates)
 
 	fnFallback := sc.resolveRateForDTEFunc(ctx, settings.Config{
 		RiskFreeRateMode:   "auto",

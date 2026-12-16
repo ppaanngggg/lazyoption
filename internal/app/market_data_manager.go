@@ -174,17 +174,17 @@ func (m *MarketDataManager) startJobInternal(req CreateMarketDataJobInput) (stor
 	if provider == "" {
 		if configured := cfg.ConfiguredMarketDataProviders(); len(configured) > 0 {
 			provider = configured[0]
-		} else if strings.TrimSpace(req.APIKey) != "" || m.svc.sourceFactory != nil {
+		} else if strings.TrimSpace(req.APIKey) != "" || m.svc.customSourceFactory {
 			provider = "databento"
 		} else {
 			return store.MarketDataJobRecord{}, nil, invalidInput("no historical market data source configured; configure one in Settings -> Market Data first")
 		}
-	} else if !settings.IsSupportedMarketDataProvider(provider) && m.svc.sourceFactory == nil {
+	} else if !settings.IsSupportedMarketDataProvider(provider) && !m.svc.customSourceFactory {
 		return store.MarketDataJobRecord{}, nil, invalidInput(fmt.Sprintf("unsupported historical market data source %q", provider))
 	}
 
 	apiKey := cfg.ResolveMarketDataAPIKey(provider, req.APIKey)
-	if apiKey == "" && m.svc.sourceFactory == nil {
+	if apiKey == "" && !m.svc.customSourceFactory {
 		return store.MarketDataJobRecord{}, nil, invalidInput(fmt.Sprintf("market data source %q is not configured; set its API key in Settings -> Market Data", provider))
 	}
 

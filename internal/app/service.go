@@ -13,8 +13,6 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/marketdata"
-	"lazyoption/internal/marketdata/parquet"
-	databentosrc "lazyoption/internal/marketdata/sources/databento"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/replay"
 	"lazyoption/internal/scanner"
@@ -36,22 +34,27 @@ var (
 	ErrUpstream = errors.New("upstream error")
 )
 
+// CacheStoreFactory opens a historical market data CacheStore rooted at dir.
+type CacheStoreFactory func(dir string) (marketdata.CacheStore, error)
+
 // Service is the transport-agnostic application service shared by both the HTTP REST
 // server (internal/server) and the MCP server (internal/mcp).
 type Service struct {
-	store            store.Store
-	settings         *settings.Manager
-	runtime          *scheduler.Runtime
-	scanner          *scanner.Scanner
-	executor         *executor.Executor
-	supervisor       *executor.OrderSupervisor
-	events           *EventBus
-	mdManager        *MarketDataManager
-	cacheStore       marketdata.CacheStore
-	sourceFactory    marketdata.SourceFactory
-	treasuryBaseURL  string
-	databentoBaseURL string
-	dataDir          string
+	store             store.Store
+	settings          *settings.Manager
+	rates             *rates.Manager
+	runtime           *scheduler.Runtime
+	scanner           *scanner.Scanner
+	executor          *executor.Executor
+	supervisor        *executor.OrderSupervisor
+	events            *EventBus
+	mdManager         *MarketDataManager
+	cacheStore          marketdata.CacheStore
+	cacheStoreFactory   CacheStoreFactory
+	sourceFactory       marketdata.SourceFactory
+	customSourceFactory bool
+	databentoBaseURL    string
+	dataDir           string
 
 	expMu       sync.Mutex
 	expSem      chan struct{}
@@ -62,32 +65,48 @@ type Service struct {
 	driftByAccount map[int64]AccountDriftStatus
 }
 
-// Options configures optional Service settings.
+// Options configures optional Service settings and injected provider factories.
 type Options struct {
-	DataDir string
+	DataDir                 string
+	Rates                   *rates.Manager
+	CacheStoreFactory       CacheStoreFactory
+	HistoricalSourceFactory marketdata.SourceFactory
 }
 
 // New constructs a configured Service.
 func New(st store.Store, cfg *settings.Manager, opts ...Options) *Service {
+	var opt Options
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 	dataDir := "./data"
-	if len(opts) > 0 && strings.TrimSpace(opts[0].DataDir) != "" {
-		dataDir = strings.TrimSpace(opts[0].DataDir)
+	if strings.TrimSpace(opt.DataDir) != "" {
+		dataDir = strings.TrimSpace(opt.DataDir)
+	}
+	ratesMgr := opt.Rates
+	if ratesMgr == nil {
+		ratesMgr, _ = rates.NewManager(st)
 	}
 
+	sc := scanner.New(st, cfg)
+	sc.SetRatesManager(ratesMgr)
 	exec := executor.New(st, cfg)
+	exec.SetRatesManager(ratesMgr)
 	svc := &Service{
-		store:           st,
-		settings:        cfg,
-		scanner:         scanner.New(st, cfg),
-		executor:        exec,
-		supervisor:      executor.NewOrderSupervisor(exec, 15*time.Second),
-		events:          NewEventBus(),
-		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
-		dataDir:         dataDir,
-		expSem:          make(chan struct{}, DefaultMaxConcurrentExperiments),
-		expCancels:      make(map[int64]context.CancelFunc),
-		expProgress:     make(map[int64]replay.Progress),
-		driftByAccount:  make(map[int64]AccountDriftStatus),
+		store:             st,
+		settings:          cfg,
+		rates:             ratesMgr,
+		scanner:           sc,
+		executor:          exec,
+		supervisor:        executor.NewOrderSupervisor(exec, 15*time.Second),
+		events:            NewEventBus(),
+		cacheStoreFactory: opt.CacheStoreFactory,
+		sourceFactory:     opt.HistoricalSourceFactory,
+		dataDir:           dataDir,
+		expSem:            make(chan struct{}, DefaultMaxConcurrentExperiments),
+		expCancels:        make(map[int64]context.CancelFunc),
+		expProgress:       make(map[int64]replay.Progress),
+		driftByAccount:    make(map[int64]AccountDriftStatus),
 	}
 
 	svc.mdManager = newMarketDataManager(svc)
@@ -238,9 +257,8 @@ func (s *Service) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
 
 // SetTreasuryBaseURL overrides the Treasury XML feed base URL (intended for tests).
 func (s *Service) SetTreasuryBaseURL(url string) {
-	s.treasuryBaseURL = url
-	if s.scanner != nil {
-		s.scanner.SetTreasuryBaseURL(url)
+	if s.rates != nil {
+		s.rates.SetBaseURL(url)
 	}
 }
 
@@ -261,16 +279,26 @@ func (s *Service) SetMarketDataCacheStore(cs marketdata.CacheStore) {
 	s.cacheStore = cs
 }
 
-// SetHistoricalSourceFactory overrides how upstream historical data sources are constructed.
+// SetCacheStoreFactory overrides how historical market data cache stores are opened.
+func (s *Service) SetCacheStoreFactory(fn CacheStoreFactory) {
+	s.cacheStoreFactory = fn
+}
+
+// SetHistoricalSourceFactory overrides how upstream historical data sources are constructed
+// (intended for tests; bypasses credential presence checks when non-nil).
 func (s *Service) SetHistoricalSourceFactory(fn marketdata.SourceFactory) {
 	s.sourceFactory = fn
+	s.customSourceFactory = fn != nil
 }
 
 func (s *Service) openCacheStore() (marketdata.CacheStore, error) {
 	if s.cacheStore != nil {
 		return s.cacheStore, nil
 	}
-	return parquet.Open(s.marketLakeDir())
+	if s.cacheStoreFactory != nil {
+		return s.cacheStoreFactory(s.marketLakeDir())
+	}
+	return nil, fmt.Errorf("market data cache store factory not configured")
 }
 
 func (s *Service) resolveHistoricalSource(provider, apiKey string) (marketdata.HistoricalSource, error) {
@@ -282,15 +310,7 @@ func (s *Service) resolveHistoricalSource(provider, apiKey string) (marketdata.H
 	if s.sourceFactory != nil {
 		return s.sourceFactory(cfg)
 	}
-	switch cfg.Provider {
-	case "", "databento":
-		return databentosrc.New(databentosrc.Config{
-			APIKey:  cfg.APIKey,
-			BaseURL: cfg.BaseURL,
-		}), nil
-	default:
-		return nil, invalidInput(fmt.Sprintf("unsupported historical market data source %q", provider))
-	}
+	return nil, fmt.Errorf("historical market data source factory not configured")
 }
 
 func (s *Service) marketLakeDir() string {

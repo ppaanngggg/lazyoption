@@ -82,11 +82,11 @@ type Scanner struct {
 	store             store.ExecutionStore
 	liveStore         store.Store       // nil in replay mode
 	settings          *settings.Manager // nil in replay mode
+	rates             *rates.Manager    // nil in replay mode
 	isReplay          bool
 	replayRate        float64
 	marketDataFactory broker.MarketDataFactory
 	tradingFactory    broker.TradingBrokerFactory
-	treasuryBaseURL   string
 	nowFunc           func() time.Time
 	priorCloseMu      sync.Mutex
 	priorCloseCache   map[string]float64
@@ -94,12 +94,13 @@ type Scanner struct {
 
 // New constructs a Scanner backed by the given live store and settings manager.
 func New(st store.Store, cfg *settings.Manager) *Scanner {
+	rm, _ := rates.NewManager(st)
 	return &Scanner{
-		store:           st,
-		liveStore:       st,
-		settings:        cfg,
-		treasuryBaseURL: rates.DefaultTreasuryXMLURL,
-		nowFunc:         time.Now,
+		store:     st,
+		liveStore: st,
+		settings:  cfg,
+		rates:     rm,
+		nowFunc:   time.Now,
 	}
 }
 
@@ -127,13 +128,21 @@ func NewReplay(st store.ExecutionStore, env ReplayEnv) *Scanner {
 	}
 }
 
+// SetRatesManager overrides the shared US Treasury rates manager used in live mode.
+func (sc *Scanner) SetRatesManager(rm *rates.Manager) {
+	sc.rates = rm
+}
+
 // SetClock overrides the clock used for scan timestamps and DTE evaluation (intended for replay/tests).
 func (sc *Scanner) SetClock(fn func() time.Time) {
 	if fn == nil {
 		sc.nowFunc = time.Now
-		return
+	} else {
+		sc.nowFunc = fn
 	}
-	sc.nowFunc = fn
+	if sc.rates != nil {
+		sc.rates.SetClock(fn)
+	}
 }
 
 func (sc *Scanner) now() time.Time {
@@ -171,11 +180,9 @@ func (sc *Scanner) SetBrokerFactory(fn broker.BrokerFactory) {
 
 // SetTreasuryBaseURL overrides the Treasury XML feed base URL (intended for tests).
 func (sc *Scanner) SetTreasuryBaseURL(url string) {
-	if strings.TrimSpace(url) == "" {
-		sc.treasuryBaseURL = rates.DefaultTreasuryXMLURL
-		return
+	if sc.rates != nil {
+		sc.rates.SetBaseURL(url)
 	}
-	sc.treasuryBaseURL = url
 }
 
 // ScanStrategy evaluates a single strategy once using explicit market-data credentials,
@@ -722,8 +729,10 @@ func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Confi
 	}
 
 	var curve rates.YieldCurve
-	if cfg.TreasuryCurve != nil {
-		curve = *cfg.TreasuryCurve
+	if sc.rates != nil {
+		if cached := sc.rates.GetCurve(); cached != nil {
+			curve = *cached
+		}
 	}
 
 	needsSync := len(curve.Points) == 0
@@ -737,13 +746,12 @@ func (sc *Scanner) resolveRateForDTEFunc(ctx context.Context, cfg settings.Confi
 		}
 	}
 
-	if needsSync {
-		curves, err := rates.FetchRecentTreasuryCurves(ctx, nil, sc.treasuryBaseURL, now)
+	if needsSync && sc.rates != nil {
+		synced, err := sc.rates.SyncFromTreasury(ctx)
 		if err != nil {
 			log.Printf("scanner: treasury yield curve sync failed (using cached/manual fallback): %v", err)
-		} else if len(curves) > 0 {
-			curve = curves[0]
-			_ = sc.settings.SaveTreasuryCurves(curves)
+		} else if len(synced.Points) > 0 {
+			curve = synced
 		}
 	}
 

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"testing"
 
-	"lazyoption/internal/rates"
 	"lazyoption/internal/store"
 )
 
@@ -48,42 +47,13 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 		t.Fatalf("unexpected updated config: %+v", updated)
 	}
 
-	// Treasury curve batch save persists all dates in treasury_yield_curves (not in settings KV)
-	err = mgr.SaveTreasuryCurves([]rates.YieldCurve{
-		{
-			AsOf:      "2026-12-04",
-			Source:    "us_treasury",
-			FetchedAt: "2026-12-08T12:00:00Z",
-			Points:    []rates.YieldPoint{{Days: 30, Rate: 0.043}},
-		},
-		{
-			AsOf:      "2026-12-08",
-			Source:    "us_treasury",
-			FetchedAt: "2026-12-08T12:00:00Z",
-			Points:    []rates.YieldPoint{{Days: 30, Rate: 0.042}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("SaveTreasuryCurves failed: %v", err)
-	}
-	if got := mgr.Get(); got.TreasuryCurve == nil || got.TreasuryCurve.AsOf != "2026-12-08" {
-		t.Fatalf("expected latest cached treasury curve 2026-12-08, got %+v", got.TreasuryCurve)
-	}
-	if hist, err := st.ListTreasuryCurves("", "", 0); err != nil || len(hist) != 2 {
-		t.Fatalf("expected 2 historical curves in store, got %+v (err=%v)", hist, err)
-	}
-	if kvVal, err := st.GetSetting("treasury_curve_json"); err != nil || kvVal != "" {
-		t.Fatalf("expected no treasury_curve_json in settings KV, got %q (err=%v)", kvVal, err)
-	}
-
 	// Reload in a fresh Manager confirms persistence
 	mgr2, err := NewManager(st)
 	if err != nil {
 		t.Fatalf("reload manager: %v", err)
 	}
 	reloaded := mgr2.Get()
-	if reloaded.RiskFreeRateMode != "manual" || reloaded.RiskFreeRateManual != 0.038 ||
-		reloaded.TreasuryCurve == nil || reloaded.TreasuryCurve.AsOf != "2026-12-08" {
+	if reloaded.RiskFreeRateMode != "manual" || reloaded.RiskFreeRateManual != 0.038 {
 		t.Fatalf("unexpected reloaded config: %+v", reloaded)
 	}
 
@@ -136,5 +106,40 @@ func TestManagerDefaultsUpdateAndReload(t *testing.T) {
 		},
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for unsupported provider, got %v", err)
+	}
+}
+
+type fakeSettingsStore struct {
+	data map[string]string
+}
+
+func (f *fakeSettingsStore) GetAllSettings() (map[string]string, error) {
+	out := make(map[string]string, len(f.data))
+	for k, v := range f.data {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (f *fakeSettingsStore) SetSetting(key, value string) error {
+	if f.data == nil {
+		f.data = make(map[string]string)
+	}
+	f.data[key] = value
+	return nil
+}
+
+func TestManagerWithNarrowStore(t *testing.T) {
+	fs := &fakeSettingsStore{data: map[string]string{
+		store.KeyRiskFreeRateMode:   "manual",
+		store.KeyRiskFreeRateManual: "0.041",
+	}}
+	mgr, err := NewManager(fs)
+	if err != nil {
+		t.Fatalf("NewManager(fakeSettingsStore): %v", err)
+	}
+	got := mgr.Get()
+	if got.RiskFreeRateMode != "manual" || got.RiskFreeRateManual != 0.041 {
+		t.Fatalf("unexpected config from narrow store: %+v", got)
 	}
 }

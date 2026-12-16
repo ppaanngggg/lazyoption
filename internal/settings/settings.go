@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -9,7 +8,6 @@ import (
 	"strings"
 	"sync"
 
-	"lazyoption/internal/rates"
 	"lazyoption/internal/store"
 )
 
@@ -95,11 +93,17 @@ type MarketDataSettingsUpdate struct {
 	Sources []MarketDataSourceUpdate `json:"sources,omitempty"`
 }
 
+// Store defines the narrow persistence interface required by Manager.
+// *store.SQLiteStore satisfies this interface automatically.
+type Store interface {
+	GetAllSettings() (map[string]string, error)
+	SetSetting(key, value string) error
+}
+
 // Config holds the typed, resolved application settings snapshot.
 type Config struct {
 	RiskFreeRateMode    string
 	RiskFreeRateManual  float64
-	TreasuryCurve       *rates.YieldCurve
 	MarketData          MarketDataConfig
 	MarketDataAccountID *int64
 }
@@ -108,7 +112,6 @@ type Config struct {
 type PublicConfig struct {
 	RiskFreeRateMode    string                   `json:"risk_free_rate_mode"`
 	RiskFreeRateManual  float64                  `json:"risk_free_rate_manual"`
-	TreasuryCurve       *rates.YieldCurve        `json:"treasury_curve"`
 	MarketData          MarketDataSettingsPublic `json:"market_data"`
 	MarketDataAccountID *int64                   `json:"market_data_account_id"`
 }
@@ -176,7 +179,6 @@ func (c Config) Public() PublicConfig {
 	return PublicConfig{
 		RiskFreeRateMode:   c.RiskFreeRateMode,
 		RiskFreeRateManual: c.RiskFreeRateManual,
-		TreasuryCurve:      cloneCurve(c.TreasuryCurve),
 		MarketData: MarketDataSettingsPublic{
 			Sources: sources,
 		},
@@ -193,36 +195,20 @@ type UpdateInput struct {
 	ClearMarketDataAccountID bool                      `json:"clear_market_data_account_id,omitempty"`
 }
 
-// Manager maintains a single thread-safe, write-through in-memory Config backed by store.Store.
+// Manager maintains a single thread-safe, write-through in-memory Config backed by Store.
 type Manager struct {
 	mu    sync.RWMutex
-	store store.Store
+	store Store
 	cfg   Config
 }
 
-// NewManager loads persisted settings from store.Store and initializes a Manager.
-func NewManager(st store.Store) (*Manager, error) {
+// NewManager loads persisted settings from Store and initializes a Manager.
+func NewManager(st Store) (*Manager, error) {
 	raw, err := st.GetAllSettings()
 	if err != nil {
 		return nil, fmt.Errorf("load settings: %w", err)
 	}
 	cfg := parseRawSettings(raw)
-
-	latestRec, err := st.GetLatestTreasuryCurve()
-	if err != nil {
-		return nil, fmt.Errorf("load latest treasury curve: %w", err)
-	}
-	if latestRec != nil {
-		var pts []rates.YieldPoint
-		if err := json.Unmarshal([]byte(latestRec.PointsJSON), &pts); err == nil && len(pts) > 0 {
-			cfg.TreasuryCurve = &rates.YieldCurve{
-				AsOf:      latestRec.AsOf,
-				Source:    latestRec.Source,
-				FetchedAt: latestRec.FetchedAt,
-				Points:    pts,
-			}
-		}
-	}
 
 	return &Manager{
 		store: st,
@@ -235,7 +221,6 @@ func (m *Manager) Get() Config {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := m.cfg
-	out.TreasuryCurve = cloneCurve(m.cfg.TreasuryCurve)
 	out.MarketData = cloneMarketDataConfig(m.cfg.MarketData)
 	out.MarketDataAccountID = cloneInt64Ptr(m.cfg.MarketDataAccountID)
 	return out
@@ -316,62 +301,9 @@ func (m *Manager) Update(in UpdateInput) (Config, error) {
 
 	m.cfg = next
 	out := next
-	out.TreasuryCurve = cloneCurve(next.TreasuryCurve)
 	out.MarketData = cloneMarketDataConfig(next.MarketData)
 	out.MarketDataAccountID = cloneInt64Ptr(next.MarketDataAccountID)
 	return out, nil
-}
-
-// SaveTreasuryCurves persists daily US Treasury yield curve snapshots and updates the in-memory latest curve.
-func (m *Manager) SaveTreasuryCurves(curves []rates.YieldCurve) error {
-	records := make([]store.TreasuryCurveRecord, 0, len(curves))
-	var newest *rates.YieldCurve
-	for i := range curves {
-		c := curves[i]
-		asOf := strings.TrimSpace(c.AsOf)
-		if asOf == "" || len(c.Points) == 0 {
-			continue
-		}
-		ptsJSON, err := json.Marshal(c.Points)
-		if err != nil {
-			return fmt.Errorf("serialize treasury curve points: %w", err)
-		}
-		src := strings.TrimSpace(c.Source)
-		if src == "" {
-			src = "us_treasury"
-		}
-		c.AsOf = asOf
-		c.Source = src
-		records = append(records, store.TreasuryCurveRecord{
-			AsOf:       asOf,
-			Source:     src,
-			PointsJSON: string(ptsJSON),
-			FetchedAt:  c.FetchedAt,
-		})
-		if newest == nil || c.AsOf >= newest.AsOf {
-			cp := cloneCurve(&c)
-			newest = cp
-		}
-	}
-	if len(records) == 0 {
-		return nil
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if err := m.store.SaveTreasuryCurves(records); err != nil {
-		return err
-	}
-	if newest != nil && (m.cfg.TreasuryCurve == nil || newest.AsOf >= m.cfg.TreasuryCurve.AsOf) {
-		m.cfg.TreasuryCurve = newest
-	}
-	return nil
-}
-
-// SetTreasuryCurve persists a single US Treasury yield curve and updates the in-memory snapshot.
-func (m *Manager) SetTreasuryCurve(curve rates.YieldCurve) error {
-	return m.SaveTreasuryCurves([]rates.YieldCurve{curve})
 }
 
 func parseRawSettings(all map[string]string) Config {
@@ -427,16 +359,4 @@ func cloneMarketDataConfig(src MarketDataConfig) MarketDataConfig {
 		out.Sources[k] = v
 	}
 	return out
-}
-
-func cloneCurve(src *rates.YieldCurve) *rates.YieldCurve {
-	if src == nil {
-		return nil
-	}
-	cp := *src
-	if src.Points != nil {
-		cp.Points = make([]rates.YieldPoint, len(src.Points))
-		copy(cp.Points, src.Points)
-	}
-	return &cp
 }

@@ -17,7 +17,11 @@ import (
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker/registry"
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/marketdata/parquet"
+	databentosrc "lazyoption/internal/marketdata/sources/databento"
 	mcpserver "lazyoption/internal/mcp"
+	"lazyoption/internal/rates"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -44,7 +48,29 @@ func main() {
 		log.Fatalf("init settings: %v", err)
 	}
 
-	svc := app.New(st, cfgMgr, app.Options{DataDir: *dataDir})
+	ratesMgr, err := rates.NewManager(st)
+	if err != nil {
+		log.Fatalf("init rates: %v", err)
+	}
+
+	svc := app.New(st, cfgMgr, app.Options{
+		DataDir: *dataDir,
+		Rates:   ratesMgr,
+		CacheStoreFactory: func(dir string) (marketdata.CacheStore, error) {
+			return parquet.Open(dir)
+		},
+		HistoricalSourceFactory: func(cfg marketdata.SourceConfig) (marketdata.HistoricalSource, error) {
+			switch cfg.Provider {
+			case "", "databento":
+				return databentosrc.New(databentosrc.Config{
+					APIKey:  cfg.APIKey,
+					BaseURL: cfg.BaseURL,
+				}), nil
+			default:
+				return nil, fmt.Errorf("%w: unsupported historical market data source %q", app.ErrInvalidInput, cfg.Provider)
+			}
+		},
+	})
 	svc.SetTradingBrokerFactory(registry.ResolveTradingBroker)
 	svc.SetMarketDataFactory(registry.ResolveMarketData)
 	srv, err := server.NewWithService(svc)

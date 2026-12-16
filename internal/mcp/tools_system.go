@@ -31,7 +31,7 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "settings_get",
 		Description: "Get public runtime settings (risk-free rate mode, manual rate, cached US Treasury yield curve, and masked credential status).",
 		Annotations: readOnlyAnn("Get Settings", false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, settings.PublicConfig, error) {
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, app.PublicSettings, error) {
 		return nil, svc.GetSettings(), nil
 	})
 
@@ -46,7 +46,7 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 			"risk_free_rate_mode": {"auto", "manual"},
 		}),
 		Annotations: writeAnn("Update Settings", true, false),
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in updateSettingsInput) (*mcp.CallToolResult, settings.PublicConfig, error) {
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in updateSettingsInput) (*mcp.CallToolResult, app.PublicSettings, error) {
 		cur := svc.GetSettings()
 		mode := in.RiskFreeRateMode
 		if mode == "" {
@@ -65,7 +65,7 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 			MarketData:              in.MarketData,
 		})
 		if err != nil {
-			return nil, settings.PublicConfig{}, wrapToolError("settings_update", err)
+			return nil, app.PublicSettings{}, wrapToolError("settings_update", err)
 		}
 		return nil, updated, nil
 	})

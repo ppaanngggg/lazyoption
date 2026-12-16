@@ -14,10 +14,31 @@ import (
 	"lazyoption/internal/engine"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
+	databentosrc "lazyoption/internal/marketdata/sources/databento"
 	"lazyoption/internal/replay"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
+
+func defaultTestServiceOptions(dataDir string) Options {
+	return Options{
+		DataDir: dataDir,
+		CacheStoreFactory: func(dir string) (marketdata.CacheStore, error) {
+			return parquet.Open(dir)
+		},
+		HistoricalSourceFactory: func(cfg marketdata.SourceConfig) (marketdata.HistoricalSource, error) {
+			switch cfg.Provider {
+			case "", "databento":
+				return databentosrc.New(databentosrc.Config{
+					APIKey:  cfg.APIKey,
+					BaseURL: cfg.BaseURL,
+				}), nil
+			default:
+				return nil, invalidInput(fmt.Sprintf("unsupported historical market data source %q", cfg.Provider))
+			}
+		},
+	}
+}
 
 func setupTestAppService(t *testing.T) (*Service, store.Store, string) {
 	t.Helper()
@@ -32,8 +53,7 @@ func setupTestAppService(t *testing.T) (*Service, store.Store, string) {
 	if err != nil {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
-	svc := New(st, cfg)
-	svc.SetDataDir(dir)
+	svc := New(st, cfg, defaultTestServiceOptions(dir))
 	return svc, st, dir
 }
 

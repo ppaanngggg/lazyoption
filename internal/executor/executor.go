@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -73,6 +72,7 @@ type Executor struct {
 	store                 store.ExecutionStore
 	liveStore             store.Store       // nil in replay mode
 	settings              *settings.Manager // nil in replay mode
+	rates                 *rates.Manager    // nil in replay mode
 	isReplay              bool
 	replayRate            float64
 	tradingFactory        broker.TradingBrokerFactory
@@ -93,10 +93,12 @@ type Executor struct {
 
 // New constructs an Executor backed by the given live store and settings manager.
 func New(st store.Store, cfg *settings.Manager) *Executor {
+	rm, _ := rates.NewManager(st)
 	return &Executor{
 		store:               st,
 		liveStore:           st,
 		settings:            cfg,
+		rates:               rm,
 		marketHoursOnly:     true,
 		nowFunc:             time.Now,
 		acctLocks:           make(map[int64]*sync.Mutex),
@@ -106,6 +108,11 @@ func New(st store.Store, cfg *settings.Manager) *Executor {
 		preemptSyncRetries:  3,
 		preemptSyncInterval: time.Second,
 	}
+}
+
+// SetRatesManager overrides the shared US Treasury rates manager used in live mode.
+func (e *Executor) SetRatesManager(rm *rates.Manager) {
+	e.rates = rm
 }
 
 // NewReplay constructs a self-contained Executor for offline backtest replay with zero live DB or settings access.
@@ -144,16 +151,8 @@ func (e *Executor) riskFreeRateForDTE(dte int) float64 {
 		return engine.DefaultRiskFreeRate
 	}
 	cfg := e.settings.Get()
-	if strings.EqualFold(strings.TrimSpace(cfg.RiskFreeRateMode), "auto") && e.liveStore != nil {
-		if rec, err := e.liveStore.GetLatestTreasuryCurve(); err == nil && rec != nil && strings.TrimSpace(rec.PointsJSON) != "" {
-			var pts []rates.YieldPoint
-			if uErr := json.Unmarshal([]byte(rec.PointsJSON), &pts); uErr == nil && len(pts) > 0 {
-				curve := rates.YieldCurve{Points: pts}
-				if r, ok := curve.RateForDTE(dte); ok {
-					return r
-				}
-			}
-		}
+	if strings.EqualFold(strings.TrimSpace(cfg.RiskFreeRateMode), "auto") && e.rates != nil {
+		return e.rates.RiskFreeRateForDTE(float64(dte), cfg.RiskFreeRateManual)
 	}
 	return cfg.RiskFreeRateManual
 }

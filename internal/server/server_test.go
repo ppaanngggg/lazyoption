@@ -15,6 +15,9 @@ import (
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
+	"lazyoption/internal/marketdata"
+	"lazyoption/internal/marketdata/parquet"
+	databentosrc "lazyoption/internal/marketdata/sources/databento"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -33,7 +36,23 @@ func setupTestServer(t *testing.T) (*server.Server, store.Store) {
 		t.Fatalf("new settings manager: %v", err)
 	}
 
-	srv, err := server.New(st, cfgMgr)
+	svc := app.New(st, cfgMgr, app.Options{
+		CacheStoreFactory: func(dir string) (marketdata.CacheStore, error) {
+			return parquet.Open(dir)
+		},
+		HistoricalSourceFactory: func(cfg marketdata.SourceConfig) (marketdata.HistoricalSource, error) {
+			switch cfg.Provider {
+			case "", "databento":
+				return databentosrc.New(databentosrc.Config{
+					APIKey:  cfg.APIKey,
+					BaseURL: cfg.BaseURL,
+				}), nil
+			default:
+				return nil, fmt.Errorf("%w: unsupported historical market data source %q", app.ErrInvalidInput, cfg.Provider)
+			}
+		},
+	})
+	srv, err := server.NewWithService(svc)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
