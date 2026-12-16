@@ -1,18 +1,22 @@
 import { useQuery } from '@tanstack/react-query'
-import type { EChartsOption } from 'echarts'
 import { Loader2, X, XCircle } from 'lucide-react'
-import { useMemo } from 'react'
 import { api, type Signal, type TradeGroup } from '../../lib/api'
-import { formatCurrency, formatPct, getStrategyMeta, statusBadgeClass } from '../../lib/format'
-import { queryKeys } from '../../lib/queryKeys'
-import { getChartPalette, useTheme } from '../../lib/theme'
-import { EChart } from '../EChart'
-import { InfoTip } from '../ui/InfoTip'
 import {
-  formatShortDateTime,
+  formatCurrency,
+  formatPct,
+  formatSignedCurrency,
+  getStrategyMeta,
+  humanizeEnum,
   isCancelableOrderStatus,
-  type SignalExecutionLink,
-} from './strategyUtils'
+  pnlToneClass,
+  statusBadgeClass,
+} from '../../lib/format'
+import { queryKeys } from '../../lib/queryKeys'
+import { formatExitReason } from '../../lib/strategyMeta'
+import { PayoffChart } from '../charts/PayoffChart'
+import { InfoTip } from '../ui/InfoTip'
+import { StatePanel } from '../ui/StatePanel'
+import { formatShortDateTime, type SignalExecutionLink } from './strategyUtils'
 
 interface SignalDetailPanelProps {
   signal: Signal
@@ -33,122 +37,14 @@ export function SignalDetailPanel({
   cancelingOrderId,
   onClose,
 }: SignalDetailPanelProps) {
-  const { theme } = useTheme()
-  const palette = useMemo(() => getChartPalette(theme), [theme])
-
   const payoffQuery = useQuery({
     queryKey: queryKeys.signalPayoff(signal.id),
     queryFn: () => api.getSignalPayoff(signal.id),
   })
 
   const strategyMeta = getStrategyMeta(signal.structure)
-
-  const payoffOption = useMemo<EChartsOption>(() => {
-    const payoff = payoffQuery.data
-    const points = payoff?.series ?? []
-    if (points.length === 0) return {}
-    const spot = payoff?.underlying_price ?? signal.underlying_price
-    const breakevens = payoff?.breakevens ?? signal.breakevens ?? []
-
-    const markLineData: Array<Record<string, unknown>> = [
-      {
-        yAxis: 0,
-        lineStyle: { color: palette.muted, type: 'dashed', width: 1 },
-        label: { show: false },
-      },
-      {
-        xAxis: spot,
-        lineStyle: { color: palette.spot, type: 'dotted', width: 1.2 },
-        label: {
-          show: true,
-          formatter: `Spot $${spot.toFixed(2)}`,
-          color: palette.secondary,
-          fontSize: 12,
-          position: 'insideEndTop',
-        },
-      },
-      ...breakevens.map((be, idx) => ({
-        xAxis: be,
-        lineStyle: { color: palette.caution, type: 'dashed', width: 1.2 },
-        label: {
-          show: true,
-          formatter:
-            breakevens.length > 1 ? `BE${idx + 1} $${be.toFixed(2)}` : `BE $${be.toFixed(2)}`,
-          color: palette.caution,
-          fontSize: 12,
-          position: 'insideStartTop',
-        },
-      })),
-    ]
-
-    const minPrice = points[0].price
-    const maxPrice = points[points.length - 1].price
-
-    return {
-      backgroundColor: 'transparent',
-      dataZoom: [
-        {
-          type: 'inside',
-          xAxisIndex: 0,
-          filterMode: 'none',
-        },
-      ],
-      tooltip: {
-        trigger: 'axis',
-        backgroundColor: palette.surface,
-        borderColor: palette.hairline,
-        textStyle: { color: palette.ink, fontSize: 13 },
-        formatter: (params: unknown) => {
-          const arr = Array.isArray(params) ? params : [params]
-          const first = arr[0] as { data?: [number, number] } | undefined
-          if (!first?.data) return ''
-          const [price, pnl] = first.data
-          return `Price at Exp: <b>$${price.toFixed(2)}</b><br/>P&L: <b>${pnl >= 0 ? '+' : ''}$${pnl.toFixed(0)}</b>`
-        },
-      },
-      visualMap: {
-        type: 'piecewise',
-        show: false,
-        dimension: 1,
-        pieces: [
-          { min: 0, max: 1e9, color: palette.profit },
-          { min: -1e9, max: 0, color: palette.loss },
-        ],
-      },
-      grid: { left: 54, right: 18, top: 28, bottom: 28 },
-      xAxis: {
-        type: 'value',
-        min: minPrice,
-        max: maxPrice,
-        axisLabel: { color: palette.muted, formatter: (val: number) => `$${val}`, fontSize: 12 },
-        axisLine: { lineStyle: { color: palette.hairline } },
-        splitLine: { lineStyle: { color: palette.hairline } },
-      },
-      yAxis: {
-        type: 'value',
-        axisLabel: { color: palette.muted, formatter: (val: number) => `$${val}`, fontSize: 12 },
-        splitLine: { lineStyle: { color: palette.hairline } },
-      },
-      series: [
-        {
-          name: 'Expiration P&L',
-          type: 'line',
-          smooth: false,
-          symbol: 'none',
-          lineStyle: { width: 2 },
-          areaStyle: { opacity: 0.12 },
-          markLine: {
-            silent: true,
-            symbol: 'none',
-            data: markLineData as never,
-          },
-          data: points.map((p) => [p.price, p.pnl]),
-        },
-      ],
-    }
-  }, [payoffQuery.data, signal.underlying_price, signal.breakevens, palette])
-
   const breakevensList = payoffQuery.data?.breakevens ?? signal.breakevens ?? []
+  const spotPrice = payoffQuery.data?.underlying_price ?? signal.underlying_price
 
   return (
     <div className="flex flex-col">
@@ -175,7 +71,7 @@ export function SignalDetailPanel({
           </div>
           <p className="text-xs text-(--e-muted) font-mono-num mt-1">
             Exp {signal.expiration} ({signal.dte} DTE) · Pricing:{' '}
-            <span className="capitalize text-(--e-secondary)">{signal.pricing_mode}</span>
+            <span className="text-(--e-secondary)">{humanizeEnum(signal.pricing_mode)}</span>
           </p>
         </div>
 
@@ -185,6 +81,7 @@ export function SignalDetailPanel({
             onClick={onClose}
             className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
             title="Close detail panel"
+            aria-label="Close detail panel"
           >
             <X className="w-4 h-4" />
           </button>
@@ -203,7 +100,7 @@ export function SignalDetailPanel({
                 signal.net_credit < 0 ? 'text-(--e-ink)' : 'text-(--e-profit)'
               }`}
             >
-              {formatCurrency(Math.abs(signal.net_credit))}
+              {formatSignedCurrency(signal.net_credit)}
             </p>
           </div>
           <div className="p-3 border-b border-(--e-hairline)">
@@ -265,9 +162,9 @@ export function SignalDetailPanel({
                               Group #{tg.id}
                             </span>
                             <span
-                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(tg.status)}`}
+                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${statusBadgeClass(tg.status)}`}
                             >
-                              {tg.status}
+                              {humanizeEnum(tg.status)}
                             </span>
                             <span className="text-xs font-mono-num text-(--e-muted)">
                               Qty {tg.remaining_quantity}/{tg.open_quantity}
@@ -309,30 +206,21 @@ export function SignalDetailPanel({
                                   : 'text-(--e-profit) font-medium'
                               }
                             >
-                              {formatCurrency(Math.abs(tg.entry_credit))}
+                              {formatSignedCurrency(tg.entry_credit)}
                             </span>
                           </div>
                           <div>
                             <span className="inline-flex items-center gap-1 text-(--e-muted)">
                               Collateral <InfoTip term="collateral" />
                             </span>
-                            <span className="text-(--e-ink)">
+                            <span className="text-(--e-ink) block">
                               {formatCurrency(tg.collateral, 0)}
                             </span>
                           </div>
                           <div>
                             <span className="text-(--e-muted) block">Realized P&amp;L</span>
-                            <span
-                              className={
-                                tg.realized_pl > 0
-                                  ? 'text-(--e-profit) font-medium'
-                                  : tg.realized_pl < 0
-                                    ? 'text-(--e-loss) font-medium'
-                                    : 'text-(--e-secondary)'
-                              }
-                            >
-                              {tg.realized_pl >= 0 ? '+' : ''}
-                              {formatCurrency(tg.realized_pl)}
+                            <span className={`font-medium ${pnlToneClass(tg.realized_pl)}`}>
+                              {formatSignedCurrency(tg.realized_pl)}
                             </span>
                           </div>
                         </div>
@@ -342,7 +230,7 @@ export function SignalDetailPanel({
                           {tg.closed_at && (
                             <span>
                               Closed {formatShortDateTime(tg.closed_at)}
-                              {tg.close_reason ? ` · ${tg.close_reason}` : ''}
+                              {tg.close_reason ? ` · ${formatExitReason(tg.close_reason)}` : ''}
                             </span>
                           )}
                         </div>
@@ -366,13 +254,13 @@ export function SignalDetailPanel({
                             <span className="font-mono-num text-xs text-(--e-ink) font-medium">
                               #{ord.broker_order_id || ord.id}
                             </span>
-                            <span className="text-xs uppercase font-mono-num text-(--e-muted)">
-                              {ord.order_intent || 'open'}
+                            <span className="text-xs font-mono-num text-(--e-muted)">
+                              {humanizeEnum(ord.order_intent || 'open')}
                             </span>
                             <span
-                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(ord.status)}`}
+                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${statusBadgeClass(ord.status)}`}
                             >
-                              {ord.status}
+                              {humanizeEnum(ord.status)}
                             </span>
                             <span className="text-xs font-mono-num text-(--e-secondary)">
                               {ord.filled_quantity ?? 0}/{ord.quantity}x
@@ -428,16 +316,22 @@ export function SignalDetailPanel({
 
           <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) p-2">
             {payoffQuery.isLoading ? (
-              <div className="h-[230px] flex items-center justify-center text-sm text-(--e-muted) gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
-                Loading payoff curve...
-              </div>
+              <StatePanel kind="loading" compact message="Loading payoff curve…" />
             ) : payoffQuery.isError ? (
-              <div className="h-[180px] flex items-center justify-center text-sm text-(--e-loss)">
-                {(payoffQuery.error as Error).message}
-              </div>
+              <StatePanel
+                kind="error"
+                compact
+                error={payoffQuery.error}
+                onRetry={() => payoffQuery.refetch()}
+              />
             ) : (
-              <EChart option={payoffOption} height={230} />
+              <PayoffChart
+                points={payoffQuery.data?.series ?? []}
+                spot={spotPrice}
+                breakevens={breakevensList}
+                height={230}
+                showZoomControls
+              />
             )}
           </div>
         </div>

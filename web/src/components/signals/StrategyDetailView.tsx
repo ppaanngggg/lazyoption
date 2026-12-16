@@ -1,72 +1,61 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FlaskConical, Link2, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
+import { FlaskConical, Link2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
   type AccountStrategy,
   type AccountStrategyMode,
   api,
-  type ExitRuleSpec,
-  type FilterSpec,
   type LegSpec,
   type RankBy,
   type StrategyPayload,
 } from '../../lib/api'
-import { formatCurrency, formatPct, getStrategyMeta } from '../../lib/format'
+import { formatCurrency, formatPct, getStrategyMeta, RANK_BY_META } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { parsePositiveInt } from '../../lib/routing'
-import { AttachStrategyModal } from '../accounts/AttachStrategyModal'
-import { NewExperimentModal } from '../experiments/NewExperimentModal'
-import { DetailTopBar } from '../ui/DetailTopBar'
-import { InfoTip } from '../ui/InfoTip'
-import { StrategyDrawer } from './StrategyDrawer'
 import {
   formatExitChip,
+  formatExitTitle,
   formatFilterChip,
-  formatShortDateTime,
-  formatSpecSchedule,
-  formatSpecSizing,
-} from './strategyUtils'
+  formatFilterTitle,
+  WEEKDAYS,
+} from '../../lib/strategyMeta'
+import { AttachStrategyModal } from '../accounts/AttachStrategyModal'
+import { NewExperimentModal } from '../experiments/NewExperimentModal'
+import { ConfirmModal } from '../ui/ConfirmModal'
+import { DetailTopBar } from '../ui/DetailTopBar'
+import { InfoTip } from '../ui/InfoTip'
+import { StatePanel } from '../ui/StatePanel'
+import { StrategyDrawer } from './StrategyDrawer'
+import { formatShortDateTime, formatSpecSchedule, formatSpecSizing } from './strategyUtils'
 
-const WEEKDAY_LABELS: Record<number, string> = {
-  1: 'Mon',
-  2: 'Tue',
-  3: 'Wed',
-  4: 'Thu',
-  5: 'Fri',
-}
+const WEEKDAY_LABEL_BY_ID: Record<number, string> = Object.fromEntries(
+  WEEKDAYS.map((w) => [w.id, w.label]),
+)
 
 function formatRankByLabel(rankBy?: RankBy): string {
-  switch (rankBy) {
-    case 'risk_adjusted':
-      return 'Risk-Adjusted (AR × POP)'
-    case 'target_fit':
-      return 'Target Fit'
-    case 'pop':
-      return 'Probability of Profit (POP)'
-    case 'annual_return':
-      return 'Annualized Yield'
-    default:
-      return 'Risk-Adjusted (AR × POP)'
+  return RANK_BY_META[rankBy ?? 'risk_adjusted']?.label ?? RANK_BY_META.risk_adjusted.label
+}
+
+function formatDeltaRange(minDelta?: number, maxDelta?: number): string {
+  const minD = minDelta ?? 0
+  const maxD = maxDelta ?? 0
+  if (minD > 0 && maxD > 0) {
+    return Math.abs(minD - maxD) < 1e-6
+      ? `Delta ${minD.toFixed(2)}`
+      : `Delta ${minD.toFixed(2)} – ${maxD.toFixed(2)}`
   }
+  if (maxD > 0) return `Delta ≤ ${maxD.toFixed(2)}`
+  if (minD > 0) return `Delta ≥ ${minD.toFixed(2)}`
+  return 'Delta'
 }
 
 function formatLegSelector(leg: LegSpec): string {
   const sel = leg.selector
   if (!sel) return '—'
   switch (sel.mode) {
-    case 'delta': {
-      const minD = sel.min_delta ?? 0
-      const maxD = sel.max_delta ?? 0
-      if (minD > 0 && maxD > 0) {
-        return Math.abs(minD - maxD) < 1e-6
-          ? `Delta ${minD.toFixed(2)}`
-          : `Delta ${minD.toFixed(2)} – ${maxD.toFixed(2)}`
-      }
-      if (maxD > 0) return `Delta ≤ ${maxD.toFixed(2)}`
-      if (minD > 0) return `Delta ≥ ${minD.toFixed(2)}`
-      return 'Delta'
-    }
+    case 'delta':
+      return formatDeltaRange(sel.min_delta, sel.max_delta)
     case 'atm':
       return 'At-the-Money (ATM)'
     case 'offset_from': {
@@ -77,10 +66,8 @@ function formatLegSelector(leg: LegSpec): string {
       return `${anchor} ${sign} $${Math.abs(offset)}${tol}`
     }
     case 'delta_from': {
-      const offset = sel.strike_offset ?? 0
-      const sign = offset >= 0 ? '+' : '-'
       const anchor = sel.anchor_leg_id || 'anchor'
-      return `Delta ${sign}${Math.abs(offset).toFixed(2)} from ${anchor}`
+      return `${formatDeltaRange(sel.min_delta, sel.max_delta)} from ${anchor}`
     }
     default:
       return sel.mode
@@ -103,43 +90,8 @@ function formatLegLiquidity(leg: LegSpec): string {
   return parts.length > 0 ? parts.join(' · ') : 'Default'
 }
 
-function formatFilterTitle(f: FilterSpec): string {
-  switch (f.type) {
-    case 'orb':
-      return 'Opening Range Breakout (ORB)'
-    case 'trend':
-      return 'Intraday Trend'
-    case 'gap':
-      return 'Overnight Gap'
-    case 'vol_regime':
-      return 'Volatility Regime'
-    default:
-      return f.type
-  }
-}
-
-function formatExitTitle(e: ExitRuleSpec): string {
-  if (e.name?.trim()) return e.name.trim()
-  switch (e.trigger.type) {
-    case 'profit_pct':
-      return 'Take Profit'
-    case 'loss_pct':
-      return 'Stop Loss'
-    case 'trailing_stop':
-      return 'Trailing Stop'
-    case 'breakeven':
-      return 'Breakeven Stop'
-    case 'underlying_breach':
-      return 'Underlying Breach'
-    case 'short_delta_gte':
-      return 'Short Delta Limit'
-    case 'time_before_close':
-      return 'Forced EOD Close'
-    case 'dte_lte':
-      return 'DTE Exit'
-    default:
-      return e.trigger.type
-  }
+function bindingKey(binding: AccountStrategy): string {
+  return `${binding.broker_account_id}-${binding.strategy_id}`
 }
 
 export function StrategyDetailView() {
@@ -151,6 +103,12 @@ export function StrategyDetailView() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [attachModalOpen, setAttachModalOpen] = useState(false)
   const [backtestModalOpen, setBacktestModalOpen] = useState(false)
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [confirmDetach, setConfirmDetach] = useState<{
+    binding: AccountStrategy
+    accountName: string
+  } | null>(null)
+  const [mutatingBindingKey, setMutatingBindingKey] = useState<string | null>(null)
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
   const strategiesQuery = useQuery({
@@ -180,10 +138,22 @@ export function StrategyDetailView() {
       navigate('/strategies', { replace: true })
       return
     }
-    if (!strategiesQuery.isLoading && strategyId !== null && !strategy) {
+    if (
+      !strategiesQuery.isLoading &&
+      !strategiesQuery.isError &&
+      strategyId !== null &&
+      !strategy
+    ) {
       navigate('/strategies', { replace: true })
     }
-  }, [strategyIdParam, strategyId, strategiesQuery.isLoading, strategy, navigate])
+  }, [
+    strategyIdParam,
+    strategyId,
+    strategiesQuery.isLoading,
+    strategiesQuery.isError,
+    strategy,
+    navigate,
+  ])
 
   const accounts = accountsQuery.data ?? []
   const attachedAccounts = accountStrategiesQuery.data ?? []
@@ -198,6 +168,7 @@ export function StrategyDetailView() {
       setBanner({ type: 'ok', text: 'Strategy parameters updated.' })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
       queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
     },
   })
 
@@ -215,6 +186,9 @@ export function StrategyDetailView() {
         mode: mode ?? binding.mode,
         enabled: enabled ?? binding.enabled,
       }),
+    onMutate: ({ binding }) => {
+      setMutatingBindingKey(bindingKey(binding))
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
@@ -225,24 +199,32 @@ export function StrategyDetailView() {
         text: (err as Error).message || 'Failed to update attached account.',
       })
     },
+    onSettled: () => {
+      setMutatingBindingKey(null)
+    },
   })
 
   const detachMutation = useMutation({
     mutationFn: (binding: AccountStrategy) =>
       api.deleteAccountStrategy(binding.broker_account_id, binding.strategy_id),
+    onMutate: (binding) => {
+      setMutatingBindingKey(bindingKey(binding))
+    },
     onSuccess: () => {
+      setConfirmDetach(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
       queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
     },
-    onError: (err) => {
-      setBanner({ type: 'err', text: (err as Error).message || 'Failed to detach account.' })
+    onSettled: () => {
+      setMutatingBindingKey(null)
     },
   })
 
   const deleteStrategyMutation = useMutation({
     mutationFn: (id: number) => api.deleteStrategy(id),
     onSuccess: () => {
+      setConfirmDeleteOpen(false)
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
       queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
@@ -250,13 +232,22 @@ export function StrategyDetailView() {
     },
   })
 
-  if (strategiesQuery.isLoading || !strategy) {
+  if (strategiesQuery.isError) {
     return (
-      <div className="p-12 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-        <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
-        Loading strategy...
+      <div className="space-y-4">
+        <DetailTopBar parentLabel="Strategies" parentTo="/strategies" currentLabel="Error" />
+        <StatePanel
+          kind="error"
+          title="Failed to load strategy"
+          error={strategiesQuery.error}
+          onRetry={() => strategiesQuery.refetch()}
+        />
       </div>
     )
+  }
+
+  if (strategiesQuery.isLoading || !strategy) {
+    return <StatePanel kind="loading" message="Loading strategy…" />
   }
 
   const meta = getStrategyMeta(strategy.structure)
@@ -307,13 +298,8 @@ export function StrategyDetailView() {
             <button
               type="button"
               onClick={() => {
-                if (
-                  window.confirm(
-                    `Delete strategy "${strategy.name}"? It will be detached from all accounts, preserving historical signals, orders, and positions.`,
-                  )
-                ) {
-                  deleteStrategyMutation.mutate(strategy.id)
-                }
+                deleteStrategyMutation.reset()
+                setConfirmDeleteOpen(true)
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/35 hover:bg-(--e-loss-fill) text-sm transition-colors"
               title="Delete strategy"
@@ -416,7 +402,7 @@ export function StrategyDetailView() {
                 <span className="text-(--e-muted)">Weekdays</span>
                 <span className="font-mono-num text-(--e-ink)">
                   {weekdays.length > 0 && weekdays.length < 5
-                    ? weekdays.map((d) => WEEKDAY_LABELS[d] ?? String(d)).join(', ')
+                    ? weekdays.map((d) => WEEKDAY_LABEL_BY_ID[d] ?? String(d)).join(', ')
                     : 'Mon – Fri'}
                 </span>
               </div>
@@ -682,9 +668,16 @@ export function StrategyDetailView() {
         </div>
 
         {accountStrategiesQuery.isLoading ? (
-          <div className="p-6 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            Loading attached accounts...
+          <StatePanel kind="loading" compact message="Loading attached accounts…" />
+        ) : accountStrategiesQuery.isError ? (
+          <div className="p-4">
+            <StatePanel
+              kind="error"
+              compact
+              title="Failed to load attached accounts"
+              error={accountStrategiesQuery.error}
+              onRetry={() => accountStrategiesQuery.refetch()}
+            />
           </div>
         ) : attachedAccounts.length === 0 ? (
           <div className="px-4 py-6 text-center text-sm text-(--e-muted)">
@@ -712,6 +705,8 @@ export function StrategyDetailView() {
               </thead>
               <tbody>
                 {attachedAccounts.map((binding) => {
+                  const rowKey = bindingKey(binding)
+                  const isRowMutating = mutatingBindingKey === rowKey
                   const matchedAcc = accounts.find((a) => a.id === binding.broker_account_id)
                   const accName =
                     binding.broker_account_name ??
@@ -722,7 +717,7 @@ export function StrategyDetailView() {
                     binding.mode === 'auto' ? 'signal_only' : 'auto'
                   return (
                     <tr
-                      key={`${binding.broker_account_id}-${binding.strategy_id}`}
+                      key={rowKey}
                       className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active)"
                     >
                       <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
@@ -747,7 +742,7 @@ export function StrategyDetailView() {
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         <button
                           type="button"
-                          disabled={updateBindingMutation.isPending}
+                          disabled={isRowMutating}
                           onClick={() => updateBindingMutation.mutate({ binding, mode: nextMode })}
                           title={`Switch to ${nextMode === 'auto' ? 'Auto' : 'Signal Only'} mode`}
                           className={`inline-flex px-2.5 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border transition-colors disabled:opacity-50 ${
@@ -762,7 +757,7 @@ export function StrategyDetailView() {
                       <td className="px-3 py-2.5 whitespace-nowrap">
                         <button
                           type="button"
-                          disabled={updateBindingMutation.isPending}
+                          disabled={isRowMutating}
                           onClick={() =>
                             updateBindingMutation.mutate({ binding, enabled: !binding.enabled })
                           }
@@ -781,14 +776,14 @@ export function StrategyDetailView() {
                       <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
                         <button
                           type="button"
-                          disabled={detachMutation.isPending}
+                          disabled={isRowMutating}
                           onClick={() => {
-                            if (window.confirm(`Detach "${strategy.name}" from ${accName}?`)) {
-                              detachMutation.mutate(binding)
-                            }
+                            detachMutation.reset()
+                            setConfirmDetach({ binding, accountName: accName })
                           }}
-                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
+                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-50 transition-colors"
                           title="Detach from account"
+                          aria-label={`Detach from ${accName}`}
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -831,6 +826,52 @@ export function StrategyDetailView() {
             navigate(`/experiments/${exp.id}`)
           }}
           onClose={() => setBacktestModalOpen(false)}
+        />
+      )}
+
+      {confirmDeleteOpen && (
+        <ConfirmModal
+          title="Delete Strategy"
+          description={
+            <>
+              Delete strategy <span className="font-medium text-(--e-ink)">{strategy.name}</span>?
+              It will be detached from all accounts, preserving historical signals, orders, and
+              positions.
+            </>
+          }
+          confirmLabel="Delete Strategy"
+          tone="danger"
+          isPending={deleteStrategyMutation.isPending}
+          error={
+            deleteStrategyMutation.isError ? (deleteStrategyMutation.error as Error).message : null
+          }
+          onConfirm={() => deleteStrategyMutation.mutate(strategy.id)}
+          onClose={() => {
+            deleteStrategyMutation.reset()
+            setConfirmDeleteOpen(false)
+          }}
+        />
+      )}
+
+      {confirmDetach && (
+        <ConfirmModal
+          title="Detach Account"
+          description={
+            <>
+              Detach <span className="font-medium text-(--e-ink)">{strategy.name}</span> from{' '}
+              <span className="font-medium text-(--e-ink)">{confirmDetach.accountName}</span>?
+              Existing open positions and order history will not be affected.
+            </>
+          }
+          confirmLabel="Detach"
+          tone="danger"
+          isPending={detachMutation.isPending}
+          error={detachMutation.isError ? (detachMutation.error as Error).message : null}
+          onConfirm={() => detachMutation.mutate(confirmDetach.binding)}
+          onClose={() => {
+            detachMutation.reset()
+            setConfirmDetach(null)
+          }}
         />
       )}
     </div>

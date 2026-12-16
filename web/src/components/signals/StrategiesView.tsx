@@ -1,12 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { type AccountStrategy, api, type Strategy, type StrategyPayload } from '../../lib/api'
 import { formatCurrency, formatPct, getStrategyMeta } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
+import { formatSpecDTE, formatSpecShortDelta } from '../../lib/strategyMeta'
+import { ConfirmModal } from '../ui/ConfirmModal'
+import { BTN_PRIMARY_CLASS } from '../ui/formStyles'
+import { StatePanel } from '../ui/StatePanel'
 import { StrategyDrawer } from './StrategyDrawer'
-import { formatSpecDTE, formatSpecSchedule, formatSpecShortDelta } from './strategyUtils'
+import { formatSpecSchedule } from './strategyUtils'
 
 export function StrategiesView() {
   const queryClient = useQueryClient()
@@ -14,6 +18,7 @@ export function StrategiesView() {
 
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [editingStrategy, setEditingStrategy] = useState<Strategy | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState<Strategy | null>(null)
 
   const strategiesQuery = useQuery({
     queryKey: queryKeys.strategies,
@@ -60,6 +65,7 @@ export function StrategiesView() {
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
       queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
+      setConfirmDelete(null)
     },
   })
 
@@ -113,6 +119,11 @@ export function StrategiesView() {
     setDrawerOpen(true)
   }
 
+  const openDeleteConfirm = (strat: Strategy) => {
+    deleteStrategyMutation.reset()
+    setConfirmDelete(strat)
+  }
+
   const allBindings = accountStrategiesQuery.data ?? []
   const activeBindingCount = allBindings.filter((b) => b.enabled).length
   const uniqueBoundAccountCount = new Set(allBindings.map((b) => b.broker_account_id)).size
@@ -126,11 +137,7 @@ export function StrategiesView() {
         </h2>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={openCreateDrawer}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
-          >
+          <button type="button" onClick={openCreateDrawer} className={BTN_PRIMARY_CLASS}>
             <Plus className="w-4 h-4" />
             New Strategy
           </button>
@@ -139,25 +146,30 @@ export function StrategiesView() {
 
       {/* Strategies Table */}
       {strategiesQuery.isLoading ? (
-        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-          <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
-          Loading strategies...
-        </div>
+        <StatePanel
+          kind="loading"
+          message="Loading strategies…"
+          className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface)"
+        />
+      ) : strategiesQuery.isError ? (
+        <StatePanel
+          kind="error"
+          title="Failed to load strategies"
+          error={strategiesQuery.error}
+          onRetry={() => strategiesQuery.refetch()}
+        />
       ) : strategies.length === 0 ? (
-        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) py-12 px-6 text-center space-y-3">
-          <p className="font-serif-editorial text-lg text-(--e-ink)">No strategies yet</p>
-          <p className="text-sm text-(--e-muted)">
-            Create a reusable strategy template, then backtest it or attach it to an account.
-          </p>
-          <button
-            type="button"
-            onClick={openCreateDrawer}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
-          >
-            <Plus className="w-4 h-4" />
-            New Strategy
-          </button>
-        </div>
+        <StatePanel
+          kind="empty"
+          title="No strategies yet"
+          message="Create a reusable strategy template, then backtest it or attach it to an account."
+          action={
+            <button type="button" onClick={openCreateDrawer} className={BTN_PRIMARY_CLASS}>
+              <Plus className="w-4 h-4" />
+              New Strategy
+            </button>
+          }
+        />
       ) : (
         <div className="space-y-3">
           <div className="text-xs font-mono-num text-(--e-muted)">
@@ -188,6 +200,9 @@ export function StrategiesView() {
                   const openPosCount = openPositionsByStrategyId.get(strat.id) ?? 0
                   const symbols = spec?.symbols ?? []
                   const bindings = bindingsByStrategyId.get(strat.id) ?? []
+                  const shortDelta = formatSpecShortDelta(spec)
+                  const deltaLabel =
+                    shortDelta === 'ATM' || shortDelta === '—' ? shortDelta : `Δ ${shortDelta}`
 
                   return (
                     <tr
@@ -218,7 +233,7 @@ export function StrategiesView() {
 
                       <td className="px-3 py-3 align-middle">
                         <div className="text-xs font-mono-num text-(--e-ink) whitespace-nowrap">
-                          DTE {formatSpecDTE(spec)} · Δ {formatSpecShortDelta(spec)} ·{' '}
+                          DTE {formatSpecDTE(spec)} · {deltaLabel} ·{' '}
                           <span className="text-(--e-profit)">
                             ≥{formatPct(spec?.constraints?.min_annual_return ?? 0)}
                           </span>
@@ -288,6 +303,7 @@ export function StrategiesView() {
                             }}
                             className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
                             title="Edit strategy"
+                            aria-label={`Edit ${strat.name}`}
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
@@ -295,16 +311,11 @@ export function StrategiesView() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation()
-                              if (
-                                window.confirm(
-                                  `Delete strategy "${strat.name}"? It will be detached from all accounts, while historical signals, orders, and positions are preserved.`,
-                                )
-                              ) {
-                                deleteStrategyMutation.mutate(strat.id)
-                              }
+                              openDeleteConfirm(strat)
                             }}
                             className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
                             title="Delete strategy"
+                            aria-label={`Delete ${strat.name}`}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -333,6 +344,32 @@ export function StrategiesView() {
         }}
         onSave={(payload) => saveStrategyMutation.mutate(payload)}
       />
+
+      {/* Delete Strategy Confirmation */}
+      {confirmDelete && (
+        <ConfirmModal
+          title="Delete Strategy"
+          description={
+            <>
+              Delete strategy{' '}
+              <span className="font-medium text-(--e-ink)">{confirmDelete.name}</span>? It will be
+              detached from all accounts, while historical signals, orders, and positions are
+              preserved.
+            </>
+          }
+          confirmLabel="Delete Strategy"
+          tone="danger"
+          isPending={deleteStrategyMutation.isPending}
+          error={
+            deleteStrategyMutation.isError ? (deleteStrategyMutation.error as Error).message : null
+          }
+          onConfirm={() => deleteStrategyMutation.mutate(confirmDelete.id)}
+          onClose={() => {
+            deleteStrategyMutation.reset()
+            setConfirmDelete(null)
+          }}
+        />
+      )}
     </div>
   )
 }

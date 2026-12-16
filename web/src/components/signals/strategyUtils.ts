@@ -1,13 +1,20 @@
-import type {
-  ExitRuleSpec,
-  FilterSpec,
-  Signal,
-  Strategy,
-  StrategyPayload,
-  StrategySpec,
-  TradeGroup,
-  TradeOrder,
-} from '../../lib/api'
+import type { Signal, StrategySpec, TradeGroup, TradeOrder } from '../../lib/api'
+import { isCancelableOrderStatus } from '../../lib/format'
+import {
+  formatExitChip,
+  formatFilterChip,
+  formatSpecDTE,
+  formatSpecShortDelta,
+  WEEKDAYS,
+} from '../../lib/strategyMeta'
+
+export {
+  formatExitChip,
+  formatFilterChip,
+  formatSpecDTE,
+  formatSpecShortDelta,
+  isCancelableOrderStatus,
+}
 
 export interface SignalExecutionLink {
   openOrders: TradeOrder[]
@@ -16,60 +23,9 @@ export interface SignalExecutionLink {
   tradeGroups: TradeGroup[]
 }
 
-export function strategyToPayload(
-  strat: Strategy,
-  overrides: Partial<StrategyPayload> = {},
-): StrategyPayload {
-  return {
-    name: strat.name,
-    structure: strat.structure,
-    spec: strat.spec,
-    ...overrides,
-  }
-}
-
-export function getSpecDTEBounds(spec: StrategySpec | undefined): { min: number; max: number } {
-  const legs = spec?.legs ?? []
-  if (legs.length === 0) return { min: 0, max: 0 }
-  let min = legs[0].dte?.min ?? 0
-  let max = legs[0].dte?.max ?? 0
-  for (let i = 1; i < legs.length; i++) {
-    const lmin = legs[i].dte?.min ?? 0
-    const lmax = legs[i].dte?.max ?? 0
-    if (lmin < min) min = lmin
-    if (lmax > max) max = lmax
-  }
-  return { min, max }
-}
-
-export function formatSpecDTE(spec: StrategySpec | undefined): string {
-  const legs = spec?.legs ?? []
-  if (legs.length === 0) return '—'
-  const unique = new Set(legs.map((l) => `${l.dte?.min ?? 0}-${l.dte?.max ?? 0}`))
-  if (unique.size > 1) {
-    return legs
-      .map((l) => (l.dte.min === l.dte.max ? `${l.dte.min}d` : `${l.dte.min}–${l.dte.max}d`))
-      .join(' / ')
-  }
-  const { min, max } = getSpecDTEBounds(spec)
-  return min === max ? `${min}DTE` : `${min}–${max}d`
-}
-
-export function formatSpecShortDelta(spec: StrategySpec | undefined): string {
-  const legs = spec?.legs ?? []
-  const deltaLeg =
-    legs.find((l) => l.side === 'sell' && l.selector.mode === 'delta') ??
-    legs.find((l) => l.selector.mode === 'delta')
-  if (!deltaLeg) {
-    const hasAtm = legs.some((l) => l.selector.mode === 'atm')
-    return hasAtm ? 'ATM' : '—'
-  }
-  const minD = deltaLeg.selector.min_delta ?? 0
-  const maxD = deltaLeg.selector.max_delta ?? 0
-  return `Δ ${minD.toFixed(2)}–${maxD.toFixed(2)}`
-}
-
-const WEEKDAY_SHORT = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri']
+const WEEKDAY_LABEL_BY_ID: Record<number, string> = Object.fromEntries(
+  WEEKDAYS.map((w) => [w.id, w.label]),
+)
 
 export function formatSpecSchedule(spec: StrategySpec | undefined): string {
   const sched = spec?.schedule
@@ -85,70 +41,10 @@ export function formatSpecSchedule(spec: StrategySpec | undefined): string {
     base = times.length > 0 ? times.join(', ') : 'Fixed Times'
   }
   if (sched.weekdays && sched.weekdays.length > 0 && sched.weekdays.length < 5) {
-    const days = sched.weekdays.map((d) => WEEKDAY_SHORT[d] || String(d)).join('/')
+    const days = sched.weekdays.map((d) => WEEKDAY_LABEL_BY_ID[d] || String(d)).join('/')
     base += ` · ${days}`
   }
   return base
-}
-
-export function formatFilterChip(f: FilterSpec): string {
-  if (f.type === 'orb') {
-    const modeLabel =
-      f.mode === 'breakout_up'
-        ? 'Up'
-        : f.mode === 'breakout_down'
-          ? 'Down'
-          : f.mode === 'inside_range'
-            ? 'Inside'
-            : f.mode || ''
-    return `ORB ${f.window_min || 15}m ${modeLabel}`.trim()
-  }
-  if (f.type === 'trend') {
-    return `${f.relation === 'below' ? 'Below' : 'Above'} VWAP`
-  }
-  if (f.type === 'gap') {
-    const parts: string[] = []
-    if (f.has_min) parts.push(`≥${((f.min ?? 0) * 100).toFixed(2)}%`)
-    if (f.has_max) parts.push(`≤${((f.max ?? 0) * 100).toFixed(2)}%`)
-    return `Gap ${parts.join(' & ') || 'Any'}`
-  }
-  if (f.type === 'vol_regime') {
-    const label = f.metric === 'expected_move_pct' ? 'EM%' : 'ATM IV'
-    const parts: string[] = []
-    if (f.has_min) parts.push(`≥${((f.min ?? 0) * 100).toFixed(1)}%`)
-    if (f.has_max) parts.push(`≤${((f.max ?? 0) * 100).toFixed(1)}%`)
-    return `${label} ${parts.join(' & ') || 'Any'}`
-  }
-  return f.type
-}
-
-export function formatExitChip(rule: ExitRuleSpec): string {
-  const t = rule.trigger
-  const ord = rule.order_type === 'market' ? 'MKT' : 'LMT'
-  const gate =
-    t.only_within_min_of_close && t.only_within_min_of_close > 0
-      ? ` last ${t.only_within_min_of_close}m`
-      : ''
-  switch (t.type) {
-    case 'profit_pct':
-      return `TP ${Math.round(t.value * 100)}% (${ord}${gate})`
-    case 'loss_pct':
-      return `SL ${Math.round(t.value * 100)}% (${ord}${gate})`
-    case 'trailing_stop':
-      return `Trail ${Math.round(t.value * 100)}%${t.arm_at ? ` @${Math.round(t.arm_at * 100)}%` : ''} (${ord}${gate})`
-    case 'breakeven':
-      return `BE @${Math.round((t.arm_at || t.value) * 100)}% (${ord}${gate})`
-    case 'underlying_breach':
-      return `Breach${t.buffer ? ` ±$${t.buffer}` : ''} (${ord}${gate})`
-    case 'short_delta_gte':
-      return `Δ≥${t.value.toFixed(2)} (${ord}${gate})`
-    case 'dte_lte':
-      return `DTE≤${t.value} (${ord}${gate})`
-    case 'time_before_close':
-      return `EOD -${t.value}m (${ord})`
-    default:
-      return `${t.type} (${ord}${gate})`
-  }
 }
 
 export function formatSpecSizing(spec: StrategySpec | undefined): string {
@@ -287,19 +183,6 @@ export function buildSignalExecutionMap(
   return result
 }
 
-export function isCancelableOrderStatus(status: string): boolean {
-  const s = status.trim().toLowerCase()
-  return (
-    s === 'open' ||
-    s === 'new' ||
-    s === 'accepted' ||
-    s === 'pending' ||
-    s === 'pending_new' ||
-    s === 'partially_filled' ||
-    s === 'held'
-  )
-}
-
 export function formatShortDateTime(iso: string | null | undefined): string {
   if (!iso) return '—'
   const dt = new Date(iso)
@@ -310,12 +193,4 @@ export function formatShortDateTime(iso: string | null | undefined): string {
     hour: '2-digit',
     minute: '2-digit',
   })
-}
-
-export function calcExpirationDTE(expiration: string): string {
-  if (!expiration) return '—'
-  const expMs = Date.parse(`${expiration}T16:00:00Z`)
-  if (Number.isNaN(expMs)) return '—'
-  const diffDays = Math.ceil((expMs - Date.now()) / (1000 * 60 * 60 * 24))
-  return `${diffDays}d`
 }
