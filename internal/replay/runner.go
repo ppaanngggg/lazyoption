@@ -129,6 +129,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		MarketData:            r.md,
 		TradingBroker:         simBroker,
 	})
+	ex.SetMarketHoursOnly(true)
 
 	exitOffsets := make(map[int]bool)
 	hasExitStrategies := false
@@ -431,13 +432,15 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			}
 		}
 
-		if simBroker.HasOpenOrders() {
+		inRegularHours := scheduler.IsRegularMarketHours(t)
+
+		if inRegularHours && simBroker.HasOpenOrders() {
 			if _, supErr := ex.SuperviseOpenOrders(ctx); supErr != nil {
 				return nil, fmt.Errorf("supervise open orders at %s: %w", t.Format(time.RFC3339), supErr)
 			}
 		}
 
-		if hasExitStrategies && simBroker.HasOpenPositions() {
+		if inRegularHours && hasExitStrategies && simBroker.HasOpenPositions() {
 			shouldCheckExits := hasPriceOrDTEExits || isExitTime[ns]
 			if !shouldCheckExits && maxExitOffset > 0 {
 				if winStart, ok := exitWindowStartByDate[t.In(loc).Format("2006-01-02")]; ok && ns >= winStart {

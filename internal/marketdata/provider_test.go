@@ -11,6 +11,7 @@ import (
 type memCacheStore struct {
 	bars   map[string][]UnderlyingBar
 	quotes map[string][]OptionQuote
+	defs   map[string][]OptionDefinition
 }
 
 func (m *memCacheStore) Name() string { return "mem" }
@@ -30,8 +31,11 @@ func (m *memCacheStore) ReadUnderlyingBars(symbol, date string) ([]UnderlyingBar
 func (m *memCacheStore) WriteOptionDefinitions(string, string, []OptionDefinition) (int64, error) {
 	return 0, nil
 }
-func (m *memCacheStore) ReadOptionDefinitions(string, string) ([]OptionDefinition, error) {
-	return nil, nil
+func (m *memCacheStore) ReadOptionDefinitions(symbol, date string) ([]OptionDefinition, error) {
+	if m.defs == nil {
+		return nil, nil
+	}
+	return append([]OptionDefinition(nil), m.defs[symbol+"|"+date]...), nil
 }
 func (m *memCacheStore) WriteOptionExpirationQuotes(string, string, string, []OptionQuote) (int64, error) {
 	return 0, nil
@@ -250,8 +254,25 @@ func TestReplayProvider_OptionQuoteTTL(t *testing.T) {
 	clock := sim.NewClock(t1002)
 	prov := NewReplayProvider(cache, clock)
 
-	// At 10:02 (exact 2m boundary), 10:00 quote is still within DefaultOptionQuoteTTL (2m).
+	// Default TTL (0) retains intra-session option NBBO quotes across the same trading day
+	// so quiet wings without a fresh quote every 2 minutes do not vanish mid-session.
+	clock.Set(t1003)
 	chain, err := prov.GetOptionChain(ctx, "SPY", dateStr)
+	if err != nil || len(chain) != 2 {
+		t.Fatalf("with default intra-session retention expected 2 contracts at 10:03, got len=%d err=%v", len(chain), err)
+	}
+	// Advancing to the next trading day clears prior-day quotes cleanly.
+	nextDay1000 := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	clock.Set(nextDay1000)
+	chainNext, err := prov.GetOptionChain(ctx, "SPY", dateStr)
+	if err != nil || len(chainNext) != 0 {
+		t.Fatalf("expected prior-day quotes cleared across trading days, got len=%d err=%v", len(chainNext), err)
+	}
+
+	// Explicit SetOptionQuoteTTL(2m) enforces TTL eviction.
+	prov.SetOptionQuoteTTL(2 * time.Minute)
+	clock.Set(t1002)
+	chain, err = prov.GetOptionChain(ctx, "SPY", dateStr)
 	if err != nil || len(chain) != 2 {
 		t.Fatalf("at 10:02 expected 2 contracts, got len=%d err=%v", len(chain), err)
 	}
@@ -326,5 +347,77 @@ func TestReplayProvider_GetIntradayBars_PriorDayDoesNotEvictCurrentDay(t *testin
 	}
 	if prov.loadedDate != currDate {
 		t.Fatalf("prior-day GetIntradayBars evicted current loadedDate: got %q, want %q", prov.loadedDate, currDate)
+	}
+}
+
+func TestReplayProvider_OptionDefinitionsMinPriceIncrement_And_UnderlyingSnapshots0930(t *testing.T) {
+	loc := NYLocation()
+	// Prior day 2026-11-27 is the day after Thanksgiving (early 13:00 ET close).
+	// Include a 12:59 regular-session bar ($500.00) AND a 13:04 after-hours bar ($515.00).
+	prevDate := "2026-11-27"
+	currDate := "2026-11-30"
+	prev1259 := time.Date(2026, 11, 27, 12, 59, 0, 0, loc)
+	prev1304 := time.Date(2026, 11, 27, 13, 4, 0, 0, loc)
+	curr0930 := time.Date(2026, 11, 30, 9, 30, 0, 0, loc)
+	curr0931 := time.Date(2026, 11, 30, 9, 31, 0, 0, loc)
+
+	meliPut := "MELI  261218P01500000"
+	cache := &memCacheStore{
+		bars: map[string][]UnderlyingBar{
+			"MELI|" + prevDate: {
+				{TsNs: prev1259.UnixNano(), Open: 499.0, High: 500.5, Low: 498.5, Close: 500.0, Volume: 1000},
+				{TsNs: prev1304.UnixNano(), Open: 510.0, High: 516.0, Low: 510.0, Close: 515.0, Volume: 200},
+			},
+			"MELI|" + currDate: {
+				// 09:30 bar has Open=505.00 (+1.0% gap), Close=520.00 (future lookahead at 09:30:00!).
+				{TsNs: curr0930.UnixNano(), Open: 505.0, High: 521.0, Low: 504.0, Close: 520.0, Volume: 1000},
+			},
+		},
+		defs: map[string][]OptionDefinition{
+			"MELI|" + currDate: {
+				{RawSymbol: meliPut, Expiration: "2026-12-18", OptionType: "put", Strike: 1500, MinPriceIncrement: 0.05},
+			},
+		},
+		quotes: map[string][]OptionQuote{
+			"MELI|" + currDate + "|2026-12-18": {
+				{TsRecvNs: curr0930.UnixNano(), RawSymbol: meliPut, OptionType: "put", Strike: 1500, Bid: 2.20, Ask: 2.40},
+			},
+		},
+	}
+
+	ctx := context.Background()
+	clock := sim.NewClock(curr0930)
+	prov := NewReplayProvider(cache, clock)
+
+	// 1) At exact 09:30:00 ET: Price and SessionOpen must equal 505.0 (no lookahead to 520.0),
+	//    PriorClose must equal 500.0 (strict 13:00 ET early-close bound, ignoring 13:04 after-hours 515.0),
+	//    and VWAP falls back causally to SessionOpen (505.0) before the first 1m bar completes.
+	snaps, err := prov.GetUnderlyingSnapshots(ctx, []string{"MELI"})
+	if err != nil {
+		t.Fatalf("GetUnderlyingSnapshots at 09:30:00: %v", err)
+	}
+	s := snaps["MELI"]
+	if s.Price != 505.0 || s.SessionOpen != 505.0 || s.PriorClose != 500.0 || s.VWAP != 505.0 {
+		t.Fatalf("unexpected 09:30:00 causal snapshot: %+v", s)
+	}
+
+	// 2) At 09:31:00 ET (bar completed): Price=520.0, SessionOpen=505.0, PriorClose=500.0, VWAP=(521+504+520)/3 = 515.0.
+	clock.Set(curr0931)
+	snaps2, err := prov.GetUnderlyingSnapshots(ctx, []string{"MELI"})
+	if err != nil {
+		t.Fatalf("GetUnderlyingSnapshots at 09:31:00: %v", err)
+	}
+	s2 := snaps2["MELI"]
+	if s2.Price != 520.0 || s2.SessionOpen != 505.0 || s2.PriorClose != 500.0 || s2.VWAP != 515.0 {
+		t.Fatalf("unexpected 09:31:00 snapshot: %+v", s2)
+	}
+
+	// 3) OptionDefinition.MinPriceIncrement=0.05 populates contract MinPriceIncrement and IsPennyProgram=(false,true).
+	if isPenny, known := prov.IsPennyProgram("MELI"); !known || isPenny {
+		t.Fatalf("IsPennyProgram(MELI) = (%v, %v), want (false, true)", isPenny, known)
+	}
+	chain, err := prov.GetOptionChain(ctx, "MELI", "2026-12-18")
+	if err != nil || len(chain) != 1 || chain[0].MinPriceIncrement != 0.05 || chain[0].PennyProgram {
+		t.Fatalf("expected MinPriceIncrement=0.05 and PennyProgram=false on chain, got %+v err=%v", chain, err)
 	}
 }

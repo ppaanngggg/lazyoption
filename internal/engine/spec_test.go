@@ -331,3 +331,63 @@ func TestEvaluateExitRules_AllTriggersAndFastSkip(t *testing.T) {
 		t.Fatal("expected price-exit spec to have HasIntradayPriceExits() == true")
 	}
 }
+
+func TestNormalizeSpec_ClockZeroPadding_And_ConditionalPeakProfitExits(t *testing.T) {
+	norm := NormalizeSpec(StrategySpec{
+		Schedule: ScheduleSpec{
+			Mode:       "fixed_times",
+			FixedTimes: []string{" 9:35 ", "14:05"},
+			EntryWindow: &TimeWindow{
+				Start: "9:45",
+				End:   "15:30",
+			},
+		},
+	})
+	if len(norm.Schedule.FixedTimes) != 2 || norm.Schedule.FixedTimes[0] != "09:35" || norm.Schedule.FixedTimes[1] != "14:05" {
+		t.Fatalf("FixedTimes zero-padding failed: got %+v", norm.Schedule.FixedTimes)
+	}
+	if norm.Schedule.EntryWindow == nil || norm.Schedule.EntryWindow.Start != "09:45" || norm.Schedule.EntryWindow.End != "15:30" {
+		t.Fatalf("EntryWindow zero-padding failed: got %+v", norm.Schedule.EntryWindow)
+	}
+
+	// Invalid HH:MM strings must remain untouched so ValidateSpec still rejects them.
+	bad := NormalizeSpec(StrategySpec{
+		Symbols: []string{"SPY"},
+		Legs:    []LegSpec{{ID: "L1", Side: "sell", Right: "put", Selector: LegSelector{Mode: "delta", MinDelta: 0.1, MaxDelta: 0.3}, DTE: DTERange{Min: 1, Max: 10}}},
+		Schedule: ScheduleSpec{
+			Mode:        "interval",
+			IntervalMin: 15,
+			EntryWindow: &TimeWindow{Start: "25:00", End: "15:5"},
+		},
+	})
+	if err := ValidateSpec(bad); err == nil {
+		t.Fatal("expected ValidateSpec to reject invalid EntryWindow clock strings")
+	}
+
+	// trailing_stop and breakeven with OnlyWithinMinOfClose > 0 MUST still report
+	// HasUnconditionalIntradayPriceExits() == true so Replay tracks intraday PeakProfitFrac.
+	trailEOD := StrategySpec{
+		Exits: []ExitRuleSpec{
+			{Name: "EOD Trail", Trigger: ExitTrigger{Type: "trailing_stop", ArmAt: 0.40, Value: 0.15, OnlyWithinMinOfClose: 30}, OrderType: "market"},
+		},
+	}
+	if !trailEOD.HasUnconditionalIntradayPriceExits() {
+		t.Fatal("expected trailing_stop with OnlyWithinMinOfClose > 0 to return HasUnconditionalIntradayPriceExits() == true")
+	}
+	beEOD := StrategySpec{
+		Exits: []ExitRuleSpec{
+			{Name: "EOD BE", Trigger: ExitTrigger{Type: "breakeven", ArmAt: 0.25, OnlyWithinMinOfClose: 15}, OrderType: "market"},
+		},
+	}
+	if !beEOD.HasUnconditionalIntradayPriceExits() {
+		t.Fatal("expected breakeven with OnlyWithinMinOfClose > 0 to return HasUnconditionalIntradayPriceExits() == true")
+	}
+	tpEOD := StrategySpec{
+		Exits: []ExitRuleSpec{
+			{Name: "EOD TP", Trigger: ExitTrigger{Type: "profit_pct", Value: 0.50, OnlyWithinMinOfClose: 30}, OrderType: "limit"},
+		},
+	}
+	if tpEOD.HasUnconditionalIntradayPriceExits() {
+		t.Fatal("expected profit_pct with OnlyWithinMinOfClose > 0 to return HasUnconditionalIntradayPriceExits() == false")
+	}
+}

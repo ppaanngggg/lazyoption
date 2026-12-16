@@ -30,6 +30,11 @@ type sharedClientKey struct {
 var (
 	sharedClientsMu sync.Mutex
 	sharedClients   = make(map[sharedClientKey]*Client)
+
+	// globalPennyMu guards globalPennyBySym so separate market-data and trading Alpaca
+	// Client instances share OCC Penny Interval Program (ppind) metadata across accounts.
+	globalPennyMu    sync.RWMutex
+	globalPennyBySym = make(map[string]bool)
 )
 
 // SharedClient returns a process-wide shared Alpaca client for the given credentials
@@ -203,21 +208,36 @@ func newMarketDataCache() *marketDataCache {
 }
 
 func (m *marketDataCache) setPenny(sym string, isPenny bool) {
-	if m == nil || sym == "" {
+	norm := strings.ToUpper(strings.TrimSpace(sym))
+	if norm == "" {
 		return
 	}
-	m.mu.Lock()
-	m.pennyBySym[strings.ToUpper(strings.TrimSpace(sym))] = isPenny
-	m.mu.Unlock()
+	if m != nil {
+		m.mu.Lock()
+		m.pennyBySym[norm] = isPenny
+		m.mu.Unlock()
+	}
+	globalPennyMu.Lock()
+	globalPennyBySym[norm] = isPenny
+	globalPennyMu.Unlock()
 }
 
 func (m *marketDataCache) getPenny(sym string) (bool, bool) {
-	if m == nil {
+	norm := strings.ToUpper(strings.TrimSpace(sym))
+	if norm == "" {
 		return false, false
 	}
-	m.mu.RLock()
-	v, ok := m.pennyBySym[strings.ToUpper(strings.TrimSpace(sym))]
-	m.mu.RUnlock()
+	if m != nil {
+		m.mu.RLock()
+		v, ok := m.pennyBySym[norm]
+		m.mu.RUnlock()
+		if ok {
+			return v, true
+		}
+	}
+	globalPennyMu.RLock()
+	v, ok := globalPennyBySym[norm]
+	globalPennyMu.RUnlock()
 	return v, ok
 }
 

@@ -259,7 +259,7 @@ func TestSimBroker_BuyToCloseAndMultiLegDebitClose(t *testing.T) {
 	}
 
 	b := New(clock, md, Config{
-		InitialCash:           10000,
+		InitialCash:           100000,
 		CommissionPerContract: 0,
 	})
 
@@ -560,7 +560,7 @@ func TestSimBroker_Settlement_SpreadITM_UncoveredCall_LongOption_And_Accumulated
 	}
 
 	b := New(clock, md, Config{
-		InitialCash: 100000,
+		InitialCash: 200000,
 		InitialPositions: []broker.Position{
 			{Symbol: shortPut, Quantity: -1, CostBasis: -200},
 			{Symbol: longPut, Quantity: 1, CostBasis: 100},
@@ -1027,7 +1027,7 @@ func TestSimBroker_ZeroBidLimitFills_SingleAndMultiLeg(t *testing.T) {
 	}
 
 	b := New(clock, md, Config{
-		InitialCash: 100000,
+		InitialCash: 200000,
 		InitialPositions: []broker.Position{
 			{Symbol: otmPut, Quantity: -1, CostBasis: -50, DateAcquired: "2026-11-02"},
 			{Symbol: shortPut, Quantity: -1, CostBasis: -64, DateAcquired: "2026-11-02"},
@@ -1145,7 +1145,7 @@ func TestSimBroker_SettleExpirations_SkipsWhenSpotMissing(t *testing.T) {
 		chains: map[string][]broker.OptionContract{},
 	}
 	b := New(clock, md, Config{
-		InitialCash: 100000,
+		InitialCash: 200000,
 		InitialPositions: []broker.Position{
 			{Symbol: putSym, Quantity: -1, CostBasis: -100, DateAcquired: "2026-05-04"},
 		},
@@ -1498,7 +1498,7 @@ func TestSimBroker_DebitVerticalSpread_CollateralAndExpirationCashSettle(t *test
 
 func TestMarketOrder_SignedNetFillCredit_NegativeAndZero(t *testing.T) {
 	ctx := context.Background()
-	t0 := time.Date(2026, 5, 4, 10, 0, 0, 0, time.UTC)
+	t0 := time.Date(2026, 5, 4, 10, 0, 0, 0, nyLocation())
 	clock := NewClock(t0)
 
 	shortPut := "SPY   260504P00500000"
@@ -1736,7 +1736,7 @@ func TestMarketCloseOrder_MissingDeadFarOTMWingQuoteStillFills(t *testing.T) {
 func TestSimBroker_GetOrder(t *testing.T) {
 	t0 := time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
 	clk := NewClock(t0)
-	b := New(clk, nil, Config{InitialCash: 50000})
+	b := New(clk, nil, Config{InitialCash: 100000})
 	ctx := context.Background()
 
 	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
@@ -1769,5 +1769,134 @@ func TestSimBroker_GetOrder(t *testing.T) {
 
 	if _, err := b.GetOrder(ctx, "sim", "sim-nonexistent"); err == nil {
 		t.Fatal("expected error for unknown orderID")
+	}
+}
+
+func TestSimBroker_RegularMarketHoursOnly_And_OptionBPGuard(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	preMarket := time.Date(2026, 5, 4, 4, 0, 0, 0, loc)
+	regHours := time.Date(2026, 5, 4, 10, 0, 0, 0, loc)
+	afterHours := time.Date(2026, 5, 4, 16, 5, 0, 0, loc)
+
+	shortPut := "SPY   260508P00500000"
+	longPut := "SPY   260508P00495000"
+	shortCall := "SPY   260508C00520000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 505.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-08": {
+				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-08", Bid: 2.00, Ask: 2.10},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: "2026-05-08", Bid: 1.00, Ask: 1.10},
+				{Symbol: shortCall, Underlying: "SPY", OptionType: "call", Strike: 520, ExpirationDate: "2026-05-08", Bid: 1.50, Ask: 1.60},
+			},
+		},
+	}
+
+	clock := NewClock(preMarket)
+	// Initial cash = $500 (enough for 1x $500 wide bull put spread, NOT enough for a $50,000 CSP or 2x spreads).
+	b := New(clock, md, Config{
+		InitialCash: 500,
+		InitialPositions: []broker.Position{
+			{Symbol: "SPY", Quantity: 100, CostBasis: 50000, DateAcquired: "2026-05-01"},
+		},
+	})
+
+	// 1) Naked CSP requiring $50,000 collateral must be rejected by PlaceOrder BP guard.
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "limit",
+		Duration:  "day",
+		Price:     2.00,
+		Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1}},
+	}); err == nil {
+		t.Fatal("expected PlaceOrder to reject $50,000 CSP when OptionBP is $500")
+	}
+
+	// 2) Covered call against 100 held SPY shares requires $0 extra cash collateral -> allowed!
+	ccOrd, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "market",
+		Duration:  "day",
+		Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: shortCall, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("expected covered call to pass BP check, got: %v", err)
+	}
+
+	// 3) 1x $500-wide bull put spread fits within $500 OptionBP -> allowed!
+	spreadOrd, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     0.90,
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected 1x $500 bull put spread to pass BP check, got: %v", err)
+	}
+
+	// 4) Pre-market Step at 04:00 ET must NOT fill resting orders!
+	changed, err := b.Step(ctx, preMarket)
+	if err != nil || changed {
+		t.Fatalf("expected no pre-market fills at 04:00 ET, got changed=%v err=%v", changed, err)
+	}
+
+	// 5) Regular-hours Step at 10:00 ET fills both orders!
+	clock.Set(regHours)
+	changed, err = b.Step(ctx, regHours)
+	if err != nil || !changed {
+		t.Fatalf("expected regular-hours fills at 10:00 ET, got changed=%v err=%v", changed, err)
+	}
+	gotCC, _ := b.GetOrder(ctx, "sim", ccOrd.ID)
+	gotSpread, _ := b.GetOrder(ctx, "sim", spreadOrd.ID)
+	if gotCC.Status != "filled" || gotSpread.Status != "filled" {
+		t.Fatalf("expected both orders filled at 10:00 ET, got cc=%s spread=%s", gotCC.Status, gotSpread.Status)
+	}
+
+	// 6) With $500 reserved + $245 credit received -> OptionBP = $245. A second $500 spread must be rejected,
+	//    while a closing order on the open spread MUST be allowed even if OptionBP < close cost!
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     0.90,
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+		},
+	}); err == nil {
+		t.Fatal("expected 2nd $500 spread to be rejected when remaining OptionBP is $245")
+	}
+
+	// Submit closing order after-hours (16:05 ET): PlaceOrder succeeds, but Step at 16:05 ET must NOT fill after-hours!
+	clock.Set(afterHours)
+	closeOrd, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "gtc",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("closing order must bypass opening BP check: %v", err)
+	}
+	changed, err = b.Step(ctx, afterHours)
+	if err != nil || changed {
+		t.Fatalf("expected no after-hours fills at 16:05 ET, got changed=%v err=%v", changed, err)
+	}
+	gotClose, _ := b.GetOrder(ctx, "sim", closeOrd.ID)
+	if gotClose.Status != "open" {
+		t.Fatalf("expected after-hours order to stay open until next regular session, got %s", gotClose.Status)
 	}
 }

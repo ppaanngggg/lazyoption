@@ -167,10 +167,10 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 			continue
 		}
 		optBP := bal.OptionBP
-		if optBP == 0 {
+		if bal.TotalEquity == 0 && bal.OptionBP == 0 && bal.TotalCash > 0 {
 			optBP = bal.TotalCash
 		}
-		hasBP := optBP > 0
+		hasBP := bal.TotalEquity > 0 || bal.TotalCash > 0 || bal.OptionBP > 0
 		if !firstHasBP && hasBP {
 			firstOptionBP = optBP
 			firstHasBP = true

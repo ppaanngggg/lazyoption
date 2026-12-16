@@ -525,7 +525,7 @@ type alpacaOptionContract struct {
 	ExpirationDate   string `json:"expiration_date"`
 	OpenInterest     string `json:"open_interest"`
 	ClosePrice       string `json:"close_price"`
-	PPInd            bool   `json:"ppind"`
+	PPInd            *bool  `json:"ppind,omitempty"`
 }
 
 type optionContractsResponse struct {
@@ -568,11 +568,14 @@ func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, e
 
 		seen := make(map[string]struct{})
 		out := make([]string, 0)
+		anyPPKnown := false
+		anyPPTrue := false
 		for _, ct := range contracts {
-			if ct.PPInd {
-				c.cache.setPenny(sym, true)
-			} else if _, known := c.cache.getPenny(sym); !known {
-				c.cache.setPenny(sym, false)
+			if ct.PPInd != nil {
+				anyPPKnown = true
+				if *ct.PPInd {
+					anyPPTrue = true
+				}
 			}
 			exp := strings.TrimSpace(ct.ExpirationDate)
 			if exp == "" {
@@ -582,6 +585,9 @@ func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, e
 				seen[exp] = struct{}{}
 				out = append(out, exp)
 			}
+		}
+		if anyPPKnown {
+			c.cache.setPenny(sym, anyPPTrue)
 		}
 		sort.Strings(out)
 
@@ -680,6 +686,8 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 		}
 
 		out := make([]broker.OptionContract, 0, len(contracts))
+		ppKnownByUnd := make(map[string]bool)
+		ppTrueByUnd := make(map[string]bool)
 		for _, ct := range contracts {
 			occ := normalizeOCCSymbol(ct.Symbol)
 			if occ == "" {
@@ -689,10 +697,17 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 			if underlying == "" {
 				underlying = sym
 			}
-			if ct.PPInd {
-				c.cache.setPenny(underlying, true)
-			} else if _, known := c.cache.getPenny(underlying); !known {
-				c.cache.setPenny(underlying, false)
+			var isPenny bool
+			var minInc float64
+			if ct.PPInd != nil {
+				ppKnownByUnd[underlying] = true
+				if *ct.PPInd {
+					ppTrueByUnd[underlying] = true
+					isPenny = true
+					minInc = 0.01
+				} else {
+					minInc = 0.05
+				}
 			}
 			optType := strings.ToLower(strings.TrimSpace(ct.Type))
 			strike := parseFloat(ct.StrikePrice)
@@ -718,20 +733,24 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 			}
 
 			out = append(out, broker.OptionContract{
-				Symbol:         occ,
-				Underlying:     underlying,
-				OptionType:     optType,
-				Strike:         strike,
-				ExpirationDate: strings.TrimSpace(ct.ExpirationDate),
-				Bid:            bid,
-				Ask:            ask,
-				BidSize:        bidSz,
-				AskSize:        askSz,
-				Last:           last,
-				Volume:         vol,
-				OpenInterest:   oi,
-				PennyProgram:   ct.PPInd,
+				Symbol:            occ,
+				Underlying:        underlying,
+				OptionType:        optType,
+				Strike:            strike,
+				ExpirationDate:    strings.TrimSpace(ct.ExpirationDate),
+				Bid:               bid,
+				Ask:               ask,
+				BidSize:           bidSz,
+				AskSize:           askSz,
+				Last:              last,
+				Volume:            vol,
+				OpenInterest:      oi,
+				PennyProgram:      isPenny,
+				MinPriceIncrement: minInc,
 			})
+		}
+		for und := range ppKnownByUnd {
+			c.cache.setPenny(und, ppTrueByUnd[und])
 		}
 
 		if c.cache != nil {

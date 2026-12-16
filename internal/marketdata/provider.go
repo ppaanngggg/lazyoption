@@ -9,11 +9,13 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/scheduler"
 )
 
 // DefaultOptionQuoteTTL is the maximum age of a cached option quote snapshot in ReplayProvider.
-// Quotes older than this duration relative to clock.Now() are evicted so stale quotes are not used.
-const DefaultOptionQuoteTTL = 2 * time.Minute
+// By default (0), intra-session option NBBO quotes are retained across the current trading day
+// (and cleared across trading days in ensureDate) so quiet wings do not vanish mid-session.
+const DefaultOptionQuoteTTL = time.Duration(0)
 
 type cachedOptionQuote struct {
 	contract broker.OptionContract
@@ -41,13 +43,19 @@ type ReplayProvider struct {
 	loadedUnderlying  map[string]bool
 	expirationsBySym  map[string][]string
 	optionQuotesByExp map[string]map[string]*expirationCursor
+	optionDefsBySym   map[string]map[string]float64
+	loadedOptionDefs  map[string]bool
+	pennyBySym        map[string]bool
+	priorCloseByDay   map[string]float64
 	lastSpot          map[string]float64
 }
 
 var (
-	_ broker.MarketDataProvider   = (*ReplayProvider)(nil)
-	_ broker.IntradayBarProvider  = (*ReplayProvider)(nil)
-	_ broker.OptionContractLookup = (*ReplayProvider)(nil)
+	_ broker.MarketDataProvider         = (*ReplayProvider)(nil)
+	_ broker.IntradayBarProvider        = (*ReplayProvider)(nil)
+	_ broker.OptionContractLookup       = (*ReplayProvider)(nil)
+	_ broker.PennyProgramProvider       = (*ReplayProvider)(nil)
+	_ broker.UnderlyingSnapshotProvider = (*ReplayProvider)(nil)
 )
 
 // NewReplayProvider constructs a generic offline ReplayProvider backed by any CacheStore.
@@ -63,6 +71,10 @@ func NewReplayProvider(cache CacheStore, clock *sim.Clock) *ReplayProvider {
 		loadedUnderlying:  make(map[string]bool),
 		expirationsBySym:  make(map[string][]string),
 		optionQuotesByExp: make(map[string]map[string]*expirationCursor),
+		optionDefsBySym:   make(map[string]map[string]float64),
+		loadedOptionDefs:  make(map[string]bool),
+		pennyBySym:        make(map[string]bool),
+		priorCloseByDay:   make(map[string]float64),
 		lastSpot:          make(map[string]float64),
 	}
 }
@@ -99,7 +111,58 @@ func (p *ReplayProvider) ensureDate(dateStr string) error {
 	p.loadedUnderlying = make(map[string]bool)
 	p.expirationsBySym = make(map[string][]string)
 	p.optionQuotesByExp = make(map[string]map[string]*expirationCursor)
+	p.optionDefsBySym = make(map[string]map[string]float64)
+	p.loadedOptionDefs = make(map[string]bool)
+	p.pennyBySym = make(map[string]bool)
 	return nil
+}
+
+func (p *ReplayProvider) loadOptionDefinitions(sym, dateStr string) {
+	if p.loadedOptionDefs[sym] || p.cache == nil {
+		return
+	}
+	p.loadedOptionDefs[sym] = true
+	defs, err := p.cache.ReadOptionDefinitions(sym, dateStr)
+	if err != nil || len(defs) == 0 {
+		return
+	}
+	defMap := make(map[string]float64, len(defs)*2)
+	anyPenny := false
+	anyWithInc := false
+	for _, d := range defs {
+		if d.MinPriceIncrement <= 0 {
+			continue
+		}
+		anyWithInc = true
+		if d.MinPriceIncrement <= 0.01+1e-6 {
+			anyPenny = true
+		}
+		if d.RawSymbol != "" {
+			defMap[d.RawSymbol] = d.MinPriceIncrement
+			if norm := strings.ReplaceAll(strings.TrimSpace(d.RawSymbol), " ", ""); norm != "" {
+				defMap[norm] = d.MinPriceIncrement
+			}
+		}
+	}
+	p.optionDefsBySym[sym] = defMap
+	if anyWithInc {
+		p.pennyBySym[sym] = anyPenny
+	}
+}
+
+// IsPennyProgram reports whether symbol's cached OptionDefinitions indicate OCC Penny Interval Program participation.
+func (p *ReplayProvider) IsPennyProgram(symbol string) (bool, bool) {
+	sym := NormalizeSymbol(symbol)
+	if sym == "" {
+		return false, false
+	}
+	todayNY := p.clock.Now().In(NYLocation()).Format("2006-01-02")
+	if err := p.ensureDate(todayNY); err != nil {
+		return false, false
+	}
+	p.loadOptionDefinitions(sym, todayNY)
+	v, ok := p.pennyBySym[sym]
+	return v, ok
 }
 
 func (p *ReplayProvider) loadUnderlyingBars(sym, dateStr string) ([]UnderlyingBar, error) {
@@ -203,6 +266,141 @@ func (p *ReplayProvider) GetQuotes(_ context.Context, symbols []string) (map[str
 		}
 	}
 	return out, nil
+}
+
+// GetUnderlyingSnapshots returns point-in-time causal underlying price, regular-session open (available
+// at 09:30:00 ET from the 09:30 bar's Open without lookahead), prior regular-session close, and cumulative
+// regular-session VWAP up to clock.Now().
+func (p *ReplayProvider) GetUnderlyingSnapshots(ctx context.Context, symbols []string) (map[string]broker.UnderlyingSnapshot, error) {
+	quotes, err := p.GetQuotes(ctx, symbols)
+	if err != nil {
+		return nil, err
+	}
+	loc := NYLocation()
+	now := p.clock.Now().In(loc)
+	dateStr := now.Format("2006-01-02")
+	nowNs := p.clock.Now().UnixNano()
+	const barDurationNs = int64(time.Minute)
+
+	openT, closeT, isTrading := scheduler.SessionBounds(now)
+	if !isTrading {
+		openT = time.Date(now.Year(), now.Month(), now.Day(), 9, 30, 0, 0, loc)
+		closeT = time.Date(now.Year(), now.Month(), now.Day(), 16, 0, 0, 0, loc)
+	}
+	openNs := openT.UnixNano()
+	closeNs := closeT.UnixNano()
+
+	out := make(map[string]broker.UnderlyingSnapshot, len(symbols))
+	for _, raw := range symbols {
+		sym := NormalizeSymbol(raw)
+		if sym == "" {
+			continue
+		}
+		bars, bErr := p.loadUnderlyingBars(sym, dateStr)
+		if bErr != nil {
+			return nil, bErr
+		}
+
+		var sessionOpen, sessionClose, vwap float64
+		if !now.Before(openT) && len(bars) > 0 {
+			var sumPV, sumVol float64
+			for _, b := range bars {
+				if b.TsNs < openNs {
+					continue
+				}
+				if b.TsNs >= closeNs || b.TsNs > nowNs {
+					break
+				}
+				if sessionOpen <= 0 {
+					if b.Open > 0 {
+						sessionOpen = b.Open
+					} else if b.TsNs+barDurationNs <= nowNs && b.Close > 0 {
+						sessionOpen = b.Close
+					}
+				}
+				if b.TsNs+barDurationNs <= nowNs {
+					if b.Close > 0 {
+						sessionClose = b.Close
+					}
+					if b.Volume > 0 {
+						typPx := (b.High + b.Low + b.Close) / 3.0
+						if typPx <= 0 {
+							typPx = b.Close
+						}
+						sumPV += typPx * float64(b.Volume)
+						sumVol += float64(b.Volume)
+					}
+				}
+			}
+			if sumVol > 0 {
+				vwap = sumPV / sumVol
+			} else if sessionOpen > 0 {
+				vwap = sessionOpen
+			}
+			if now.Before(closeT) {
+				sessionClose = 0
+			}
+		}
+
+		priorClose := p.resolvePriorRegularClose(sym, now, dateStr)
+		out[sym] = broker.UnderlyingSnapshot{
+			Price:        quotes[sym],
+			SessionOpen:  sessionOpen,
+			SessionClose: sessionClose,
+			PriorClose:   priorClose,
+			VWAP:         vwap,
+		}
+	}
+	return out, nil
+}
+
+func (p *ReplayProvider) resolvePriorRegularClose(sym string, nowET time.Time, dateStr string) float64 {
+	cacheKey := sym + "|" + dateStr
+	if v, ok := p.priorCloseByDay[cacheKey]; ok {
+		return v
+	}
+	if p.cache == nil {
+		return 0
+	}
+	var priorClose float64
+	for d := 1; d <= 10; d++ {
+		prevDay := nowET.AddDate(0, 0, -d)
+		prevOpen, prevClose, isTrading := scheduler.SessionBounds(prevDay)
+		if !isTrading {
+			continue
+		}
+		prevDateStr := prevDay.Format("2006-01-02")
+		if !p.cache.HasUnderlying(sym, prevDateStr) {
+			continue
+		}
+		prevBars, err := p.cache.ReadUnderlyingBars(sym, prevDateStr)
+		if err != nil || len(prevBars) == 0 {
+			continue
+		}
+		if len(prevBars) > 1 {
+			sort.Slice(prevBars, func(i, j int) bool { return prevBars[i].TsNs < prevBars[j].TsNs })
+		}
+		openNs := prevOpen.UnixNano()
+		closeNs := prevClose.UnixNano()
+		for i := len(prevBars) - 1; i >= 0; i-- {
+			b := prevBars[i]
+			if b.TsNs >= closeNs {
+				continue
+			}
+			if b.TsNs < openNs {
+				break
+			}
+			if b.Close > 0 {
+				priorClose = b.Close
+				break
+			}
+		}
+		if priorClose > 0 {
+			break
+		}
+	}
+	p.priorCloseByDay[cacheKey] = priorClose
+	return priorClose
 }
 
 // GetIntradayBars returns completed 1-minute OHLCV bars for symbol in [from, min(to, clock.Now())).
@@ -325,6 +523,7 @@ func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*ex
 	if err := p.ensureDate(todayNY); err != nil {
 		return nil, err
 	}
+	p.loadOptionDefinitions(sym, todayNY)
 
 	cur, err := p.loadExpirationCursor(sym, todayNY, expiration)
 	if err != nil {
@@ -342,22 +541,38 @@ func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*ex
 		cur.dirty = true
 	}
 
+	defMap := p.optionDefsBySym[sym]
+	symPenny, hasSymPenny := p.pennyBySym[sym]
+
 	for cur.cursor < len(cur.quotes) && cur.quotes[cur.cursor].TsRecvNs <= nowNs {
 		q := cur.quotes[cur.cursor]
 		cur.cursor++
+		var minInc float64
+		if len(defMap) > 0 {
+			minInc = defMap[q.RawSymbol]
+			if minInc <= 0 {
+				minInc = defMap[strings.ReplaceAll(strings.TrimSpace(q.RawSymbol), " ", "")]
+			}
+		}
+		isPenny := symPenny
+		if !hasSymPenny && minInc > 0 {
+			isPenny = minInc <= 0.01+1e-6
+		}
 		cur.latest[q.RawSymbol] = cachedOptionQuote{
 			contract: broker.OptionContract{
-				Symbol:         q.RawSymbol,
-				Underlying:     sym,
-				OptionType:     q.OptionType,
-				Strike:         q.Strike,
-				ExpirationDate: expiration,
-				Bid:            q.Bid,
-				Ask:            q.Ask,
-				BidSize:        q.BidSize,
-				AskSize:        q.AskSize,
-				Last:           q.Last,
-				Volume:         int64(q.LastSize),
+				Symbol:            q.RawSymbol,
+				Underlying:        sym,
+				OptionType:        q.OptionType,
+				Strike:            q.Strike,
+				ExpirationDate:    expiration,
+				Bid:               q.Bid,
+				Ask:               q.Ask,
+				BidSize:           q.BidSize,
+				AskSize:           q.AskSize,
+				Last:              q.Last,
+				Volume:            int64(q.LastSize),
+				PennyProgram:      isPenny,
+				MinPriceIncrement: minInc,
 			},
 			tsNs: q.TsRecvNs,
 		}

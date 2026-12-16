@@ -219,13 +219,34 @@ func (b *Broker) GetPositions(_ context.Context, _ string) ([]broker.Position, e
 	return out, nil
 }
 
-// PlaceOrder validates and queues a simulated order as "open".
-func (b *Broker) PlaceOrder(_ context.Context, _ string, req broker.OrderRequest) (broker.OrderResponse, error) {
+// IsPennyProgram delegates Penny Interval Program lookup to the underlying MarketDataProvider when available.
+func (b *Broker) IsPennyProgram(symbol string) (bool, bool) {
+	if pp, ok := b.md.(broker.PennyProgramProvider); ok {
+		return pp.IsPennyProgram(symbol)
+	}
+	return false, false
+}
+
+// PlaceOrder validates buying power and queues a simulated order as "open".
+func (b *Broker) PlaceOrder(ctx context.Context, _ string, req broker.OrderRequest) (broker.OrderResponse, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if len(req.Legs) == 0 {
 		return broker.OrderResponse{}, fmt.Errorf("order has no legs")
+	}
+
+	if !isClosingOrder(req.Legs) && !b.reducesExistingOptionsOnlyLocked(req.Legs) {
+		reserved, uncoveredShares := b.reservedCollateralAndUncoveredLocked(ctx)
+		if reqBP := b.orderRequiredBPLocked(ctx, req, uncoveredShares); reqBP > 0 {
+			availBP := b.cash - reserved
+			if availBP < 0 {
+				availBP = 0
+			}
+			if reqBP > availBP+1e-6 {
+				return broker.OrderResponse{}, fmt.Errorf("insufficient option buying power: order requires $%.2f, available $%.2f", reqBP, availBP)
+			}
+		}
 	}
 
 	b.nextOrderSeq++
@@ -385,12 +406,14 @@ func (b *Broker) Step(ctx context.Context, t time.Time) (bool, error) {
 		changed = true
 	}
 
-	matched, err := b.matchOpenOrdersLocked(ctx, t)
-	if err != nil {
-		return changed, err
-	}
-	if matched {
-		changed = true
+	if scheduler.IsRegularMarketHours(t) {
+		matched, err := b.matchOpenOrdersLocked(ctx, t)
+		if err != nil {
+			return changed, err
+		}
+		if matched {
+			changed = true
+		}
 	}
 
 	if b.expireDayOrdersLocked(t, false) {
@@ -582,6 +605,11 @@ func (b *Broker) lookupOptionMarkLocked(ctx context.Context, cache map[string]ma
 }
 
 func (b *Broker) reservedCollateralLocked(ctx context.Context) float64 {
+	totalReserved, _ := b.reservedCollateralAndUncoveredLocked(ctx)
+	return totalReserved
+}
+
+func (b *Broker) reservedCollateralAndUncoveredLocked(ctx context.Context) (float64, map[string]float64) {
 	type groupKey struct {
 		underlying string
 		expiration string
@@ -595,7 +623,7 @@ func (b *Broker) reservedCollateralLocked(ctx context.Context) float64 {
 		groups[k] = append(groups[k], op)
 	}
 
-	// Track equity shares available to cover short calls.
+	// Track equity shares available to cover short calls across filled positions and resting open orders.
 	uncoveredShares := make(map[string]float64, len(b.equities))
 	for sym, eq := range b.equities {
 		if eq.quantity > 0 {
@@ -634,15 +662,15 @@ func (b *Broker) reservedCollateralLocked(ctx context.Context) float64 {
 		}
 	}
 
-	// Also reserve collateral for open credit/short orders not yet filled.
+	// Also reserve collateral/debit BP for open opening orders not yet filled.
 	for _, o := range b.orders {
 		if o.record.Status != "open" {
 			continue
 		}
-		totalReserved += estimateOrderCollateral(o.req)
+		totalReserved += b.orderRequiredBPLocked(ctx, o.req, uncoveredShares)
 	}
 
-	return totalReserved
+	return totalReserved, uncoveredShares
 }
 
 func sideCollateral(legs []*optionPos, optType string, spot float64, coveredContracts int) float64 {
@@ -761,6 +789,126 @@ func hasNakedShort(legs []*optionPos) bool {
 		}
 	}
 	return shortTotal > longTotal
+}
+
+func (b *Broker) reducesExistingOptionsOnlyLocked(legs []broker.OrderLeg) bool {
+	if len(legs) == 0 {
+		return false
+	}
+	for _, l := range legs {
+		op := b.options[normalizeContractSymbol(l.OptionSymbol)]
+		if op == nil || op.quantity == 0 {
+			return false
+		}
+		if isBuyAction(l.Action) {
+			if op.quantity >= 0 || -op.quantity < l.Quantity {
+				return false
+			}
+		} else if isSellAction(l.Action) {
+			if op.quantity <= 0 || op.quantity < l.Quantity {
+				return false
+			}
+		} else {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *Broker) orderRequiredBPLocked(ctx context.Context, req broker.OrderRequest, uncoveredShares map[string]float64) float64 {
+	if isClosingOrder(req.Legs) || b.reducesExistingOptionsOnlyLocked(req.Legs) {
+		return 0
+	}
+	orderQty := orderPackageQty(req.Legs)
+	if orderQty <= 0 {
+		orderQty = 1
+	}
+
+	var puts, calls []*optionPos
+	var underlyingSym string
+	for _, l := range req.Legs {
+		occ, err := ParseOCC(l.OptionSymbol)
+		if err != nil {
+			continue
+		}
+		if underlyingSym == "" {
+			underlyingSym = occ.Underlying
+		}
+		qty := l.Quantity
+		if isSellAction(l.Action) {
+			qty = -qty
+		}
+		p := &optionPos{
+			symbol:     l.OptionSymbol,
+			underlying: occ.Underlying,
+			expiration: occ.Expiration,
+			optionType: occ.OptionType,
+			strike:     occ.Strike,
+			quantity:   qty,
+		}
+		if occ.OptionType == "put" {
+			puts = append(puts, p)
+		} else {
+			calls = append(calls, p)
+		}
+	}
+
+	var spot float64
+	if len(calls) > 0 && underlyingSym != "" && b.md != nil {
+		if quotes, err := b.md.GetQuotes(ctx, []string{underlyingSym}); err == nil {
+			spot = quotes[underlyingSym]
+		}
+	}
+	coveredContracts := 0
+	if uncoveredShares != nil {
+		coveredContracts = int(math.Floor(uncoveredShares[underlyingSym] / 100.0))
+	}
+	putCol := sideCollateral(puts, "put", 0, 0)
+	callCol, usedCovered := sideCollateralWithCovered(calls, "call", spot, coveredContracts)
+	if uncoveredShares != nil && usedCovered > 0 {
+		uncoveredShares[underlyingSym] -= float64(usedCovered * 100)
+	}
+	var colReq float64
+	if hasSpread(puts) && hasSpread(calls) && !hasNakedShort(puts) && !hasNakedShort(calls) {
+		colReq = math.Max(putCol, callCol)
+	} else {
+		colReq = putCol + callCol
+	}
+
+	debitReq := 0.0
+	if isDebitOrder(req) {
+		if req.Price > 0 {
+			debitReq = req.Price * 100.0 * float64(orderQty)
+		} else if strings.EqualFold(req.OrderType, "market") && b.md != nil {
+			netDebit := 0.0
+			for _, l := range req.Legs {
+				occ, err := ParseOCC(l.OptionSymbol)
+				if err != nil {
+					continue
+				}
+				chain, cErr := b.md.GetOptionChain(ctx, occ.Underlying, occ.Expiration)
+				if cErr != nil {
+					continue
+				}
+				for _, c := range chain {
+					if normalizeContractSymbol(c.Symbol) == normalizeContractSymbol(l.OptionSymbol) {
+						if px, ok := legFillPrice(c, l.Action, true, len(req.Legs) > 1, b.cfg.Slippage); ok {
+							if isBuyAction(l.Action) {
+								netDebit += px * 100.0 * float64(l.Quantity)
+							} else {
+								netDebit -= px * 100.0 * float64(l.Quantity)
+							}
+						}
+						break
+					}
+				}
+			}
+			if netDebit > 0 {
+				debitReq = netDebit
+			}
+		}
+	}
+	return colReq + debitReq
 }
 
 func estimateOrderCollateral(req broker.OrderRequest) float64 {

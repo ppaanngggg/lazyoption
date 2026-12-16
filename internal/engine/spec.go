@@ -171,7 +171,7 @@ func NormalizeSpec(spec StrategySpec) StrategySpec {
 	if len(spec.Schedule.FixedTimes) > 0 {
 		times := make([]string, 0, len(spec.Schedule.FixedTimes))
 		for _, t := range spec.Schedule.FixedTimes {
-			if clean := strings.TrimSpace(t); clean != "" {
+			if clean := normalizeClockHHMM(t); clean != "" {
 				times = append(times, clean)
 			}
 		}
@@ -179,8 +179,8 @@ func NormalizeSpec(spec StrategySpec) StrategySpec {
 	}
 	if spec.Schedule.EntryWindow != nil {
 		ew := TimeWindow{
-			Start: strings.TrimSpace(spec.Schedule.EntryWindow.Start),
-			End:   strings.TrimSpace(spec.Schedule.EntryWindow.End),
+			Start: normalizeClockHHMM(spec.Schedule.EntryWindow.Start),
+			End:   normalizeClockHHMM(spec.Schedule.EntryWindow.End),
 		}
 		if ew.Start == "" && ew.End == "" {
 			out.Schedule.EntryWindow = nil
@@ -585,16 +585,47 @@ func (s StrategySpec) HasIntradayPriceExits() bool {
 	return false
 }
 
+// normalizeClockHHMM trims whitespace and zero-pads valid H:MM clock strings (e.g. "9:45" -> "09:45")
+// so lexicographical HH:MM comparisons work reliably, leaving invalid strings untouched for ValidateSpec.
+func normalizeClockHHMM(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) != 2 || len(parts[0]) < 1 || len(parts[0]) > 2 || len(parts[1]) != 2 {
+		return s
+	}
+	for _, ch := range parts[0] + parts[1] {
+		if ch < '0' || ch > '9' {
+			return s
+		}
+	}
+	h := 0
+	for _, ch := range parts[0] {
+		h = h*10 + int(ch-'0')
+	}
+	m := int(parts[1][0]-'0')*10 + int(parts[1][1]-'0')
+	if h < 0 || h > 23 || m < 0 || m > 59 {
+		return s
+	}
+	return fmt.Sprintf("%02d:%02d", h, m)
+}
+
 // HasUnconditionalIntradayPriceExits returns true if any intraday price exit rule
-// has no EOD time gate (OnlyWithinMinOfClose <= 0) and therefore must be checked
-// on every bar throughout the session.
+// requires checking every regular-session bar (either because OnlyWithinMinOfClose <= 0,
+// or because trailing_stop / breakeven must track PeakProfitFrac highs across the session).
 func (s StrategySpec) HasUnconditionalIntradayPriceExits() bool {
 	for _, ex := range s.Exits {
+		typ := strings.ToLower(strings.TrimSpace(ex.Trigger.Type))
+		if typ == "trailing_stop" || typ == "breakeven" {
+			return true
+		}
 		if ex.Trigger.OnlyWithinMinOfClose > 0 {
 			continue
 		}
-		switch strings.ToLower(strings.TrimSpace(ex.Trigger.Type)) {
-		case "profit_pct", "loss_pct", "trailing_stop", "breakeven", "underlying_breach", "short_delta_gte":
+		switch typ {
+		case "profit_pct", "loss_pct", "underlying_breach", "short_delta_gte":
 			return true
 		}
 	}

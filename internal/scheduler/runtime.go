@@ -357,15 +357,76 @@ func (r *Runtime) Reconcile() {
 func strategySpecHash(st store.StrategyRecord) string {
 	win := ""
 	if st.Spec.Schedule.EntryWindow != nil {
-		win = st.Spec.Schedule.EntryWindow.Start + "-" + st.Spec.Schedule.EntryWindow.End
+		win = padClockHHMM(st.Spec.Schedule.EntryWindow.Start) + "-" + padClockHHMM(st.Spec.Schedule.EntryWindow.End)
 	}
-	return fmt.Sprintf("%s|%d|%s|%s|%v",
+	exitsJSON, _ := json.Marshal(st.Spec.Exits)
+	return fmt.Sprintf("%s|%d|%s|%s|%v|%s",
 		st.Spec.Schedule.Mode,
 		st.Spec.Schedule.IntervalMin,
 		strings.Join(st.Spec.Schedule.FixedTimes, ","),
 		win,
 		st.Spec.Schedule.Weekdays,
+		string(exitsJSON),
 	)
+}
+
+func padClockHHMM(raw string) string {
+	h, m, ok := store.ParseClockHHMM(raw)
+	if !ok {
+		return strings.TrimSpace(raw)
+	}
+	return fmt.Sprintf("%02d:%02d", h, m)
+}
+
+func parseScanRunTime(run store.ScanRunRecord) (time.Time, bool) {
+	if rawDiag := strings.TrimSpace(run.DiagnosticsJSON); rawDiag != "" && rawDiag != "{}" {
+		var diag struct {
+			EvaluatedAt string `json:"evaluated_at"`
+		}
+		if err := json.Unmarshal([]byte(rawDiag), &diag); err == nil && strings.TrimSpace(diag.EvaluatedAt) != "" {
+			if t, ok := parseTimestampString(diag.EvaluatedAt); ok {
+				return t, true
+			}
+		}
+	}
+	return parseTimestampString(run.StartedAt)
+}
+
+func parseTimestampString(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05", s, time.UTC); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+func intervalGridSlot(t time.Time, interval time.Duration, disableMarketHours bool) (dayKey, slotHHMM string, ok bool) {
+	if interval <= 0 {
+		interval = 15 * time.Minute
+	}
+	loc := NYLocation()
+	eff := t.In(loc)
+	dayKey = eff.Format("2006-01-02")
+	openT, closeT, isTrading := SessionBounds(eff)
+	var anchor time.Time
+	if isTrading && !eff.Before(openT) && eff.Before(closeT) {
+		anchor = openT
+	} else if disableMarketHours {
+		anchor = time.Date(eff.Year(), eff.Month(), eff.Day(), 0, 0, 0, 0, loc)
+	} else {
+		return "", "", false
+	}
+	k := int(eff.Sub(anchor) / interval)
+	slotT := anchor.Add(time.Duration(k) * interval)
+	return dayKey, slotT.Format("15:04"), true
 }
 
 func (r *Runtime) reconcileStrategies(
@@ -519,20 +580,75 @@ func (r *Runtime) runStrategyWorker(
 		}
 	}()
 
-	var lastRun time.Time
 	firedSlots := make(map[string]bool)
 	fixedSet := make(map[string]bool, len(strat.Spec.Schedule.FixedTimes))
 	for _, hhmm := range strat.Spec.Schedule.FixedTimes {
-		fixedSet[hhmm] = true
+		if clean := padClockHHMM(hhmm); clean != "" {
+			fixedSet[clean] = true
+		}
+	}
+	var ewStart, ewEnd string
+	if strat.Spec.Schedule.EntryWindow != nil {
+		ewStart = padClockHHMM(strat.Spec.Schedule.EntryWindow.Start)
+		ewEnd = padClockHHMM(strat.Spec.Schedule.EntryWindow.End)
+	}
+	inEntryWindowHHMM := func(hhmm string) bool {
+		if ewStart != "" && hhmm < ewStart {
+			return false
+		}
+		if ewEnd != "" && hhmm > ewEnd {
+			return false
+		}
+		return true
 	}
 	weekdaySet := make(map[time.Weekday]bool, len(strat.Spec.Schedule.Weekdays))
 	for _, wd := range strat.Spec.Schedule.Weekdays {
 		weekdaySet[time.Weekday(wd)] = true
 	}
 	maxTimeBeforeCloseMin := 0
-	for _, rule := range strat.Spec.Exits {
-		if rule.Trigger.Type == "time_before_close" && int(rule.Trigger.Value) > maxTimeBeforeCloseMin {
-			maxTimeBeforeCloseMin = int(rule.Trigger.Value)
+	for _, off := range strat.Spec.ExitMinutesBeforeClose() {
+		if off > maxTimeBeforeCloseMin {
+			maxTimeBeforeCloseMin = off
+		}
+	}
+	interval := time.Duration(strat.Spec.Schedule.IntervalMin) * time.Minute
+	if interval <= 0 {
+		interval = 15 * time.Minute
+	}
+
+	// Seed today's already-fired schedule slots from persisted scheduled scan_runs so mid-day
+	// restarts or worker hot-reloads never double-fire fixed_times or fire an extra interval scan.
+	if r.cfg.Store != nil {
+		loc := NYLocation()
+		todayKey := r.cfg.Clock().In(loc).Format("2006-01-02")
+		if runs, err := r.cfg.Store.ListScanRuns(200); err == nil {
+			for _, run := range runs {
+				if run.StrategyID == nil || *run.StrategyID != strat.ID {
+					continue
+				}
+				if !strings.EqualFold(strings.TrimSpace(run.TriggerType), "scheduled") {
+					continue
+				}
+				runT, ok := parseScanRunTime(run)
+				if !ok {
+					continue
+				}
+				runET := runT.In(loc)
+				if runET.Format("2006-01-02") != todayKey {
+					continue
+				}
+				switch strat.Spec.Schedule.Mode {
+				case "fixed_times":
+					hhmm := runET.Format("15:04")
+					if fixedSet[hhmm] {
+						firedSlots[todayKey+"|"+hhmm] = true
+					}
+				case "interval":
+					if dKey, slotHHMM, sOK := intervalGridSlot(runET, interval, r.cfg.DisableMarketHoursCheck); sOK {
+						firedSlots[dKey+"|"+slotHHMM] = true
+					}
+				}
+			}
 		}
 	}
 
@@ -559,21 +675,25 @@ func (r *Runtime) runStrategyWorker(
 			}
 		}
 		hhmm := eff.Format("15:04")
-		if ew := strat.Spec.Schedule.EntryWindow; ew != nil {
-			if (ew.Start != "" && hhmm < ew.Start) || (ew.End != "" && hhmm > ew.End) {
-				return
-			}
+		if !inEntryWindowHHMM(hhmm) {
+			return
 		}
 
 		shouldRun := false
 		switch strat.Spec.Schedule.Mode {
 		case "interval":
-			interval := time.Duration(strat.Spec.Schedule.IntervalMin) * time.Minute
-			if interval <= 0 {
-				interval = 15 * time.Minute
-			}
-			if lastRun.IsZero() || now.Sub(lastRun) >= interval {
-				shouldRun = true
+			dayKey, slotHHMM, ok := intervalGridSlot(eff, interval, r.cfg.DisableMarketHoursCheck)
+			if ok && inEntryWindowHHMM(slotHHMM) {
+				slotKey := dayKey + "|" + slotHHMM
+				if !firedSlots[slotKey] {
+					for k := range firedSlots {
+						if !strings.HasPrefix(k, dayKey+"|") {
+							delete(firedSlots, k)
+						}
+					}
+					firedSlots[slotKey] = true
+					shouldRun = true
+				}
 			}
 		case "fixed_times":
 			dayKey := eff.Format("2006-01-02")
@@ -591,7 +711,6 @@ func (r *Runtime) runStrategyWorker(
 		}
 
 		if shouldRun && r.cfg.OnStrategyScan != nil {
-			lastRun = now
 			scanCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			r.cfg.OnStrategyScan(scanCtx, strat.ID)
 			cancel()

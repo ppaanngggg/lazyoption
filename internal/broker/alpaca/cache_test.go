@@ -581,3 +581,34 @@ func TestAlpacaClient_SeparateTradingAndDataLimiters(t *testing.T) {
 		t.Fatalf("Trading API GetOrders was starved by dataLimiter: %v", err)
 	}
 }
+
+func TestAlpacaClient_GlobalPennyProgramSharedAcrossClients(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/options/contracts":
+			_, _ = w.Write([]byte(`{
+				"option_contracts": [
+					{"symbol": "MELI260619P01500000", "underlying_symbol": "MELI", "type": "put", "strike_price": "1500", "expiration_date": "2026-06-19", "ppind": false}
+				]
+			}`))
+		case "/v1beta1/options/snapshots/MELI":
+			_, _ = w.Write([]byte(`{"snapshots": {"MELI260619P01500000": {"latestQuote": {"bp": 2.20, "ap": 2.40}}}}`))
+		}
+	}))
+	defer srv.Close()
+
+	// Dedicated market-data client fetches the chain and learns ppind=false for MELI.
+	mdClient := NewClientWithBaseURLs(srv.URL, srv.URL, "PK-MD-ONLY", "SEC-MD-ONLY", srv.Client())
+	// Separate trading account client never calls GetOptionChain or GetExpirations.
+	tradeClient := NewClientWithBaseURLs(srv.URL, srv.URL, "PK-TRADE-ONLY", "SEC-TRADE-ONLY", srv.Client())
+
+	chain, err := mdClient.GetOptionChain(context.Background(), "MELI", "2026-06-19")
+	if err != nil || len(chain) != 1 || chain[0].PennyProgram || chain[0].MinPriceIncrement != 0.05 {
+		t.Fatalf("unexpected MELI chain: %+v err=%v", chain, err)
+	}
+
+	if isPenny, known := tradeClient.IsPennyProgram("MELI"); !known || isPenny {
+		t.Fatalf("expected separate tradeClient.IsPennyProgram(MELI) = (false, true) via shared ppind cache, got (%v, %v)", isPenny, known)
+	}
+}

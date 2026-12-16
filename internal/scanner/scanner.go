@@ -14,6 +14,7 @@ import (
 	"lazyoption/internal/broker/alpaca"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/rates"
+	"lazyoption/internal/scheduler"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -330,7 +331,7 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		return nil, fmt.Errorf("fetch replay broker account data: balanceErr=%v positionsErr=%v", bErr, pErr)
 	}
 	optionBP := bal.OptionBP
-	if optionBP == 0 {
+	if bal.TotalEquity == 0 && bal.OptionBP == 0 && bal.TotalCash > 0 {
 		optionBP = bal.TotalCash
 	}
 	accCtx := AccountContext{
@@ -338,7 +339,7 @@ func (sc *Scanner) Scan(ctx context.Context, triggerType string, strategyID *int
 		Positions:    pos,
 		Balance:      bal,
 		OptionBP:     optionBP,
-		HasAccountBP: optionBP > 0,
+		HasAccountBP: bal.TotalEquity > 0 || bal.TotalCash > 0 || bal.OptionBP > 0,
 	}
 	strategyAccounts := make(map[int64]AccountContext, len(strategies))
 	for _, strat := range strategies {
@@ -687,16 +688,14 @@ func (sc *Scanner) resolvePriorClose(ctx context.Context, barProvider broker.Int
 	}
 	sc.priorCloseMu.Unlock()
 
-	loc := nowET.Location()
 	var priorClose float64
 	for d := 1; d <= 10; d++ {
 		prevDay := nowET.AddDate(0, 0, -d)
-		if prevDay.Weekday() == time.Saturday || prevDay.Weekday() == time.Sunday {
+		prevOpen, prevClose, isTrading := scheduler.SessionBounds(prevDay)
+		if !isTrading {
 			continue
 		}
-		prevOpen := time.Date(prevDay.Year(), prevDay.Month(), prevDay.Day(), 9, 30, 0, 0, loc)
-		prevEnd := time.Date(prevDay.Year(), prevDay.Month(), prevDay.Day(), 16, 5, 0, 0, loc)
-		prevBars, err := barProvider.GetIntradayBars(ctx, sym, prevOpen, prevEnd)
+		prevBars, err := barProvider.GetIntradayBars(ctx, sym, prevOpen, prevClose)
 		if err != nil || len(prevBars) == 0 {
 			continue
 		}
@@ -873,22 +872,23 @@ func candidateToSignalRecord(
 		}
 
 		legs = append(legs, store.SignalLegRecord{
-			LegIndex:       i,
-			Action:         l.Action,
-			OptionType:     l.OptionType,
-			ContractSymbol: l.ContractSymbol,
-			Strike:         l.Strike,
-			Expiration:     l.Expiration,
-			Quantity:       legQty,
-			Bid:            l.Bid,
-			Ask:            l.Ask,
-			Mid:            l.Mid,
-			Delta:          l.Delta,
-			Theta:          l.Theta,
-			IV:             l.IV,
-			OpenInterest:   int(l.OpenInterest),
-			Volume:         int(l.Volume),
-			SpreadPct:      spreadPct,
+			LegIndex:          i,
+			Action:            l.Action,
+			OptionType:        l.OptionType,
+			ContractSymbol:    l.ContractSymbol,
+			Strike:            l.Strike,
+			Expiration:        l.Expiration,
+			Quantity:          legQty,
+			Bid:               l.Bid,
+			Ask:               l.Ask,
+			Mid:               l.Mid,
+			Delta:             l.Delta,
+			Theta:             l.Theta,
+			IV:                l.IV,
+			OpenInterest:      int(l.OpenInterest),
+			Volume:            int(l.Volume),
+			SpreadPct:         spreadPct,
+			MinPriceIncrement: l.MinPriceIncrement,
 		})
 	}
 

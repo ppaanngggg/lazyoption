@@ -1011,8 +1011,16 @@ func buildOrderRequestWithTick(sig store.SignalRecord, qty int, orderType, durat
 
 	price := 0.0
 	if brokerOrderType != "market" {
+		minInc := 0.0
+		effPenny := isPenny
+		if len(sig.Legs) == 1 && sig.Legs[0].MinPriceIncrement > 0 {
+			minInc = sig.Legs[0].MinPriceIncrement
+			if minInc > 0.01+1e-6 {
+				effPenny = false
+			}
+		}
 		price = math.Round(math.Abs(sig.NetCredit)*100+1e-9) / 100
-		price = engine.AlignOptionPrice(sig.Symbol, price, isPenny, len(legs) > 1, 0)
+		price = engine.AlignOptionPrice(sig.Symbol, price, effPenny, len(legs) > 1, minInc)
 	}
 
 	tag := "lazyoption-manual"

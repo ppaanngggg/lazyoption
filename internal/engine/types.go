@@ -68,20 +68,21 @@ type MarketContext struct {
 
 // Leg represents a single option leg in a strategy candidate.
 type Leg struct {
-	Action         string  `json:"action"`      // "sell" or "buy"
-	OptionType     string  `json:"option_type"` // "put" or "call"
-	Strike         float64 `json:"strike"`
-	Expiration     string  `json:"expiration"`
-	ContractSymbol string  `json:"contract_symbol"`
-	Quantity       int     `json:"quantity,omitempty"`
-	Delta          float64 `json:"delta"`
-	Theta          float64 `json:"theta"`
-	IV             float64 `json:"iv"`
-	Bid            float64 `json:"bid"`
-	Ask            float64 `json:"ask"`
-	Mid            float64 `json:"mid"`
-	OpenInterest   int64   `json:"open_interest"`
-	Volume         int64   `json:"volume"`
+	Action            string  `json:"action"`      // "sell" or "buy"
+	OptionType        string  `json:"option_type"` // "put" or "call"
+	Strike            float64 `json:"strike"`
+	Expiration        string  `json:"expiration"`
+	ContractSymbol    string  `json:"contract_symbol"`
+	Quantity          int     `json:"quantity,omitempty"`
+	Delta             float64 `json:"delta"`
+	Theta             float64 `json:"theta"`
+	IV                float64 `json:"iv"`
+	Bid               float64 `json:"bid"`
+	Ask               float64 `json:"ask"`
+	Mid               float64 `json:"mid"`
+	OpenInterest      int64   `json:"open_interest"`
+	Volume            int64   `json:"volume"`
+	MinPriceIncrement float64 `json:"min_price_increment,omitempty"`
 }
 
 // PayoffPoint represents expiration P/L at a given underlying price.

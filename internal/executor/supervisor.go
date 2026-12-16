@@ -127,6 +127,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 					ttl := time.Duration(strat.Spec.Entry.CancelAfterMin) * time.Minute
 					if now.Sub(createdAt) >= ttl {
 						if err := client.CancelOrder(ctx, creds.AccountID, ord.BrokerOrderID); err != nil {
+							_, _ = e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, nowTS)
 							res.Errors++
 							log.Printf("supervisor: cancel expired order #%d (%s) failed: %v", ord.ID, ord.BrokerOrderID, err)
 							continue
@@ -189,11 +190,25 @@ func computeLivePackageCredit(ord store.TradeOrderRecord, chain []broker.OptionC
 }
 
 func computeTradeGroupCloseCost(tg store.TradeGroupRecord, chain []broker.OptionContract) (closeMid, closeNatural float64, ok bool) {
+	return computeTradeGroupCloseCostAt(tg, chain, time.Time{})
+}
+
+func computeTradeGroupCloseCostAt(tg store.TradeGroupRecord, chain []broker.OptionContract, now time.Time) (closeMid, closeNatural float64, ok bool) {
 	bySym := make(map[string]broker.OptionContract, len(chain))
 	for _, c := range chain {
 		bySym[normalizeOCCContract(c.Symbol)] = c
 	}
+	maxExp := tradeGroupMaxExpiration(tg)
+	skipExpiredNearLegs := !now.IsZero() && maxExp != "" && !isTradeGroupExpired(maxExp, now)
+	activeLegs := 0
 	for _, leg := range tg.Legs {
+		if skipExpiredNearLegs {
+			legExp := legExpirationDate(leg, tg.Expiration)
+			if legExp != "" && isTradeGroupExpired(legExp, now) {
+				continue
+			}
+		}
+		activeLegs++
 		c, found := bySym[normalizeOCCContract(leg.ContractSymbol)]
 		if !found {
 			return 0, 0, false
@@ -235,6 +250,9 @@ func computeTradeGroupCloseCost(tg store.TradeGroupRecord, chain []broker.Option
 			closeMid -= sellMid * float64(legQty)
 			closeNatural -= c.Bid * float64(legQty)
 		}
+	}
+	if activeLegs == 0 {
+		return 0, 0, false
 	}
 	return closeMid, closeNatural, true
 }
@@ -320,35 +338,63 @@ func (e *Executor) evaluateTradeGroupExit(
 
 	needsChain, needsSpot, needsDelta := exitRulesNeedQuotes(strat.Spec.Exits)
 
+	maxExp := tradeGroupMaxExpiration(*tg)
 	var closeMid, closeNatural float64
 	var hasQuote bool
 	var matchedChain []broker.OptionContract
-	if needsChain && mdClient != nil && tg.Symbol != "" && tg.Expiration != "" {
+	if needsChain && mdClient != nil && tg.Symbol != "" && maxExp != "" {
 		if lookup, ok := mdClient.(broker.OptionContractLookup); ok {
 			legSyms := make([]string, 0, len(tg.Legs))
 			for _, leg := range tg.Legs {
+				legExp := legExpirationDate(leg, tg.Expiration)
+				if legExp != "" && isTradeGroupExpired(legExp, now) {
+					continue
+				}
 				if sym := strings.TrimSpace(leg.ContractSymbol); sym != "" {
 					legSyms = append(legSyms, sym)
 				}
 			}
-			if fetched, cErr := lookup.GetOptionContracts(ctx, tg.Symbol, tg.Expiration, legSyms); cErr == nil && len(fetched) > 0 {
-				matchedChain = fetched
-				closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, fetched)
-			}
-		} else {
-			cacheKey := strings.ToUpper(tg.Symbol) + "|" + tg.Expiration
-			chain, cached := chainCache[cacheKey]
-			if !cached {
-				if fetched, cErr := mdClient.GetOptionChain(ctx, tg.Symbol, tg.Expiration); cErr == nil && len(fetched) > 0 {
-					chain = fetched
-					if chainCache != nil {
-						chainCache[cacheKey] = fetched
-					}
+			if len(legSyms) > 0 {
+				fallbackExp := tg.Expiration
+				if fallbackExp == "" {
+					fallbackExp = maxExp
+				}
+				if fetched, cErr := lookup.GetOptionContracts(ctx, tg.Symbol, fallbackExp, legSyms); cErr == nil && len(fetched) > 0 {
+					matchedChain = fetched
+					closeMid, closeNatural, hasQuote = computeTradeGroupCloseCostAt(*tg, fetched, now)
 				}
 			}
-			if len(chain) > 0 {
-				matchedChain = chain
-				closeMid, closeNatural, hasQuote = computeTradeGroupCloseCost(*tg, chain)
+		} else {
+			seenExps := make(map[string]bool, len(tg.Legs))
+			var activeExps []string
+			for _, leg := range tg.Legs {
+				legExp := legExpirationDate(leg, tg.Expiration)
+				if legExp == "" || isTradeGroupExpired(legExp, now) || seenExps[legExp] {
+					continue
+				}
+				seenExps[legExp] = true
+				activeExps = append(activeExps, legExp)
+			}
+			if len(activeExps) == 0 && tg.Expiration != "" && !isTradeGroupExpired(tg.Expiration, now) {
+				activeExps = []string{tg.Expiration}
+			}
+			for _, exp := range activeExps {
+				cacheKey := strings.ToUpper(tg.Symbol) + "|" + exp
+				chain, cached := chainCache[cacheKey]
+				if !cached {
+					if fetched, cErr := mdClient.GetOptionChain(ctx, tg.Symbol, exp); cErr == nil && len(fetched) > 0 {
+						chain = fetched
+						if chainCache != nil {
+							chainCache[cacheKey] = fetched
+						}
+					}
+				}
+				if len(chain) > 0 {
+					matchedChain = append(matchedChain, chain...)
+				}
+			}
+			if len(matchedChain) > 0 {
+				closeMid, closeNatural, hasQuote = computeTradeGroupCloseCostAt(*tg, matchedChain, now)
 			}
 		}
 	}
@@ -364,26 +410,36 @@ func (e *Executor) evaluateTradeGroupExit(
 	}
 
 	var maxShortAbsDelta float64
-	if needsDelta && spot > 0 && len(matchedChain) > 0 && tg.Expiration != "" {
-		if tYears, err := engine.TimeToExpirationYears(tg.Expiration, now); err == nil && tYears > 0 {
+	if needsDelta && spot > 0 && len(matchedChain) > 0 {
+		rawBySym := make(map[string]broker.OptionContract, len(matchedChain))
+		for _, c := range matchedChain {
+			rawBySym[normalizeOCCContract(c.Symbol)] = c
+		}
+		for _, leg := range tg.Legs {
+			if !isShortOpeningLegAction(leg.Action) {
+				continue
+			}
+			legExp := legExpirationDate(leg, tg.Expiration)
+			if legExp == "" || isTradeGroupExpired(legExp, now) {
+				continue
+			}
+			c, ok := rawBySym[normalizeOCCContract(leg.ContractSymbol)]
+			if !ok {
+				continue
+			}
+			tYears, err := engine.TimeToExpirationYears(legExp, now)
+			if err != nil || tYears <= 0 {
+				continue
+			}
 			dteForRate := 0
-			if d, dErr := engine.DaysToExpiration(tg.Expiration, now); dErr == nil {
+			if d, dErr := engine.DaysToExpiration(legExp, now); dErr == nil {
 				dteForRate = d
 			}
-			enriched := engine.EnrichChainGreeksWithTime(matchedChain, spot, tYears, e.riskFreeRateForDTE(dteForRate), true)
-			bySym := make(map[string]broker.OptionContract, len(enriched))
-			for _, c := range enriched {
-				bySym[normalizeOCCContract(c.Symbol)] = c
-			}
-			for _, leg := range tg.Legs {
-				if !isShortOpeningLegAction(leg.Action) {
-					continue
-				}
-				if c, ok := bySym[normalizeOCCContract(leg.ContractSymbol)]; ok {
-					ad := math.Abs(c.Greeks.Delta)
-					if ad > maxShortAbsDelta {
-						maxShortAbsDelta = ad
-					}
+			enriched := engine.EnrichChainGreeksWithTime([]broker.OptionContract{c}, spot, tYears, e.riskFreeRateForDTE(dteForRate), true)
+			if len(enriched) > 0 {
+				ad := math.Abs(enriched[0].Greeks.Delta)
+				if ad > maxShortAbsDelta {
+					maxShortAbsDelta = ad
 				}
 			}
 		}
@@ -392,6 +448,10 @@ func (e *Executor) evaluateTradeGroupExit(
 	var shortPuts, shortCalls []float64
 	for _, leg := range tg.Legs {
 		if !isShortOpeningLegAction(leg.Action) {
+			continue
+		}
+		legExp := legExpirationDate(leg, tg.Expiration)
+		if legExp != "" && isTradeGroupExpired(legExp, now) {
 			continue
 		}
 		if strings.EqualFold(leg.OptionType, "put") {
@@ -406,9 +466,13 @@ func (e *Executor) evaluateTradeGroupExit(
 		markCost = closeNatural
 	}
 
+	effExp := strings.TrimSpace(tg.Expiration)
+	if effExp == "" || isTradeGroupExpired(effExp, now) {
+		effExp = maxExp
+	}
 	remDTE := 0
-	if tg.Expiration != "" {
-		if d, err := engine.DaysToExpiration(tg.Expiration, now); err == nil {
+	if effExp != "" {
+		if d, err := engine.DaysToExpiration(effExp, now); err == nil {
 			remDTE = d
 		}
 	}
@@ -417,7 +481,7 @@ func (e *Executor) evaluateTradeGroupExit(
 	hasTimeToClose := false
 	if _, closeT, isTrading := scheduler.SessionBounds(now); isTrading {
 		// On multi-day positions, time_before_close applies on expiration day (DTE == 0) or when expiration is unset.
-		if tg.Expiration == "" || remDTE == 0 {
+		if effExp == "" || remDTE == 0 {
 			minsToClose = closeT.Sub(now).Minutes()
 			hasTimeToClose = true
 		}
@@ -561,7 +625,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
 					continue
 				}
-				if isTradeGroupExpired(tg.Expiration, now) {
+				if isTradeGroupExpired(tradeGroupMaxExpiration(*tg), now) {
 					continue
 				}
 				restingCloses := activeCloseByGroup[tg.ID]
@@ -957,6 +1021,10 @@ func (e *Executor) resolveStrategyForTradeGroup(tg *store.TradeGroupRecord) (*st
 // This prevents opening a naked/opposite position if the user already closed the trade externally
 // or if multiple drifted TradeGroups share the same underlying broker contracts.
 func verifyBrokerHoldsTradeGroup(positions []broker.Position, tg *store.TradeGroupRecord, closeQty int, activeOrders []store.TradeOrderRecord) (bool, string) {
+	return verifyBrokerHoldsTradeGroupAt(positions, tg, closeQty, activeOrders, time.Time{})
+}
+
+func verifyBrokerHoldsTradeGroupAt(positions []broker.Position, tg *store.TradeGroupRecord, closeQty int, activeOrders []store.TradeOrderRecord, now time.Time) (bool, string) {
 	if tg == nil || len(tg.Legs) == 0 || tg.RemainingQuantity <= 0 {
 		return false, "empty trade group"
 	}
@@ -1003,7 +1071,16 @@ func verifyBrokerHoldsTradeGroup(positions []broker.Position, tg *store.TradeGro
 		}
 	}
 
+	maxExp := tradeGroupMaxExpiration(*tg)
+	skipExpiredNearLegs := !now.IsZero() && maxExp != "" && !isTradeGroupExpired(maxExp, now)
+
 	for _, leg := range tg.Legs {
+		if skipExpiredNearLegs {
+			legExp := legExpirationDate(leg, tg.Expiration)
+			if legExp != "" && isTradeGroupExpired(legExp, now) {
+				continue
+			}
+		}
 		sym := normalizeOCCContract(leg.ContractSymbol)
 		if sym == "" {
 			continue
@@ -1098,7 +1175,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		return res, false, err
 	}
 	// Never submit close orders for expired option contracts; wait for broker settlement to clear them.
-	if isTradeGroupExpired(tg.Expiration, now) {
+	if isTradeGroupExpired(tradeGroupMaxExpiration(*tg), now) {
 		return res, true, nil
 	}
 
@@ -1181,7 +1258,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 			log.Printf("supervisor: pre-close position check for trade group #%d failed: %v", tg.ID, pErr)
 			return res, true, pErr
 		}
-		if ok, detail := verifyBrokerHoldsTradeGroup(positions, tg, tg.RemainingQuantity, activeOrders); !ok {
+		if ok, detail := verifyBrokerHoldsTradeGroupAt(positions, tg, tg.RemainingQuantity, activeOrders, now); !ok {
 			res.DriftBlocked++
 			log.Printf("supervisor: BLOCKED auto-close for trade group #%d (%s): broker position drift (%s)", tg.ID, dec.CloseReason, detail)
 			return res, true, nil

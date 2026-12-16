@@ -1050,7 +1050,7 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 		if pErr != nil {
 			return store.TradeOrderRecord{}, fmt.Errorf("%w: pre-close position check failed: %v", ErrBrokerRejected, pErr)
 		}
-		if ok, detail := verifyBrokerHoldsTradeGroup(positions, tg, qty, activeOrders); !ok {
+		if ok, detail := verifyBrokerHoldsTradeGroupAt(positions, tg, qty, activeOrders, e.now()); !ok {
 			return store.TradeOrderRecord{}, fmt.Errorf("%w: broker position drift prevents closing trade group #%d (%s)", ErrInvalidTradeGroupOp, tg.ID, detail)
 		}
 	}
@@ -1087,11 +1087,18 @@ func computeAlignedCloseOrderPriceAndType(
 		}
 	}
 	sym := ""
+	minInc := 0.0
 	if tg != nil {
 		sym = tg.Symbol
+		if !multiLeg && len(tg.Legs) == 1 && tg.Legs[0].MinPriceIncrement > 0 {
+			minInc = tg.Legs[0].MinPriceIncrement
+			if minInc > 0.01+1e-6 {
+				isPenny = false
+			}
+		}
 	}
 	price := math.Round(math.Abs(signedLimitPx)*100) / 100
-	price = engine.AlignOptionPrice(sym, price, isPenny, multiLeg, 0)
+	price = engine.AlignOptionPrice(sym, price, isPenny, multiLeg, minInc)
 	return orderType, brokerOrderType, price
 }
 
@@ -1125,9 +1132,19 @@ func (e *Executor) submitCloseTradeGroupLocked(
 		duration = "gtc"
 	}
 
+	now := e.now()
+	maxExp := tradeGroupMaxExpiration(*tg)
+	skipExpiredNearLegs := maxExp != "" && !isTradeGroupExpired(maxExp, now)
+
 	brokerLegs := make([]broker.OrderLeg, 0, len(tg.Legs))
 	orderLegs := make([]store.SignalLegRecord, 0, len(tg.Legs))
 	for _, l := range tg.Legs {
+		if skipExpiredNearLegs {
+			legExp := legExpirationDate(l, tg.Expiration)
+			if legExp != "" && isTradeGroupExpired(legExp, now) {
+				continue
+			}
+		}
 		legQty := l.Quantity
 		if legQty < 1 {
 			legQty = 1

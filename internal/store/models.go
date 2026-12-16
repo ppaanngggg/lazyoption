@@ -72,22 +72,23 @@ type ScanRunRecord struct {
 
 // SignalLegRecord represents one option leg of a multi-leg signal.
 type SignalLegRecord struct {
-	LegIndex       int     `json:"leg_index"`
-	Action         string  `json:"action"`
-	OptionType     string  `json:"option_type"`
-	ContractSymbol string  `json:"contract_symbol"`
-	Strike         float64 `json:"strike"`
-	Expiration     string  `json:"expiration"`
-	Quantity       int     `json:"quantity"`
-	Bid            float64 `json:"bid"`
-	Ask            float64 `json:"ask"`
-	Mid            float64 `json:"mid"`
-	Delta          float64 `json:"delta"`
-	Theta          float64 `json:"theta"`
-	IV             float64 `json:"iv"`
-	OpenInterest   int     `json:"open_interest"`
-	Volume         int     `json:"volume"`
-	SpreadPct      float64 `json:"spread_pct"`
+	LegIndex          int     `json:"leg_index"`
+	Action            string  `json:"action"`
+	OptionType        string  `json:"option_type"`
+	ContractSymbol    string  `json:"contract_symbol"`
+	Strike            float64 `json:"strike"`
+	Expiration        string  `json:"expiration"`
+	Quantity          int     `json:"quantity"`
+	Bid               float64 `json:"bid"`
+	Ask               float64 `json:"ask"`
+	Mid               float64 `json:"mid"`
+	Delta             float64 `json:"delta"`
+	Theta             float64 `json:"theta"`
+	IV                float64 `json:"iv"`
+	OpenInterest      int     `json:"open_interest"`
+	Volume            int     `json:"volume"`
+	SpreadPct         float64 `json:"spread_pct"`
+	MinPriceIncrement float64 `json:"min_price_increment,omitempty"`
 }
 
 // SignalRecord represents a persisted option trade signal with legs.

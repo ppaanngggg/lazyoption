@@ -616,3 +616,145 @@ func TestRuntime_TimeBeforeCloseCutoffAndPanicRecovery(t *testing.T) {
 	clk.Set(time.Date(2026, 11, 27, 11, 6, 0, 0, loc))
 	waitUntil(t, time.Second, func() bool { return scans.Load() == 2 }, "expected scan #2 after recovered panic")
 }
+
+func TestRuntime_IntervalGridAlignment_RestartDedupe_And_ExitsSpecHotReload(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	loc := NYLocation()
+	clk := newFakeClock(time.Date(2026, 7, 7, 9, 36, 0, 0, loc))
+	if sqlSt, ok := st.(*store.SQLiteStore); ok {
+		sqlSt.SetClock(clk.Now)
+	}
+
+	acc, _ := st.CreateBrokerAccount(store.BrokerAccountRecord{Name: "Paper", Provider: "alpaca", Env: "sandbox"})
+	// Interval=15m anchored to 09:30 ET -> grid slots are 09:30, 09:45, 10:00, 10:15, ...
+	// EntryWindow starts at "9:35" (unpadded H:MM!) -> 09:30 grid slot is outside EntryWindow,
+	// so at 09:36 ET it MUST wait for the 09:45 ET grid slot (matching Replay 100%)!
+	stratInterval, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "Grid Interval 15m",
+		Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Schedule: engine.ScheduleSpec{
+				Mode:        "interval",
+				IntervalMin: 15,
+				EntryWindow: &engine.TimeWindow{Start: "9:35", End: "15:45"},
+			},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "EOD", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 14.6}, OrderType: "market"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create interval strategy: %v", err)
+	}
+	_, _ = st.UpsertAccountStrategy(store.AccountStrategyRecord{
+		BrokerAccountID: acc.ID, StrategyID: stratInterval.ID, Mode: store.AccountStrategyModeAuto, Enabled: true,
+	})
+
+	stratFixed, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "Fixed 09:45",
+		Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols:  []string{"SPY"},
+			Schedule: engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"9:45"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create fixed strategy: %v", err)
+	}
+	_, _ = st.UpsertAccountStrategy(store.AccountStrategyRecord{
+		BrokerAccountID: acc.ID, StrategyID: stratFixed.ID, Mode: store.AccountStrategyModeAuto, Enabled: true,
+	})
+
+	var intervalScans, fixedScans atomic.Int32
+	recordScan := func(_ context.Context, strategyID int64) {
+		run, cErr := st.CreateScanRun("scheduled", &strategyID, "sandbox")
+		if cErr == nil {
+			_ = st.FinishScanRun(run.ID, "completed", 0, 0, "")
+		}
+		if strategyID == stratInterval.ID {
+			intervalScans.Add(1)
+		} else if strategyID == stratFixed.ID {
+			fixedScans.Add(1)
+		}
+	}
+
+	rt1 := NewRuntime(RuntimeConfig{
+		Store:                st,
+		Clock:                clk.Now,
+		OnStrategyScan:       recordScan,
+		StrategyTickInterval: 10 * time.Millisecond,
+		ReconcileInterval:    500 * time.Millisecond,
+	})
+	rt1.Start(context.Background())
+
+	// 1) At 09:36 ET, 09:30 slot < 09:35 EntryWindow.Start -> 0 scans!
+	time.Sleep(40 * time.Millisecond)
+	if intervalScans.Load() != 0 || fixedScans.Load() != 0 {
+		rt1.Stop()
+		t.Fatalf("at 09:36 ET expected (0, 0) scans, got (%d, %d)", intervalScans.Load(), fixedScans.Load())
+	}
+
+	// 2) Advance to 09:45:10 ET -> both interval (09:45 grid slot) and fixed ("9:45" -> "09:45") fire ONCE!
+	clk.Set(time.Date(2026, 7, 7, 9, 45, 10, 0, loc))
+	waitUntil(t, time.Second, func() bool {
+		return intervalScans.Load() == 1 && fixedScans.Load() == 1
+	}, "expected both interval and fixed_times to fire at 09:45 ET")
+
+	// 3) Simulate mid-day process restart at 09:45:40 ET (for fixed_times) and 09:52:00 ET (mid-slot for interval):
+	//    Seeded from Store.ListScanRuns, NEITHER strategy may double-fire!
+	rt1.Stop()
+
+	clk.Set(time.Date(2026, 7, 7, 9, 45, 40, 0, loc))
+	rt2 := NewRuntime(RuntimeConfig{
+		Store:                st,
+		Clock:                clk.Now,
+		OnStrategyScan:       recordScan,
+		StrategyTickInterval: 10 * time.Millisecond,
+		ReconcileInterval:    500 * time.Millisecond,
+	})
+	rt2.Start(context.Background())
+	defer rt2.Stop()
+
+	time.Sleep(45 * time.Millisecond)
+	if intervalScans.Load() != 1 || fixedScans.Load() != 1 {
+		t.Fatalf("after restart at 09:45:40 ET expected no duplicate scans (1, 1), got (%d, %d)", intervalScans.Load(), fixedScans.Load())
+	}
+
+	clk.Set(time.Date(2026, 7, 7, 9, 52, 0, 0, loc))
+	time.Sleep(40 * time.Millisecond)
+	if intervalScans.Load() != 1 {
+		t.Fatalf("at 09:52 ET expected interval scan still 1, got %d", intervalScans.Load())
+	}
+
+	// 4) Next interval scan fires on the exact 10:00:00 ET grid (NOT 09:45:10 + 15m = 10:00:10)!
+	clk.Set(time.Date(2026, 7, 7, 10, 0, 0, 0, loc))
+	waitUntil(t, time.Second, func() bool { return intervalScans.Load() == 2 }, "expected grid-aligned interval scan at 10:00:00 ET")
+
+	// 5) Exits Value=14.6 rounds to 15m -> 15:45 ET cutoff blocks the 15:45 slot;
+	//    updating Exits to Value=30 changes strategySpecHash and hot-reloads the worker to block 15:30 ET too!
+	clk.Set(time.Date(2026, 7, 7, 15, 45, 0, 0, loc))
+	time.Sleep(40 * time.Millisecond)
+	if intervalScans.Load() != 2 {
+		t.Fatalf("expected 14.6m->15m rounded cutoff to block 15:45 ET scan, got %d", intervalScans.Load())
+	}
+
+	stratInterval.Spec.Exits = []engine.ExitRuleSpec{
+		{Name: "EOD30", Trigger: engine.ExitTrigger{Type: "time_before_close", Value: 30}, OrderType: "market"},
+	}
+	if _, err := st.UpdateStrategy(stratInterval); err != nil {
+		t.Fatalf("update strategy exits: %v", err)
+	}
+	rt2.Reconcile()
+
+	clk.Set(time.Date(2026, 7, 7, 15, 30, 0, 0, loc))
+	time.Sleep(45 * time.Millisecond)
+	if intervalScans.Load() != 2 {
+		t.Fatalf("expected hot-reloaded 30m EOD exit cutoff to block 15:30 ET scan, got %d", intervalScans.Load())
+	}
+}

@@ -451,20 +451,21 @@ func buildCandidateFromLegs(
 			crossExp = true
 		}
 		legs[i] = Leg{
-			Action:         rl.spec.Side,
-			OptionType:     rl.spec.Right,
-			Strike:         c.Strike,
-			Expiration:     rl.exp,
-			ContractSymbol: c.Symbol,
-			Quantity:       qtyRatio,
-			Delta:          c.Greeks.Delta,
-			Theta:          c.Greeks.Theta,
-			IV:             c.Greeks.MidIV,
-			Bid:            c.Bid,
-			Ask:            c.Ask,
-			Mid:            mid,
-			OpenInterest:   c.OpenInterest,
-			Volume:         c.Volume,
+			Action:            rl.spec.Side,
+			OptionType:        rl.spec.Right,
+			Strike:            c.Strike,
+			Expiration:        rl.exp,
+			ContractSymbol:    c.Symbol,
+			Quantity:          qtyRatio,
+			Delta:             c.Greeks.Delta,
+			Theta:             c.Greeks.Theta,
+			IV:                c.Greeks.MidIV,
+			Bid:               c.Bid,
+			Ask:               c.Ask,
+			Mid:               mid,
+			OpenInterest:      c.OpenInterest,
+			Volume:            c.Volume,
+			MinPriceIncrement: c.MinPriceIncrement,
 		}
 	}
 

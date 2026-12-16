@@ -171,3 +171,158 @@ func TestStrategySpecFrozenOnTradeGroupFill(t *testing.T) {
 		t.Fatalf("expected frozen StrategySpecJSON on trade group, got %q (err=%v)", tg.StrategySpecJSON, err)
 	}
 }
+
+func TestTickSizeFromLegMinPriceIncrement_And_CrossExpirationPerLegDeltaAndActiveFarLeg(t *testing.T) {
+	// 1) buildOrderRequestWithTick & computeAlignedCloseOrderPriceAndType use leg.MinPriceIncrement=0.05
+	//    on single-leg orders even when isPenny=true (unwarmed broker client), while multi-leg COB stays $0.01.
+	singleLow := buildOrderRequestWithTick(store.SignalRecord{
+		Symbol:    "MELI",
+		NetCredit: 1.23,
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", Strike: 1400, ContractSymbol: "MELI260619P01400000", Quantity: 1, MinPriceIncrement: 0.05},
+		},
+	}, 1, "limit", "day", 1, true)
+	if math.Abs(singleLow.Price-1.25) > 1e-6 {
+		t.Fatalf("single-leg <$3 with MinPriceIncrement=0.05: Price=%.2f, want 1.25", singleLow.Price)
+	}
+
+	singleHigh := buildOrderRequestWithTick(store.SignalRecord{
+		Symbol:    "MELI",
+		NetCredit: 3.04,
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", Strike: 1400, ContractSymbol: "MELI260619P01400000", Quantity: 1, MinPriceIncrement: 0.05},
+		},
+	}, 1, "limit", "day", 1, true)
+	if math.Abs(singleHigh.Price-3.00) > 1e-6 {
+		t.Fatalf("single-leg >=$3 with MinPriceIncrement=0.05: Price=%.2f, want 3.00 ($0.10 non-penny tier)", singleHigh.Price)
+	}
+
+	multiCOB := buildOrderRequestWithTick(store.SignalRecord{
+		Symbol:    "MELI",
+		NetCredit: 1.23,
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", Strike: 1400, ContractSymbol: "MELI260619P01400000", Quantity: 1, MinPriceIncrement: 0.05},
+			{Action: "buy", OptionType: "put", Strike: 1390, ContractSymbol: "MELI260619P01390000", Quantity: 1, MinPriceIncrement: 0.05},
+		},
+	}, 1, "limit", "day", 1, true)
+	if math.Abs(multiCOB.Price-1.23) > 1e-6 {
+		t.Fatalf("multi-leg equity COB must preserve $0.01 increment: Price=%.2f, want 1.23", multiCOB.Price)
+	}
+
+	_, _, closePx := computeAlignedCloseOrderPriceAndType(&store.TradeGroupRecord{
+		Symbol:      "MELI",
+		EntryCredit: 2.50,
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", Strike: 1400, ContractSymbol: "MELI260619P01400000", Quantity: 1, MinPriceIncrement: 0.05},
+		},
+	}, nil, "limit", 1.12)
+	if math.Abs(closePx-1.10) > 1e-6 {
+		t.Fatalf("single-leg close with MinPriceIncrement=0.05: closePx=%.2f, want 1.10", closePx)
+	}
+
+	// 2) Cross-expiration diagonal/calendar spread:
+	//    - evaluateTradeGroupExit computes BS Delta for each short leg using its OWN leg.Expiration (far leg 2026-08-21, not tg.Expiration 2026-06-19).
+	//    - After near leg 2026-06-19 expires (now = 2026-06-22 11:00 ET), SuperviseTradeGroup does NOT freeze the group prematurely
+	//      because max leg expiration 2026-08-21 is still active, and submits a close order on the active far leg!
+	ctx := context.Background()
+	loc := nyLocation()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+
+	nearPut := "SPY260619P00505000"
+	farShortPut := "SPY260821P00490000" // 20 pts OTM put
+
+	tBeforeNearExpiry := time.Date(2026, 6, 18, 10, 0, 0, 0, loc)
+	*nowPtr = tBeforeNearExpiry
+	spot := 510.0
+	// Price = $5.00 on 490P when spot = 510:
+	// - With its true 64 DTE (2026-08-21), forward drift r*T shifts forward up -> lower |Delta| (~0.25).
+	// - If wrongly evaluated with near leg's 1 DTE (2026-06-19), $5.00 for a 20-pt OTM 1-DTE put implies huge IV -> higher |Delta| (~0.33).
+	mock.quotes["SPY"] = spot
+	mock.chains["SPY|2026-06-19"] = []broker.OptionContract{
+		{Symbol: nearPut, Underlying: "SPY", OptionType: "put", Strike: 505, ExpirationDate: "2026-06-19", Bid: 2.00, Ask: 2.10},
+	}
+	mock.chains["SPY|2026-08-21"] = []broker.OptionContract{
+		{Symbol: farShortPut, Underlying: "SPY", OptionType: "put", Strike: 490, ExpirationDate: "2026-08-21", Bid: 4.95, Ask: 5.05},
+	}
+
+	tFar, _ := engine.TimeToExpirationYears("2026-08-21", tBeforeNearExpiry)
+	tNear, _ := engine.TimeToExpirationYears("2026-06-19", tBeforeNearExpiry)
+	farEnrichedTrue := engine.EnrichChainGreeksWithTime(mock.chains["SPY|2026-08-21"], spot, tFar, 0.045, true)
+	farEnrichedWrong := engine.EnrichChainGreeksWithTime(mock.chains["SPY|2026-08-21"], spot, tNear, 0.045, true)
+	trueDelta := math.Abs(farEnrichedTrue[0].Greeks.Delta)
+	wrongDelta := math.Abs(farEnrichedWrong[0].Greeks.Delta)
+	if !(trueDelta < wrongDelta-0.01) {
+		t.Fatalf("test setup sanity: expected true 64-DTE put |delta| (%.4f) < wrong 1-DTE put |delta| (%.4f)", trueDelta, wrongDelta)
+	}
+	threshold := (trueDelta + wrongDelta) / 2.0
+
+	stratDiag, err := st.CreateStrategy(store.StrategyRecord{
+		Name:      "Diagonal Delta & Post-Near Exit",
+		Structure: "calendar_spread",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits: []engine.ExitRuleSpec{
+				{Name: "ShortDelta", Trigger: engine.ExitTrigger{Type: "short_delta_gte", Value: threshold}, OrderType: "market"},
+				{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tgDiag, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   &accID,
+		BrokerAccountName: accs[0].Name,
+		StrategyID:        &stratDiag.ID,
+		StrategyName:      stratDiag.Name,
+		Symbol:            "SPY",
+		Structure:         "calendar_spread",
+		Expiration:        "2026-06-19", // near-leg expiration stored on tg.Expiration!
+		Legs: []store.SignalLegRecord{
+			{Action: "buy_to_open", OptionType: "put", Strike: 505, Expiration: "2026-06-19", ContractSymbol: nearPut, Quantity: 1},
+			{Action: "sell_to_open", OptionType: "put", Strike: 490, Expiration: "2026-08-21", ContractSymbol: farShortPut, Quantity: 1},
+		},
+		OpenQuantity:      1,
+		RemainingQuantity: 1,
+		EntryCredit:       2.00,
+		Status:            "open",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Must NOT trigger short_delta_gte because farShortCall uses its own 2026-08-21 tYears (trueDelta < threshold < wrongDelta)!
+	dec, _, _, _ := exec.evaluateTradeGroupExit(ctx, &tgDiag, &stratDiag, mock, tBeforeNearExpiry, nil)
+	if dec.Triggered {
+		t.Fatalf("expected diagonal short leg to use its own 2026-08-21 tYears (delta %.4f < %.4f), but triggered: %+v", trueDelta, threshold, dec)
+	}
+
+	// Advance past near-leg expiration to Monday 2026-06-22 11:00 ET:
+	// Near leg (2026-06-19) has expired, far leg (2026-08-21) drops to $0.50 mid (75% profit >= 50% TP).
+	// SuperviseTradeGroup MUST NOT freeze on tg.Expiration="2026-06-19", and must close ONLY the active far leg!
+	tAfterNearExpiry := time.Date(2026, 6, 22, 11, 0, 0, 0, loc)
+	*nowPtr = tAfterNearExpiry
+	delete(mock.chains, "SPY|2026-06-19")
+	mock.chains["SPY|2026-08-21"] = []broker.OptionContract{
+		{Symbol: farShortPut, Underlying: "SPY", OptionType: "put", Strike: 490, ExpirationDate: "2026-08-21", Bid: 0.48, Ask: 0.52},
+	}
+	mock.positions = []broker.Position{
+		{Symbol: farShortPut, Quantity: -1},
+	}
+
+	res, stillOpen, err := exec.SuperviseTradeGroup(ctx, tgDiag.ID)
+	if err != nil {
+		t.Fatalf("SuperviseTradeGroup after near-leg expiry: %v", err)
+	}
+	if !stillOpen || res.ExitsTriggered != 1 {
+		t.Fatalf("expected active far leg to trigger TP exit after near-leg expiry, got res=%+v stillOpen=%v", res, stillOpen)
+	}
+	orders, _ := st.ListTradeOrders(store.TradeOrderFilter{TradeGroupID: &tgDiag.ID})
+	if len(orders) != 1 || len(orders[0].Legs) != 1 || orders[0].Legs[0].ContractSymbol != farShortPut {
+		t.Fatalf("expected close order to target only the remaining active far leg (%s), got %+v", farShortPut, orders)
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
+	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/scheduler"
 	"lazyoption/internal/store"
@@ -335,5 +336,68 @@ func TestRuntime_RunsInitialDriftCheckOutsideMarketHours(t *testing.T) {
 	case <-driftDone:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("expected initial background drift check on startup outside market hours")
+	}
+}
+
+func TestScheduledStrategy_ExhaustedOptionBPBlocksAutoExecution(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+	ctx := context.Background()
+
+	expDate := time.Now().AddDate(0, 0, 14).Format("2006-01-02")
+	expOCC := time.Now().AddDate(0, 0, 14).Format("060102")
+	putOCC := fmt.Sprintf("SPY%sP00490000", expOCC)
+
+	fb := newFakeBroker("alpaca")
+	fb.mu.Lock()
+	// Account has $100,000 equity & cash, but $0 OptionBP (all BP reserved in existing positions).
+	// Must NOT fall back to TotalCash ($100,000) and place over-leveraged auto orders!
+	fb.balances = broker.Balance{TotalEquity: 100000, TotalCash: 100000, OptionBP: 0}
+	fb.quotes["SPY"] = 505.0
+	fb.expirations["SPY"] = []string{expDate}
+	fb.chains["SPY"] = map[string][]broker.OptionContract{
+		expDate: {
+			{Symbol: putOCC, Underlying: "SPY", OptionType: "put", Strike: 490, ExpirationDate: expDate, Bid: 2.20, Ask: 2.40, OpenInterest: 500},
+		},
+	}
+	fb.mu.Unlock()
+	svc.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return fb, "sandbox", nil
+	})
+
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "Exhausted BP Paper", Provider: "alpaca", Env: "sandbox", AccountID: "PA-ZERO-BP", Token: "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	spec, _ := engine.BuildPreset("csp", engine.PresetOptions{
+		Symbols: []string{"SPY"}, MinDTE: 5, MaxDTE: 30, MinDelta: 0.05, MaxDelta: 0.49,
+	})
+	spec.Constraints.MinAnnualReturn = 0.01
+	spec.Legs[0].Liquidity.MaxSpreadPct = 0.30
+	strat, err := svc.CreateStrategy(store.StrategyRecord{
+		Name: "Auto CSP Zero BP", Structure: "csp", Spec: spec,
+	})
+	if err != nil {
+		t.Fatalf("CreateStrategy: %v", err)
+	}
+	enabledTrue := true
+	if _, err := svc.UpsertAccountStrategy(acc.ID, strat.ID, app.UpsertAccountStrategyInput{
+		Mode: store.AccountStrategyModeAuto, Enabled: &enabledTrue,
+	}); err != nil {
+		t.Fatalf("UpsertAccountStrategy: %v", err)
+	}
+
+	run, err := svc.RunScheduledStrategyForTest(ctx, strat.ID)
+	if err != nil {
+		t.Fatalf("RunScheduledStrategyForTest: %v", err)
+	}
+	if run.SignalCount < 1 {
+		t.Fatalf("expected >= 1 signal generated even when OptionBP=0, got %d", run.SignalCount)
+	}
+	if run.OrderCount != 0 {
+		t.Fatalf("expected 0 auto orders placed when OptionBP is exhausted (0), got %d", run.OrderCount)
 	}
 }
