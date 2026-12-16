@@ -1,214 +1,82 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Loader2, Plus, RefreshCw, Settings, Trash2, XCircle } from 'lucide-react'
+import { RefreshCw, Settings } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import {
   type AccountStrategy,
   type AccountStrategyMode,
   api,
-  type BrokerAccount,
-  type BrokerAccountOrder,
   type ClaimPositionPayload,
   type CloseTradeGroupPayload,
   type MarkTradeGroupPayload,
+  type ReconciliationItem,
   type ScanRun,
   type Signal,
   type TradeGroup,
   type TradeOrder,
 } from '../../lib/api'
-import {
-  formatCurrency,
-  formatLegsSummary,
-  formatPct,
-  getStrategyMeta,
-  statusBadgeClass,
-} from '../../lib/format'
-import { formatTriggerSourceLabel } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
 import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/routing'
-import { SignalDetailPanel } from '../signals/SignalDetailPanel'
-import {
-  buildSignalExecutionMap,
-  formatShortDateTime,
-  formatSpecSchedule,
-} from '../signals/strategyUtils'
-import { InfoTip } from '../ui/InfoTip'
-import { AccountEquityChart } from './AccountEquityChart'
+import { buildSignalExecutionMap } from '../signals/strategyUtils'
+import { ConfirmModal } from '../ui/ConfirmModal'
+import { BTN_PRIMARY_CLASS } from '../ui/formStyles'
+import { StatePanel } from '../ui/StatePanel'
+import { AccountDetailView } from './AccountDetailView'
+import { AccountsOverview } from './AccountsOverview'
 import { AttachStrategyModal } from './AttachStrategyModal'
+import {
+  type AccountOverviewRow,
+  type AccountStrategyStats,
+  GROUP_STATUS_VALUES,
+  invalidateAfterBindingChange,
+  invalidateAfterOrderChange,
+  invalidateAfterSync,
+  invalidateAfterTradeGroupChange,
+  isWorkingOrderStatus,
+  ORDER_STATUS_VALUES,
+  ORDER_SUB_TABS,
+  type OrderSubTab,
+  openingOrderCreditCollected,
+  POSITION_SUB_TABS,
+  type PositionSubTab,
+  SIGNAL_SORT_OPTIONS,
+  type SignalSortBy,
+  WORKSPACE_TABS,
+  type WorkspaceTab,
+} from './accountUtils'
 import { ClaimPositionModal, CloseTradeGroupModal, MarkTradeGroupModal } from './TradeGroupModals'
 
 interface AccountsViewProps {
   onOpenSettings: () => void
 }
 
-const WORKSPACE_TABS = ['positions', 'signals', 'orders', 'equity'] as const
-type WorkspaceTab = (typeof WORKSPACE_TABS)[number]
-
-const POSITION_SUB_TABS = ['strategy', 'broker', 'reconciliation'] as const
-type PositionSubTab = (typeof POSITION_SUB_TABS)[number]
-
-const ORDER_SUB_TABS = ['strategy', 'broker'] as const
-type OrderSubTab = (typeof ORDER_SUB_TABS)[number]
-
-const ORDER_STATUS_OPTIONS = [
-  { value: '', label: 'All Statuses' },
-  { value: 'open', label: 'Open' },
-  { value: 'filled', label: 'Filled' },
-  { value: 'canceled', label: 'Canceled' },
-  { value: 'rejected', label: 'Rejected' },
-] as const
-
-const ORDER_STATUS_VALUES = ['', 'open', 'filled', 'canceled', 'rejected'] as const
-const GROUP_STATUS_VALUES = ['open', 'closed', 'expired', 'assigned', 'all'] as const
-const SIGNAL_SORT_OPTIONS = ['newest', 'strategy', 'risk_adjusted', 'pop', 'annual_return'] as const
-type SignalSortBy = (typeof SIGNAL_SORT_OPTIONS)[number]
-
-const OCC_OPTION_RE = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/
-
-const WORKING_ORDER_STATUSES = new Set([
-  'open',
-  'partially_filled',
-  'pending',
-  'pending_new',
-  'pending_cancel',
-  'submitting',
-  'accepted',
-  'new',
-  'held',
-])
-
-const DEBIT_STRUCTURES = new Set(['long_call', 'long_put', 'bull_call_spread', 'bear_put_spread'])
-
-function isOptionSymbol(symbol: string): boolean {
-  return OCC_OPTION_RE.test(symbol.trim().toUpperCase())
-}
-
-function isWorkingOrderStatus(status: string): boolean {
-  return WORKING_ORDER_STATUSES.has(status.trim().toLowerCase())
-}
-
-function isCancelableStatus(status: string): boolean {
-  const s = status.trim().toLowerCase()
-  return (
-    s === 'open' ||
-    s === 'new' ||
-    s === 'accepted' ||
-    s === 'pending' ||
-    s === 'pending_new' ||
-    s === 'partially_filled' ||
-    s === 'held'
-  )
-}
-
-function isOpeningCreditOrder(ord: TradeOrder): boolean {
-  if ((ord.order_intent || 'open').trim().toLowerCase() === 'close') {
-    return false
-  }
-  const ot = (ord.order_type || '').trim().toLowerCase()
-  if (ot === 'debit') return false
-  if (ot === 'credit') return true
-  if (DEBIT_STRUCTURES.has((ord.structure || '').trim().toLowerCase())) {
-    return false
-  }
-  if (ord.legs && ord.legs.length === 1) {
-    const act = (ord.legs[0].action || '').trim().toLowerCase()
-    return act === 'sell' || act === 'sell_to_open'
-  }
-  if (ord.legs && ord.legs.length > 1) {
-    let netMid = 0
-    for (const leg of ord.legs) {
-      const sign = (leg.action || '').trim().toLowerCase().startsWith('sell') ? 1 : -1
-      const mid = leg.mid > 0 ? leg.mid : (leg.bid + leg.ask) / 2
-      netMid += sign * mid * Math.max(1, leg.quantity || 1)
+type ConfirmAction =
+  | {
+      kind: 'detach_strategy'
+      binding: AccountStrategy
+      stratName: string
+      accountName: string
     }
-    if (Math.abs(netMid) > 1e-9) {
-      return netMid > 0
+  | {
+      kind: 'switch_live_auto'
+      binding: AccountStrategy
+      stratName: string
+      accountName: string
     }
-  }
-  return true
-}
-
-function openingOrderCreditCollected(ord: TradeOrder): number {
-  if (!isOpeningCreditOrder(ord)) return 0
-  const status = ord.status.trim().toLowerCase()
-  const filledQty =
-    (ord.filled_quantity ?? 0) > 0
-      ? (ord.filled_quantity as number)
-      : status === 'filled'
-        ? ord.quantity
-        : 0
-  if (filledQty <= 0) return 0
-  const ot = (ord.order_type || '').trim().toLowerCase()
-  const price = ord.avg_fill_price > 0 ? ord.avg_fill_price : ot !== 'market' ? ord.limit_price : 0
-  if (price <= 0) return 0
-  return price * 100 * filledQty
-}
-
-function inferOrderCashflowTag(ord: TradeOrder): 'CR' | 'DB' {
-  const ot = (ord.order_type || '').trim().toLowerCase()
-  if (ot === 'debit') return 'DB'
-  if (ot === 'credit') return 'CR'
-  if (ord.legs && ord.legs.length === 1) {
-    const act = (ord.legs[0].action || '').trim().toLowerCase()
-    return act.startsWith('buy') ? 'DB' : 'CR'
-  }
-  const isDebitStruct = DEBIT_STRUCTURES.has((ord.structure || '').trim().toLowerCase())
-  if ((ord.order_intent || 'open').trim().toLowerCase() === 'close') {
-    return isDebitStruct ? 'CR' : 'DB'
-  }
-  return isDebitStruct ? 'DB' : 'CR'
-}
-
-function formatFetchedTime(iso: string): string {
-  if (!iso) return ''
-  const dt = new Date(iso)
-  if (Number.isNaN(dt.getTime())) return ''
-  return dt.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
-}
-
-function calcDTE(expiration: string): string {
-  if (!expiration) return '—'
-  const expMs = Date.parse(`${expiration}T16:00:00Z`)
-  if (Number.isNaN(expMs)) return '—'
-  const diffDays = Math.ceil((expMs - Date.now()) / (1000 * 60 * 60 * 24))
-  return `${diffDays}d`
-}
-
-function reconciliationBadgeClass(status: string): string {
-  switch (status) {
-    case 'matched':
-      return 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-    case 'local_excess':
-    case 'broker_excess':
-      return 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
-    default:
-      return 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
-  }
-}
-
-function formatRunLabel(run: ScanRun): string {
-  const time = formatShortDateTime(run.started_at)
-  const strat = run.strategy_name ? `${run.strategy_name} · ` : ''
-  const mode = run.mode ? run.mode.toUpperCase() : 'SCAN'
-  return `#${run.id} · ${strat}${time} · ${mode}`
-}
-
-function formatSignedCurrency(val: number): string {
-  const normalized = Object.is(val, -0) || Math.abs(val) < 1e-9 ? 0 : val
-  const sign = normalized > 0 ? '+' : ''
-  return `${sign}${formatCurrency(normalized)}`
-}
-
-function formatSignedPct(decimalRatio: number): string {
-  const rawPct = decimalRatio * 100
-  const pct = Object.is(rawPct, -0) || Math.abs(rawPct) < 1e-9 ? 0 : rawPct
-  const sign = pct >= 0 ? '+' : ''
-  return `${sign}${pct.toFixed(2)}%`
-}
+  | {
+      kind: 'delete_group'
+      group: TradeGroup
+    }
+  | {
+      kind: 'cancel_order'
+      orderId: number
+      label: string
+    }
+  | {
+      kind: 'cancel_broker_order'
+      accountId: number
+      brokerOrderId: string
+    }
 
 export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   const queryClient = useQueryClient()
@@ -294,9 +162,36 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     contractSymbol: string
     deltaQty: number
   } | null>(null)
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
+  const [confirmError, setConfirmError] = useState<string | null>(null)
+  const [highlightState, setHighlightState] = useState<{ ids: number[]; scope: string } | null>(
+    null,
+  )
+
+  // Per-row pending state
+  const [mutatingBindingKey, setMutatingBindingKey] = useState<string | null>(null)
+  const [detachingBindingKey, setDetachingBindingKey] = useState<string | null>(null)
+  const [deletingGroupId, setDeletingGroupId] = useState<number | null>(null)
   const [cancelingOrderId, setCancelingOrderId] = useState<number | null>(null)
   const [cancelingBrokerOrderId, setCancelingBrokerOrderId] = useState<string | null>(null)
-  const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+  const [bannerState, setBannerState] = useState<{
+    type: 'ok' | 'err'
+    text: string
+    scope: string
+  } | null>(null)
+
+  const bannerScope = `${selectedAccountId ?? 'all'}:${workspaceTab}`
+  const banner = bannerState && bannerState.scope === bannerScope ? bannerState : null
+  const setBanner = (next: { type: 'ok' | 'err'; text: string } | null) => {
+    setBannerState(next ? { ...next, scope: bannerScope } : null)
+  }
+
+  const highlightScope = `${selectedAccountId ?? 'all'}:${groupStatusFilter}`
+  const highlightedGroupIds =
+    highlightState && highlightState.scope === highlightScope ? highlightState.ids : []
+  const setHighlightedGroupIds = (ids: number[], scopeOverride?: string) => {
+    setHighlightState(ids.length > 0 ? { ids, scope: scopeOverride ?? highlightScope } : null)
+  }
 
   const accountsQuery = useQuery({
     queryKey: queryKeys.brokerAccounts,
@@ -310,11 +205,18 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
       navigate('/accounts', { replace: true })
       return
     }
-    if (accountsQuery.isLoading || selectedAccountId === null) return
+    if (accountsQuery.isLoading || accountsQuery.isError || selectedAccountId === null) return
     if (!accounts.some((a) => a.id === selectedAccountId)) {
       navigate('/accounts', { replace: true })
     }
-  }, [accountIdParam, accountsQuery.isLoading, accounts, selectedAccountId, navigate])
+  }, [
+    accountIdParam,
+    accountsQuery.isLoading,
+    accountsQuery.isError,
+    accounts,
+    selectedAccountId,
+    navigate,
+  ])
 
   const selectedAccount = useMemo(
     () => accounts.find((a) => a.id === selectedAccountId) ?? null,
@@ -346,6 +248,16 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   // isWorkingOrderStatus in useMemo as defense-in-depth.
   const backendStatusFilter = statusFilter === 'open' ? 'active' : statusFilter || undefined
 
+  // In overview mode with default unfiltered status (''), reuse allOrdersForOverviewQuery
+  // so we never double-fetch orders.
+  const allOrdersForOverviewQuery = useQuery({
+    queryKey: queryKeys.orders(null, null, ''),
+    queryFn: () => api.getOrders({}),
+    enabled: selectedAccountId === null,
+  })
+
+  const shouldRunFilteredOrdersQuery = selectedAccountId !== null || statusFilter !== ''
+
   const ordersQuery = useQuery({
     queryKey: queryKeys.orders(selectedAccountId, selectedStrategyId, backendStatusFilter ?? ''),
     queryFn: () =>
@@ -354,6 +266,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
         strategy_id: selectedStrategyId,
         status: backendStatusFilter,
       }),
+    enabled: shouldRunFilteredOrdersQuery,
   })
 
   // Unfiltered account orders for linking signals <-> execution and per-account strategy stats
@@ -361,12 +274,6 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     queryKey: queryKeys.orders(selectedAccountId, null, ''),
     queryFn: () => api.getOrders({ broker_account_id: selectedAccountId }),
     enabled: selectedAccountId !== null,
-  })
-
-  const allOrdersForOverviewQuery = useQuery({
-    queryKey: queryKeys.orders(null, null, ''),
-    queryFn: () => api.getOrders({}),
-    enabled: selectedAccountId === null,
   })
 
   const allOpenTradeGroupsForOverviewQuery = useQuery({
@@ -406,18 +313,21 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     enabled: selectedAccountId !== null,
   })
 
+  // Only run live per-account reconciliation when viewing the Reconciliation sub-tab
   const reconciliationQuery = useQuery({
     queryKey: queryKeys.accountReconciliation(selectedAccountId ?? 0),
     queryFn: () => api.getAccountReconciliation(selectedAccountId as number),
-    enabled: selectedAccountId !== null,
+    enabled:
+      selectedAccountId !== null && workspaceTab === 'positions' && posSubTab === 'reconciliation',
     staleTime: 45_000,
     retry: false,
   })
 
+  // Only fetch scan runs and signals when the Signals tab is active
   const scanRunsQuery = useQuery({
     queryKey: queryKeys.accountScanRuns(selectedAccountId),
     queryFn: () => api.getScanRuns({ broker_account_id: selectedAccountId, limit: 100 }),
-    enabled: selectedAccountId !== null,
+    enabled: selectedAccountId !== null && workspaceTab === 'signals',
   })
 
   const signalsQuery = useQuery({
@@ -435,7 +345,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
         only_affordable: onlyAffordable,
         limit: 200,
       }),
-    enabled: selectedAccountId !== null,
+    enabled: selectedAccountId !== null && workspaceTab === 'signals',
   })
 
   const brokerOrdersQuery = useQuery({
@@ -460,17 +370,14 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
       if (accountId !== null) {
         await Promise.all([
           queryClient.refetchQueries({ queryKey: queryKeys.accountPortfolio(accountId) }),
-          queryClient.refetchQueries({ queryKey: queryKeys.accountReconciliation(accountId) }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.accountReconciliation(accountId) }),
           queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccountOrders(accountId) }),
         ])
       }
       return synced
     },
     onSuccess: (_data, accountId) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
+      invalidateAfterSync(queryClient)
       setBanner({
         type: 'ok',
         text:
@@ -493,54 +400,57 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
       binding: AccountStrategy
       mode?: AccountStrategyMode
       enabled?: boolean
-    }) =>
-      api.upsertAccountStrategy(binding.broker_account_id, binding.strategy_id, {
+    }) => {
+      setMutatingBindingKey(`${binding.broker_account_id}-${binding.strategy_id}`)
+      return api.upsertAccountStrategy(binding.broker_account_id, binding.strategy_id, {
         mode: mode ?? binding.mode,
         enabled: enabled ?? binding.enabled,
-      }),
+      })
+    },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
+      invalidateAfterBindingChange(queryClient)
+      setConfirmAction(null)
+      setConfirmError(null)
     },
     onError: (err) => {
-      setBanner({ type: 'err', text: (err as Error).message || 'Failed to update strategy.' })
+      const msg = (err as Error).message || 'Failed to update strategy.'
+      if (confirmAction?.kind === 'switch_live_auto') {
+        setConfirmError(msg)
+      } else {
+        setBanner({ type: 'err', text: msg })
+      }
     },
+    onSettled: () => setMutatingBindingKey(null),
   })
 
   const detachStrategyMutation = useMutation({
-    mutationFn: (binding: AccountStrategy) =>
-      api.deleteAccountStrategy(binding.broker_account_id, binding.strategy_id),
+    mutationFn: (binding: AccountStrategy) => {
+      setDetachingBindingKey(`${binding.broker_account_id}-${binding.strategy_id}`)
+      return api.deleteAccountStrategy(binding.broker_account_id, binding.strategy_id)
+    },
     onSuccess: (_data, binding) => {
       if (selectedStrategyId === binding.strategy_id) {
         setSelectedStrategyId(null)
       }
-      queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
-      queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccounts })
+      invalidateAfterBindingChange(queryClient, true)
+      setConfirmAction(null)
+      setConfirmError(null)
     },
     onError: (err) => {
-      setBanner({ type: 'err', text: (err as Error).message || 'Failed to detach strategy.' })
+      const msg = (err as Error).message || 'Failed to detach strategy.'
+      setConfirmError(msg)
     },
+    onSettled: () => setDetachingBindingKey(null),
   })
 
   const closeGroupMutation = useMutation({
     mutationFn: ({ id, payload }: { id: number; payload: CloseTradeGroupPayload }) =>
       api.closeTradeGroup(id, payload),
     onSuccess: (ord) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
-      if (selectedAccountId !== null) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.accountPortfolio(selectedAccountId),
-        })
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.accountReconciliation(selectedAccountId),
-        })
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.brokerAccountOrders(selectedAccountId),
-        })
-      }
+      invalidateAfterTradeGroupChange(queryClient, selectedAccountId, {
+        includeOrders: true,
+        includePortfolio: true,
+      })
       setClosingGroup(null)
       setBanner({
         type: 'ok',
@@ -553,13 +463,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     mutationFn: ({ id, payload }: { id: number; payload: MarkTradeGroupPayload }) =>
       api.markTradeGroup(id, payload),
     onSuccess: (updated) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
-      if (selectedAccountId !== null) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.accountReconciliation(selectedAccountId),
-        })
-      }
+      invalidateAfterTradeGroupChange(queryClient, selectedAccountId)
       setMarkingGroup(null)
       setBanner({
         type: 'ok',
@@ -569,36 +473,31 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   })
 
   const deleteGroupMutation = useMutation({
-    mutationFn: (id: number) => api.deleteTradeGroup(id),
+    mutationFn: (id: number) => {
+      setDeletingGroupId(id)
+      return api.deleteTradeGroup(id)
+    },
     onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
-      if (selectedAccountId !== null) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.accountReconciliation(selectedAccountId),
-        })
-      }
+      invalidateAfterTradeGroupChange(queryClient, selectedAccountId)
+      setConfirmAction(null)
+      setConfirmError(null)
       setBanner({
         type: 'ok',
         text: `Trade group #${id} deleted.`,
       })
     },
     onError: (err) => {
-      setBanner({ type: 'err', text: (err as Error).message || 'Failed to delete trade group.' })
+      const msg = (err as Error).message || 'Failed to delete trade group.'
+      setConfirmError(msg)
     },
+    onSettled: () => setDeletingGroupId(null),
   })
 
   const claimPositionMutation = useMutation({
     mutationFn: ({ accountId, payload }: { accountId: number; payload: ClaimPositionPayload }) =>
       api.claimBrokerPosition(accountId, payload),
     onSuccess: (created) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
-      if (selectedAccountId !== null) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.accountReconciliation(selectedAccountId),
-        })
-      }
+      invalidateAfterTradeGroupChange(queryClient, selectedAccountId)
       setClaimingItem(null)
       setBanner({
         type: 'ok',
@@ -613,20 +512,17 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
       return api.cancelOrder(id)
     },
     onSuccess: (ord) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
-      queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-      if (selectedAccountId !== null) {
-        queryClient.invalidateQueries({
-          queryKey: queryKeys.brokerAccountOrders(selectedAccountId),
-        })
-      }
+      invalidateAfterOrderChange(queryClient, selectedAccountId)
+      setConfirmAction(null)
+      setConfirmError(null)
       setBanner({
         type: 'ok',
         text: `Order #${ord.broker_order_id} canceled.`,
       })
     },
     onError: (err) => {
-      setBanner({ type: 'err', text: (err as Error).message || 'Failed to cancel order.' })
+      const msg = (err as Error).message || 'Failed to cancel order.'
+      setConfirmError(msg)
     },
     onSettled: () => setCancelingOrderId(null),
   })
@@ -637,35 +533,41 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
       return api.cancelBrokerAccountOrder(accountId, brokerOrderId)
     },
     onSuccess: (res, vars) => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccountOrders(vars.accountId) })
-      queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
+      invalidateAfterOrderChange(queryClient, vars.accountId)
+      setConfirmAction(null)
+      setConfirmError(null)
       setBanner({
         type: 'ok',
         text: `Broker order ${res.broker_order_id} canceled at brokerage.`,
       })
     },
     onError: (err) => {
-      setBanner({
-        type: 'err',
-        text: (err as Error).message || 'Failed to cancel live broker order.',
-      })
+      const msg = (err as Error).message || 'Failed to cancel live broker order.'
+      setConfirmError(msg)
     },
     onSettled: () => setCancelingBrokerOrderId(null),
   })
 
   const allBindings = accountStrategiesQuery.data ?? []
+
+  // Resolve active orders list without double-fetching in overview mode
+  const activeOrdersSourceQuery = shouldRunFilteredOrdersQuery
+    ? ordersQuery
+    : allOrdersForOverviewQuery
+
   const orders = useMemo(() => {
-    const raw = ordersQuery.data ?? []
+    const raw = activeOrdersSourceQuery.data ?? []
     if (statusFilter === 'open') {
       return raw.filter((o) => isWorkingOrderStatus(o.status))
     }
     return raw
-  }, [ordersQuery.data, statusFilter])
+  }, [activeOrdersSourceQuery.data, statusFilter])
+
   const rawSignals = signalsQuery.data?.signals ?? []
   const accountRuns = scanRunsQuery.data ?? []
 
   // Per-account overview rows
-  const accountOverviewRows = useMemo(() => {
+  const accountOverviewRows = useMemo<AccountOverviewRow[]>(() => {
     const allOrders = allOrdersForOverviewQuery.data ?? []
     const allOpenGroups = allOpenTradeGroupsForOverviewQuery.data ?? []
     return accounts.map((acc) => {
@@ -731,10 +633,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
 
   // Per-strategy stats scoped strictly to the selected account's tradeGroups and orders
   const accountStrategyStatsById = useMemo(() => {
-    const map = new Map<
-      number,
-      { openPositions: number; filledOrders: number; creditCollected: number }
-    >()
+    const map = new Map<number, AccountStrategyStats>()
     const ensure = (strategyId: number) => {
       let cur = map.get(strategyId)
       if (!cur) {
@@ -818,10 +717,130 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     reconciliationQuery.data?.drift_count ??
     (selectedAccount ? (driftCountByAccountId.get(selectedAccount.id) ?? 0) : 0)
 
+  // Open trade groups count respecting selectedStrategyId
   const openGroupsCount = useMemo(
-    () => (accountAllTradeGroupsQuery.data ?? []).filter((g) => g.status === 'open').length,
-    [accountAllTradeGroupsQuery.data],
+    () =>
+      (accountAllTradeGroupsQuery.data ?? []).filter(
+        (g) =>
+          g.status.toLowerCase() === 'open' &&
+          g.remaining_quantity > 0 &&
+          (selectedStrategyId === null || g.strategy_id === selectedStrategyId),
+      ).length,
+    [accountAllTradeGroupsQuery.data, selectedStrategyId],
   )
+
+  // Reconciliation "Mark Lot" handler
+  const handleMarkReconciliationItem = (item: ReconciliationItem) => {
+    const groupIds = item.trade_groups.map((ref) => ref.trade_group_id)
+    const allGroups = accountAllTradeGroupsQuery.data ?? []
+    const matchingOpenGroups = allGroups.filter(
+      (tg) =>
+        groupIds.includes(tg.id) && tg.status.toLowerCase() === 'open' && tg.remaining_quantity > 0,
+    )
+
+    // Switch to Strategy Positions sub-tab and ensure open/all lots are visible
+    updateUrlParams(
+      {
+        workspace: null,
+        pos_tab: null,
+        group_status:
+          groupStatusFilter !== 'open' && groupStatusFilter !== 'all' ? null : undefined,
+        strategy:
+          selectedStrategyId !== null &&
+          matchingOpenGroups.some((g) => g.strategy_id !== selectedStrategyId)
+            ? null
+            : undefined,
+      },
+      false,
+    )
+
+    const targetGroupStatus =
+      groupStatusFilter !== 'open' && groupStatusFilter !== 'all' ? 'open' : groupStatusFilter
+    const targetHighlightScope = `${selectedAccountId ?? 'all'}:${targetGroupStatus}`
+
+    if (matchingOpenGroups.length === 1) {
+      markGroupMutation.reset()
+      setMarkingGroup(matchingOpenGroups[0])
+      setHighlightedGroupIds([matchingOpenGroups[0].id], targetHighlightScope)
+    } else if (groupIds.length > 0) {
+      setHighlightedGroupIds(groupIds, targetHighlightScope)
+    }
+  }
+
+  const handleToggleBindingMode = (
+    binding: AccountStrategy,
+    nextMode: AccountStrategyMode,
+    stratName: string,
+  ) => {
+    if (selectedAccount?.env === 'production' && nextMode === 'auto') {
+      setConfirmError(null)
+      setConfirmAction({
+        kind: 'switch_live_auto',
+        binding,
+        stratName,
+        accountName: selectedAccount.name,
+      })
+      return
+    }
+    updateBindingMutation.mutate({ binding, mode: nextMode })
+  }
+
+  const handleRequestCancelOrder = (order: TradeOrder) => {
+    setConfirmError(null)
+    setConfirmAction({
+      kind: 'cancel_order',
+      orderId: order.id,
+      label: order.broker_order_id
+        ? `#${order.broker_order_id} (${order.symbol})`
+        : `Order #${order.id} (${order.symbol})`,
+    })
+  }
+
+  const handleRequestCancelOrderById = (orderId: number) => {
+    const found =
+      (accountAllOrdersQuery.data ?? []).find((o) => o.id === orderId) ??
+      orders.find((o) => o.id === orderId)
+    setConfirmError(null)
+    setConfirmAction({
+      kind: 'cancel_order',
+      orderId,
+      label: found?.broker_order_id
+        ? `#${found.broker_order_id} (${found.symbol})`
+        : `Order #${orderId}`,
+    })
+  }
+
+  const isConfirmPending =
+    (confirmAction?.kind === 'detach_strategy' && detachStrategyMutation.isPending) ||
+    (confirmAction?.kind === 'switch_live_auto' && updateBindingMutation.isPending) ||
+    (confirmAction?.kind === 'delete_group' && deleteGroupMutation.isPending) ||
+    (confirmAction?.kind === 'cancel_order' && cancelOrderMutation.isPending) ||
+    (confirmAction?.kind === 'cancel_broker_order' && cancelBrokerOrderMutation.isPending)
+
+  const handleConfirmAction = () => {
+    if (!confirmAction) return
+    setConfirmError(null)
+    switch (confirmAction.kind) {
+      case 'detach_strategy':
+        detachStrategyMutation.mutate(confirmAction.binding)
+        break
+      case 'switch_live_auto':
+        updateBindingMutation.mutate({ binding: confirmAction.binding, mode: 'auto' })
+        break
+      case 'delete_group':
+        deleteGroupMutation.mutate(confirmAction.group.id)
+        break
+      case 'cancel_order':
+        cancelOrderMutation.mutate(confirmAction.orderId)
+        break
+      case 'cancel_broker_order':
+        cancelBrokerOrderMutation.mutate({
+          accountId: confirmAction.accountId,
+          brokerOrderId: confirmAction.brokerOrderId,
+        })
+        break
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -877,1439 +896,312 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
         </div>
       )}
 
-      {/* Empty State when no accounts configured */}
-      {!accountsQuery.isLoading && accounts.length === 0 ? (
-        <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-center space-y-3">
-          <p className="font-serif-editorial text-lg text-(--e-ink)">No accounts configured</p>
-          <div>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
-            >
+      {/* Loading / Error / Empty states for accounts */}
+      {accountsQuery.isLoading ? (
+        <StatePanel kind="loading" message="Loading broker accounts…" />
+      ) : accountsQuery.isError ? (
+        <StatePanel
+          kind="error"
+          title="Failed to load broker accounts"
+          error={accountsQuery.error}
+          onRetry={() => accountsQuery.refetch()}
+        />
+      ) : accounts.length === 0 ? (
+        <StatePanel
+          kind="empty"
+          title="No accounts configured"
+          message="Add a sandbox or live broker account in Settings to monitor positions, signals, and orders."
+          action={
+            <button type="button" onClick={onOpenSettings} className={BTN_PRIMARY_CLASS}>
               Add Account
             </button>
-          </div>
-        </div>
+          }
+        />
       ) : (
         <>
           {/* Account Switcher Tab Bar */}
-          {accounts.length > 0 && (
-            <div className="border-b border-(--e-hairline) flex items-center gap-1 overflow-x-auto">
-              <Link
-                to="/accounts"
-                className={`px-3.5 py-2.5 text-sm whitespace-nowrap border-b-2 transition-colors ${
-                  selectedAccountId === null
-                    ? 'border-(--e-ink) text-(--e-ink) font-medium'
-                    : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
-                }`}
-              >
-                All Accounts
-                <span className="ml-1.5 font-mono-num text-xs text-(--e-muted)">
-                  ({accounts.length})
-                </span>
-              </Link>
+          <nav
+            aria-label="Broker accounts"
+            className="border-b border-(--e-hairline) flex items-center gap-1 overflow-x-auto"
+          >
+            <Link
+              to="/accounts"
+              aria-current={selectedAccountId === null ? 'page' : undefined}
+              className={`px-3.5 py-2.5 text-sm whitespace-nowrap border-b-2 transition-colors ${
+                selectedAccountId === null
+                  ? 'border-(--e-ink) text-(--e-ink) font-medium'
+                  : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
+              }`}
+            >
+              All Accounts
+              <span className="ml-1.5 font-mono-num text-xs text-(--e-muted)">
+                ({accounts.length})
+              </span>
+            </Link>
 
-              {accounts.map((acc) => {
-                const active = selectedAccountId === acc.id
-                const drift = driftCountByAccountId.get(acc.id) ?? 0
-                return (
-                  <Link
-                    key={acc.id}
-                    to={`/accounts/${acc.id}`}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-sm whitespace-nowrap border-b-2 transition-colors ${
-                      active
-                        ? 'border-(--e-ink) text-(--e-ink) font-medium'
-                        : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
+            {accounts.map((acc) => {
+              const active = selectedAccountId === acc.id
+              const drift = driftCountByAccountId.get(acc.id) ?? 0
+              return (
+                <Link
+                  key={acc.id}
+                  to={`/accounts/${acc.id}`}
+                  aria-current={active ? 'page' : undefined}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-sm whitespace-nowrap border-b-2 transition-colors ${
+                    active
+                      ? 'border-(--e-ink) text-(--e-ink) font-medium'
+                      : 'border-transparent text-(--e-muted) hover:text-(--e-ink)'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                      acc.env === 'production' ? 'bg-(--e-loss)' : 'bg-(--e-profit)'
+                    }`}
+                    title={acc.env === 'production' ? 'Live' : 'Sandbox'}
+                  />
+                  <span>{acc.name}</span>
+                  <span
+                    className={`font-mono-num text-xs uppercase ${
+                      acc.env === 'production' ? 'text-(--e-loss)' : 'text-(--e-profit)'
                     }`}
                   >
+                    {acc.env === 'production' ? 'Live' : 'Sandbox'}
+                  </span>
+                  {drift > 0 && (
                     <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        acc.env === 'production' ? 'bg-(--e-loss)' : 'bg-(--e-profit)'
-                      }`}
-                      title={acc.env === 'production' ? 'Live' : 'Sandbox'}
-                    />
-                    <span>{acc.name}</span>
-                    <span
-                      className={`font-mono-num text-xs uppercase ${
-                        acc.env === 'production' ? 'text-(--e-loss)' : 'text-(--e-profit)'
-                      }`}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs text-(--e-caution)"
+                      title={`${drift} reconciliation drift${drift === 1 ? '' : 's'}`}
                     >
-                      {acc.env === 'production' ? 'Live' : 'Sandbox'}
+                      {drift}
                     </span>
-                    {drift > 0 && (
-                      <span
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs text-(--e-caution)"
-                        title={`${drift} reconciliation drift${drift === 1 ? '' : 's'}`}
-                      >
-                        {drift}
-                      </span>
-                    )}
-                  </Link>
-                )
-              })}
-            </div>
-          )}
+                  )}
+                </Link>
+              )
+            })}
+          </nav>
 
           {/* VIEW A: All Accounts Overview */}
           {selectedAccountId === null && (
-            <div className="space-y-6">
-              <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-                <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-serif-editorial text-lg text-(--e-ink)">
-                      Accounts Overview
-                    </h3>
-                    <p className="text-sm text-(--e-muted) mt-0.5">
-                      Select an account to monitor live balances, positions, signals, orders, and
-                      attached strategies.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                        <th className="pl-4 pr-3 py-2.5 font-medium">Account</th>
-                        <th className="px-3 py-2.5 font-medium">Provider / Env</th>
-                        <th className="px-3 py-2.5 font-medium">Account ID</th>
-                        <th className="px-3 py-2.5 font-medium text-right">Strategies</th>
-                        <th className="px-3 py-2.5 font-medium text-right">
-                          Filled / Open / Total
-                        </th>
-                        <th className="px-3 py-2.5 font-medium text-right">Credit Collected</th>
-                        <th className="pl-3 pr-4 py-2.5 font-medium text-right">
-                          <span className="inline-flex items-center gap-1">
-                            Collateral <InfoTip term="collateral" />
-                          </span>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {accountOverviewRows.map((row) => (
-                        <tr
-                          key={row.account.id}
-                          onClick={() => handleSelectAccountTab(row.account.id)}
-                          className="cursor-pointer border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
-                        >
-                          <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink) whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
-                              <span>{row.account.name}</span>
-                              {row.driftCount > 0 && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs text-(--e-caution)">
-                                  <AlertTriangle className="w-3 h-3" />
-                                  {row.driftCount} Drift
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="px-3 py-2.5 whitespace-nowrap">
-                            <span
-                              className={`inline-flex px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${
-                                row.account.env === 'production'
-                                  ? 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
-                                  : 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                              }`}
-                            >
-                              {row.account.provider} ·{' '}
-                              {row.account.env === 'production' ? 'Live' : 'Sandbox'}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
-                            {row.account.account_id}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                            {row.strategyCount}
-                            {row.runningCount > 0 && (
-                              <span className="text-(--e-profit) ml-1">
-                                ({row.runningCount} running
-                                {row.autoCount > 0 ? `, ${row.autoCount} auto` : ''})
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                            <span className="text-(--e-profit)">{row.filledOrders}</span>
-                            <span className="text-(--e-muted)"> / </span>
-                            <span className="text-(--e-caution)">{row.openOrders}</span>
-                            <span className="text-(--e-muted)"> / {row.totalOrders}</span>
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit) whitespace-nowrap">
-                            {formatCurrency(row.creditCollected)}
-                          </td>
-                          <td className="pl-3 pr-4 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                            {formatCurrency(row.collateralDeployed, 0)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Global Order History */}
-              <OrderHistorySection
-                orders={orders}
-                isLoading={ordersQuery.isLoading}
-                showAccountColumn
-                accounts={accounts}
-                statusFilter={statusFilter}
-                onStatusFilterChange={setStatusFilter}
-                onJumpToAccount={handleSelectAccountTab}
-                onCancelOrder={(id) => cancelOrderMutation.mutate(id)}
-                isCanceling={cancelOrderMutation.isPending}
-              />
-            </div>
+            <AccountsOverview
+              accounts={accounts}
+              rows={accountOverviewRows}
+              orders={orders}
+              ordersLoading={activeOrdersSourceQuery.isLoading}
+              ordersError={activeOrdersSourceQuery.isError}
+              ordersErrorObj={activeOrdersSourceQuery.error}
+              onRetryOrders={() => activeOrdersSourceQuery.refetch()}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              onSelectAccount={handleSelectAccountTab}
+              onCancelOrder={handleRequestCancelOrder}
+              cancelingOrderId={cancelingOrderId}
+            />
           )}
 
           {/* VIEW B: Single Account Detail (Unified Live Monitoring Hub) */}
           {selectedAccount && (
-            <div className="space-y-6">
-              {/* Account Identity Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) px-4 py-3 text-sm">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <span className="font-medium text-(--e-ink)">{selectedAccount.name}</span>
-                  <span
-                    className={`inline-flex px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${
-                      selectedAccount.env === 'production'
-                        ? 'border-(--e-loss)/35 bg-(--e-loss-fill) text-(--e-loss)'
-                        : 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                    }`}
-                  >
-                    {selectedAccount.provider} ·{' '}
-                    {selectedAccount.env === 'production' ? 'Live' : 'Sandbox'}
-                  </span>
-                  <span className="font-mono-num text-xs text-(--e-muted)">
-                    ID: {selectedAccount.account_id}
-                  </span>
-                </div>
-
-                <div className="font-mono-num text-xs text-(--e-muted)">
-                  {portfolioQuery.isFetching ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      Fetching live portfolio...
-                    </span>
-                  ) : portfolioQuery.data?.fetched_at ? (
-                    <span>Updated {formatFetchedTime(portfolioQuery.data.fetched_at)}</span>
-                  ) : null}
-                </div>
-              </div>
-
-              {/* Prominent Drift Alert Banner */}
-              {activeDriftCount > 0 && (
-                <div className="rounded-(--r-sm) border border-(--e-caution)/45 bg-(--e-caution-fill) px-4 py-3 text-sm text-(--e-caution) flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>
-                      <strong className="font-semibold">
-                        Reconciliation Drift Detected ({activeDriftCount}{' '}
-                        {activeDriftCount === 1 ? 'contract' : 'contracts'}):
-                      </strong>{' '}
-                      Local strategy positions do not match live broker holdings. Automated close
-                      orders for mismatched contracts are paused until resolved.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setPosSubTab('reconciliation')}
-                    className="px-3 py-1.5 rounded-(--r-sm) border border-(--e-caution)/45 bg-(--e-surface) text-(--e-ink) hover:border-(--e-hairline-strong) text-xs font-medium whitespace-nowrap transition-colors"
-                  >
-                    Inspect Reconciliation
-                  </button>
-                </div>
-              )}
-
-              {/* Portfolio Fetch Error Banner (non-blocking) */}
-              {portfolioQuery.isError && (
-                <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-4 py-2.5 text-sm text-(--e-loss) flex items-center justify-between gap-3">
-                  <span>
-                    Unable to load live balances/positions:{' '}
-                    {(portfolioQuery.error as Error).message || 'Broker request failed.'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => portfolioQuery.refetch()}
-                    className="px-3 py-1 rounded-(--r-sm) border border-(--e-loss)/40 text-(--e-loss) hover:bg-(--e-surface) transition-colors shrink-0"
-                  >
-                    Retry
-                  </button>
-                </div>
-              )}
-
-              {/* 1. Live Balance KPIs */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 border border-(--e-hairline) rounded-(--r-md) bg-(--e-surface)">
-                <div className="p-4 border-(--e-hairline)">
-                  <p className="text-xs font-medium text-(--e-muted)">Total Equity</p>
-                  <p className="font-mono-num text-2xl font-semibold mt-1 text-(--e-ink)">
-                    {portfolioQuery.data
-                      ? formatCurrency(portfolioQuery.data.balance.total_equity)
-                      : '—'}
-                  </p>
-                  <p className="text-xs text-(--e-secondary) mt-0.5">Live account equity</p>
-                </div>
-
-                <div className="p-4 border-l border-(--e-hairline)">
-                  <p className="inline-flex items-center gap-1 text-xs font-medium text-(--e-muted)">
-                    Option Buying Power <InfoTip term="option_bp" />
-                  </p>
-                  <p className="font-mono-num text-2xl font-semibold mt-1 text-(--e-ink)">
-                    {portfolioQuery.data
-                      ? formatCurrency(portfolioQuery.data.balance.option_buying_power)
-                      : '—'}
-                  </p>
-                  <p className="text-xs text-(--e-secondary) mt-0.5">Available for collateral</p>
-                </div>
-
-                <div className="p-4 border-t lg:border-t-0 lg:border-l border-(--e-hairline)">
-                  <p className="text-xs font-medium text-(--e-muted)">Total Cash</p>
-                  <p className="font-mono-num text-2xl font-semibold mt-1 text-(--e-ink)">
-                    {portfolioQuery.data
-                      ? formatCurrency(portfolioQuery.data.balance.total_cash)
-                      : '—'}
-                  </p>
-                  <p className="text-xs text-(--e-secondary) mt-0.5">Settled &amp; cash balance</p>
-                </div>
-
-                <div className="p-4 border-t lg:border-t-0 border-l border-(--e-hairline)">
-                  <p className="inline-flex items-center gap-1 text-xs font-medium text-(--e-muted)">
-                    Unrealized P&amp;L <InfoTip term="unrealized_pl" />
-                  </p>
-                  <p
-                    className={`font-mono-num text-2xl font-semibold mt-1 ${
-                      !portfolioQuery.data
-                        ? 'text-(--e-ink)'
-                        : portfolioQuery.data.balance.unrealized_pl >= 0
-                          ? 'text-(--e-profit)'
-                          : 'text-(--e-loss)'
-                    }`}
-                  >
-                    {portfolioQuery.data
-                      ? formatSignedCurrency(portfolioQuery.data.balance.unrealized_pl)
-                      : '—'}
-                  </p>
-                  <p className="text-xs text-(--e-secondary) mt-0.5 font-mono-num">
-                    {portfolioQuery.data
-                      ? `Mkt Val: ${formatCurrency(portfolioQuery.data.balance.market_value, 0)}`
-                      : 'Open positions P&L'}
-                  </p>
-                </div>
-              </div>
-
-              {/* 2. Attached Strategies Section */}
-              <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-                <div className="px-4 py-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 className="font-serif-editorial text-lg text-(--e-ink) inline-flex items-center gap-1.5">
-                      Attached Strategies <InfoTip term="account_strategy" />
-                    </h3>
-                    <p className="text-sm text-(--e-muted) mt-0.5">
-                      Strategies running on {selectedAccount.name}. Click a row to filter positions,
-                      signals, and orders below.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {selectedStrategyId !== null && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedStrategyId(null)}
-                        className="text-sm text-(--e-secondary) hover:text-(--e-ink) underline"
-                      >
-                        Show All Strategies
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setAttachModalOpen(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Attach Strategy
-                    </button>
-                  </div>
-                </div>
-
-                {accountStrategiesQuery.isLoading ? (
-                  <div className="p-6 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Loading attached strategies...
-                  </div>
-                ) : accountBindings.length === 0 ? (
-                  <div className="p-6 text-center text-sm text-(--e-muted)">
-                    No strategies attached to this account yet. Click{' '}
-                    <span className="text-(--e-ink) font-medium">Attach Strategy</span> to start
-                    scanning or auto-trading.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                          <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
-                          <th className="px-3 py-2.5 font-medium">Structure</th>
-                          <th className="px-3 py-2.5 font-medium">Schedule</th>
-                          <th className="px-3 py-2.5 font-medium">
-                            <span className="inline-flex items-center gap-1">
-                              Mode <InfoTip term="execution_mode" />
-                            </span>
-                          </th>
-                          <th className="px-3 py-2.5 font-medium">Status</th>
-                          <th className="px-3 py-2.5 font-medium text-right">Open</th>
-                          <th className="px-3 py-2.5 font-medium text-right">Filled</th>
-                          <th className="px-3 py-2.5 font-medium text-right">Credit</th>
-                          <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {accountBindings.map((binding) => {
-                          const active = selectedStrategyId === binding.strategy_id
-                          const strat = strategyById.get(binding.strategy_id)
-                          const stats = accountStrategyStatsById.get(binding.strategy_id)
-                          const structKey =
-                            binding.strategy_structure ?? strat?.structure ?? 'custom'
-                          const structLabel = getStrategyMeta(structKey).shortLabel
-                          const stratName =
-                            binding.strategy_name ||
-                            strat?.name ||
-                            `Strategy #${binding.strategy_id}`
-                          const nextMode: AccountStrategyMode =
-                            binding.mode === 'auto' ? 'signal_only' : 'auto'
-
-                          return (
-                            <tr
-                              key={`${binding.broker_account_id}-${binding.strategy_id}`}
-                              onClick={() =>
-                                setSelectedStrategyId(active ? null : binding.strategy_id)
-                              }
-                              className={`cursor-pointer border-b last:border-b-0 border-(--e-hairline) transition-colors ${
-                                active
-                                  ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
-                                  : 'hover:bg-(--e-row-active)'
-                              }`}
-                            >
-                              <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink) whitespace-nowrap">
-                                <Link
-                                  to={`/strategies/${binding.strategy_id}`}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="hover:underline"
-                                >
-                                  {stratName}
-                                </Link>
-                              </td>
-                              <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
-                                {structLabel}
-                              </td>
-                              <td className="px-3 py-2.5 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-                                {strat ? formatSpecSchedule(strat.spec) : '—'}
-                              </td>
-                              <td className="px-3 py-2.5 whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  disabled={updateBindingMutation.isPending}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    updateBindingMutation.mutate({ binding, mode: nextMode })
-                                  }}
-                                  title={`Switch to ${nextMode === 'auto' ? 'Auto' : 'Signal Only'} mode`}
-                                  className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border transition-colors disabled:opacity-50 ${
-                                    binding.mode === 'auto'
-                                      ? 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
-                                      : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary) hover:text-(--e-ink)'
-                                  }`}
-                                >
-                                  {binding.mode === 'auto' ? 'Auto' : 'Signal Only'}
-                                </button>
-                              </td>
-                              <td className="px-3 py-2.5 whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  disabled={updateBindingMutation.isPending}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    updateBindingMutation.mutate({
-                                      binding,
-                                      enabled: !binding.enabled,
-                                    })
-                                  }}
-                                  className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors disabled:opacity-50 ${
-                                    binding.enabled
-                                      ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                                      : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
-                                  }`}
-                                >
-                                  {binding.enabled ? 'Running' : 'Paused'}
-                                </button>
-                              </td>
-                              <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
-                                {stats?.openPositions ?? 0}
-                              </td>
-                              <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                                {stats?.filledOrders ?? 0}
-                              </td>
-                              <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                                {formatCurrency(stats?.creditCollected ?? 0)}
-                              </td>
-                              <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  disabled={detachStrategyMutation.isPending}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    if (
-                                      window.confirm(
-                                        `Detach "${stratName}" from ${selectedAccount.name}?`,
-                                      )
-                                    ) {
-                                      detachStrategyMutation.mutate(binding)
-                                    }
-                                  }}
-                                  className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
-                                  title="Detach strategy"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              {/* 3. Main 4-Tab Workspace: Positions | Signals | Orders | Equity */}
-              <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-                {/* Workspace Primary Tab Bar */}
-                <div className="px-4 pt-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-6 overflow-x-auto whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => setWorkspaceTab('positions')}
-                      className={`pb-2.5 text-sm font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
-                        workspaceTab === 'positions'
-                          ? 'border-(--e-ink) text-(--e-ink)'
-                          : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
-                      }`}
-                    >
-                      <span>Positions</span>
-                      <span className="font-mono-num text-xs text-(--e-muted)">
-                        ({openGroupsCount})
-                      </span>
-                      {activeDriftCount > 0 && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-(--e-caution)" />
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setWorkspaceTab('signals')}
-                      className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
-                        workspaceTab === 'signals'
-                          ? 'border-(--e-ink) text-(--e-ink)'
-                          : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
-                      }`}
-                    >
-                      Signals{' '}
-                      <span className="font-mono-num text-xs text-(--e-muted) ml-1">
-                        ({rawSignals.length})
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setWorkspaceTab('orders')}
-                      className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
-                        workspaceTab === 'orders'
-                          ? 'border-(--e-ink) text-(--e-ink)'
-                          : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
-                      }`}
-                    >
-                      Orders{' '}
-                      <span className="font-mono-num text-xs text-(--e-muted) ml-1">
-                        ({orders.length})
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setWorkspaceTab('equity')}
-                      className={`pb-2.5 text-sm font-medium border-b-2 transition-colors ${
-                        workspaceTab === 'equity'
-                          ? 'border-(--e-ink) text-(--e-ink)'
-                          : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
-                      }`}
-                    >
-                      Equity
-                    </button>
-                  </div>
-
-                  {/* Contextual Controls per Primary Tab */}
-                  {workspaceTab === 'signals' && (
-                    <div className="flex flex-wrap items-center gap-3 pb-2.5">
-                      <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={onlyExecuted}
-                          onChange={(e) => setOnlyExecuted(e.target.checked)}
-                          className="accent-(--e-ink)"
-                        />
-                        Executed Only
-                      </label>
-
-                      <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary) cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={onlyAffordable}
-                          onChange={(e) => setOnlyAffordable(e.target.checked)}
-                          className="accent-(--e-ink)"
-                        />
-                        Affordable Only
-                      </label>
-
-                      <select
-                        value={signalSortBy}
-                        onChange={(e) => setSignalSortBy(e.target.value as SignalSortBy)}
-                        className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1.5 text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
-                        title="Sort signals"
-                      >
-                        <option value="newest">Sort: Newest Runs</option>
-                        <option value="strategy">Sort: Strategy Rank</option>
-                        <option value="risk_adjusted">Sort: Risk-Adj (AR × POP)</option>
-                        <option value="pop">Sort: POP</option>
-                        <option value="annual_return">Sort: Ann. Yield</option>
-                      </select>
-
-                      <select
-                        value={selectedRunId}
-                        onChange={(e) => setSelectedRunId(e.target.value)}
-                        className="rounded-(--r-sm) bg-(--e-canvas) border border-(--e-hairline) px-2.5 py-1.5 text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
-                        title="Filter by scan run"
-                      >
-                        <option value="all">All Runs</option>
-                        {accountRuns.map((run) => (
-                          <option key={run.id} value={String(run.id)}>
-                            {formatRunLabel(run)}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-                </div>
-
-                {/* WORKSPACE TAB 1: POSITIONS */}
-                {workspaceTab === 'positions' && (
-                  <>
-                    {/* Positions Sub-Tab Strip */}
-                    <div className="px-4 py-2.5 border-b border-(--e-hairline) bg-(--e-canvas)/40 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-1.5 overflow-x-auto">
-                        <button
-                          type="button"
-                          onClick={() => setPosSubTab('strategy')}
-                          className={`px-3 py-1 rounded-(--r-sm) text-xs font-medium border transition-colors whitespace-nowrap ${
-                            posSubTab === 'strategy'
-                              ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink)'
-                              : 'border-(--e-hairline) text-(--e-muted) hover:text-(--e-ink)'
-                          }`}
-                        >
-                          Strategy Positions
-                          <span className="ml-1.5 font-mono-num">
-                            ({(tradeGroupsQuery.data ?? []).length})
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setPosSubTab('broker')}
-                          className={`px-3 py-1 rounded-(--r-sm) text-xs font-medium border transition-colors whitespace-nowrap ${
-                            posSubTab === 'broker'
-                              ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink)'
-                              : 'border-(--e-hairline) text-(--e-muted) hover:text-(--e-ink)'
-                          }`}
-                        >
-                          Broker Positions (Live)
-                          <span className="ml-1.5 font-mono-num">
-                            ({portfolioQuery.data?.positions.length ?? 0})
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setPosSubTab('reconciliation')}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-(--r-sm) text-xs font-medium border transition-colors whitespace-nowrap ${
-                            posSubTab === 'reconciliation'
-                              ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink)'
-                              : 'border-(--e-hairline) text-(--e-muted) hover:text-(--e-ink)'
-                          }`}
-                        >
-                          <span>Reconciliation</span>
-                          {reconciliationQuery.data &&
-                            (reconciliationQuery.data.drift_count === 0 ? (
-                              <span className="inline-flex px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) font-mono-num text-xs text-(--e-profit)">
-                                Synced
-                              </span>
-                            ) : (
-                              <span className="inline-flex px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs text-(--e-caution)">
-                                {reconciliationQuery.data.drift_count} Drift
-                              </span>
-                            ))}
-                        </button>
-                      </div>
-
-                      {posSubTab === 'strategy' && (
-                        <select
-                          value={groupStatusFilter}
-                          onChange={(e) => setGroupStatusFilter(e.target.value)}
-                          aria-label="Filter trade groups by status"
-                          className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
-                        >
-                          <option value="open">Open Lots</option>
-                          <option value="closed">Closed</option>
-                          <option value="expired">Expired</option>
-                          <option value="assigned">Assigned</option>
-                          <option value="all">All Lots</option>
-                        </select>
-                      )}
-                    </div>
-
-                    {/* Sub-Tab 1a: Strategy Positions */}
-                    {posSubTab === 'strategy' &&
-                      (tradeGroupsQuery.isLoading ? (
-                        <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          Loading strategy positions...
-                        </div>
-                      ) : (tradeGroupsQuery.data ?? []).length === 0 ? (
-                        <div className="p-8 text-center text-sm text-(--e-muted)">
-                          No {groupStatusFilter === 'all' ? '' : `${groupStatusFilter} `}strategy
-                          positions in this account. Filled opening orders automatically create
-                          tracked lots here.
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-sm text-left border-collapse">
-                            <thead>
-                              <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                                <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
-                                <th className="px-3 py-2.5 font-medium">Structure</th>
-                                <th className="px-3 py-2.5 font-medium">Symbol / Legs</th>
-                                <th className="px-3 py-2.5 font-medium">
-                                  <span className="inline-flex items-center gap-1">
-                                    Exp / DTE <InfoTip term="dte" />
-                                  </span>
-                                </th>
-                                <th className="px-3 py-2.5 font-medium text-right">Qty</th>
-                                <th className="px-3 py-2.5 font-medium text-right">Entry</th>
-                                <th className="px-3 py-2.5 font-medium text-right">
-                                  <span className="inline-flex items-center gap-1">
-                                    Collateral <InfoTip term="collateral" />
-                                  </span>
-                                </th>
-                                <th className="px-3 py-2.5 font-medium text-right">
-                                  <span className="inline-flex items-center gap-1">
-                                    Realized P&amp;L <InfoTip term="realized_pl" />
-                                  </span>
-                                </th>
-                                <th className="px-3 py-2.5 font-medium">Status</th>
-                                <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {(tradeGroupsQuery.data ?? []).map((tg) => {
-                                const meta = getStrategyMeta(tg.structure)
-                                const isOpen = tg.status.toLowerCase() === 'open'
-                                return (
-                                  <tr
-                                    key={tg.id}
-                                    className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
-                                  >
-                                    <td className="pl-4 pr-3 py-2.5 text-(--e-ink) font-medium whitespace-nowrap">
-                                      <span>{tg.strategy_name || 'Manual'}</span>
-                                      {tg.source === 'claimed' && (
-                                        <span className="ml-1.5 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-normal text-(--e-muted)">
-                                          Claimed
-                                        </span>
-                                      )}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
-                                      {meta.shortLabel}
-                                    </td>
-                                    <td className="px-3 py-2.5 whitespace-nowrap">
-                                      <span className="font-semibold text-(--e-ink)">
-                                        {tg.symbol}
-                                      </span>{' '}
-                                      <span className="font-mono-num text-(--e-muted)">
-                                        {formatLegsSummary(tg.legs)}
-                                      </span>
-                                    </td>
-                                    <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      {tg.expiration || '—'}
-                                      {tg.expiration && (
-                                        <span className="text-(--e-muted) ml-1.5">
-                                          ({calcDTE(tg.expiration)})
-                                        </span>
-                                      )}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                                      {tg.remaining_quantity} / {tg.open_quantity}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      {formatCurrency(tg.entry_credit)}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      {formatCurrency(tg.collateral, 0)}
-                                    </td>
-                                    <td
-                                      className={`px-3 py-2.5 text-right font-mono-num whitespace-nowrap ${
-                                        tg.realized_pl > 0
-                                          ? 'text-(--e-profit)'
-                                          : tg.realized_pl < 0
-                                            ? 'text-(--e-loss)'
-                                            : 'text-(--e-muted)'
-                                      }`}
-                                    >
-                                      {formatCurrency(tg.realized_pl)}
-                                    </td>
-                                    <td className="px-3 py-2.5 whitespace-nowrap">
-                                      <span
-                                        className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num uppercase border ${statusBadgeClass(
-                                          tg.status,
-                                        )}`}
-                                        title={tg.notes || tg.close_reason || undefined}
-                                      >
-                                        {tg.status}
-                                      </span>
-                                    </td>
-                                    <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                                      <div className="inline-flex items-center gap-1.5">
-                                        {isOpen && tg.remaining_quantity > 0 && (
-                                          <>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                closeGroupMutation.reset()
-                                                setClosingGroup(tg)
-                                              }}
-                                              className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-                                            >
-                                              Close
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                markGroupMutation.reset()
-                                                setMarkingGroup(tg)
-                                              }}
-                                              className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-                                            >
-                                              Mark
-                                            </button>
-                                          </>
-                                        )}
-                                        <button
-                                          type="button"
-                                          disabled={deleteGroupMutation.isPending}
-                                          onClick={() => {
-                                            if (
-                                              window.confirm(
-                                                `Delete trade group #${tg.id} (${tg.symbol})? This removes the local ledger entry without placing a broker order.`,
-                                              )
-                                            ) {
-                                              deleteGroupMutation.mutate(tg.id)
-                                            }
-                                          }}
-                                          className="p-1 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) transition-colors"
-                                          title="Delete local trade group"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      </div>
-                                    </td>
-                                  </tr>
-                                )
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      ))}
-
-                    {/* Sub-Tab 1b: Broker Positions (Live) */}
-                    {posSubTab === 'broker' &&
-                      (portfolioQuery.isLoading ? (
-                        <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          Loading live positions...
-                        </div>
-                      ) : portfolioQuery.isError ? (
-                        <div className="p-6 text-center text-sm text-(--e-muted)">
-                          Live positions unavailable. Check account credentials or retry above.
-                        </div>
-                      ) : (portfolioQuery.data?.positions.length ?? 0) === 0 ? (
-                        <div className="p-8 text-center text-sm text-(--e-muted)">
-                          No open positions in this account.
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-sm text-left border-collapse">
-                            <thead>
-                              <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                                <th className="pl-4 pr-3 py-2.5 font-medium">Symbol</th>
-                                <th className="px-3 py-2.5 font-medium">Type / Side</th>
-                                <th className="px-3 py-2.5 font-medium text-right">Qty</th>
-                                <th className="px-3 py-2.5 font-medium text-right">Avg Entry</th>
-                                <th className="px-3 py-2.5 font-medium text-right">
-                                  Current Price
-                                </th>
-                                <th className="px-3 py-2.5 font-medium text-right">Market Value</th>
-                                <th className="px-3 py-2.5 font-medium text-right">
-                                  <span className="inline-flex items-center gap-1">
-                                    Unrealized P&amp;L <InfoTip term="unrealized_pl" />
-                                  </span>
-                                </th>
-                                <th className="pl-3 pr-4 py-2.5 font-medium text-right">
-                                  Cost Basis
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {portfolioQuery.data?.positions.map((pos) => {
-                                const opt = isOptionSymbol(pos.symbol)
-                                const sideLabel = pos.side || (pos.quantity < 0 ? 'short' : 'long')
-                                const plVal = pos.unrealized_pl ?? 0
-                                const plPctVal = pos.unrealized_pl_pct ?? 0
-                                const mktVal = pos.market_value ?? 0
-                                const plClass =
-                                  plVal > 0
-                                    ? 'text-(--e-profit)'
-                                    : plVal < 0
-                                      ? 'text-(--e-loss)'
-                                      : 'text-(--e-muted)'
-
-                                return (
-                                  <tr
-                                    key={`${pos.symbol}-${pos.date_acquired}`}
-                                    className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
-                                  >
-                                    <td className="pl-4 pr-3 py-2.5 font-mono-num font-medium text-(--e-ink) whitespace-nowrap">
-                                      {pos.symbol}
-                                    </td>
-                                    <td className="px-3 py-2.5 whitespace-nowrap">
-                                      <div className="inline-flex items-center gap-1.5">
-                                        <span className="inline-flex px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary)">
-                                          {opt ? 'OPT' : 'STK'}
-                                        </span>
-                                        <span
-                                          className={`inline-flex px-1.5 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${
-                                            sideLabel === 'short'
-                                              ? 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
-                                              : 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                                          }`}
-                                        >
-                                          {sideLabel}
-                                        </span>
-                                      </div>
-                                    </td>
-                                    <td
-                                      className={`px-3 py-2.5 text-right font-mono-num whitespace-nowrap ${
-                                        pos.quantity > 0
-                                          ? 'text-(--e-profit)'
-                                          : pos.quantity < 0
-                                            ? 'text-(--e-caution)'
-                                            : 'text-(--e-ink)'
-                                      }`}
-                                    >
-                                      {pos.quantity > 0 ? `+${pos.quantity}` : pos.quantity}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      {pos.avg_entry_price != null
-                                        ? formatCurrency(Math.abs(pos.avg_entry_price))
-                                        : '—'}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                                      {pos.current_price != null
-                                        ? formatCurrency(Math.abs(pos.current_price))
-                                        : formatCurrency(0)}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                                      {formatCurrency(mktVal)}
-                                    </td>
-                                    <td
-                                      className={`px-3 py-2.5 text-right font-mono-num whitespace-nowrap ${plClass}`}
-                                    >
-                                      <div>
-                                        <div className="font-medium">
-                                          {formatSignedCurrency(plVal)}
-                                        </div>
-                                        <div className="text-xs opacity-85">
-                                          {formatSignedPct(plPctVal)}
-                                        </div>
-                                      </div>
-                                    </td>
-                                    <td className="pl-3 pr-4 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      {formatCurrency(pos.cost_basis)}
-                                    </td>
-                                  </tr>
-                                )
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      ))}
-
-                    {/* Sub-Tab 1c: Reconciliation */}
-                    {posSubTab === 'reconciliation' &&
-                      (reconciliationQuery.isLoading ? (
-                        <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          Reconciling sub-ledger with broker positions...
-                        </div>
-                      ) : reconciliationQuery.isError ? (
-                        <div className="p-6 text-center text-sm text-(--e-muted)">
-                          Reconciliation unavailable:{' '}
-                          {(reconciliationQuery.error as Error).message || 'Broker request failed.'}
-                        </div>
-                      ) : (reconciliationQuery.data?.items.length ?? 0) === 0 ? (
-                        <div className="p-8 text-center text-sm text-(--e-muted)">
-                          No open option contracts in either local Strategy Positions or Broker
-                          Positions.
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-sm text-left border-collapse">
-                            <thead>
-                              <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                                <th className="pl-4 pr-3 py-2.5 font-medium">OCC Contract</th>
-                                <th className="px-3 py-2.5 font-medium text-right">Local Net</th>
-                                <th className="px-3 py-2.5 font-medium text-right">Broker Net</th>
-                                <th className="px-3 py-2.5 font-medium text-right">
-                                  <span className="inline-flex items-center gap-1">
-                                    Diff <InfoTip term="reconciliation_diff" />
-                                  </span>
-                                </th>
-                                <th className="px-3 py-2.5 font-medium">Status</th>
-                                <th className="px-3 py-2.5 font-medium">Contributing Groups</th>
-                                <th className="pl-3 pr-4 py-2.5 font-medium text-right">Resolve</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {(reconciliationQuery.data?.items ?? []).map((item) => (
-                                <tr
-                                  key={item.contract_symbol}
-                                  className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
-                                >
-                                  <td className="pl-4 pr-3 py-2.5 font-mono-num font-medium text-(--e-ink) whitespace-nowrap">
-                                    {item.contract_symbol}
-                                  </td>
-                                  <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                    {item.local_qty > 0 ? `+${item.local_qty}` : item.local_qty}
-                                  </td>
-                                  <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                                    {item.broker_qty > 0 ? `+${item.broker_qty}` : item.broker_qty}
-                                  </td>
-                                  <td
-                                    className={`px-3 py-2.5 text-right font-mono-num whitespace-nowrap ${
-                                      item.delta === 0 ? 'text-(--e-muted)' : 'text-(--e-caution)'
-                                    }`}
-                                  >
-                                    {item.delta > 0 ? `+${item.delta}` : item.delta}
-                                  </td>
-                                  <td className="px-3 py-2.5 whitespace-nowrap">
-                                    <span
-                                      className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num uppercase border ${reconciliationBadgeClass(
-                                        item.status,
-                                      )}`}
-                                    >
-                                      {item.status.replace('_', ' ')}
-                                    </span>
-                                  </td>
-                                  <td className="px-3 py-2.5 text-(--e-secondary)">
-                                    {item.trade_groups.length === 0 ? (
-                                      <span className="text-(--e-muted)">None (Unattributed)</span>
-                                    ) : (
-                                      <div className="flex flex-wrap gap-1.5">
-                                        {item.trade_groups.map((ref) => (
-                                          <span
-                                            key={`${ref.trade_group_id}-${ref.signed_leg_qty}`}
-                                            className="inline-flex px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs"
-                                          >
-                                            #{ref.trade_group_id} {ref.strategy_name} (
-                                            {ref.signed_leg_qty > 0
-                                              ? `+${ref.signed_leg_qty}`
-                                              : ref.signed_leg_qty}
-                                            )
-                                          </span>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                                    {item.status === 'broker_excess' ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          claimPositionMutation.reset()
-                                          setClaimingItem({
-                                            contractSymbol: item.contract_symbol,
-                                            deltaQty: item.delta,
-                                          })
-                                        }}
-                                        className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-                                      >
-                                        Claim
-                                      </button>
-                                    ) : item.status === 'local_excess' ||
-                                      item.status === 'mismatch' ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => setPosSubTab('strategy')}
-                                        className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-                                      >
-                                        Mark Lot
-                                      </button>
-                                    ) : (
-                                      <span className="text-(--e-muted)">—</span>
-                                    )}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ))}
-                  </>
-                )}
-
-                {/* WORKSPACE TAB 2: SIGNALS */}
-                {workspaceTab === 'signals' && (
-                  <div className="grid grid-cols-1 xl:grid-cols-12 items-start">
-                    <div
-                      className={`${selectedSignal ? 'xl:col-span-7' : 'xl:col-span-12'} min-w-0`}
-                    >
-                      {signalsQuery.isLoading ? (
-                        <div className="p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                          <Loader2 className="w-4 h-4 animate-spin text-(--e-secondary)" />
-                          Loading signals...
-                        </div>
-                      ) : signalsQuery.isError ? (
-                        <div className="p-8 text-center text-sm text-(--e-loss)">
-                          {(signalsQuery.error as Error).message}
-                        </div>
-                      ) : filteredAndSortedSignals.length === 0 ? (
-                        <div className="p-10 text-center space-y-1">
-                          <p className="font-serif-editorial text-lg text-(--e-ink)">
-                            No signals yet
-                          </p>
-                          <p className="text-sm text-(--e-muted)">
-                            Signals delivered to this account during scheduled scans will appear
-                            here.
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-sm text-left border-collapse">
-                            <thead>
-                              <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                                <th className="pl-4 pr-3 py-2.5 font-medium">Time / Strategy</th>
-                                <th className="px-3 py-2.5 font-medium">Ticker</th>
-                                <th className="px-3 py-2.5 font-medium">
-                                  <span className="inline-flex items-center gap-1">
-                                    Exp / DTE <InfoTip term="dte" />
-                                  </span>
-                                </th>
-                                <th className="px-3 py-2.5 font-medium">Legs</th>
-                                <th className="px-3 py-2.5 font-medium text-right">Credit</th>
-                                <th className="px-3 py-2.5 font-medium text-right">Risk</th>
-                                <th className="px-3 py-2.5 font-medium text-right">
-                                  <span className="inline-flex items-center gap-1">
-                                    POP / Yield <InfoTip term="pop" />
-                                  </span>
-                                </th>
-                                <th className="pl-3 pr-4 py-2.5 font-medium">Position / Order</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {filteredAndSortedSignals.map((sig) => {
-                                const active = sig.id === selectedSignalId
-                                const link = signalExecMap.get(sig.id)
-                                const primaryGroup = link?.tradeGroups[0] ?? null
-                                const primaryOrder = link?.openOrders[0] ?? null
-                                const runInfo = runById.get(sig.run_id)
-                                const stratLabel =
-                                  sig.strategy_name ||
-                                  runInfo?.strategy_name ||
-                                  (sig.strategy_id != null ? `Strategy #${sig.strategy_id}` : '')
-                                return (
-                                  <tr
-                                    key={sig.id}
-                                    onClick={() => setSelectedSignalId(sig.id)}
-                                    className={`cursor-pointer border-b last:border-b-0 border-(--e-hairline) transition-colors ${
-                                      active
-                                        ? 'bg-(--e-row-active) shadow-[inset_2px_0_0_var(--e-ink)]'
-                                        : 'hover:bg-(--e-row-active)'
-                                    }`}
-                                  >
-                                    <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
-                                      <div className="text-(--e-ink) font-mono-num text-xs">
-                                        {formatShortDateTime(sig.created_at || runInfo?.started_at)}
-                                      </div>
-                                      <div className="text-xs text-(--e-muted) flex items-center gap-1.5">
-                                        <span className="font-mono-num">Run #{sig.run_id}</span>
-                                        {stratLabel && (
-                                          <span className="truncate max-w-[160px]">
-                                            · {stratLabel}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </td>
-                                    <td className="px-3 py-2.5 whitespace-nowrap">
-                                      <div className="font-semibold text-(--e-ink)">
-                                        {sig.symbol}
-                                      </div>
-                                      <div className="text-xs text-(--e-muted) font-mono-num">
-                                        ${sig.underlying_price.toFixed(2)}
-                                      </div>
-                                    </td>
-                                    <td className="px-3 py-2.5 whitespace-nowrap">
-                                      <div className="text-(--e-ink) font-mono-num">
-                                        {sig.expiration}
-                                      </div>
-                                      <div className="text-xs font-mono-num">
-                                        {sig.dte === 0 ? (
-                                          <span className="text-(--e-caution) font-semibold">
-                                            0DTE
-                                          </span>
-                                        ) : (
-                                          <span className="text-(--e-muted)">{sig.dte}d</span>
-                                        )}
-                                      </div>
-                                    </td>
-                                    <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      {formatLegsSummary(sig.legs)}
-                                    </td>
-                                    <td
-                                      className={`px-3 py-2.5 text-right font-mono-num font-medium whitespace-nowrap ${
-                                        sig.net_credit < 0
-                                          ? 'text-(--e-secondary)'
-                                          : 'text-(--e-profit)'
-                                      }`}
-                                    >
-                                      {formatCurrency(sig.net_credit)}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      {formatCurrency(sig.max_loss || sig.collateral, 0)}
-                                    </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                                      <div className="font-semibold text-(--e-ink)">
-                                        {formatPct(sig.annual_return)}
-                                      </div>
-                                      <div className="text-xs text-(--e-muted)">
-                                        POP {formatPct(sig.pop ?? 0)}
-                                      </div>
-                                    </td>
-                                    <td className="pl-3 pr-4 py-2.5 whitespace-nowrap">
-                                      {primaryGroup ? (
-                                        <div className="space-y-0.5">
-                                          <span
-                                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(
-                                              primaryGroup.status,
-                                            )}`}
-                                          >
-                                            {primaryGroup.status} ·{' '}
-                                            {primaryGroup.remaining_quantity}/
-                                            {primaryGroup.open_quantity}x
-                                          </span>
-                                          <div className="text-xs font-mono-num">
-                                            {primaryGroup.status === 'open' ? (
-                                              <span className="text-(--e-muted)">
-                                                Entry {formatCurrency(primaryGroup.entry_credit)}
-                                              </span>
-                                            ) : (
-                                              <span
-                                                className={
-                                                  primaryGroup.realized_pl >= 0
-                                                    ? 'text-(--e-profit)'
-                                                    : 'text-(--e-loss)'
-                                                }
-                                              >
-                                                P&amp;L{' '}
-                                                {formatSignedCurrency(primaryGroup.realized_pl)}
-                                              </span>
-                                            )}
-                                          </div>
-                                        </div>
-                                      ) : primaryOrder ? (
-                                        <div className="space-y-0.5">
-                                          <span
-                                            className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border capitalize ${statusBadgeClass(
-                                              primaryOrder.status,
-                                            )}`}
-                                          >
-                                            Order {primaryOrder.status}
-                                          </span>
-                                          <div className="text-xs font-mono-num text-(--e-muted)">
-                                            {primaryOrder.quantity}x @{' '}
-                                            {formatCurrency(
-                                              primaryOrder.avg_fill_price ||
-                                                primaryOrder.limit_price,
-                                            )}
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <span className="text-xs text-(--e-muted)">
-                                          Not executed
-                                        </span>
-                                      )}
-                                    </td>
-                                  </tr>
-                                )
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-
-                    {selectedSignal && (
-                      <div className="xl:col-span-5 border-t xl:border-t-0 xl:border-l border-(--e-hairline) min-w-0">
-                        <SignalDetailPanel
-                          signal={selectedSignal}
-                          executionLink={signalExecMap.get(selectedSignal.id)}
-                          onCloseGroup={(tg) => {
-                            closeGroupMutation.reset()
-                            setClosingGroup(tg)
-                          }}
-                          onMarkGroup={(tg) => {
-                            markGroupMutation.reset()
-                            setMarkingGroup(tg)
-                          }}
-                          onCancelOrder={(orderId) => cancelOrderMutation.mutate(orderId)}
-                          cancelingOrderId={cancelingOrderId}
-                          onClose={() => setSelectedSignalId(null)}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* WORKSPACE TAB 3: ORDERS */}
-                {workspaceTab === 'orders' && (
-                  <>
-                    <div className="px-4 py-2.5 border-b border-(--e-hairline) bg-(--e-canvas)/40 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setOrdSubTab('strategy')}
-                          className={`px-3 py-1 rounded-(--r-sm) text-xs font-medium border transition-colors ${
-                            ordSubTab === 'strategy'
-                              ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink)'
-                              : 'border-(--e-hairline) text-(--e-muted) hover:text-(--e-ink)'
-                          }`}
-                        >
-                          Strategy Orders
-                          <span className="ml-1.5 font-mono-num">({orders.length})</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setOrdSubTab('broker')}
-                          className={`inline-flex items-center gap-1 px-3 py-1 rounded-(--r-sm) text-xs font-medium border transition-colors ${
-                            ordSubTab === 'broker'
-                              ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink)'
-                              : 'border-(--e-hairline) text-(--e-muted) hover:text-(--e-ink)'
-                          }`}
-                        >
-                          <span>Broker Orders (Live)</span>
-                          <InfoTip term="broker_orders" />
-                          {brokerOrdersQuery.data && (
-                            <span className="ml-0.5 font-mono-num">
-                              ({brokerOrdersQuery.data.length})
-                            </span>
-                          )}
-                        </button>
-                      </div>
-
-                      {ordSubTab === 'strategy' ? (
-                        <select
-                          value={statusFilter}
-                          onChange={(e) => setStatusFilter(e.target.value)}
-                          aria-label="Filter by status"
-                          className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
-                        >
-                          {ORDER_STATUS_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => brokerOrdersQuery.refetch()}
-                          disabled={brokerOrdersQuery.isFetching}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-xs font-medium text-(--e-ink) disabled:opacity-50 transition-colors"
-                        >
-                          <RefreshCw
-                            className={`w-3.5 h-3.5 ${brokerOrdersQuery.isFetching ? 'animate-spin' : ''}`}
-                          />
-                          Refresh Live Orders
-                        </button>
-                      )}
-                    </div>
-
-                    {ordSubTab === 'strategy' ? (
-                      <OrderTableBody
-                        orders={orders}
-                        isLoading={ordersQuery.isLoading}
-                        showAccountColumn={false}
-                        onCancelOrder={(id) => cancelOrderMutation.mutate(id)}
-                        isCanceling={cancelOrderMutation.isPending}
-                      />
-                    ) : (
-                      <BrokerOrdersTable
-                        orders={brokerOrdersQuery.data ?? []}
-                        isLoading={brokerOrdersQuery.isLoading}
-                        error={
-                          brokerOrdersQuery.isError
-                            ? (brokerOrdersQuery.error as Error).message
-                            : null
-                        }
-                        cancelingBrokerOrderId={cancelingBrokerOrderId}
-                        onCancelBrokerOrder={(brokerOrderId) => {
-                          if (
-                            window.confirm(
-                              `Cancel live broker order ${brokerOrderId} directly at the brokerage?`,
-                            )
-                          ) {
-                            cancelBrokerOrderMutation.mutate({
-                              accountId: selectedAccount.id,
-                              brokerOrderId,
-                            })
-                          }
-                        }}
-                      />
-                    )}
-                  </>
-                )}
-
-                {/* WORKSPACE TAB 4: EQUITY */}
-                {workspaceTab === 'equity' &&
-                  (equitySnapshotsQuery.isLoading ? (
-                    <div className="p-10 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Loading account equity history...
-                    </div>
-                  ) : equitySnapshotsQuery.isError ? (
-                    <div className="p-8 text-center text-sm text-(--e-loss)">
-                      {(equitySnapshotsQuery.error as Error).message ||
-                        'Failed to load equity snapshots.'}
-                    </div>
-                  ) : (
-                    <AccountEquityChart snapshots={equitySnapshotsQuery.data?.snapshots ?? []} />
-                  ))}
-              </div>
-            </div>
+            <AccountDetailView
+              account={selectedAccount}
+              selectedStrategyId={selectedStrategyId}
+              onSelectStrategyId={setSelectedStrategyId}
+              workspaceTab={workspaceTab}
+              onWorkspaceTabChange={setWorkspaceTab}
+              posSubTab={posSubTab}
+              onPosSubTabChange={setPosSubTab}
+              ordSubTab={ordSubTab}
+              onOrdSubTabChange={setOrdSubTab}
+              portfolio={portfolioQuery.data}
+              portfolioLoading={portfolioQuery.isLoading}
+              portfolioFetching={portfolioQuery.isFetching}
+              portfolioError={portfolioQuery.isError}
+              portfolioErrorObj={portfolioQuery.error}
+              onRetryPortfolio={() => portfolioQuery.refetch()}
+              accountBindings={accountBindings}
+              accountStrategiesLoading={accountStrategiesQuery.isLoading}
+              accountStrategiesError={accountStrategiesQuery.isError}
+              accountStrategiesErrorObj={accountStrategiesQuery.error}
+              onRetryAccountStrategies={() => accountStrategiesQuery.refetch()}
+              strategyById={strategyById}
+              accountStrategyStatsById={accountStrategyStatsById}
+              mutatingBindingKey={mutatingBindingKey}
+              detachingBindingKey={detachingBindingKey}
+              onOpenAttachModal={() => setAttachModalOpen(true)}
+              onToggleBindingMode={handleToggleBindingMode}
+              onToggleBindingEnabled={(binding) =>
+                updateBindingMutation.mutate({ binding, enabled: !binding.enabled })
+              }
+              onRequestDetachBinding={(binding, stratName) => {
+                setConfirmError(null)
+                setConfirmAction({
+                  kind: 'detach_strategy',
+                  binding,
+                  stratName,
+                  accountName: selectedAccount.name,
+                })
+              }}
+              openGroupsCount={openGroupsCount}
+              groupStatusFilter={groupStatusFilter}
+              onGroupStatusFilterChange={setGroupStatusFilter}
+              tradeGroups={tradeGroupsQuery.data ?? []}
+              tradeGroupsLoading={tradeGroupsQuery.isLoading}
+              tradeGroupsError={tradeGroupsQuery.isError}
+              tradeGroupsErrorObj={tradeGroupsQuery.error}
+              onRetryTradeGroups={() => tradeGroupsQuery.refetch()}
+              highlightedGroupIds={highlightedGroupIds}
+              onClearHighlight={() => setHighlightedGroupIds([])}
+              deletingGroupId={deletingGroupId}
+              onOpenCloseGroup={(tg) => {
+                closeGroupMutation.reset()
+                setClosingGroup(tg)
+              }}
+              onOpenMarkGroup={(tg) => {
+                markGroupMutation.reset()
+                setMarkingGroup(tg)
+              }}
+              onRequestDeleteGroup={(tg) => {
+                setConfirmError(null)
+                setConfirmAction({ kind: 'delete_group', group: tg })
+              }}
+              activeDriftCount={activeDriftCount}
+              reconciliation={reconciliationQuery.data}
+              reconciliationLoading={reconciliationQuery.isLoading}
+              reconciliationError={reconciliationQuery.isError}
+              reconciliationErrorObj={reconciliationQuery.error}
+              onRetryReconciliation={() => reconciliationQuery.refetch()}
+              onOpenClaimItem={(contractSymbol, deltaQty) => {
+                claimPositionMutation.reset()
+                setClaimingItem({ contractSymbol, deltaQty })
+              }}
+              onMarkReconciliationItem={handleMarkReconciliationItem}
+              signalsLoaded={signalsQuery.data != null}
+              filteredSignals={filteredAndSortedSignals}
+              signalsLoading={signalsQuery.isLoading}
+              signalsError={signalsQuery.isError}
+              signalsErrorObj={signalsQuery.error}
+              onRetrySignals={() => signalsQuery.refetch()}
+              accountRuns={accountRuns}
+              runById={runById}
+              signalExecMap={signalExecMap}
+              onlyExecuted={onlyExecuted}
+              onOnlyExecutedChange={setOnlyExecuted}
+              onlyAffordable={onlyAffordable}
+              onOnlyAffordableChange={setOnlyAffordable}
+              signalSortBy={signalSortBy}
+              onSignalSortByChange={setSignalSortBy}
+              selectedRunId={selectedRunId}
+              onSelectedRunIdChange={setSelectedRunId}
+              selectedSignalId={selectedSignalId}
+              selectedSignal={selectedSignal}
+              onSelectSignal={setSelectedSignalId}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              orders={orders}
+              ordersLoading={ordersQuery.isLoading}
+              ordersError={ordersQuery.isError}
+              ordersErrorObj={ordersQuery.error}
+              onRetryOrders={() => ordersQuery.refetch()}
+              onRequestCancelOrder={handleRequestCancelOrder}
+              onRequestCancelOrderById={handleRequestCancelOrderById}
+              cancelingOrderId={cancelingOrderId}
+              brokerOrders={brokerOrdersQuery.data}
+              brokerOrdersLoading={brokerOrdersQuery.isLoading}
+              brokerOrdersFetching={brokerOrdersQuery.isFetching}
+              brokerOrdersError={
+                brokerOrdersQuery.isError ? (brokerOrdersQuery.error as Error).message : null
+              }
+              onRefreshBrokerOrders={() => brokerOrdersQuery.refetch()}
+              onRequestCancelBrokerOrder={(brokerOrderId) => {
+                setConfirmError(null)
+                setConfirmAction({
+                  kind: 'cancel_broker_order',
+                  accountId: selectedAccount.id,
+                  brokerOrderId,
+                })
+              }}
+              cancelingBrokerOrderId={cancelingBrokerOrderId}
+              equitySnapshots={equitySnapshotsQuery.data?.snapshots ?? []}
+              equityLoading={equitySnapshotsQuery.isLoading}
+              equityError={equitySnapshotsQuery.isError}
+              equityErrorObj={equitySnapshotsQuery.error}
+              onRetryEquity={() => equitySnapshotsQuery.refetch()}
+            />
           )}
         </>
+      )}
+
+      {/* Confirmation Modal for all destructive / high-risk actions */}
+      {confirmAction && (
+        <ConfirmModal
+          title={
+            confirmAction.kind === 'detach_strategy'
+              ? 'Detach Strategy'
+              : confirmAction.kind === 'switch_live_auto'
+                ? 'Enable Auto Execution on Live Account'
+                : confirmAction.kind === 'delete_group'
+                  ? 'Delete Trade Group'
+                  : confirmAction.kind === 'cancel_order'
+                    ? 'Cancel Strategy Order'
+                    : 'Cancel Live Broker Order'
+          }
+          description={
+            confirmAction.kind === 'detach_strategy' ? (
+              <>
+                Detach <strong className="text-(--e-ink)">{confirmAction.stratName}</strong> from{' '}
+                <strong className="text-(--e-ink)">{confirmAction.accountName}</strong>? Existing
+                positions and order history remain intact, but scheduled scans and auto-trading for
+                this binding will stop.
+              </>
+            ) : confirmAction.kind === 'switch_live_auto' ? (
+              <>
+                Switch <strong className="text-(--e-ink)">{confirmAction.stratName}</strong> on live
+                production account{' '}
+                <strong className="text-(--e-ink)">{confirmAction.accountName}</strong> from{' '}
+                <span className="font-mono-num">Signal Only</span> to{' '}
+                <span className="font-mono-num text-(--e-caution)">Auto</span> mode? Automated
+                orders will be submitted directly to your brokerage using real capital.
+              </>
+            ) : confirmAction.kind === 'delete_group' ? (
+              <>
+                Delete trade group{' '}
+                <strong className="font-mono-num text-(--e-ink)">
+                  #{confirmAction.group.id} ({confirmAction.group.symbol})
+                </strong>
+                ? This removes the local ledger entry without placing a broker order.
+              </>
+            ) : confirmAction.kind === 'cancel_order' ? (
+              <>
+                Cancel working order{' '}
+                <strong className="font-mono-num text-(--e-ink)">{confirmAction.label}</strong> at
+                the brokerage?
+              </>
+            ) : (
+              <>
+                Cancel live broker order{' '}
+                <strong className="font-mono-num text-(--e-ink)">
+                  {confirmAction.brokerOrderId}
+                </strong>{' '}
+                directly at the brokerage?
+              </>
+            )
+          }
+          confirmLabel={
+            confirmAction.kind === 'detach_strategy'
+              ? 'Detach'
+              : confirmAction.kind === 'switch_live_auto'
+                ? 'Enable Auto Mode'
+                : confirmAction.kind === 'delete_group'
+                  ? 'Delete'
+                  : 'Cancel Order'
+          }
+          tone={confirmAction.kind === 'switch_live_auto' ? 'caution' : 'danger'}
+          isPending={isConfirmPending}
+          error={confirmError}
+          onConfirm={handleConfirmAction}
+          onClose={() => {
+            setConfirmAction(null)
+            setConfirmError(null)
+          }}
+        />
       )}
 
       {closingGroup && selectedAccount && (
@@ -2356,428 +1248,6 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
           onClose={() => setAttachModalOpen(false)}
         />
       )}
-    </div>
-  )
-}
-
-interface OrderHistorySectionProps {
-  orders: TradeOrder[]
-  isLoading: boolean
-  showAccountColumn: boolean
-  accounts?: BrokerAccount[]
-  statusFilter: string
-  onStatusFilterChange: (status: string) => void
-  onJumpToAccount?: (accountId: number) => void
-  onCancelOrder: (id: number) => void
-  isCanceling: boolean
-}
-
-function OrderHistorySection({
-  orders,
-  isLoading,
-  showAccountColumn,
-  accounts,
-  statusFilter,
-  onStatusFilterChange,
-  onJumpToAccount,
-  onCancelOrder,
-  isCanceling,
-}: OrderHistorySectionProps) {
-  return (
-    <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
-      <div className="px-4 py-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <h3 className="font-serif-editorial text-lg text-(--e-ink)">Orders</h3>
-          <span className="text-xs font-mono-num text-(--e-muted)">
-            {orders.length} order{orders.length === 1 ? '' : 's'}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {showAccountColumn && accounts && accounts.length > 0 && onJumpToAccount && (
-            <select
-              value=""
-              onChange={(e) => {
-                const val = Number(e.target.value)
-                if (val > 0) onJumpToAccount(val)
-              }}
-              aria-label="Jump to account"
-              className="px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) focus:outline-none focus:border-(--e-hairline-strong)"
-            >
-              <option value="">Jump to Account...</option>
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name} ({acc.env === 'production' ? 'Live' : 'Sandbox'})
-                </option>
-              ))}
-            </select>
-          )}
-
-          <select
-            value={statusFilter}
-            onChange={(e) => onStatusFilterChange(e.target.value)}
-            aria-label="Filter by status"
-            className="px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-hairline-strong)"
-          >
-            {ORDER_STATUS_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      <OrderTableBody
-        orders={orders}
-        isLoading={isLoading}
-        showAccountColumn={showAccountColumn}
-        onJumpToAccount={onJumpToAccount}
-        onCancelOrder={onCancelOrder}
-        isCanceling={isCanceling}
-      />
-    </div>
-  )
-}
-
-function OrderTableBody({
-  orders,
-  isLoading,
-  showAccountColumn,
-  onJumpToAccount,
-  onCancelOrder,
-  isCanceling,
-}: {
-  orders: TradeOrder[]
-  isLoading: boolean
-  showAccountColumn: boolean
-  onJumpToAccount?: (accountId: number) => void
-  onCancelOrder: (id: number) => void
-  isCanceling: boolean
-}) {
-  if (isLoading) {
-    return (
-      <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-        <Loader2 className="w-4 h-4 animate-spin" />
-        Loading orders...
-      </div>
-    )
-  }
-
-  if (orders.length === 0) {
-    return (
-      <div className="p-8 text-center text-sm text-(--e-muted)">
-        No orders match the current filter.
-      </div>
-    )
-  }
-
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm text-left border-collapse">
-        <thead>
-          <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-            <th className="pl-4 pr-3 py-2.5 font-medium">Broker ID</th>
-            {showAccountColumn && <th className="px-3 py-2.5 font-medium">Account</th>}
-            <th className="px-3 py-2.5 font-medium">Strategy</th>
-            <th className="px-3 py-2.5 font-medium">Ticker / Legs</th>
-            <th className="px-3 py-2.5 font-medium">Exp</th>
-            <th className="px-3 py-2.5 font-medium text-right">Qty</th>
-            <th className="px-3 py-2.5 font-medium text-right">Price / Fill</th>
-            <th className="px-3 py-2.5 font-medium">
-              <span className="inline-flex items-center gap-1">
-                Trigger <InfoTip term="order_trigger" />
-              </span>
-            </th>
-            <th className="px-3 py-2.5 font-medium">Status</th>
-            <th className="pl-3 pr-4 py-2.5 font-medium text-right">Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {orders.map((ord: TradeOrder) => (
-            <tr
-              key={ord.id}
-              className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors"
-            >
-              <td className="pl-4 pr-3 py-2.5 font-mono-num text-(--e-ink) whitespace-nowrap">
-                {ord.broker_order_id || '—'}
-              </td>
-              {showAccountColumn && (
-                <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
-                  {ord.broker_account_id != null && onJumpToAccount ? (
-                    <button
-                      type="button"
-                      onClick={() => onJumpToAccount(ord.broker_account_id as number)}
-                      className="hover:text-(--e-ink) hover:underline text-left"
-                    >
-                      {ord.broker_account_name || `Account #${ord.broker_account_id}`}
-                    </button>
-                  ) : (
-                    ord.broker_account_name || '—'
-                  )}
-                </td>
-              )}
-              <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
-                {ord.strategy_name || 'Manual'}
-              </td>
-              <td className="px-3 py-2.5 whitespace-nowrap">
-                <span className="font-semibold text-(--e-ink)">{ord.symbol}</span>{' '}
-                {ord.order_intent === 'close' && (
-                  <span className="inline-flex px-1.5 py-0.5 mr-1 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs uppercase text-(--e-caution)">
-                    CLOSE
-                  </span>
-                )}
-                <span className="font-mono-num text-(--e-muted)">
-                  {formatLegsSummary(ord.legs)}
-                </span>
-              </td>
-              <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
-                {ord.expiration || '—'}
-              </td>
-              <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
-                {(ord.filled_quantity ?? 0) > 0 && (ord.filled_quantity ?? 0) < ord.quantity
-                  ? `${ord.filled_quantity} / ${ord.quantity}`
-                  : ord.quantity}
-              </td>
-              <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                {(() => {
-                  const cfTag = inferOrderCashflowTag(ord)
-                  const isMarket = ord.order_type?.toLowerCase() === 'market'
-                  return (
-                    <>
-                      <span className="text-(--e-secondary)">
-                        {isMarket ? 'Market' : `$${ord.limit_price.toFixed(2)} ${cfTag}`}
-                      </span>
-                      {ord.avg_fill_price > 0 && (
-                        <span className="text-(--e-profit) ml-1.5">
-                          / ${ord.avg_fill_price.toFixed(2)} {cfTag}
-                        </span>
-                      )}
-                    </>
-                  )
-                })()}
-              </td>
-              <td className="px-3 py-2.5 text-(--e-muted) whitespace-nowrap">
-                {formatTriggerSourceLabel(ord.trigger_source)}
-              </td>
-              <td className="px-3 py-2.5 whitespace-nowrap">
-                <span
-                  className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num uppercase border ${statusBadgeClass(
-                    ord.status,
-                  )}`}
-                  title={ord.error_msg || undefined}
-                >
-                  {ord.status}
-                </span>
-              </td>
-              <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                {isCancelableStatus(ord.status) && ord.broker_order_id ? (
-                  <button
-                    type="button"
-                    onClick={() => onCancelOrder(ord.id)}
-                    disabled={isCanceling}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/40 transition-colors"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    Cancel
-                  </button>
-                ) : (
-                  <span className="text-(--e-muted)">—</span>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-function BrokerOrdersTable({
-  orders,
-  isLoading,
-  error,
-  cancelingBrokerOrderId,
-  onCancelBrokerOrder,
-}: {
-  orders: BrokerAccountOrder[]
-  isLoading: boolean
-  error: string | null
-  cancelingBrokerOrderId: string | null
-  onCancelBrokerOrder: (brokerOrderId: string) => void
-}) {
-  if (isLoading) {
-    return (
-      <div className="p-8 text-center text-sm text-(--e-muted) flex items-center justify-center gap-2">
-        <Loader2 className="w-4 h-4 animate-spin" />
-        Fetching live orders from brokerage...
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="p-8 text-center text-sm text-(--e-loss)">
-        Unable to load live broker orders: {error}
-      </div>
-    )
-  }
-
-  if (orders.length === 0) {
-    return (
-      <div className="p-8 text-center text-sm text-(--e-muted)">
-        No recent broker orders returned by the brokerage for this account.
-      </div>
-    )
-  }
-
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm text-left border-collapse">
-        <thead>
-          <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-            <th className="pl-4 pr-3 py-2.5 font-medium">Broker ID / Time</th>
-            <th className="px-3 py-2.5 font-medium">Source</th>
-            <th className="px-3 py-2.5 font-medium">Symbol / Legs</th>
-            <th className="px-3 py-2.5 font-medium">Type / TIF</th>
-            <th className="px-3 py-2.5 font-medium text-right">Qty</th>
-            <th className="px-3 py-2.5 font-medium text-right">Limit / Fill</th>
-            <th className="px-3 py-2.5 font-medium">Status</th>
-            <th className="pl-3 pr-4 py-2.5 font-medium text-right">Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {orders.map((ord) => {
-            const isLinked = ord.local_order_id != null && ord.local_order_id > 0
-            const cancelable = isCancelableStatus(ord.status)
-            const displaySymbol = ord.option_symbol || ord.symbol || 'Multi-Leg'
-            return (
-              <tr
-                key={ord.id}
-                className="border-b last:border-b-0 border-(--e-hairline) hover:bg-(--e-row-active) transition-colors align-top"
-              >
-                <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
-                  <div
-                    className="font-mono-num text-xs text-(--e-ink) max-w-[140px] truncate"
-                    title={ord.id}
-                  >
-                    {ord.id}
-                  </div>
-                  <div className="font-mono-num text-xs text-(--e-muted)">
-                    {formatShortDateTime(ord.create_date || ord.transaction_date)}
-                  </div>
-                </td>
-                <td className="px-3 py-2.5 whitespace-nowrap">
-                  {isLinked ? (
-                    <div className="space-y-0.5">
-                      <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) border border-(--e-profit)/35 bg-(--e-profit-fill) font-mono-num text-xs text-(--e-profit)">
-                        LazyOption #{ord.local_order_id}
-                      </span>
-                      {ord.local_strategy_name && (
-                        <div className="text-xs text-(--e-secondary) truncate max-w-[160px]">
-                          {ord.local_strategy_name}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) font-mono-num text-xs text-(--e-caution)">
-                      External / Manual
-                    </span>
-                  )}
-                </td>
-                <td className="px-3 py-2.5">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="font-mono-num font-medium text-(--e-ink)">
-                      {displaySymbol}
-                    </span>
-                    {ord.side && (
-                      <span className="inline-flex px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs uppercase text-(--e-secondary)">
-                        {ord.side}
-                      </span>
-                    )}
-                    {ord.class && (
-                      <span className="text-xs font-mono-num uppercase text-(--e-muted)">
-                        {ord.class}
-                      </span>
-                    )}
-                  </div>
-                  {ord.legs && ord.legs.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {ord.legs.map((leg, idx) => (
-                        <span
-                          key={leg.id || `${leg.symbol}-${idx}`}
-                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary)"
-                        >
-                          <span className="uppercase">{leg.side}</span>
-                          <span>{leg.quantity}x</span>
-                          <span className="text-(--e-ink)">{leg.symbol}</span>
-                          {leg.avg_fill_price != null && leg.avg_fill_price > 0 && (
-                            <span className="text-(--e-profit)">
-                              @${leg.avg_fill_price.toFixed(2)}
-                            </span>
-                          )}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </td>
-                <td className="px-3 py-2.5 font-mono-num text-xs uppercase text-(--e-secondary) whitespace-nowrap">
-                  {ord.type || '—'}
-                  {ord.duration ? ` · ${ord.duration}` : ''}
-                </td>
-                <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                  {ord.exec_quantity > 0 && ord.exec_quantity < ord.quantity
-                    ? `${ord.exec_quantity} / ${ord.quantity}`
-                    : ord.quantity}
-                </td>
-                <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
-                  <span className="text-(--e-secondary)">
-                    {ord.price > 0
-                      ? `$${ord.price.toFixed(2)}`
-                      : ord.type === 'market'
-                        ? 'Market'
-                        : '—'}
-                  </span>
-                  {ord.avg_fill_price > 0 && (
-                    <span className="text-(--e-profit) ml-1.5">
-                      / ${ord.avg_fill_price.toFixed(2)}
-                    </span>
-                  )}
-                </td>
-                <td className="px-3 py-2.5 whitespace-nowrap">
-                  <span
-                    className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num uppercase border ${statusBadgeClass(
-                      ord.status,
-                    )}`}
-                    title={ord.reason || undefined}
-                  >
-                    {ord.status}
-                  </span>
-                </td>
-                <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                  {cancelable ? (
-                    <button
-                      type="button"
-                      disabled={cancelingBrokerOrderId === ord.id}
-                      onClick={() => onCancelBrokerOrder(ord.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary) hover:text-(--e-loss) hover:border-(--e-loss)/40 disabled:opacity-50 transition-colors"
-                    >
-                      {cancelingBrokerOrderId === ord.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <XCircle className="w-3.5 h-3.5" />
-                      )}
-                      Cancel
-                    </button>
-                  ) : (
-                    <span className="text-(--e-muted)">—</span>
-                  )}
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
     </div>
   )
 }
