@@ -36,6 +36,11 @@ export const GLOSSARY = {
     title: 'Max Drawdown (Max DD)',
     description: 'Largest peak-to-trough percentage decline in account equity during the replay.',
   },
+  max_drawdown_usd: {
+    title: 'Max Drawdown (USD)',
+    description:
+      'Largest peak-to-trough dollar decline in account equity during the replay. Independent of arbitrary Initial Cash for fixed-size backtests.',
+  },
   win_rate: {
     title: 'Win Rate',
     description: 'Percentage of closed trades that finished with a positive realized P&L.',
@@ -49,6 +54,11 @@ export const GLOSSARY = {
     title: 'Execution & Hold',
     description:
       'Filled entry orders out of total entry attempts (excluding missed/canceled orders), plus average position holding time.',
+  },
+  sharpe_ratio: {
+    title: 'Sharpe Ratio',
+    description:
+      'Annualized risk-adjusted return computed from daily equity returns (rf = 0, standard for zero-interest margin/overlay backtests). Higher values indicate smoother returns per unit of volatility.',
   },
   sharpe_sortino: {
     title: 'Sharpe & Sortino Ratio',

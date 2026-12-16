@@ -33,7 +33,6 @@ import {
 import { queryKeys } from '../../lib/queryKeys'
 import {
   mergeSearchParams,
-  parseAllowedInt,
   parseCsvParam,
   parseEnumParam,
   parsePositiveInt,
@@ -62,13 +61,19 @@ const STATUS_OPTIONS: readonly SegmentedOption<StatusFilter>[] = [
 const SORT_DIRS = ['asc', 'desc'] as const
 const PAGE_SIZE = 50
 type BatchModalMode = null | 'add_tags' | 'remove_tags' | 'delete'
+type ColumnsMode = 'core' | 'all'
 
-const MIN_TRADES_OPTIONS = [0, 10, 30] as const
-const MIN_TRADES_SEGMENTS: readonly SegmentedOption<string>[] = [
-  { value: '0', label: 'All' },
-  { value: '10', label: '≥10' },
-  { value: '30', label: '≥30' },
+const COLUMNS_MODE_STORAGE_KEY = 'lazyoption:experiments-columns'
+const COLUMN_MODE_OPTIONS: readonly SegmentedOption<ColumnsMode>[] = [
+  { value: 'core', label: 'Core' },
+  { value: 'all', label: 'All' },
 ]
+const ALL_ONLY_SORT_FIELDS = new Set<ExperimentListSortBy>([
+  'total_return_pct',
+  'romad',
+  'expectancy',
+  'avg_ror_pct',
+])
 
 const SORT_OPTIONS: [ExperimentListSortBy, string][] = [
   ['created_at', 'Newest'],
@@ -115,6 +120,7 @@ function SortHeader({
   sortDir,
   onSort,
   align = 'left',
+  className = '',
   children,
 }: {
   label: string
@@ -123,13 +129,16 @@ function SortHeader({
   sortDir: 'asc' | 'desc'
   onSort: (f: ExperimentListSortBy) => void
   align?: 'left' | 'right'
+  className?: string
   children?: React.ReactNode
 }) {
   const active = sortBy === field
   const Icon = !active ? ArrowUpDown : sortDir === 'asc' ? ArrowUp : ArrowDown
   return (
     <th
-      className={`py-3 pr-4 font-medium ${align === 'right' ? 'text-right' : ''}`}
+      className={`py-3 px-3 font-medium whitespace-nowrap border-b border-(--e-hairline) ${
+        align === 'right' ? 'text-right' : ''
+      } ${className}`}
       aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
     >
       <span className={`inline-flex items-center gap-1 ${align === 'right' ? 'justify-end' : ''}`}>
@@ -199,9 +208,26 @@ export function ExperimentsView() {
     SORT_DIRS,
     defaultSortDirFor(sortBy),
   )
-  const minTrades = parseAllowedInt(searchParams.get('min_trades'), MIN_TRADES_OPTIONS, 0)
   const page = parsePositiveInt(searchParams.get('page')) ?? 1
   const offset = (page - 1) * PAGE_SIZE
+  const [columnsMode, setColumnsModeState] = useState<ColumnsMode>(() => {
+    if (ALL_ONLY_SORT_FIELDS.has(sortBy)) return 'all'
+    try {
+      return localStorage.getItem(COLUMNS_MODE_STORAGE_KEY) === 'all' ? 'all' : 'core'
+    } catch {
+      return 'core'
+    }
+  })
+
+  const setColumnsMode = (next: ColumnsMode) => {
+    setColumnsModeState(next)
+    try {
+      localStorage.setItem(COLUMNS_MODE_STORAGE_KEY, next)
+    } catch {
+      // ignore storage errors
+    }
+  }
+  const showAllColumns = columnsMode === 'all'
 
   useEffect(() => {
     saveListSearch('experiments', location.search)
@@ -239,10 +265,6 @@ export function ExperimentsView() {
     })
   }
 
-  const setMinTrades = (value: (typeof MIN_TRADES_OPTIONS)[number]) => {
-    updateSearchParams({ min_trades: value === 0 ? null : String(value), page: null })
-  }
-
   const setPageOffset = (nextOffset: number) => {
     const nextPage = Math.floor(Math.max(0, nextOffset) / PAGE_SIZE) + 1
     updateSearchParams({ page: nextPage <= 1 ? null : String(nextPage) })
@@ -253,7 +275,6 @@ export function ExperimentsView() {
       q: null,
       status: null,
       tags: null,
-      min_trades: null,
       page: null,
     })
   }
@@ -263,7 +284,6 @@ export function ExperimentsView() {
     status: statusFilter !== 'all' ? statusFilter : undefined,
     sort_by: sortBy,
     sort_dir: sortDir,
-    min_trades: minTrades > 0 ? minTrades : undefined,
     tags: selectedTags.length > 0 ? selectedTags : undefined,
     limit: PAGE_SIZE,
     offset,
@@ -387,8 +407,7 @@ export function ExperimentsView() {
     }
   }
 
-  const hasActiveFilters =
-    search.trim() !== '' || statusFilter !== 'all' || selectedTags.length > 0 || minTrades > 0
+  const hasActiveFilters = search.trim() !== '' || statusFilter !== 'all' || selectedTags.length > 0
   const showControls =
     totalExperiments > 0 || experiments.length > 0 || hasActiveFilters || allTags.length > 0
 
@@ -462,6 +481,9 @@ export function ExperimentsView() {
                   value={sortBy}
                   onChange={(e) => {
                     const f = e.target.value as ExperimentListSortBy
+                    if (ALL_ONLY_SORT_FIELDS.has(f) && columnsMode === 'core') {
+                      setColumnsMode('all')
+                    }
                     setSort(f, defaultSortDirFor(f))
                   }}
                   className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
@@ -483,15 +505,13 @@ export function ExperimentsView() {
               </label>
 
               <div className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
-                <span>Min trades</span>
+                <span>Columns</span>
                 <SegmentedControl
-                  value={String(minTrades)}
-                  options={MIN_TRADES_SEGMENTS}
-                  onChange={(val) =>
-                    setMinTrades(Number(val) as (typeof MIN_TRADES_OPTIONS)[number])
-                  }
+                  value={columnsMode}
+                  options={COLUMN_MODE_OPTIONS}
+                  onChange={setColumnsMode}
                   size="sm"
-                  ariaLabel="Filter by minimum trades"
+                  ariaLabel="Toggle experiment table columns"
                 />
               </div>
 
@@ -677,10 +697,10 @@ export function ExperimentsView() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm border-collapse">
+            <table className="w-full text-left text-sm border-separate border-spacing-0">
               <thead>
-                <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                  <th className="py-3 pl-4 pr-2 font-medium w-8">
+                <tr className="text-xs text-(--e-muted)">
+                  <th className="sticky left-0 z-20 w-10 min-w-10 bg-(--e-surface) border-b border-(--e-hairline) py-3 pl-4 pr-2 font-medium">
                     <input
                       type="checkbox"
                       checked={allVisibleSelected}
@@ -698,10 +718,37 @@ export function ExperimentsView() {
                     sortBy={sortBy}
                     sortDir={sortDir}
                     onSort={handleSort}
+                    className={`sticky left-10 z-20 bg-(--e-surface) pl-2 pr-4 min-w-[220px] max-w-[260px]${
+                      showAllColumns ? ' border-r border-(--e-hairline)' : ''
+                    }`}
                   />
-                  <th className="py-3 pr-4 font-medium">Strategy &amp; Period</th>
+                  <th className="py-3 px-3 font-medium whitespace-nowrap border-b border-(--e-hairline)">
+                    Strategy &amp; Period
+                  </th>
                   <SortHeader
-                    label="Net P&L / RoMC"
+                    label="Net P&L"
+                    field="realized_pl"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                    align="right"
+                  >
+                    <InfoTip term="realized_pl" />
+                  </SortHeader>
+                  {showAllColumns && (
+                    <SortHeader
+                      label="Acct %"
+                      field="total_return_pct"
+                      sortBy={sortBy}
+                      sortDir={sortDir}
+                      onSort={handleSort}
+                      align="right"
+                    >
+                      <InfoTip term="total_return" />
+                    </SortHeader>
+                  )}
+                  <SortHeader
+                    label="RoMC"
                     field="romc_pct"
                     sortBy={sortBy}
                     sortDir={sortDir}
@@ -710,18 +757,38 @@ export function ExperimentsView() {
                   >
                     <InfoTip term="romc" />
                   </SortHeader>
+                  {showAllColumns && (
+                    <th className="py-3 px-3 font-medium text-right whitespace-nowrap border-b border-(--e-hairline)">
+                      <span className="inline-flex items-center justify-end gap-1">
+                        <span>Peak Margin</span>
+                        <InfoTip term="peak_margin" />
+                      </span>
+                    </th>
+                  )}
                   <SortHeader
-                    label="Sharpe / RoMaD"
+                    label="Sharpe"
                     field="sharpe_ratio"
                     sortBy={sortBy}
                     sortDir={sortDir}
                     onSort={handleSort}
                     align="right"
                   >
-                    <InfoTip term="romad" />
+                    <InfoTip term="sharpe_ratio" />
                   </SortHeader>
+                  {showAllColumns && (
+                    <SortHeader
+                      label="RoMaD"
+                      field="romad"
+                      sortBy={sortBy}
+                      sortDir={sortDir}
+                      onSort={handleSort}
+                      align="right"
+                    >
+                      <InfoTip term="romad" />
+                    </SortHeader>
+                  )}
                   <SortHeader
-                    label="Profit Factor"
+                    label="PF"
                     field="profit_factor"
                     sortBy={sortBy}
                     sortDir={sortDir}
@@ -738,42 +805,87 @@ export function ExperimentsView() {
                     onSort={handleSort}
                     align="right"
                   >
-                    <InfoTip term="max_drawdown" />
+                    <InfoTip term="max_drawdown_usd" />
                   </SortHeader>
+                  {showAllColumns && (
+                    <th className="py-3 px-3 font-medium text-right whitespace-nowrap border-b border-(--e-hairline)">
+                      <span className="inline-flex items-center justify-end gap-1">
+                        <span>DD %</span>
+                        <InfoTip term="max_drawdown" />
+                      </span>
+                    </th>
+                  )}
                   <SortHeader
-                    label="Expectancy"
-                    field="expectancy"
+                    label="Win %"
+                    field="win_rate"
                     sortBy={sortBy}
                     sortDir={sortDir}
                     onSort={handleSort}
                     align="right"
                   >
-                    <InfoTip term="avg_ror" />
+                    <InfoTip term="win_rate" />
                   </SortHeader>
-                  <th className="py-3 pr-4 font-medium">Status</th>
-                  <th className="py-3 pl-2 pr-5 font-medium text-right">Actions</th>
+                  <SortHeader
+                    label="Trades"
+                    field="closed_trades"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                    align="right"
+                  />
+                  {showAllColumns && (
+                    <SortHeader
+                      label="Exp / Trade"
+                      field="expectancy"
+                      sortBy={sortBy}
+                      sortDir={sortDir}
+                      onSort={handleSort}
+                      align="right"
+                    >
+                      <InfoTip term="expectancy" />
+                    </SortHeader>
+                  )}
+                  {showAllColumns && (
+                    <SortHeader
+                      label="Avg RoR"
+                      field="avg_ror_pct"
+                      sortBy={sortBy}
+                      sortDir={sortDir}
+                      onSort={handleSort}
+                      align="right"
+                    >
+                      <InfoTip term="avg_ror" />
+                    </SortHeader>
+                  )}
+                  <th className="py-3 px-3 font-medium whitespace-nowrap border-b border-(--e-hairline)">
+                    Status
+                  </th>
+                  <th className="py-3 pl-2 pr-4 font-medium text-right whitespace-nowrap border-b border-(--e-hairline)">
+                    Actions
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-(--e-hairline)">
+              <tbody>
                 {experiments.map((exp) => {
                   const stratSummary = summarizeStrategies(exp)
                   const done = exp.status === 'completed'
                   const ext = Boolean(exp.has_extended_metrics)
                   const hasMargin = ext && (exp.peak_collateral ?? 0) > 0
-                  const isRiskPct = exp.sizing_mode === 'risk_pct'
                   const badge = sizingBadge(exp.sizing_mode)
                   const allWins = (exp.losses ?? 0) === 0 && (exp.wins ?? 0) > 0
                   const expTags = exp.tags ?? []
                   const isDeletingRow =
                     deleteMutation.isPending && deleteMutation.variables === exp.id
+                  const cellBorder = 'border-b border-(--e-hairline) group-last:border-b-0'
+                  const metricCell = `${cellBorder} py-3.5 px-3 font-mono-num text-right whitespace-nowrap align-middle`
                   return (
                     <tr
                       key={exp.id}
                       onClick={() => navigate(`/experiments/${exp.id}`, { state: detailNavState })}
-                      className="cursor-pointer hover:bg-(--e-row-active) transition-colors"
+                      className="group cursor-pointer hover:bg-(--e-subtle) transition-colors"
                     >
                       <td
-                        className="py-3.5 pl-4 pr-2 w-8 cursor-default"
+                        className={`sticky left-0 z-10 w-10 min-w-10 bg-(--e-surface) group-hover:bg-(--e-subtle) transition-colors ${cellBorder} py-3.5 pl-4 pr-2 cursor-default align-middle`}
                         onClick={(e) => e.stopPropagation()}
                         onKeyDown={(e) => e.stopPropagation()}
                       >
@@ -785,12 +897,16 @@ export function ExperimentsView() {
                           className="w-4 h-4 accent-(--e-ink) cursor-pointer"
                         />
                       </td>
-                      <td className="py-3.5 pl-2 pr-4 min-w-[220px]">
+                      <td
+                        className={`sticky left-10 z-10 bg-(--e-surface) group-hover:bg-(--e-subtle) transition-colors ${cellBorder} py-3.5 pl-2 pr-4 min-w-[220px] max-w-[260px] align-middle${
+                          showAllColumns ? ' border-r border-(--e-hairline)' : ''
+                        }`}
+                      >
                         <Link
                           to={`/experiments/${exp.id}`}
                           state={detailNavState}
                           onClick={(e) => e.stopPropagation()}
-                          className="font-medium text-(--e-ink) hover:underline block truncate max-w-xs"
+                          className="font-medium text-(--e-ink) hover:underline block truncate max-w-[230px]"
                         >
                           {exp.name}
                         </Link>
@@ -826,7 +942,7 @@ export function ExperimentsView() {
                         )}
                       </td>
 
-                      <td className="py-3.5 pr-4 whitespace-nowrap">
+                      <td className={`${cellBorder} py-3.5 px-3 whitespace-nowrap align-middle`}>
                         <div className="font-mono-num text-(--e-ink) flex items-center gap-2">
                           <span>{stratSummary.symbols}</span>
                           {badge && (
@@ -841,95 +957,158 @@ export function ExperimentsView() {
                         </div>
                       </td>
 
-                      <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
+                      <td className={metricCell}>
                         {done ? (
-                          <>
-                            <div className={pnlToneClass(exp.realized_pl)}>
-                              {formatSignedCurrency(exp.realized_pl)}
-                            </div>
-                            <div className="text-xs text-(--e-muted) mt-0.5">
-                              {hasMargin && !isRiskPct
-                                ? `RoMC ${fmtSignedPct(exp.romc_pct ?? 0, 0)} · Peak ${formatCurrency(exp.peak_collateral ?? 0)}`
-                                : `Acct ${fmtSignedPct(exp.total_return_pct, 2)}`}
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-(--e-muted)">—</span>
-                        )}
-                      </td>
-
-                      <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
-                        {done && ext ? (
-                          <>
-                            <div className="text-(--e-ink)">
-                              {(exp.sharpe_ratio ?? 0).toFixed(2)}
-                            </div>
-                            <div className="text-xs text-(--e-muted) mt-0.5">
-                              RoMaD {(exp.romad ?? 0).toFixed(1)}x
-                            </div>
-                          </>
-                        ) : (
-                          <span className="text-(--e-muted)">—</span>
-                        )}
-                      </td>
-
-                      <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
-                        {done && ext ? (
-                          <>
-                            <div className="text-(--e-ink)">
-                              {allWins ? '∞' : (exp.profit_factor ?? 0).toFixed(2)}
-                            </div>
-                            <div className="text-xs text-(--e-muted) mt-0.5">
-                              {((exp.win_rate ?? 0) * 100).toFixed(1)}% · {exp.closed_trades ?? 0}{' '}
-                              trades
-                            </div>
-                          </>
-                        ) : done ? (
-                          <div className="text-xs text-(--e-muted)">{exp.orders_filled} fills</div>
-                        ) : (
-                          <span className="text-(--e-muted)">—</span>
-                        )}
-                      </td>
-
-                      <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
-                        {done && ext ? (
-                          <>
-                            <div className="text-(--e-loss)">
-                              -{formatCurrency(exp.max_drawdown_usd ?? 0)}
-                            </div>
-                            <div className="text-xs text-(--e-muted) mt-0.5">
-                              {hasMargin && !isRiskPct
-                                ? `-${(exp.max_dd_margin_pct ?? 0).toFixed(1)}% margin`
-                                : `-${exp.max_drawdown_pct.toFixed(2)}% acct`}
-                            </div>
-                          </>
-                        ) : done ? (
-                          <span className="text-(--e-secondary)">
-                            -{exp.max_drawdown_pct.toFixed(2)}%
+                          <span className={pnlToneClass(exp.realized_pl)}>
+                            {formatSignedCurrency(exp.realized_pl)}
                           </span>
                         ) : (
                           <span className="text-(--e-muted)">—</span>
                         )}
                       </td>
 
-                      <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
-                        {done && ext ? (
-                          <>
-                            <div className={pnlToneClass(exp.expectancy ?? 0)}>
-                              {formatSignedCurrency(exp.expectancy ?? 0)} / trade
-                            </div>
-                            <div className="text-xs text-(--e-muted) mt-0.5">
-                              RoR {fmtSignedPct(exp.avg_ror_pct ?? 0, 1)}
-                            </div>
-                          </>
+                      {showAllColumns && (
+                        <td className={metricCell}>
+                          {done ? (
+                            <span className={pnlToneClass(exp.total_return_pct)}>
+                              {fmtSignedPct(exp.total_return_pct, 2)}
+                            </span>
+                          ) : (
+                            <span className="text-(--e-muted)">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      <td className={metricCell}>
+                        {done && hasMargin ? (
+                          <span className={pnlToneClass(exp.romc_pct ?? 0)}>
+                            {fmtSignedPct(exp.romc_pct ?? 0, 1)}
+                          </span>
                         ) : (
                           <span className="text-(--e-muted)">—</span>
                         )}
                       </td>
 
-                      <td className="py-3.5 pr-4 whitespace-nowrap">
-                        <div className="flex flex-col gap-1.5 min-w-[132px]">
+                      {showAllColumns && (
+                        <td className={metricCell}>
+                          {done && hasMargin ? (
+                            <span className="text-(--e-secondary)">
+                              {formatCurrency(exp.peak_collateral ?? 0)}
+                            </span>
+                          ) : (
+                            <span className="text-(--e-muted)">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      <td className={metricCell}>
+                        {done && ext ? (
+                          <span className="text-(--e-ink)">
+                            {(exp.sharpe_ratio ?? 0).toFixed(2)}
+                          </span>
+                        ) : (
+                          <span className="text-(--e-muted)">—</span>
+                        )}
+                      </td>
+
+                      {showAllColumns && (
+                        <td className={metricCell}>
+                          {done && ext ? (
+                            <span className="text-(--e-ink)">{(exp.romad ?? 0).toFixed(1)}x</span>
+                          ) : (
+                            <span className="text-(--e-muted)">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      <td className={metricCell}>
+                        {done && ext ? (
+                          <span className="text-(--e-ink)">
+                            {allWins ? '∞' : (exp.profit_factor ?? 0).toFixed(2)}
+                          </span>
+                        ) : (
+                          <span className="text-(--e-muted)">—</span>
+                        )}
+                      </td>
+
+                      <td className={metricCell}>
+                        {done && ext ? (
+                          <span className="text-(--e-loss)">
+                            -{formatCurrency(exp.max_drawdown_usd ?? 0)}
+                          </span>
+                        ) : (
+                          <span className="text-(--e-muted)">—</span>
+                        )}
+                      </td>
+
+                      {showAllColumns && (
+                        <td className={metricCell}>
+                          {done ? (
+                            <span className="text-(--e-loss)">
+                              -{exp.max_drawdown_pct.toFixed(2)}%
+                            </span>
+                          ) : (
+                            <span className="text-(--e-muted)">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      <td className={metricCell}>
+                        {done && ext ? (
+                          <span className="text-(--e-ink)">
+                            {((exp.win_rate ?? 0) * 100).toFixed(1)}%
+                          </span>
+                        ) : (
+                          <span className="text-(--e-muted)">—</span>
+                        )}
+                      </td>
+
+                      <td className={metricCell}>
+                        {done && ext ? (
+                          <span className="text-(--e-ink)">
+                            {(exp.closed_trades ?? 0).toLocaleString('en-US')}
+                          </span>
+                        ) : done ? (
+                          <span className="text-(--e-muted)">{exp.orders_filled} fills</span>
+                        ) : (
+                          <span className="text-(--e-muted)">—</span>
+                        )}
+                      </td>
+
+                      {showAllColumns && (
+                        <td className={metricCell}>
+                          {done && ext ? (
+                            <span className={pnlToneClass(exp.expectancy ?? 0)}>
+                              {formatSignedCurrency(exp.expectancy ?? 0)}
+                            </span>
+                          ) : (
+                            <span className="text-(--e-muted)">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      {showAllColumns && (
+                        <td className={metricCell}>
+                          {done && ext ? (
+                            <span className={pnlToneClass(exp.avg_ror_pct ?? 0)}>
+                              {fmtSignedPct(exp.avg_ror_pct ?? 0, 1)}
+                            </span>
+                          ) : (
+                            <span className="text-(--e-muted)">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      <td className={`${cellBorder} py-3.5 px-3 whitespace-nowrap align-middle`}>
+                        <div
+                          className={`flex flex-col gap-1.5${
+                            exp.status === 'running' ? ' min-w-[116px]' : ''
+                          }`}
+                        >
                           <span
+                            title={
+                              done ? `Completed in ${formatDuration(exp.elapsed_ms)}` : undefined
+                            }
                             className={`inline-flex items-center gap-1 self-start px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
                               exp.status,
                             )}`}
@@ -963,16 +1142,11 @@ export function ExperimentsView() {
                               </div>
                             </div>
                           )}
-                          {done && (
-                            <div className="font-mono-num text-xs text-(--e-muted)">
-                              {formatDuration(exp.elapsed_ms)}
-                            </div>
-                          )}
                         </div>
                       </td>
 
                       <td
-                        className="py-3.5 pl-2 pr-5 text-right whitespace-nowrap cursor-default"
+                        className={`${cellBorder} py-3.5 pl-2 pr-4 text-right whitespace-nowrap cursor-default align-middle`}
                         onClick={(e) => e.stopPropagation()}
                         onKeyDown={(e) => e.stopPropagation()}
                       >

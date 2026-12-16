@@ -5,18 +5,6 @@ export function parsePositiveInt(value: string | null | undefined): number | nul
   return Number.isSafeInteger(num) && num > 0 ? num : null
 }
 
-export function parseAllowedInt<T extends number>(
-  value: string | null | undefined,
-  allowed: readonly T[],
-  fallback: T,
-): T {
-  const num = parsePositiveInt(value)
-  if (num !== null && (allowed as readonly number[]).includes(num)) {
-    return num as T
-  }
-  return fallback
-}
-
 export function parseEnumParam<T extends string>(
   value: string | null | undefined,
   allowed: readonly T[],
