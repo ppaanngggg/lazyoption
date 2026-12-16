@@ -56,6 +56,16 @@ type ExperimentTradeSummary struct {
 	RealizedPL           float64                 `json:"realized_pl"`
 	TotalReturnPct       float64                 `json:"total_return_pct"`
 	MaxDrawdownPct       float64                 `json:"max_drawdown_pct"`
+	SizingMode           string                  `json:"sizing_mode,omitempty"`
+	PeakCollateral       float64                 `json:"peak_collateral"`
+	MaxDrawdownUSD       float64                 `json:"max_drawdown_usd"`
+	RequiredCapital      float64                 `json:"required_capital"`
+	RoMCPct              float64                 `json:"romc_pct"`
+	AnnRoMCPct           float64                 `json:"ann_romc_pct"`
+	RoRCPct              float64                 `json:"rorc_pct"`
+	MaxDDMarginPct       float64                 `json:"max_dd_margin_pct"`
+	RoMaD                float64                 `json:"romad"`
+	AvgRoRPct            float64                 `json:"avg_ror_pct"`
 	SharpeRatio          float64                 `json:"sharpe_ratio"`
 	SortinoRatio         float64                 `json:"sortino_ratio"`
 	CalmarRatio          float64                 `json:"calmar_ratio"`
@@ -68,6 +78,8 @@ type ExperimentTradeSummary struct {
 	NearPinTrades        int                     `json:"near_pin_trades"`
 	FullITMTrades        int                     `json:"full_itm_trades"`
 	PinRiskRuns          int                     `json:"pin_risk_runs"`
+	Benchmark            *BenchmarkMetrics       `json:"benchmark,omitempty"`
+	MarginBenchmark      *BenchmarkMetrics       `json:"margin_benchmark,omitempty"`
 	ExitBreakdown        []ExperimentExitStat    `json:"exit_breakdown"`
 	MonthlyBreakdown     []ExperimentMonthlyStat `json:"monthly_breakdown,omitempty"`
 }
@@ -781,6 +793,8 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		grossWin          float64
 		grossLoss         float64
 		settledPLSum      float64
+		rorPctSum         float64
+		rorCount          int
 		currentLossStreak int
 		maxLossStreak     int
 		holdMinSum        float64
@@ -924,6 +938,10 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		if isSettledTradeGroupStatus(tg.Status) {
 			closedTrades++
 			settledPLSum += tg.RealizedPL
+			if riskUSD := computeTradeGroupRiskUSD(tg, item.EntryOrder); riskUSD > 1e-9 {
+				rorPctSum += (tg.RealizedPL / riskUSD) * 100.0
+				rorCount++
+			}
 			if tg.RealizedPL > 0 {
 				wins++
 				grossWin += tg.RealizedPL
@@ -997,6 +1015,51 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		rec.MaxDrawdownPct,
 	)
 
+	maxDDUSD := rec.MaxDrawdownUSD
+	if maxDDUSD <= 0 && len(equityPoints) > 0 {
+		maxDDUSD = computeMaxDrawdownUSDFromPoints(equityPoints, rec.InitialEquity)
+	}
+	netPL := rec.FinalEquity - rec.InitialEquity
+	if rec.InitialEquity <= 0 {
+		netPL = rec.RealizedPL + rec.UnrealizedPL
+	}
+	calDays := 0.0
+	if fromD, err1 := time.Parse("2006-01-02", rec.FromDate); err1 == nil {
+		if toD, err2 := time.Parse("2006-01-02", rec.ToDate); err2 == nil {
+			calDays = toD.Sub(fromD).Hours()/24.0 + 1
+		}
+	}
+	marginM := computeMarginNormalizedMetrics(netPL, rec.PeakCollateral, maxDDUSD, len(equityPoints), calDays)
+	sizingMode := rec.SizingMode
+	if sizingMode == "" {
+		sizingMode = inferExperimentSizingMode(rec.StrategiesSnapshot)
+	}
+
+	var expBench *BenchmarkMetrics
+	var expMarginBench *BenchmarkMetrics
+	if len(equityPoints) >= 2 {
+		dRet, _ := buildDailyAndCumReturns(equityPoints, rec.InitialEquity)
+		dates := make([]string, 0, len(equityPoints))
+		seenD := make(map[string]struct{}, len(equityPoints))
+		for _, pt := range equityPoints {
+			if d := equityPointDate(pt.Timestamp); d != "" {
+				if _, ok := seenD[d]; !ok {
+					seenD[d] = struct{}{}
+					dates = append(dates, d)
+				}
+			}
+		}
+		sort.Strings(dates)
+		benchSeries := s.loadBenchmarkSeries(DefaultBenchmarkSymbol, dates)
+		bm := computeBenchmarkMetrics(dRet, dates, rec.TotalReturnPct, benchSeries)
+		expBench = &bm
+		if rec.PeakCollateral > 1e-9 {
+			marginDRet := buildMarginDailyReturns(equityPoints, rec.InitialEquity, rec.PeakCollateral)
+			mbm := computeBenchmarkMetrics(marginDRet, dates, marginM.romcPct, benchSeries)
+			expMarginBench = &mbm
+		}
+	}
+
 	summary := ExperimentTradeSummary{
 		TotalScans:           len(runs),
 		TotalSignals:         len(signals),
@@ -1010,6 +1073,15 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		RealizedPL:           math.Round(rec.RealizedPL*100) / 100,
 		TotalReturnPct:       math.Round(rec.TotalReturnPct*10000) / 10000,
 		MaxDrawdownPct:       math.Round(rec.MaxDrawdownPct*10000) / 10000,
+		SizingMode:           sizingMode,
+		PeakCollateral:       math.Round(rec.PeakCollateral*100) / 100,
+		MaxDrawdownUSD:       math.Round(maxDDUSD*100) / 100,
+		RequiredCapital:      marginM.requiredCapital,
+		RoMCPct:              marginM.romcPct,
+		AnnRoMCPct:           marginM.annRoMCPct,
+		RoRCPct:              marginM.rorcPct,
+		MaxDDMarginPct:       marginM.maxDDMarginPct,
+		RoMaD:                marginM.romad,
 		SharpeRatio:          eqMetrics.sharpeRatio,
 		SortinoRatio:         eqMetrics.sortinoRatio,
 		CalmarRatio:          eqMetrics.calmarRatio,
@@ -1020,12 +1092,17 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		PinRiskTrades:        pinRiskCount,
 		NearPinTrades:        nearPinCount,
 		FullITMTrades:        fullITMCount,
+		Benchmark:            expBench,
+		MarginBenchmark:      expMarginBench,
 		ExitBreakdown:        exitBreakdown,
 		MonthlyBreakdown:     monthlyBreakdown,
 	}
 	if closedTrades > 0 {
 		summary.WinRate = float64(wins) / float64(closedTrades)
 		summary.Expectancy = math.Round((settledPLSum/float64(closedTrades))*100) / 100
+	}
+	if rorCount > 0 {
+		summary.AvgRoRPct = math.Round((rorPctSum/float64(rorCount))*100) / 100
 	}
 	if wins > 0 {
 		summary.AvgWin = math.Round((grossWin/float64(wins))*100) / 100
@@ -1781,6 +1858,256 @@ func computeEquityRiskMetrics(
 		out.cvar95 = math.Round((tailSum/float64(tailCount))*100) / 100
 	}
 
+	return out
+}
+
+type marginNormalizedMetrics struct {
+	requiredCapital float64
+	romcPct         float64
+	annRoMCPct      float64
+	rorcPct         float64
+	maxDDMarginPct  float64
+	romad           float64
+}
+
+func inferExperimentSizingMode(strategies []store.StrategyRecord) string {
+	if len(strategies) == 0 {
+		return "fixed"
+	}
+	hasFixed := false
+	hasRiskPct := false
+	for _, st := range strategies {
+		if strings.EqualFold(strings.TrimSpace(st.Spec.Sizing.Mode), "risk_pct") {
+			hasRiskPct = true
+		} else {
+			hasFixed = true
+		}
+	}
+	if hasFixed && hasRiskPct {
+		return "mixed"
+	}
+	if hasRiskPct {
+		return "risk_pct"
+	}
+	return "fixed"
+}
+
+func computeTradeGroupRiskUSD(tg store.TradeGroupRecord, openOrder *store.TradeOrderRecord) float64 {
+	if openOrder != nil {
+		if openOrder.Collateral > 1e-9 {
+			return openOrder.Collateral
+		}
+		if openOrder.MaxLoss > 1e-9 {
+			return openOrder.MaxLoss
+		}
+	}
+	if tg.Collateral > 1e-9 {
+		return tg.Collateral
+	}
+	qty := tg.OpenQuantity
+	if qty < 1 {
+		qty = 1
+	}
+	return math.Abs(tg.EntryCredit) * float64(qty) * 100.0
+}
+
+func computeMaxDrawdownUSDFromPoints(points []store.EquityPointRecord, initialEquity float64) float64 {
+	if len(points) == 0 {
+		return 0
+	}
+	peak := initialEquity
+	if peak <= 0 {
+		peak = points[0].TotalEquity
+	}
+	maxDD := 0.0
+	for _, pt := range points {
+		if pt.TotalEquity > peak {
+			peak = pt.TotalEquity
+		}
+		if dd := peak - pt.TotalEquity; dd > maxDD {
+			maxDD = dd
+		}
+	}
+	return math.Round(maxDD*100) / 100
+}
+
+func computeMarginNormalizedMetrics(netPL, peakCollateral, maxDDUSD float64, tradingDays int, calendarDays float64) marginNormalizedMetrics {
+	var out marginNormalizedMetrics
+	reqCap := peakCollateral + maxDDUSD
+	out.requiredCapital = math.Round(reqCap*100) / 100
+	if peakCollateral > 1e-9 {
+		romc := (netPL / peakCollateral) * 100.0
+		out.romcPct = math.Round(romc*100) / 100
+		out.maxDDMarginPct = math.Round(((maxDDUSD/peakCollateral)*100.0)*100) / 100
+		if tradingDays > 0 {
+			out.annRoMCPct = math.Round((romc*(252.0/float64(tradingDays)))*100) / 100
+		} else if calendarDays >= 1 {
+			out.annRoMCPct = math.Round((romc*(365.0/calendarDays))*100) / 100
+		}
+	}
+	if reqCap > 1e-9 {
+		out.rorcPct = math.Round(((netPL/reqCap)*100.0)*100) / 100
+	}
+	if maxDDUSD > 1e-9 {
+		out.romad = math.Round((netPL/maxDDUSD)*100) / 100
+	}
+	return out
+}
+
+func buildMarginDailyReturns(points []store.EquityPointRecord, initialEquity, peakCollateral float64) map[string]float64 {
+	daily := make(map[string]float64, len(points))
+	if len(points) == 0 || peakCollateral <= 1e-9 {
+		return daily
+	}
+	prevEq := initialEquity
+	startIdx := 0
+	if prevEq <= 1e-9 {
+		prevEq = points[0].TotalEquity
+		startIdx = 1
+	}
+	for i := startIdx; i < len(points); i++ {
+		eq := points[i].TotalEquity
+		d := equityPointDate(points[i].Timestamp)
+		if d != "" {
+			daily[d] = (eq - prevEq) / peakCollateral
+		}
+		prevEq = eq
+	}
+	return daily
+}
+
+type tradeGroupScalarSummary struct {
+	closedTrades int
+	wins         int
+	losses       int
+	winRate      float64
+	profitFactor float64
+	expectancy   float64
+	avgRoRPct    float64
+}
+
+func computeTradeGroupScalarSummary(groups []store.TradeGroupRecord, orders []store.TradeOrderRecord) tradeGroupScalarSummary {
+	orderByID := make(map[int64]store.TradeOrderRecord, len(orders))
+	for _, o := range orders {
+		orderByID[o.ID] = o
+	}
+	var (
+		out          tradeGroupScalarSummary
+		grossWin     float64
+		grossLoss    float64
+		settledPLSum float64
+		rorPctSum    float64
+		rorCount     int
+	)
+	for _, tg := range groups {
+		if !isSettledTradeGroupStatus(tg.Status) {
+			continue
+		}
+		out.closedTrades++
+		settledPLSum += tg.RealizedPL
+		if tg.RealizedPL > 0 {
+			out.wins++
+			grossWin += tg.RealizedPL
+		} else if tg.RealizedPL < 0 {
+			out.losses++
+			grossLoss += -tg.RealizedPL
+		}
+		var openOrd *store.TradeOrderRecord
+		if tg.OpenOrderID != nil {
+			if eo, ok := orderByID[*tg.OpenOrderID]; ok {
+				eoCopy := eo
+				openOrd = &eoCopy
+			}
+		}
+		if riskUSD := computeTradeGroupRiskUSD(tg, openOrd); riskUSD > 1e-9 {
+			rorPctSum += (tg.RealizedPL / riskUSD) * 100.0
+			rorCount++
+		}
+	}
+	if out.closedTrades > 0 {
+		out.winRate = math.Round((float64(out.wins)/float64(out.closedTrades))*10000) / 10000
+		out.expectancy = math.Round((settledPLSum/float64(out.closedTrades))*100) / 100
+	}
+	if grossLoss > 0 {
+		out.profitFactor = math.Round((grossWin/grossLoss)*100) / 100
+	}
+	if rorCount > 0 {
+		out.avgRoRPct = math.Round((rorPctSum/float64(rorCount))*100) / 100
+	}
+	return out
+}
+
+func computeRiskMetricsFromDailyReturns(
+	dailyReturns []float64,
+	dailyPLs []float64,
+	points []store.EquityPointRecord,
+	initialEquity float64,
+	annualizedReturnPct float64,
+	maxDrawdownPct float64,
+) equityRiskMetrics {
+	var out equityRiskMetrics
+	if maxDrawdownPct > 1e-9 {
+		out.calmarRatio = math.Round((annualizedReturnPct/maxDrawdownPct)*100) / 100
+	}
+	if len(points) > 0 {
+		peak := initialEquity
+		if peak <= 0 {
+			peak = points[0].TotalEquity
+		}
+		curDD := 0
+		for _, pt := range points {
+			if pt.TotalEquity >= peak-1e-9 {
+				peak = pt.TotalEquity
+				curDD = 0
+			} else {
+				curDD++
+				if curDD > out.longestDrawdownDays {
+					out.longestDrawdownDays = curDD
+				}
+			}
+		}
+	}
+	if n := len(dailyReturns); n >= 2 {
+		sum := 0.0
+		for _, x := range dailyReturns {
+			sum += x
+		}
+		mean := sum / float64(n)
+		varSq := 0.0
+		downsideSq := 0.0
+		for _, x := range dailyReturns {
+			diff := x - mean
+			varSq += diff * diff
+			if x < 0 {
+				downsideSq += x * x
+			}
+		}
+		std := math.Sqrt(varSq / float64(n-1))
+		if std > 1e-12 {
+			out.sharpeRatio = math.Round(((mean/std)*math.Sqrt(252.0))*100) / 100
+		}
+		downsideDev := math.Sqrt(downsideSq / float64(n))
+		if downsideDev > 1e-12 {
+			out.sortinoRatio = math.Round(((mean/downsideDev)*math.Sqrt(252.0))*100) / 100
+		}
+	}
+	if n := len(dailyPLs); n > 0 {
+		sortedPLs := append([]float64(nil), dailyPLs...)
+		sort.Float64s(sortedPLs)
+		out.worstDayPL = math.Round(sortedPLs[0]*100) / 100
+		tailCount := int(math.Ceil(0.05 * float64(n)))
+		if tailCount < 1 {
+			tailCount = 1
+		}
+		if tailCount > n {
+			tailCount = n
+		}
+		tailSum := 0.0
+		for i := 0; i < tailCount; i++ {
+			tailSum += sortedPLs[i]
+		}
+		out.cvar95 = math.Round((tailSum/float64(tailCount))*100) / 100
+	}
 	return out
 }
 

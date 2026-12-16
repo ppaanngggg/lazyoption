@@ -40,6 +40,7 @@ type Summary struct {
 	RealizedPL       float64 `json:"realized_pl"`
 	UnrealizedPL     float64 `json:"unrealized_pl"`
 	TotalCommissions float64 `json:"total_commissions"`
+	PeakCollateral   float64 `json:"peak_collateral"`
 	OrdersPlaced     int     `json:"orders_placed"`
 	OrdersFilled     int     `json:"orders_filled"`
 	OrdersExpired    int     `json:"orders_expired"`
@@ -104,6 +105,7 @@ type Broker struct {
 	cash             float64
 	realizedPL       float64
 	totalCommissions float64
+	peakCollateral   float64
 	assignments      int
 	expirations      int
 	nextOrderSeq     int64
@@ -170,6 +172,9 @@ func New(clock *Clock, md broker.MarketDataProvider, cfg Config) *Broker {
 		}
 	}
 	b.initialEquity = cfg.InitialCash + initialPosVal
+	if len(cfg.InitialPositions) > 0 {
+		b.updatePeakCollateralLocked(context.Background())
+	}
 	return b
 }
 
@@ -403,6 +408,7 @@ func (b *Broker) Step(ctx context.Context, t time.Time) (bool, error) {
 		return changed, err
 	}
 	if settled {
+		b.updatePeakCollateralLocked(ctx)
 		changed = true
 	}
 
@@ -417,6 +423,7 @@ func (b *Broker) Step(ctx context.Context, t time.Time) (bool, error) {
 	}
 
 	if b.expireDayOrdersLocked(t, false) {
+		b.updatePeakCollateralLocked(ctx)
 		changed = true
 	}
 
@@ -497,6 +504,7 @@ func (b *Broker) Summary(ctx context.Context) Summary {
 		RealizedPL:       roundSimMoney(b.realizedPL),
 		UnrealizedPL:     bal.UnrealizedPL,
 		TotalCommissions: b.totalCommissions,
+		PeakCollateral:   roundSimMoney(b.peakCollateral),
 		OrdersPlaced:     len(b.orders),
 		Assignments:      b.assignments,
 		Expirations:      b.expirations,
@@ -609,7 +617,7 @@ func (b *Broker) reservedCollateralLocked(ctx context.Context) float64 {
 	return totalReserved
 }
 
-func (b *Broker) reservedCollateralAndUncoveredLocked(ctx context.Context) (float64, map[string]float64) {
+func (b *Broker) positionReservedCollateralLocked(ctx context.Context) (float64, map[string]float64) {
 	type groupKey struct {
 		underlying string
 		expiration string
@@ -661,6 +669,37 @@ func (b *Broker) reservedCollateralAndUncoveredLocked(ctx context.Context) (floa
 			totalReserved += putCollateral + callCollateral
 		}
 	}
+
+	return totalReserved, uncoveredShares
+}
+
+func (b *Broker) positionDeployedCapitalLocked(ctx context.Context) float64 {
+	posReserved, _ := b.positionReservedCollateralLocked(ctx)
+	deployed := posReserved
+	for _, eq := range b.equities {
+		if math.Abs(eq.quantity) >= 1e-9 {
+			deployed += eq.costBasis
+		}
+	}
+	for _, op := range b.options {
+		if op.quantity != 0 {
+			deployed += op.costBasis
+		}
+	}
+	if deployed < 0 {
+		deployed = 0
+	}
+	return roundSimMoney(deployed)
+}
+
+func (b *Broker) updatePeakCollateralLocked(ctx context.Context) {
+	if cur := b.positionDeployedCapitalLocked(ctx); cur > b.peakCollateral {
+		b.peakCollateral = cur
+	}
+}
+
+func (b *Broker) reservedCollateralAndUncoveredLocked(ctx context.Context) (float64, map[string]float64) {
+	totalReserved, uncoveredShares := b.positionReservedCollateralLocked(ctx)
 
 	// Also reserve collateral/debit BP for open opening orders not yet filled.
 	for _, o := range b.orders {
@@ -1485,6 +1524,7 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			CashAfter:       b.cash,
 			Note:            fmt.Sprintf("Order %s filled @ $%.2f (comm $%.2f)", o.record.ID, o.record.AvgFillPrice, commission),
 		})
+		b.updatePeakCollateralLocked(ctx)
 		changed = true
 	}
 

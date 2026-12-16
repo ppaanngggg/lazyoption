@@ -32,6 +32,7 @@ export function ExperimentDetailView() {
   const expId = parsePositiveInt(experimentIdParam)
   const [searchParams, setSearchParams] = useSearchParams()
   const detailTab = parseEnumParam<DetailTab>(searchParams.get('tab'), DETAIL_TABS, 'timeline')
+  const [basisOverride, setBasisOverride] = useState<'margin' | 'account' | null>(null)
   const [cloneOpen, setCloneOpen] = useState(false)
   const [deployOpen, setDeployOpen] = useState(false)
   const [focusedTradeGroupId, setFocusedTradeGroupId] = useState<number | null>(null)
@@ -176,6 +177,16 @@ export function ExperimentDetailView() {
 
   const timeline = timelineQuery.data
   const summary = timeline?.summary
+  const hasMargin =
+    Boolean(experiment.has_extended_metrics) && (experiment.peak_collateral ?? 0) > 0
+  const basis: 'margin' | 'account' =
+    basisOverride === 'margin' && hasMargin
+      ? 'margin'
+      : basisOverride === 'account'
+        ? 'account'
+        : hasMargin && experiment.sizing_mode !== 'risk_pct'
+          ? 'margin'
+          : 'account'
 
   const handleSelectTradeFromChart = (tradeGroupId: number) => {
     if (detailTab !== 'timeline') {
@@ -299,144 +310,328 @@ export function ExperimentDetailView() {
 
       {experiment.status === 'completed' && (
         <>
-          {/* 6 KPI Summary Cards (Equity + Trade-Level Analytics) */}
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-            <KpiCard
-              label="Total Return"
-              term="total_return"
-              value={`${experiment.total_return_pct >= 0 ? '+' : ''}${experiment.total_return_pct.toFixed(2)}%`}
-              sub={`Final ${formatCurrency(experiment.final_equity)}`}
-              tone={experiment.total_return_pct >= 0 ? 'profit' : 'loss'}
-            />
-            <KpiCard
-              label="Realized P&L"
-              term="realized_pl"
-              value={`${experiment.realized_pl >= 0 ? '+' : ''}${formatCurrency(experiment.realized_pl)}`}
-              sub={`Fees ${formatCurrency(experiment.total_commissions)}`}
-              tone={experiment.realized_pl >= 0 ? 'profit' : 'loss'}
-            />
-            <KpiCard
-              label="Max Drawdown"
-              term="max_drawdown"
-              value={`-${experiment.max_drawdown_pct.toFixed(2)}%`}
-              sub={`Ann. ${experiment.annualized_return_pct.toFixed(2)}%`}
-              tone={experiment.max_drawdown_pct > 0 ? 'loss' : 'neutral'}
-            />
-            <KpiCard
-              label="Win Rate"
-              term="win_rate"
-              value={summary ? `${(summary.win_rate * 100).toFixed(1)}%` : '—'}
-              sub={
-                summary
-                  ? `${summary.wins}W / ${summary.losses}L · ${summary.closed_trades} closed`
-                  : `${experiment.orders_filled} fills`
-              }
-              tone={summary && summary.win_rate >= 0.5 ? 'profit' : 'neutral'}
-            />
-            <KpiCard
-              label="Profit Factor"
-              term="profit_factor"
-              value={
-                summary
-                  ? summary.losses === 0 && summary.wins > 0
-                    ? '∞'
-                    : summary.profit_factor.toFixed(2)
-                  : '—'
-              }
-              sub={
-                summary
-                  ? `Avg +$${summary.avg_win.toFixed(0)} / -$${Math.abs(summary.avg_loss).toFixed(0)}`
-                  : '—'
-              }
-              tone={
-                summary
-                  ? summary.profit_factor >= 1
-                    ? 'profit'
-                    : summary.closed_trades > 0
-                      ? 'loss'
-                      : 'neutral'
-                  : 'neutral'
-              }
-            />
-            <KpiCard
-              label="Execution & Hold"
-              term="execution_hold"
-              value={
-                summary
-                  ? `${summary.filled_entries} / ${summary.filled_entries + summary.missed_entries} filled`
-                  : `${experiment.orders_filled} fills`
-              }
-              sub={
-                summary
-                  ? `Avg hold ${formatHoldMinutes(summary.avg_hold_minutes)} · ${experiment.scan_runs} scans`
-                  : `${experiment.total_signals} signals`
-              }
-            />
+          {/* Capital basis toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
+              <span>Metric basis</span>
+              <InfoTip term="peak_margin" />
+              <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
+                {(
+                  [
+                    ['margin', 'Margin'],
+                    ['account', 'Account'],
+                  ] as const
+                ).map(([val, label]) => {
+                  const disabled = val === 'margin' && !hasMargin
+                  return (
+                    <button
+                      key={val}
+                      type="button"
+                      disabled={disabled}
+                      title={
+                        disabled
+                          ? 'Peak Margin is only recorded for experiments run after this feature; re-run to enable.'
+                          : undefined
+                      }
+                      onClick={() => setBasisOverride(val)}
+                      className={`px-3 py-1 rounded-(--r-sm) text-sm transition-colors disabled:opacity-40 ${
+                        basis === val
+                          ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                          : 'text-(--e-secondary) hover:text-(--e-ink)'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+            {basis === 'margin' && (
+              <span className="font-mono-num text-xs text-(--e-muted)">
+                Peak Margin {formatCurrency(experiment.peak_collateral ?? 0)} · Required Capital{' '}
+                {formatCurrency(experiment.required_capital ?? 0)}
+              </span>
+            )}
           </div>
 
-          {/* Institutional Risk-Adjusted & Tail-Risk KPI Strip */}
-          {summary && (
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-              <KpiCard
-                label="Sharpe Ratio"
-                term="sharpe_sortino"
-                value={(summary.sharpe_ratio ?? 0).toFixed(2)}
-                sub={`Sortino ${(summary.sortino_ratio ?? 0).toFixed(2)}`}
-                tone={
-                  (summary.sharpe_ratio ?? 0) >= 1
-                    ? 'profit'
-                    : (summary.sharpe_ratio ?? 0) < 0
-                      ? 'loss'
+          {basis === 'margin' ? (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+                <KpiCard
+                  label="RoMC"
+                  term="romc"
+                  value={`${(experiment.romc_pct ?? 0) >= 0 ? '+' : ''}${(experiment.romc_pct ?? 0).toFixed(1)}%`}
+                  sub={`Ann. ${(experiment.ann_romc_pct ?? 0).toFixed(1)}% · Peak ${formatCurrency(experiment.peak_collateral ?? 0)}`}
+                  tone={(experiment.romc_pct ?? 0) >= 0 ? 'profit' : 'loss'}
+                />
+                <KpiCard
+                  label="Realized P&L"
+                  term="realized_pl"
+                  value={`${experiment.realized_pl >= 0 ? '+' : ''}${formatCurrency(experiment.realized_pl)}`}
+                  sub={`Fees ${formatCurrency(experiment.total_commissions)} · RoRC ${(experiment.rorc_pct ?? 0).toFixed(1)}%`}
+                  tone={experiment.realized_pl >= 0 ? 'profit' : 'loss'}
+                />
+                <KpiCard
+                  label="Max Drawdown"
+                  term="romad"
+                  value={`-${formatCurrency(experiment.max_drawdown_usd ?? 0)}`}
+                  sub={`-${(experiment.max_dd_margin_pct ?? 0).toFixed(1)}% margin · RoMaD ${(experiment.romad ?? 0).toFixed(1)}x`}
+                  tone={(experiment.max_drawdown_usd ?? 0) > 0 ? 'loss' : 'neutral'}
+                />
+                <KpiCard
+                  label="Win Rate"
+                  term="win_rate"
+                  value={`${((experiment.win_rate ?? 0) * 100).toFixed(1)}%`}
+                  sub={`${experiment.wins ?? 0}W / ${experiment.losses ?? 0}L · ${experiment.closed_trades ?? 0} closed`}
+                  tone={(experiment.win_rate ?? 0) >= 0.5 ? 'profit' : 'neutral'}
+                />
+                <KpiCard
+                  label="Profit Factor"
+                  term="profit_factor"
+                  value={
+                    (experiment.losses ?? 0) === 0 && (experiment.wins ?? 0) > 0
+                      ? '∞'
+                      : (experiment.profit_factor ?? 0).toFixed(2)
+                  }
+                  sub={
+                    summary
+                      ? `Avg +$${summary.avg_win.toFixed(0)} / -$${Math.abs(summary.avg_loss).toFixed(0)}`
+                      : '—'
+                  }
+                  tone={(experiment.profit_factor ?? 0) >= 1 ? 'profit' : 'neutral'}
+                />
+                <KpiCard
+                  label="Expectancy"
+                  term="avg_ror"
+                  value={`${(experiment.expectancy ?? 0) >= 0 ? '+' : ''}${formatCurrency(experiment.expectancy ?? 0)}`}
+                  sub={`Avg RoR ${(experiment.avg_ror_pct ?? 0) >= 0 ? '+' : ''}${(experiment.avg_ror_pct ?? 0).toFixed(1)}% / trade`}
+                  tone={
+                    (experiment.expectancy ?? 0) > 0
+                      ? 'profit'
+                      : (experiment.expectancy ?? 0) < 0
+                        ? 'loss'
+                        : 'neutral'
+                  }
+                />
+              </div>
+
+              {summary && (
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                  <KpiCard
+                    label="Sharpe Ratio"
+                    term="sharpe_sortino"
+                    value={(summary.sharpe_ratio ?? 0).toFixed(2)}
+                    sub={`Sortino ${(summary.sortino_ratio ?? 0).toFixed(2)}`}
+                    tone={
+                      (summary.sharpe_ratio ?? 0) >= 1
+                        ? 'profit'
+                        : (summary.sharpe_ratio ?? 0) < 0
+                          ? 'loss'
+                          : 'neutral'
+                    }
+                  />
+                  <KpiCard
+                    label="Beta vs SPY"
+                    term="beta"
+                    value={
+                      summary.margin_benchmark?.available && summary.margin_benchmark.beta != null
+                        ? summary.margin_benchmark.beta.toFixed(2)
+                        : 'N/A'
+                    }
+                    sub={
+                      summary.margin_benchmark?.available
+                        ? `Alpha ${(summary.margin_benchmark.alpha_pct ?? 0) >= 0 ? '+' : ''}${(summary.margin_benchmark.alpha_pct ?? 0).toFixed(1)}% · Corr ${(summary.margin_benchmark.correlation ?? 0).toFixed(2)}`
+                        : 'No local SPY bars'
+                    }
+                  />
+                  <KpiCard
+                    label="Calmar Ratio"
+                    term="calmar_ratio"
+                    value={(summary.calmar_ratio ?? 0).toFixed(2)}
+                    sub="Ann. Return / Max DD"
+                  />
+                  <KpiCard
+                    label="Max Loss Streak"
+                    term="loss_streak_dd"
+                    value={`${summary.max_consecutive_losses ?? 0} trades`}
+                    sub={`Longest DD ${summary.longest_drawdown_days ?? 0}d`}
+                    tone={(summary.max_consecutive_losses ?? 0) >= 5 ? 'loss' : 'neutral'}
+                  />
+                  <KpiCard
+                    label="Tail Risk (CVaR 95%)"
+                    term="tail_risk"
+                    value={formatCurrency(summary.cvar_95 ?? 0)}
+                    sub={`Worst day ${formatCurrency(summary.worst_day_pl ?? 0)}`}
+                    tone={(summary.cvar_95 ?? 0) < 0 ? 'loss' : 'neutral'}
+                  />
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {/* 6 KPI Summary Cards (Equity + Trade-Level Analytics) */}
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+                <KpiCard
+                  label="Total Return"
+                  term="total_return"
+                  value={`${experiment.total_return_pct >= 0 ? '+' : ''}${experiment.total_return_pct.toFixed(2)}%`}
+                  sub={`Final ${formatCurrency(experiment.final_equity)}`}
+                  tone={experiment.total_return_pct >= 0 ? 'profit' : 'loss'}
+                />
+                <KpiCard
+                  label="Realized P&L"
+                  term="realized_pl"
+                  value={`${experiment.realized_pl >= 0 ? '+' : ''}${formatCurrency(experiment.realized_pl)}`}
+                  sub={`Fees ${formatCurrency(experiment.total_commissions)}`}
+                  tone={experiment.realized_pl >= 0 ? 'profit' : 'loss'}
+                />
+                <KpiCard
+                  label="Max Drawdown"
+                  term="max_drawdown"
+                  value={`-${experiment.max_drawdown_pct.toFixed(2)}%`}
+                  sub={`Ann. ${experiment.annualized_return_pct.toFixed(2)}%`}
+                  tone={experiment.max_drawdown_pct > 0 ? 'loss' : 'neutral'}
+                />
+                <KpiCard
+                  label="Win Rate"
+                  term="win_rate"
+                  value={summary ? `${(summary.win_rate * 100).toFixed(1)}%` : '—'}
+                  sub={
+                    summary
+                      ? `${summary.wins}W / ${summary.losses}L · ${summary.closed_trades} closed`
+                      : `${experiment.orders_filled} fills`
+                  }
+                  tone={summary && summary.win_rate >= 0.5 ? 'profit' : 'neutral'}
+                />
+                <KpiCard
+                  label="Profit Factor"
+                  term="profit_factor"
+                  value={
+                    summary
+                      ? summary.losses === 0 && summary.wins > 0
+                        ? '∞'
+                        : summary.profit_factor.toFixed(2)
+                      : '—'
+                  }
+                  sub={
+                    summary
+                      ? `Avg +$${summary.avg_win.toFixed(0)} / -$${Math.abs(summary.avg_loss).toFixed(0)}`
+                      : '—'
+                  }
+                  tone={
+                    summary
+                      ? summary.profit_factor >= 1
+                        ? 'profit'
+                        : summary.closed_trades > 0
+                          ? 'loss'
+                          : 'neutral'
                       : 'neutral'
-                }
-              />
-              <KpiCard
-                label="Calmar Ratio"
-                term="calmar_ratio"
-                value={(summary.calmar_ratio ?? 0).toFixed(2)}
-                sub="Ann. Return / Max DD"
-                tone={
-                  (summary.calmar_ratio ?? 0) >= 2
-                    ? 'profit'
-                    : (summary.calmar_ratio ?? 0) < 0
-                      ? 'loss'
-                      : 'neutral'
-                }
-              />
-              <KpiCard
-                label="Expectancy"
-                term="expectancy"
-                value={`${(summary.expectancy ?? 0) >= 0 ? '+' : ''}${formatCurrency(summary.expectancy ?? 0)}`}
-                sub="Avg P&L per closed trade"
-                tone={
-                  (summary.expectancy ?? 0) > 0
-                    ? 'profit'
-                    : (summary.expectancy ?? 0) < 0
-                      ? 'loss'
-                      : 'neutral'
-                }
-              />
-              <KpiCard
-                label="Max Loss Streak"
-                term="loss_streak_dd"
-                value={`${summary.max_consecutive_losses ?? 0} trades`}
-                sub={`Longest DD ${summary.longest_drawdown_days ?? 0}d`}
-                tone={(summary.max_consecutive_losses ?? 0) >= 5 ? 'loss' : 'neutral'}
-              />
-              <KpiCard
-                label="Tail Risk (CVaR 95%)"
-                term="tail_risk"
-                value={formatCurrency(summary.cvar_95 ?? 0)}
-                sub={`Worst day ${formatCurrency(summary.worst_day_pl ?? 0)}`}
-                tone={(summary.cvar_95 ?? 0) < 0 ? 'loss' : 'neutral'}
-              />
-            </div>
+                  }
+                />
+                <KpiCard
+                  label="Execution & Hold"
+                  term="execution_hold"
+                  value={
+                    summary
+                      ? `${summary.filled_entries} / ${summary.filled_entries + summary.missed_entries} filled`
+                      : `${experiment.orders_filled} fills`
+                  }
+                  sub={
+                    summary
+                      ? `Avg hold ${formatHoldMinutes(summary.avg_hold_minutes)} · ${experiment.scan_runs} scans`
+                      : `${experiment.total_signals} signals`
+                  }
+                />
+              </div>
+
+              {/* Institutional Risk-Adjusted & Tail-Risk KPI Strip */}
+              {summary && (
+                <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+                  <KpiCard
+                    label="Sharpe Ratio"
+                    term="sharpe_sortino"
+                    value={(summary.sharpe_ratio ?? 0).toFixed(2)}
+                    sub={`Sortino ${(summary.sortino_ratio ?? 0).toFixed(2)}`}
+                    tone={
+                      (summary.sharpe_ratio ?? 0) >= 1
+                        ? 'profit'
+                        : (summary.sharpe_ratio ?? 0) < 0
+                          ? 'loss'
+                          : 'neutral'
+                    }
+                  />
+                  <KpiCard
+                    label="Calmar Ratio"
+                    term="calmar_ratio"
+                    value={(summary.calmar_ratio ?? 0).toFixed(2)}
+                    sub="Ann. Return / Max DD"
+                    tone={
+                      (summary.calmar_ratio ?? 0) >= 2
+                        ? 'profit'
+                        : (summary.calmar_ratio ?? 0) < 0
+                          ? 'loss'
+                          : 'neutral'
+                    }
+                  />
+                  <KpiCard
+                    label="Expectancy"
+                    term="expectancy"
+                    value={`${(summary.expectancy ?? 0) >= 0 ? '+' : ''}${formatCurrency(summary.expectancy ?? 0)}`}
+                    sub="Avg P&L per closed trade"
+                    tone={
+                      (summary.expectancy ?? 0) > 0
+                        ? 'profit'
+                        : (summary.expectancy ?? 0) < 0
+                          ? 'loss'
+                          : 'neutral'
+                    }
+                  />
+                  <KpiCard
+                    label="Max Loss Streak"
+                    term="loss_streak_dd"
+                    value={`${summary.max_consecutive_losses ?? 0} trades`}
+                    sub={`Longest DD ${summary.longest_drawdown_days ?? 0}d`}
+                    tone={(summary.max_consecutive_losses ?? 0) >= 5 ? 'loss' : 'neutral'}
+                  />
+                  <KpiCard
+                    label="Tail Risk (CVaR 95%)"
+                    term="tail_risk"
+                    value={formatCurrency(summary.cvar_95 ?? 0)}
+                    sub={`Worst day ${formatCurrency(summary.worst_day_pl ?? 0)}`}
+                    tone={(summary.cvar_95 ?? 0) < 0 ? 'loss' : 'neutral'}
+                  />
+                  <KpiCard
+                    label={`Beta (${summary.benchmark?.symbol || 'SPY'})`}
+                    term="beta"
+                    value={
+                      summary.benchmark?.available && summary.benchmark.beta != null
+                        ? summary.benchmark.beta.toFixed(2)
+                        : 'N/A'
+                    }
+                    sub={
+                      summary.benchmark?.available && summary.benchmark.alpha_pct != null
+                        ? `Alpha ${summary.benchmark.alpha_pct >= 0 ? '+' : ''}${summary.benchmark.alpha_pct.toFixed(1)}% · Down β ${summary.benchmark.downside_beta != null ? summary.benchmark.downside_beta.toFixed(2) : '—'}`
+                        : `No local ${summary.benchmark?.symbol || 'SPY'} bars`
+                    }
+                    tone={
+                      summary.benchmark?.available && summary.benchmark.alpha_pct != null
+                        ? summary.benchmark.alpha_pct >= 0
+                          ? 'profit'
+                          : 'loss'
+                        : 'neutral'
+                    }
+                  />
+                </div>
+              )}
+            </>
           )}
 
           {/* Primary Chart: Equity Curve + Underwater Drawdown */}
           <EquityDrawdownChart
             points={experiment.equity_curve}
             initialEquity={experiment.initial_equity}
+            basis={basis}
+            peakCollateral={experiment.peak_collateral}
           />
 
           {/* Secondary Charts: Trade-by-Trade P&L + Exit Attribution */}

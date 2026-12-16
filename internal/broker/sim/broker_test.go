@@ -1900,3 +1900,116 @@ func TestSimBroker_RegularMarketHoursOnly_And_OptionBPGuard(t *testing.T) {
 		t.Fatalf("expected after-hours order to stay open until next regular session, got %s", gotClose.Status)
 	}
 }
+
+func TestBroker_PeakCollateralIntradayAcrossStructures(t *testing.T) {
+	ctx := context.Background()
+	loc, _ := time.LoadLocation("America/New_York")
+	tOpen := time.Date(2026, 6, 15, 10, 0, 0, 0, loc)
+	tClose := time.Date(2026, 6, 15, 14, 0, 0, 0, loc)
+	tEOD := time.Date(2026, 6, 15, 16, 0, 0, 0, loc)
+
+	shortPut := "SPY260615P00500000"
+	longPut := "SPY260615P00495000"
+	shortCall := "SPY260615C00520000"
+	longCall := "SPY260615C00525000"
+	longSingle := "SPY260615C00510000"
+
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 510},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-06-15": {
+				{Symbol: shortPut, OptionType: "put", Strike: 500, Bid: 1.50, Ask: 1.50},
+				{Symbol: longPut, OptionType: "put", Strike: 495, Bid: 0.50, Ask: 0.50},
+				{Symbol: shortCall, OptionType: "call", Strike: 520, Bid: 0.60, Ask: 0.60},
+				{Symbol: longCall, OptionType: "call", Strike: 525, Bid: 0.20, Ask: 0.20},
+				{Symbol: longSingle, OptionType: "call", Strike: 510, Bid: 2.50, Ask: 2.50},
+			},
+		},
+	}
+
+	// 1) Credit spread opened and closed intraday (0DTE): EOD OptionBP == Cash, but PeakCollateral must capture $400 ($500 width - $100 credit).
+	clock := NewClock(tOpen)
+	b := New(clock, md, Config{InitialCash: 100000, CommissionPerContract: 0})
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     1.00,
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceOrder credit spread: %v", err)
+	}
+	if _, err := b.Step(ctx, tOpen); err != nil {
+		t.Fatalf("Step open: %v", err)
+	}
+	clock.Set(tClose)
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceOrder close spread: %v", err)
+	}
+	if _, err := b.Step(ctx, tClose); err != nil {
+		t.Fatalf("Step close: %v", err)
+	}
+	b.RecordEquityPoint(ctx, tEOD)
+	if got := b.Summary(ctx).PeakCollateral; math.Abs(got-400) > 1e-6 {
+		t.Fatalf("credit spread PeakCollateral = %.2f, want 400.00", got)
+	}
+
+	// 2) Iron Condor (5-wide both sides, $1.40 total credit -> $500 - $140 = $360).
+	clock2 := NewClock(tOpen)
+	b2 := New(clock2, md, Config{InitialCash: 100000, CommissionPerContract: 0})
+	if _, err := b2.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     1.40,
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+			{Action: "sell_to_open", OptionSymbol: shortCall, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longCall, Quantity: 1},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceOrder IC: %v", err)
+	}
+	if _, err := b2.Step(ctx, tOpen); err != nil {
+		t.Fatalf("Step IC: %v", err)
+	}
+	if got := b2.Summary(ctx).PeakCollateral; math.Abs(got-360) > 1e-6 {
+		t.Fatalf("iron condor PeakCollateral = %.2f, want 360.00", got)
+	}
+
+	// 3) Long Call ($2.50 debit -> $250 deployed capital).
+	clock3 := NewClock(tOpen)
+	b3 := New(clock3, md, Config{InitialCash: 100000, CommissionPerContract: 0})
+	if _, err := b3.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "option",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_open", OptionSymbol: longSingle, Quantity: 1},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceOrder long call: %v", err)
+	}
+	if _, err := b3.Step(ctx, tOpen); err != nil {
+		t.Fatalf("Step long call: %v", err)
+	}
+	if got := b3.Summary(ctx).PeakCollateral; math.Abs(got-250) > 1e-6 {
+		t.Fatalf("long call PeakCollateral = %.2f, want 250.00", got)
+	}
+}

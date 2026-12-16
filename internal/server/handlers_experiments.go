@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/store"
 )
 
 func (s *Server) handleGetMarketDataStatus(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +124,14 @@ func (s *Server) handleListExperiments(w http.ResponseWriter, r *http.Request) {
 		limit = 100
 	}
 	offset := parseQueryInt(r, "offset")
-	list, _, err := s.svc.ListExperimentsPage(limit, offset)
+	list, _, err := s.svc.QueryExperimentsPage(store.ExperimentListQuery{
+		Status:    r.URL.Query().Get("status"),
+		MinTrades: parseQueryInt(r, "min_trades"),
+		SortBy:    r.URL.Query().Get("sort_by"),
+		SortDir:   r.URL.Query().Get("sort_dir"),
+		Limit:     limit,
+		Offset:    offset,
+	})
 	if err != nil {
 		writeAppError(w, err, "")
 		return

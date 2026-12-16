@@ -314,19 +314,26 @@ func (s *Service) ListExperiments(limit int) ([]ExperimentDetail, error) {
 
 // ListExperimentsPage returns paginated lightweight experiment summaries along with the total SQL count.
 func (s *Service) ListExperimentsPage(limit, offset int) ([]ExperimentDetail, int, error) {
-	if limit <= 0 {
-		limit = 100
-	} else if limit > 200 {
-		limit = 200
+	return s.QueryExperimentsPage(store.ExperimentListQuery{
+		Limit:  limit,
+		Offset: offset,
+	})
+}
+
+// QueryExperimentsPage returns SQL-filtered, SQL-sorted, and paginated lightweight experiment summaries.
+func (s *Service) QueryExperimentsPage(q store.ExperimentListQuery) ([]ExperimentDetail, int, error) {
+	if q.Limit <= 0 {
+		q.Limit = 100
+	} else if q.Limit > 200 {
+		q.Limit = 200
 	}
-	if offset < 0 {
-		offset = 0
+	if q.Offset < 0 {
+		q.Offset = 0
 	}
-	total, err := s.store.CountExperiments()
-	if err != nil {
-		return nil, 0, err
+	if q.MinTrades < 0 {
+		q.MinTrades = 0
 	}
-	list, err := s.store.ListExperimentsPage(limit, offset)
+	list, total, err := s.store.QueryExperiments(q)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -725,6 +732,39 @@ func (s *Service) executeExperimentAsync(
 	rec.PerformanceJSON = string(perfBytes)
 
 	runData := memStore.Snapshot()
+	tradeSum := computeTradeGroupScalarSummary(runData.TradeGroups, runData.TradeOrders)
+	eqMetrics := computeEquityRiskMetrics(eqRows, res.InitialEquity, res.AnnualizedReturnPct, res.MaxDrawdownPct)
+	netPL := res.FinalEquity - res.InitialEquity
+	if res.InitialEquity <= 0 {
+		netPL = res.RealizedPL + res.UnrealizedPL
+	}
+	calDays := toEnd.Sub(fromDate).Hours() / 24.0
+	marginM := computeMarginNormalizedMetrics(netPL, res.PeakCollateral, res.MaxDrawdownUSD, len(eqRows), calDays)
+
+	rec.HasExtendedMetrics = true
+	rec.SizingMode = inferExperimentSizingMode(rec.StrategiesSnapshot)
+	rec.PeakCollateral = roundTo(res.PeakCollateral, 2)
+	rec.MaxDrawdownUSD = roundTo(res.MaxDrawdownUSD, 2)
+	rec.RequiredCapital = marginM.requiredCapital
+	rec.RoMCPct = marginM.romcPct
+	rec.AnnRoMCPct = marginM.annRoMCPct
+	rec.RoRCPct = marginM.rorcPct
+	rec.MaxDDMarginPct = marginM.maxDDMarginPct
+	rec.RoMaD = marginM.romad
+	rec.ClosedTrades = tradeSum.closedTrades
+	rec.Wins = tradeSum.wins
+	rec.Losses = tradeSum.losses
+	rec.WinRate = tradeSum.winRate
+	rec.ProfitFactor = tradeSum.profitFactor
+	rec.Expectancy = tradeSum.expectancy
+	rec.AvgRoRPct = tradeSum.avgRoRPct
+	rec.SharpeRatio = eqMetrics.sharpeRatio
+	rec.SortinoRatio = eqMetrics.sortinoRatio
+	rec.CalmarRatio = eqMetrics.calmarRatio
+	rec.LongestDrawdownDays = eqMetrics.longestDrawdownDays
+	rec.WorstDayPL = eqMetrics.worstDayPL
+	rec.CVaR95 = eqMetrics.cvar95
+
 	runData.Experiment = rec
 	runData.Ledger = ledgerRows
 	runData.EquityPoints = eqRows

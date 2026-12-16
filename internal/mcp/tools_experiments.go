@@ -14,6 +14,29 @@ import (
 )
 
 type experimentSummary struct {
+	HasExtendedMetrics  bool                        `json:"has_extended_metrics"`
+	SizingMode          string                      `json:"sizing_mode,omitempty"`
+	PeakCollateral      float64                     `json:"peak_collateral,omitempty"`
+	MaxDrawdownUSD      float64                     `json:"max_drawdown_usd,omitempty"`
+	RequiredCapital     float64                     `json:"required_capital,omitempty"`
+	RoMCPct             float64                     `json:"romc_pct,omitempty"`
+	AnnRoMCPct          float64                     `json:"ann_romc_pct,omitempty"`
+	RoRCPct             float64                     `json:"rorc_pct,omitempty"`
+	MaxDDMarginPct      float64                     `json:"max_dd_margin_pct,omitempty"`
+	RoMaD               float64                     `json:"romad,omitempty"`
+	ClosedTrades        int                         `json:"closed_trades,omitempty"`
+	Wins                int                         `json:"wins,omitempty"`
+	Losses              int                         `json:"losses,omitempty"`
+	WinRate             float64                     `json:"win_rate,omitempty"`
+	ProfitFactor        float64                     `json:"profit_factor,omitempty"`
+	Expectancy          float64                     `json:"expectancy,omitempty"`
+	AvgRoRPct           float64                     `json:"avg_ror_pct,omitempty"`
+	SharpeRatio         float64                     `json:"sharpe_ratio,omitempty"`
+	SortinoRatio        float64                     `json:"sortino_ratio,omitempty"`
+	CalmarRatio         float64                     `json:"calmar_ratio,omitempty"`
+	LongestDrawdownDays int                         `json:"longest_drawdown_days,omitempty"`
+	WorstDayPL          float64                     `json:"worst_day_pl,omitempty"`
+	CVaR95              float64                     `json:"cvar_95,omitempty"`
 	ID                  int64                       `json:"id"`
 	Name                string                      `json:"name"`
 	Status              string                      `json:"status"`
@@ -88,6 +111,29 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 		RealizedPL:          exp.RealizedPL,
 		UnrealizedPL:        exp.UnrealizedPL,
 		TotalCommissions:    exp.TotalCommissions,
+		HasExtendedMetrics:  exp.HasExtendedMetrics,
+		SizingMode:          exp.SizingMode,
+		PeakCollateral:      exp.PeakCollateral,
+		MaxDrawdownUSD:      exp.MaxDrawdownUSD,
+		RequiredCapital:     exp.RequiredCapital,
+		RoMCPct:             exp.RoMCPct,
+		AnnRoMCPct:          exp.AnnRoMCPct,
+		RoRCPct:             exp.RoRCPct,
+		MaxDDMarginPct:      exp.MaxDDMarginPct,
+		RoMaD:               exp.RoMaD,
+		ClosedTrades:        exp.ClosedTrades,
+		Wins:                exp.Wins,
+		Losses:              exp.Losses,
+		WinRate:             exp.WinRate,
+		ProfitFactor:        exp.ProfitFactor,
+		Expectancy:          exp.Expectancy,
+		AvgRoRPct:           exp.AvgRoRPct,
+		SharpeRatio:         exp.SharpeRatio,
+		SortinoRatio:        exp.SortinoRatio,
+		CalmarRatio:         exp.CalmarRatio,
+		LongestDrawdownDays: exp.LongestDrawdownDays,
+		WorstDayPL:          exp.WorstDayPL,
+		CVaR95:              exp.CVaR95,
 		EquityCurvePoints:   eqPts,
 		FinalPositions:      exp.FinalPositions,
 		Performance:         exp.Performance,
@@ -108,8 +154,12 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 }
 
 type listExperimentsInput struct {
-	Limit  int `json:"limit,omitempty" jsonschema:"Maximum experiments to return (default 20, max 100)"`
-	Offset int `json:"offset,omitempty" jsonschema:"Pagination offset"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"Maximum experiments to return (default 20, max 100)"`
+	Offset    int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
+	Status    string `json:"status,omitempty" jsonschema:"Optional status filter: all (default), completed, running, queued, or failed"`
+	MinTrades int    `json:"min_trades,omitempty" jsonschema:"Only return experiments with at least this many closed trades (count; excludes legacy runs without extended metrics). Use to avoid small-sample rankings."`
+	SortBy    string `json:"sort_by,omitempty" jsonschema:"Sort field: created_at (default, newest first), sharpe_ratio, romc_pct (return on peak margin, percent), romad (net P&L / max drawdown USD, ratio), profit_factor, expectancy (USD per closed trade), avg_ror_pct (avg return on trade risk, percent), realized_pl (total USD), max_drawdown_usd (USD), win_rate (0-1), closed_trades (count), or total_return_pct (account return, percent). Incomplete, legacy, and zero-trade experiments always sort last for performance metrics."`
+	SortDir   string `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
 }
 
 type listExperimentsOutput struct {
@@ -208,16 +258,26 @@ type experimentIDInput struct {
 }
 
 type compareExperimentsInput struct {
-	IDs           []int64   `json:"ids" jsonschema:"2 to 10 completed experiment IDs to compare"`
-	Weights       []float64 `json:"weights,omitempty" jsonschema:"Optional non-negative allocation weights matching ids length (auto-normalized to 1.0; omit for equal weight)"`
-	Capital       float64   `json:"capital,omitempty" jsonschema:"Optional virtual portfolio capital in USD (defaults to first experiment initial equity or 100000)"`
-	IncludeSeries bool      `json:"include_series,omitempty" jsonschema:"Include aligned daily cumulative return and blended drawdown time-series (default false to save context)"`
+	AllocationMode  string    `json:"allocation_mode,omitempty" jsonschema:"Capital basis: margin_normalized (default when every experiment has peak_collateral and not all are risk_pct; daily return = daily USD P&L / peak_collateral, additive non-compounding, weights then split capital; outputs implied_lots), lot_multipliers (daily USD P&L x lot_multipliers added onto capital; outputs estimated_peak_margin and margin_utilization_pct), or account_equity (legacy compounded account returns, used automatically for legacy experiments)"`
+	LotMultipliers  []float64 `json:"lot_multipliers,omitempty" jsonschema:"Per-experiment contract multipliers matching ids length (non-negative; used only when allocation_mode is lot_multipliers; default 1 each)"`
+	IDs             []int64   `json:"ids" jsonschema:"2 to 10 completed experiment IDs to compare"`
+	Weights         []float64 `json:"weights,omitempty" jsonschema:"Optional non-negative allocation weights matching ids length (auto-normalized to 1.0; omit for equal weight)"`
+	WeightingMode   string    `json:"weighting_mode,omitempty" jsonschema:"Weighting mode: manual, equal, or inverse_vol"`
+	DateAlignment   string    `json:"date_alignment,omitempty" jsonschema:"Date alignment: overlap (default, common trading dates rebased to 0%) or union (zero-fill missing dates)"`
+	BenchmarkSymbol string    `json:"benchmark_symbol,omitempty" jsonschema:"Benchmark ticker for Beta/Alpha/Stress-Day metrics (default SPY)"`
+	Capital         float64   `json:"capital,omitempty" jsonschema:"Optional virtual portfolio capital in total USD (defaults to first experiment initial equity or 100000)"`
+	IncludeSeries   bool      `json:"include_series,omitempty" jsonschema:"Include aligned daily cumulative return and blended drawdown time-series (default false to save context)"`
 }
 
 func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_list",
-		Description: "List backtest/replay experiments (compact summaries without full equity curves) with SQL-backed pagination (default 20/page, max 100).",
+		Description: "List backtest/replay experiments (compact summaries without full equity curves) with SQL-backed filtering, sorting, and pagination (default 20/page, max 100). Fixed-size (1-lot) backtests should be ranked by capital-independent metrics (sharpe_ratio, romc_pct, romad, profit_factor, expectancy) rather than total_return_pct, which depends on the arbitrary initial_cash. Use min_trades to avoid small-sample rankings.",
+		InputSchema: schemaWithEnums[listExperimentsInput](map[string][]any{
+			"status":   {"all", "completed", "running", "queued", "failed"},
+			"sort_by":  {"created_at", "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"},
+			"sort_dir": {"desc", "asc"},
+		}),
 		Annotations: readOnlyAnn("List Experiments", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listExperimentsInput) (*mcp.CallToolResult, listExperimentsOutput, error) {
 		limit := in.Limit
@@ -230,7 +290,14 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		if offset < 0 {
 			offset = 0
 		}
-		list, total, err := svc.ListExperimentsPage(limit, offset)
+		list, total, err := svc.QueryExperimentsPage(store.ExperimentListQuery{
+			Status:    in.Status,
+			MinTrades: in.MinTrades,
+			SortBy:    in.SortBy,
+			SortDir:   in.SortDir,
+			Limit:     limit,
+			Offset:    offset,
+		})
 		if err != nil {
 			return nil, listExperimentsOutput{}, err
 		}
@@ -458,15 +525,25 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_compare",
-		Description: "Compare 2 to 10 completed backtest experiments using their daily equity curves: computes side-by-side risk metrics (return, MaxDD, Sharpe, Sortino, Calmar, CVaR 95% in USD), an N×N daily simple-return Pearson correlation matrix over overlapping trading days, and a weighted virtual portfolio blend for capital allocation analysis. Set include_series=true to include aligned daily curves (default false to save context).",
+		Description: "Compare 2 to 10 completed backtest experiments using their daily equity curves: computes side-by-side risk metrics (return, MaxDD, Sharpe, Sortino, Calmar, CVaR 95% in USD, Beta, Downside Beta, Alpha vs benchmark), return & risk contributions, an N×N daily simple-return Pearson correlation matrix, and a weighted virtual portfolio blend (overlap default or union; manual, equal, or inverse_vol weights). Set include_series=true to include aligned daily curves (default false to save context).",
+		InputSchema: schemaWithEnums[compareExperimentsInput](map[string][]any{
+		"date_alignment": dateAlignmentEnums,
+			"weighting_mode": weightingModeEnums,
+			"allocation_mode": allocationModeEnums,
+		}),
 		Annotations: readOnlyAnn("Compare Experiments", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in compareExperimentsInput) (*mcp.CallToolResult, app.ExperimentComparison, error) {
 		inc := in.IncludeSeries
 		res, err := svc.CompareExperiments(app.CompareExperimentsInput{
-			IDs:           in.IDs,
-			Weights:       in.Weights,
-			Capital:       in.Capital,
-			IncludeSeries: &inc,
+			IDs:             in.IDs,
+			Weights:         in.Weights,
+			WeightingMode:   in.WeightingMode,
+			AllocationMode:  in.AllocationMode,
+			LotMultipliers:  in.LotMultipliers,
+			DateAlignment:   in.DateAlignment,
+			BenchmarkSymbol: in.BenchmarkSymbol,
+			Capital:         in.Capital,
+			IncludeSeries:   &inc,
 		})
 		if err != nil {
 			return nil, app.ExperimentComparison{}, wrapToolError("experiment_compare", err)

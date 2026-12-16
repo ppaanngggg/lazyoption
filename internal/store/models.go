@@ -280,10 +280,50 @@ type ExperimentRecord struct {
 	RealizedPL          float64          `json:"realized_pl"`
 	UnrealizedPL        float64          `json:"unrealized_pl"`
 	TotalCommissions    float64          `json:"total_commissions"`
+	HasExtendedMetrics  bool             `json:"has_extended_metrics"`
+	SizingMode          string           `json:"sizing_mode,omitempty"` // "fixed", "risk_pct", "mixed"
+	PeakCollateral      float64          `json:"peak_collateral"`
+	MaxDrawdownUSD      float64          `json:"max_drawdown_usd"`
+	RequiredCapital     float64          `json:"required_capital"`
+	RoMCPct             float64          `json:"romc_pct"`
+	AnnRoMCPct          float64          `json:"ann_romc_pct"`
+	RoRCPct             float64          `json:"rorc_pct"`
+	MaxDDMarginPct      float64          `json:"max_dd_margin_pct"`
+	RoMaD               float64          `json:"romad"`
+	ClosedTrades        int              `json:"closed_trades"`
+	Wins                int              `json:"wins"`
+	Losses              int              `json:"losses"`
+	WinRate             float64          `json:"win_rate"`
+	ProfitFactor        float64          `json:"profit_factor"`
+	Expectancy          float64          `json:"expectancy"`
+	AvgRoRPct           float64          `json:"avg_ror_pct"`
+	SharpeRatio         float64          `json:"sharpe_ratio"`
+	SortinoRatio        float64          `json:"sortino_ratio"`
+	CalmarRatio         float64          `json:"calmar_ratio"`
+	LongestDrawdownDays int              `json:"longest_drawdown_days"`
+	WorstDayPL          float64          `json:"worst_day_pl"`
+	CVaR95              float64          `json:"cvar_95"`
 	FinalPositionsJSON  string           `json:"-"`
 	PerformanceJSON     string           `json:"-"`
 	CreatedAt           string           `json:"created_at"`
 	FinishedAt          *string          `json:"finished_at"`
+}
+
+// ExperimentListQuery configures SQL-pushed filtering, sorting, and pagination for experiments.
+type ExperimentListQuery struct {
+	Status    string // "", "all", "completed", "running", "queued", "failed"
+	MinTrades int    // > 0 filters closed_trades >= MinTrades (with has_extended_metrics = 1)
+	SortBy    string // "created_at" (default), "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"
+	SortDir   string // "desc" (default) or "asc"
+	Limit     int
+	Offset    int
+}
+
+// PortfolioListQuery configures SQL-pushed sorting and pagination for saved portfolios.
+type PortfolioListQuery struct {
+	SortBy  string // "created_at" (default), "sharpe_ratio", "total_return_pct", "annualized_return_pct", "max_drawdown_pct", "calmar_ratio", "romad", "alpha_pct", "beta"
+	SortDir string // "desc" (default) or "asc"
+	Limit   int
 }
 
 // LedgerEventRecord persists a chronological fill, expiration, or assignment cashflow event for an experiment.
@@ -359,4 +399,32 @@ type AccountEquitySnapshotRecord struct {
 	OptionBP        float64 `json:"option_bp"`
 	UnrealizedPL    float64 `json:"unrealized_pl"`
 	RealizedPL      float64 `json:"realized_pl"`
+}
+
+// PortfolioRecord persists an immutable saved strategy portfolio built from completed experiments.
+type PortfolioRecord struct {
+	ID              int64   `json:"id"`
+	Name            string  `json:"name"`
+	Notes           string  `json:"notes"`
+	BenchmarkSymbol string  `json:"benchmark_symbol"`
+	DateAlignment   string  `json:"date_alignment"` // "overlap" | "union"
+	WeightingMode   string  `json:"weighting_mode"` // "manual" | "equal" | "inverse_vol"
+	FromDate        string  `json:"from_date"`      // YYYY-MM-DD US Eastern
+	ToDate          string  `json:"to_date"`        // YYYY-MM-DD US Eastern
+	InitialCapital  float64 `json:"initial_capital"`
+	ConfigJSON      string  `json:"-"`
+	SummaryJSON     string  `json:"-"`
+	CreatedAt       string  `json:"created_at"` // RFC3339 UTC
+}
+
+// PortfolioEquityPointRecord stores one daily point on a saved portfolio's blended equity curve.
+type PortfolioEquityPointRecord struct {
+	ID                    int64    `json:"id"`
+	PortfolioID           int64    `json:"portfolio_id"`
+	TradingDate           string   `json:"trading_date"` // YYYY-MM-DD US Eastern
+	TotalEquity           float64  `json:"total_equity"`
+	DailyReturn           float64  `json:"daily_return"`
+	CumReturnPct          float64  `json:"cum_return_pct"`
+	DrawdownPct           float64  `json:"drawdown_pct"`
+	BenchmarkCumReturnPct *float64 `json:"benchmark_cum_return_pct,omitempty"`
 }

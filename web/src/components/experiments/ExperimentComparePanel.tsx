@@ -1,11 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
-import { ArrowLeft, Loader2, RotateCcw } from 'lucide-react'
+import { ArrowLeft, BookmarkPlus, Loader2, RotateCcw } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { api, type Experiment } from '../../lib/api'
+import { useNavigate } from 'react-router'
+import {
+  type AllocationMode,
+  api,
+  type DateAlignment,
+  type Experiment,
+  type WeightingMode,
+} from '../../lib/api'
 import { formatCurrency } from '../../lib/format'
 import { getChartPalette, useTheme } from '../../lib/theme'
 import { EChart } from '../EChart'
+import { NewPortfolioModal } from '../portfolios/NewPortfolioModal'
 import { InfoTip } from '../ui/InfoTip'
 
 interface ExperimentComparePanelProps {
@@ -27,12 +35,20 @@ const SERIES_COLORS = [
 ]
 
 export function ExperimentComparePanel({ experiments, onBack }: ExperimentComparePanelProps) {
+  const navigate = useNavigate()
   const { theme } = useTheme()
   const palette = useMemo(() => getChartPalette(theme), [theme])
 
   const ids = useMemo(() => experiments.map((e) => e.id), [experiments])
   const defaultCapital = experiments[0]?.initial_cash || 100000
   const [capitalInput, setCapitalInput] = useState(String(defaultCapital))
+  const [dateAlignment, setDateAlignment] = useState<DateAlignment>('overlap')
+  const [weightingMode, setWeightingMode] = useState<WeightingMode>('equal')
+  const [allocationMode, setAllocationMode] = useState<AllocationMode | 'auto'>('auto')
+  const [lotInputs, setLotInputs] = useState<Record<number, string>>({})
+  const lotsMode = allocationMode === 'lot_multipliers'
+  const [benchmarkInput, setBenchmarkInput] = useState('SPY')
+  const [saveModalOpen, setSaveModalOpen] = useState(false)
   const [weightInputs, setWeightInputs] = useState<Record<number, string>>(() => {
     const eq = (100 / Math.max(1, experiments.length)).toFixed(1)
     const init: Record<number, string> = {}
@@ -41,6 +57,8 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
     }
     return init
   })
+
+  const benchmarkSym = benchmarkInput.trim().toUpperCase() || 'SPY'
 
   const parsedCapital = useMemo(() => {
     const n = Number(capitalInput)
@@ -57,12 +75,36 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
     return raw
   }, [ids, weightInputs])
 
+  const parsedLots = useMemo(
+    () =>
+      ids.map((id) => {
+        const n = Number(lotInputs[id] ?? '1')
+        return Number.isFinite(n) && n >= 0 ? n : 1
+      }),
+    [ids, lotInputs],
+  )
+
   const compareQuery = useQuery({
-    queryKey: ['experiments-compare', ids, parsedWeights, parsedCapital],
+    queryKey: [
+      'experiments-compare',
+      ids,
+      allocationMode,
+      lotsMode ? parsedLots : [],
+      weightingMode,
+      weightingMode === 'manual' ? parsedWeights : [],
+      parsedCapital,
+      dateAlignment,
+      benchmarkSym,
+    ],
     queryFn: () =>
       api.compareExperiments({
         ids,
-        weights: parsedWeights,
+        weights: !lotsMode && weightingMode === 'manual' ? parsedWeights : undefined,
+        weighting_mode: lotsMode ? undefined : weightingMode,
+        allocation_mode: allocationMode === 'auto' ? undefined : allocationMode,
+        lot_multipliers: lotsMode ? parsedLots : undefined,
+        date_alignment: dateAlignment,
+        benchmark_symbol: benchmarkSym,
         capital: parsedCapital,
         include_series: true,
       }),
@@ -73,6 +115,7 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
   const data = compareQuery.data
 
   const handleEqualWeights = () => {
+    setWeightingMode('equal')
     const eq = (100 / Math.max(1, ids.length)).toFixed(1)
     const next: Record<number, string> = {}
     for (const id of ids) next[id] = eq
@@ -86,6 +129,9 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
     const dates = seriesPts.map((p) => p.date)
     const blendedReturns = seriesPts.map((p) => p.blended_return_pct)
     const blendedDD = seriesPts.map((p) => p.blended_drawdown_pct)
+    const hasBench = seriesPts.some(
+      (p) => p.benchmark_return_pct !== null && p.benchmark_return_pct !== undefined,
+    )
 
     const lineSeries: EChartsOption['series'] = [
       {
@@ -100,6 +146,21 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
         itemStyle: { color: palette.ink },
         z: 10,
       },
+      ...(hasBench
+        ? [
+            {
+              name: `${data.benchmark_symbol} (Benchmark)`,
+              type: 'line' as const,
+              xAxisIndex: 0,
+              yAxisIndex: 0,
+              data: seriesPts.map((p) => p.benchmark_return_pct ?? null),
+              showSymbol: false,
+              smooth: false,
+              lineStyle: { color: palette.muted, width: 1.5, type: 'dashed' as const },
+              itemStyle: { color: palette.muted },
+            },
+          ]
+        : []),
       ...data.items.map((item, idx) => {
         const color = SERIES_COLORS[idx % SERIES_COLORS.length]
         const key = String(item.id)
@@ -136,7 +197,11 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
         top: 0,
         left: 0,
         textStyle: { color: palette.secondary, fontSize: 12 },
-        data: ['Blended Portfolio', ...data.items.map((i) => `#${i.id} ${i.name}`)],
+        data: [
+          'Blended Portfolio',
+          ...(hasBench ? [`${data.benchmark_symbol} (Benchmark)`] : []),
+          ...data.items.map((i) => `#${i.id} ${i.name}`),
+        ],
       },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       grid: [
@@ -214,9 +279,20 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
           <p className="text-sm text-(--e-muted)">
             Comparing {experiments.length} completed experiments from daily equity curves
             {data?.blended.from_date &&
-              ` · ${data.blended.from_date} → ${data.blended.to_date} (${data.blended.trading_days} trading days)`}
+              ` · ${data.blended.from_date} → ${data.blended.to_date} (${data.blended.trading_days} trading days, ${data.date_alignment})`}
+            {data?.blended.dates_truncated ? ' · rebased to common overlap' : ''}
           </p>
         </div>
+
+        <button
+          type="button"
+          disabled={!data}
+          onClick={() => setSaveModalOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium disabled:opacity-45 hover:opacity-90 transition-opacity"
+        >
+          <BookmarkPlus className="w-4 h-4" />
+          <span>Save as Portfolio</span>
+        </button>
       </div>
 
       {/* Capital & Weight Allocation Bar */}
@@ -227,24 +303,100 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
             <InfoTip term="blended_portfolio" />
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-1.5">
+              <span className="text-xs text-(--e-muted) inline-flex items-center gap-1">
+                Basis <InfoTip term="allocation_mode" />
+              </span>
+              <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) overflow-hidden">
+                {(
+                  [
+                    ['auto', 'Auto'],
+                    ['margin_normalized', 'Margin'],
+                    ['lot_multipliers', 'Lots'],
+                    ['account_equity', 'Account'],
+                  ] as const
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setAllocationMode(m)}
+                    className={`px-2 py-1 text-xs transition-colors ${
+                      allocationMode === m
+                        ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                        : 'text-(--e-secondary) hover:text-(--e-ink)'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1.5">
+              <span className="text-xs text-(--e-muted) inline-flex items-center gap-1">
+                Align <InfoTip term="date_alignment" />
+              </span>
+              <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) overflow-hidden">
+                {(['overlap', 'union'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setDateAlignment(m)}
+                    className={`px-2 py-1 text-xs transition-colors ${
+                      dateAlignment === m
+                        ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                        : 'text-(--e-secondary) hover:text-(--e-ink)'
+                    }`}
+                  >
+                    {m === 'overlap' ? 'Overlap' : 'Union'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-xs text-(--e-muted)">
+              <span>Bench</span>
+              <input
+                type="text"
+                value={benchmarkInput}
+                onChange={(e) => setBenchmarkInput(e.target.value.toUpperCase())}
+                className="w-16 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-sm uppercase text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
+              />
+            </label>
             <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
-              <span>Portfolio Capital ($)</span>
+              <span>Capital ($)</span>
               <input
                 type="number"
                 min={1000}
                 step={10000}
                 value={capitalInput}
                 onChange={(e) => setCapitalInput(e.target.value)}
-                className="w-32 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-sm text-(--e-ink) text-right focus:outline-none focus:border-(--e-ink)"
+                className="w-28 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-sm text-(--e-ink) text-right focus:outline-none focus:border-(--e-ink)"
               />
             </label>
             <button
               type="button"
+              hidden={lotsMode}
               onClick={handleEqualWeights}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-(--r-sm) border border-(--e-hairline) text-sm text-(--e-secondary) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border text-sm transition-colors ${
+                weightingMode === 'equal'
+                  ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink) font-medium'
+                  : 'border-(--e-hairline) text-(--e-secondary) hover:text-(--e-ink)'
+              }`}
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Equal Weight</span>
+              <span>Equal</span>
+            </button>
+            <button
+              type="button"
+              hidden={lotsMode}
+              onClick={() => setWeightingMode('inverse_vol')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border text-sm transition-colors ${
+                weightingMode === 'inverse_vol'
+                  ? 'border-(--e-ink) bg-(--e-row-active) text-(--e-ink) font-medium'
+                  : 'border-(--e-hairline) text-(--e-secondary) hover:text-(--e-ink)'
+              }`}
+            >
+              <span>Inv-Vol</span>
+              <InfoTip term="inverse_vol" />
             </button>
           </div>
         </div>
@@ -271,20 +423,54 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
                       {item
                         ? `${(item.weight * 100).toFixed(1)}% · ${formatCurrency(item.allocated_capital)}`
                         : '—'}
+                      {item && (item.peak_collateral ?? 0) > 0 && (
+                        <>
+                          {' '}
+                          · Peak {formatCurrency(item.peak_collateral ?? 0)}
+                          {item.implied_lots ? ` · ${item.implied_lots} lots` : ''}
+                        </>
+                      )}
+                      {item && (item.peak_collateral ?? 0) <= 0 && (
+                        <span className="text-(--e-caution)"> · no Peak Margin (legacy run)</span>
+                      )}
                     </div>
                   </div>
                 </div>
-                <input
-                  type="number"
-                  min={0}
-                  step={5}
-                  value={weightInputs[exp.id] ?? '0'}
-                  onChange={(e) =>
-                    setWeightInputs((prev) => ({ ...prev, [exp.id]: e.target.value }))
-                  }
-                  aria-label={`Weight for experiment ${exp.id}`}
-                  className="w-20 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) font-mono-num text-sm text-(--e-ink) text-right focus:outline-none focus:border-(--e-ink)"
-                />
+                {lotsMode ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={lotInputs[exp.id] ?? '1'}
+                      onChange={(e) =>
+                        setLotInputs((prev) => ({ ...prev, [exp.id]: e.target.value }))
+                      }
+                      aria-label={`Lots for experiment ${exp.id}`}
+                      className="w-16 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) font-mono-num text-sm text-(--e-ink) text-right focus:outline-none focus:border-(--e-ink)"
+                    />
+                    <span className="text-xs text-(--e-muted)">× lots</span>
+                  </div>
+                ) : (
+                  <input
+                    type="number"
+                    min={0}
+                    step={5}
+                    value={
+                      weightingMode === 'manual'
+                        ? (weightInputs[exp.id] ?? '0')
+                        : item
+                          ? (item.weight * 100).toFixed(1)
+                          : '0'
+                    }
+                    onChange={(e) => {
+                      setWeightingMode('manual')
+                      setWeightInputs((prev) => ({ ...prev, [exp.id]: e.target.value }))
+                    }}
+                    aria-label={`Weight for experiment ${exp.id}`}
+                    className="w-20 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) font-mono-num text-sm text-(--e-ink) text-right focus:outline-none focus:border-(--e-ink)"
+                  />
+                )}
               </div>
             )
           })}
@@ -304,7 +490,7 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
         data && (
           <>
             {/* Blended KPI Strip */}
-            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
               <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
                 <div className="text-xs text-(--e-muted)">Blended Return</div>
                 <div
@@ -317,6 +503,8 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
                 </div>
                 <div className="text-xs font-mono-num text-(--e-muted) mt-1">
                   Net {formatCurrency(data.blended.net_pl)}
+                  {(data.blended.estimated_peak_margin ?? 0) > 0 &&
+                    ` · Margin ${formatCurrency(data.blended.estimated_peak_margin ?? 0)} (${(data.blended.margin_utilization_pct ?? 0).toFixed(0)}%)`}
                 </div>
               </div>
               <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
@@ -325,7 +513,8 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
                   -{data.blended.max_drawdown_pct.toFixed(2)}%
                 </div>
                 <div className="text-xs font-mono-num text-(--e-muted) mt-1">
-                  Longest DD {data.blended.longest_drawdown_days}d
+                  {formatCurrency(data.blended.max_drawdown_usd ?? 0)} · RoMaD{' '}
+                  {(data.blended.romad ?? 0).toFixed(1)}x
                 </div>
               </div>
               <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
@@ -362,6 +551,22 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
                 </div>
                 <div className="text-xs font-mono-num text-(--e-muted) mt-1">
                   Worst day {formatCurrency(data.blended.worst_day_pl)}
+                </div>
+              </div>
+              <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
+                <div className="text-xs text-(--e-muted) inline-flex items-center gap-1">
+                  <span>Beta vs {data.benchmark_symbol}</span>
+                  <InfoTip term="beta" />
+                </div>
+                <div className="font-mono-num text-xl mt-1 text-(--e-ink)">
+                  {data.blended.benchmark?.available && data.blended.benchmark.beta != null
+                    ? data.blended.benchmark.beta.toFixed(2)
+                    : 'N/A'}
+                </div>
+                <div className="text-xs font-mono-num text-(--e-muted) mt-1">
+                  {data.blended.benchmark?.available && data.blended.benchmark.alpha_pct != null
+                    ? `Alpha ${data.blended.benchmark.alpha_pct >= 0 ? '+' : ''}${data.blended.benchmark.alpha_pct.toFixed(1)}%`
+                    : `No local ${data.benchmark_symbol} bars`}
                 </div>
               </div>
             </div>
@@ -536,6 +741,32 @@ export function ExperimentComparePanel({ experiments, onBack }: ExperimentCompar
             </div>
           </>
         )
+      )}
+
+      {saveModalOpen && data && (
+        <NewPortfolioModal
+          initial={{
+            name: experiments
+              .map((e) => e.name)
+              .join(' + ')
+              .slice(0, 64),
+            experimentIds: ids,
+            weights: Object.fromEntries(
+              data.items.map((it) => [it.id, (it.weight * 100).toFixed(1)]),
+            ),
+            weightingMode,
+            allocationMode: data.allocation_mode,
+            lotMultipliers: Object.fromEntries(ids.map((id, i) => [id, String(parsedLots[i])])),
+            dateAlignment,
+            benchmarkSymbol: benchmarkSym,
+            capital: parsedCapital,
+          }}
+          onClose={() => setSaveModalOpen(false)}
+          onCreated={(created) => {
+            setSaveModalOpen(false)
+            navigate(`/portfolios/${created.id}`)
+          }}
+        />
       )}
     </div>
   )

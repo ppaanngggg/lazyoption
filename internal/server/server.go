@@ -120,6 +120,12 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Get("/experiments/{id}/timeline", s.handleGetExperimentTimeline)
 		r.Get("/experiments/{id}/trade-groups/{groupId}/track", s.handleGetExperimentTradeGroupTrack)
 		r.Delete("/experiments/{id}", s.handleDeleteExperiment)
+
+		r.Get("/portfolios", s.handleListPortfolios)
+		r.Post("/portfolios", s.handleCreatePortfolio)
+		r.Post("/portfolios/compare", s.handleComparePortfolios)
+		r.Get("/portfolios/{id}", s.handleGetPortfolio)
+		r.Delete("/portfolios/{id}", s.handleDeletePortfolio)
 	})
 
 	s.router.Handle("/*", spaHandler(distFS))

@@ -111,6 +111,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		"experiment_list", "experiment_create", "experiment_get", "experiment_deploy",
 		"experiment_orders", "experiment_signals", "experiment_ledger",
 		"experiment_timeline", "experiment_trade_group_track", "experiment_compare", "experiment_delete",
+		// Portfolios (5)
+		"portfolio_list", "portfolio_get", "portfolio_compare", "portfolio_create", "portfolio_delete",
 	}
 
 	svc := setupService(t)
@@ -155,8 +157,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools read-only: %v", err)
 	}
-	if len(roTools.Tools) != 27 {
-		t.Fatalf("expected 27 read-only tools, got %d", len(roTools.Tools))
+	if len(roTools.Tools) != 30 {
+		t.Fatalf("expected 30 read-only tools, got %d", len(roTools.Tools))
 	}
 	for _, tool := range roTools.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {

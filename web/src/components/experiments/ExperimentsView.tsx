@@ -1,5 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Clock,
   Copy,
   FlaskConical,
@@ -11,7 +14,7 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { api, type Experiment } from '../../lib/api'
+import { api, type Experiment, type ExperimentListSortBy } from '../../lib/api'
 import { formatCurrency, getStrategyMeta, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { formatSpecDTE } from '../signals/strategyUtils'
@@ -25,6 +28,85 @@ function formatDuration(ms: number): string {
   if (!ms || ms <= 0) return '—'
   if (ms < 1000) return `${ms}ms`
   return `${(ms / 1000).toFixed(1)}s`
+}
+
+const MIN_TRADES_OPTIONS = [0, 10, 30] as const
+
+const SORT_OPTIONS: [ExperimentListSortBy, string][] = [
+  ['created_at', 'Newest'],
+  ['sharpe_ratio', 'Sharpe'],
+  ['romc_pct', 'RoMC'],
+  ['romad', 'RoMaD'],
+  ['profit_factor', 'Profit Factor'],
+  ['expectancy', 'Expectancy'],
+  ['avg_ror_pct', 'Avg RoR'],
+  ['realized_pl', 'Realized P&L'],
+  ['max_drawdown_usd', 'Max DD ($)'],
+  ['win_rate', 'Win Rate'],
+  ['closed_trades', 'Trades'],
+  ['total_return_pct', 'Account Return'],
+]
+
+function sizingBadge(mode: string | undefined): string | null {
+  switch (mode) {
+    case 'fixed':
+      return 'Fixed size'
+    case 'risk_pct':
+      return 'Risk %'
+    case 'mixed':
+      return 'Mixed sizing'
+    default:
+      return null
+  }
+}
+
+function fmtUsd(v: number): string {
+  return `${v >= 0 ? '+' : '-'}${formatCurrency(Math.abs(v))}`
+}
+
+function fmtSignedPct(v: number, digits = 1): string {
+  return `${v >= 0 ? '+' : ''}${v.toFixed(digits)}%`
+}
+
+function SortHeader({
+  label,
+  field,
+  sortBy,
+  sortDir,
+  onSort,
+  align = 'left',
+  children,
+}: {
+  label: string
+  field: ExperimentListSortBy
+  sortBy: ExperimentListSortBy
+  sortDir: 'asc' | 'desc'
+  onSort: (f: ExperimentListSortBy) => void
+  align?: 'left' | 'right'
+  children?: React.ReactNode
+}) {
+  const active = sortBy === field
+  const Icon = !active ? ArrowUpDown : sortDir === 'asc' ? ArrowUp : ArrowDown
+  return (
+    <th
+      className={`py-3 pr-4 font-medium ${align === 'right' ? 'text-right' : ''}`}
+      aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
+      <span className={`inline-flex items-center gap-1 ${align === 'right' ? 'justify-end' : ''}`}>
+        <button
+          type="button"
+          onClick={() => onSort(field)}
+          className={`inline-flex items-center gap-1 hover:text-(--e-ink) transition-colors ${
+            active ? 'text-(--e-ink)' : ''
+          }`}
+        >
+          {label}
+          <Icon className="w-3 h-3" />
+        </button>
+        {children}
+      </span>
+    </th>
+  )
 }
 
 function summarizeStrategies(exp: Experiment): { symbols: string; detail: string } {
@@ -57,11 +139,30 @@ export function ExperimentsView() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [comparing, setComparing] = useState(false)
+  const [sortBy, setSortBy] = useState<ExperimentListSortBy>('created_at')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
+  const [minTrades, setMinTrades] = useState<(typeof MIN_TRADES_OPTIONS)[number]>(0)
 
+  const listParams = {
+    sort_by: sortBy,
+    sort_dir: sortDir,
+    min_trades: minTrades > 0 ? minTrades : undefined,
+    limit: 200,
+  }
   const experimentsQuery = useQuery({
-    queryKey: queryKeys.experiments,
-    queryFn: api.getExperiments,
+    queryKey: queryKeys.experimentsList(listParams),
+    queryFn: () => api.getExperiments(listParams),
+    placeholderData: (prev) => prev,
   })
+
+  const handleSort = (field: ExperimentListSortBy) => {
+    if (field === sortBy) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
+    } else {
+      setSortBy(field)
+      setSortDir(field === 'max_drawdown_usd' ? 'asc' : 'desc')
+    }
+  }
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.deleteExperiment(id),
@@ -193,6 +294,55 @@ export function ExperimentsView() {
               </button>
             ))}
           </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
+              <span>Sort</span>
+              <select
+                value={sortBy}
+                onChange={(e) => {
+                  const f = e.target.value as ExperimentListSortBy
+                  setSortBy(f)
+                  setSortDir(f === 'max_drawdown_usd' ? 'asc' : 'desc')
+                }}
+                className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
+              >
+                {SORT_OPTIONS.map(([val, label]) => (
+                  <option key={val} value={val}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                aria-label="Toggle sort direction"
+              >
+                {sortDir === 'desc' ? 'Desc' : 'Asc'}
+              </button>
+            </label>
+
+            <div className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
+              <span>Min trades</span>
+              <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
+                {MIN_TRADES_OPTIONS.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setMinTrades(n)}
+                    className={`px-2.5 py-1 rounded-(--r-sm) text-sm transition-colors ${
+                      minTrades === n
+                        ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                        : 'text-(--e-secondary) hover:text-(--e-ink)'
+                    }`}
+                  >
+                    {n === 0 ? 'All' : `≥${n}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -242,34 +392,78 @@ export function ExperimentsView() {
                     className="py-3 pl-4 pr-2 font-medium w-8"
                     aria-label="Select for comparison"
                   />
-                  <th className="py-3 pl-2 pr-4 font-medium">Experiment</th>
-                  <th className="py-3 pr-4 font-medium">Strategy / Symbols</th>
-                  <th className="py-3 pr-4 font-medium">Period</th>
-                  <th className="py-3 pr-4 font-medium text-right">
-                    <span className="inline-flex items-center gap-1">
-                      Return <InfoTip term="total_return" />
-                    </span>
-                  </th>
-                  <th className="py-3 pr-4 font-medium text-right">
-                    <span className="inline-flex items-center gap-1">
-                      Realized P&amp;L <InfoTip term="realized_pl" />
-                    </span>
-                  </th>
-                  <th className="py-3 pr-4 font-medium text-right">
-                    <span className="inline-flex items-center gap-1">
-                      Max DD <InfoTip term="max_drawdown" />
-                    </span>
-                  </th>
-                  <th className="py-3 pr-4 font-medium text-right">Activity</th>
+                  <SortHeader
+                    label="Experiment"
+                    field="created_at"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                  />
+                  <th className="py-3 pr-4 font-medium">Strategy &amp; Period</th>
+                  <SortHeader
+                    label="Net P&L / RoMC"
+                    field="romc_pct"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                    align="right"
+                  >
+                    <InfoTip term="romc" />
+                  </SortHeader>
+                  <SortHeader
+                    label="Sharpe / RoMaD"
+                    field="sharpe_ratio"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                    align="right"
+                  >
+                    <InfoTip term="romad" />
+                  </SortHeader>
+                  <SortHeader
+                    label="Profit Factor"
+                    field="profit_factor"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                    align="right"
+                  >
+                    <InfoTip term="profit_factor" />
+                  </SortHeader>
+                  <SortHeader
+                    label="Max DD"
+                    field="max_drawdown_usd"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                    align="right"
+                  >
+                    <InfoTip term="max_drawdown" />
+                  </SortHeader>
+                  <SortHeader
+                    label="Expectancy"
+                    field="expectancy"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                    align="right"
+                  >
+                    <InfoTip term="avg_ror" />
+                  </SortHeader>
                   <th className="py-3 pr-4 font-medium">Status</th>
                   <th className="py-3 pl-2 pr-5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-(--e-hairline)">
                 {filtered.map((exp) => {
-                  const retPos = exp.total_return_pct >= 0
                   const plPos = exp.realized_pl >= 0
                   const stratSummary = summarizeStrategies(exp)
+                  const done = exp.status === 'completed'
+                  const ext = Boolean(exp.has_extended_metrics)
+                  const hasMargin = ext && (exp.peak_collateral ?? 0) > 0
+                  const isRiskPct = exp.sizing_mode === 'risk_pct'
+                  const badge = sizingBadge(exp.sizing_mode)
+                  const allWins = (exp.losses ?? 0) === 0 && (exp.wins ?? 0) > 0
                   return (
                     <tr
                       key={exp.id}
@@ -277,7 +471,7 @@ export function ExperimentsView() {
                       className="cursor-pointer hover:bg-(--e-row-active) transition-colors"
                     >
                       <td className="py-3.5 pl-4 pr-2 w-8">
-                        {exp.status === 'completed' && (
+                        {done && (
                           <input
                             type="checkbox"
                             checked={selectedIds.includes(exp.id)}
@@ -302,28 +496,30 @@ export function ExperimentsView() {
                       </td>
 
                       <td className="py-3.5 pr-4 whitespace-nowrap">
-                        <div className="font-mono-num text-(--e-ink)">{stratSummary.symbols}</div>
-                        <div className="text-xs text-(--e-muted) mt-0.5">{stratSummary.detail}</div>
-                      </td>
-
-                      <td className="py-3.5 pr-4 font-mono-num text-(--e-secondary) whitespace-nowrap">
-                        <div>
-                          {exp.from_date} → {exp.to_date}
+                        <div className="font-mono-num text-(--e-ink) flex items-center gap-2">
+                          <span>{stratSummary.symbols}</span>
+                          {badge && (
+                            <span className="px-1.5 rounded-(--r-sm) border border-(--e-hairline) text-xs text-(--e-secondary)">
+                              {badge}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-xs text-(--e-muted) mt-0.5">
-                          {formatCurrency(exp.initial_cash)}
+                        <div className="text-xs text-(--e-muted) mt-0.5">{stratSummary.detail}</div>
+                        <div className="font-mono-num text-xs text-(--e-muted) mt-0.5">
+                          {exp.from_date} → {exp.to_date}
                         </div>
                       </td>
 
                       <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
-                        {exp.status === 'completed' ? (
+                        {done ? (
                           <>
-                            <div className={retPos ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
-                              {retPos ? '+' : ''}
-                              {exp.total_return_pct.toFixed(2)}%
+                            <div className={plPos ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
+                              {fmtUsd(exp.realized_pl)}
                             </div>
                             <div className="text-xs text-(--e-muted) mt-0.5">
-                              Ann. {exp.annualized_return_pct.toFixed(2)}%
+                              {hasMargin && !isRiskPct
+                                ? `RoMC ${fmtSignedPct(exp.romc_pct ?? 0, 0)} · Peak ${formatCurrency(exp.peak_collateral ?? 0)}`
+                                : `Acct ${fmtSignedPct(exp.total_return_pct, 2)}`}
                             </div>
                           </>
                         ) : (
@@ -332,22 +528,52 @@ export function ExperimentsView() {
                       </td>
 
                       <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
-                        {exp.status === 'completed' ? (
-                          <span className={plPos ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
-                            {formatCurrency(exp.realized_pl)}
-                          </span>
+                        {done && ext ? (
+                          <>
+                            <div className="text-(--e-ink)">
+                              {(exp.sharpe_ratio ?? 0).toFixed(2)}
+                            </div>
+                            <div className="text-xs text-(--e-muted) mt-0.5">
+                              RoMaD {(exp.romad ?? 0).toFixed(1)}x
+                            </div>
+                          </>
                         ) : (
                           <span className="text-(--e-muted)">—</span>
                         )}
                       </td>
 
                       <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
-                        {exp.status === 'completed' ? (
-                          <span
-                            className={
-                              exp.max_drawdown_pct > 0 ? 'text-(--e-loss)' : 'text-(--e-secondary)'
-                            }
-                          >
+                        {done && ext ? (
+                          <>
+                            <div className="text-(--e-ink)">
+                              {allWins ? '∞' : (exp.profit_factor ?? 0).toFixed(2)}
+                            </div>
+                            <div className="text-xs text-(--e-muted) mt-0.5">
+                              {((exp.win_rate ?? 0) * 100).toFixed(1)}% · {exp.closed_trades ?? 0}{' '}
+                              trades
+                            </div>
+                          </>
+                        ) : done ? (
+                          <div className="text-xs text-(--e-muted)">{exp.orders_filled} fills</div>
+                        ) : (
+                          <span className="text-(--e-muted)">—</span>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
+                        {done && ext ? (
+                          <>
+                            <div className="text-(--e-loss)">
+                              -{formatCurrency(exp.max_drawdown_usd ?? 0)}
+                            </div>
+                            <div className="text-xs text-(--e-muted) mt-0.5">
+                              {hasMargin && !isRiskPct
+                                ? `-${(exp.max_dd_margin_pct ?? 0).toFixed(1)}% margin`
+                                : `-${exp.max_drawdown_pct.toFixed(2)}% acct`}
+                            </div>
+                          </>
+                        ) : done ? (
+                          <span className="text-(--e-secondary)">
                             -{exp.max_drawdown_pct.toFixed(2)}%
                           </span>
                         ) : (
@@ -356,11 +582,17 @@ export function ExperimentsView() {
                       </td>
 
                       <td className="py-3.5 pr-4 font-mono-num text-right whitespace-nowrap">
-                        {exp.status === 'completed' ? (
+                        {done && ext ? (
                           <>
-                            <div className="text-(--e-ink)">{exp.orders_filled} fills</div>
+                            <div
+                              className={
+                                (exp.expectancy ?? 0) >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
+                              }
+                            >
+                              {fmtUsd(exp.expectancy ?? 0)} / trade
+                            </div>
                             <div className="text-xs text-(--e-muted) mt-0.5">
-                              {exp.total_signals} signals · {formatDuration(exp.elapsed_ms)}
+                              RoR {fmtSignedPct(exp.avg_ror_pct ?? 0, 1)}
                             </div>
                           </>
                         ) : (
@@ -402,6 +634,11 @@ export function ExperimentsView() {
                                   ? `${Math.round(exp.progress_pct ?? 0)}% · ${exp.completed_days ?? 0}/${exp.total_days}d`
                                   : 'Starting…'}
                               </div>
+                            </div>
+                          )}
+                          {done && (
+                            <div className="font-mono-num text-xs text-(--e-muted)">
+                              {formatDuration(exp.elapsed_ms)}
                             </div>
                           )}
                         </div>

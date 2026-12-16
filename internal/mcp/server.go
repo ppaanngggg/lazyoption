@@ -58,6 +58,7 @@ type statusOutput struct {
 var supportedStructureEnums = []any{
 	"csp", "cc", "bull_put_spread", "bear_call_spread",
 	"iron_condor", "iron_butterfly", "strangle", "straddle",
+	"long_strangle", "long_straddle", "ratio_spread", "ratio_backspread",
 	"bull_call_spread", "bear_put_spread", "calendar_spread",
 	"long_call", "long_put", "custom",
 }
@@ -106,6 +107,8 @@ func wrapToolError(toolName string, err error) error {
 			hint = "call trade_group_list to inspect valid trade group IDs"
 		case strings.HasPrefix(toolName, "experiment_"):
 			hint = "call experiment_list to inspect valid experiment IDs"
+		case strings.HasPrefix(toolName, "portfolio_"):
+			hint = "call portfolio_list to inspect valid portfolio IDs"
 		default:
 			hint = "verify the referenced ID exists before retrying"
 		}
@@ -118,7 +121,7 @@ func wrapToolError(toolName string, err error) error {
 		case "trade_group_mark":
 			hint = "check status (closed|expired|assigned), quantity (>0), and close_price (per-share USD, e.g. 0.50 = $50/contract)"
 		case "broker_position_claim":
-			hint = "check structure (csp|cc|bull_put_spread|bear_call_spread|iron_condor|iron_butterfly|strangle|straddle|bull_call_spread|bear_put_spread|calendar_spread|long_call|long_put|custom), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
+			hint = "check structure (csp|cc|bull_put_spread|bear_call_spread|iron_condor|iron_butterfly|strangle|straddle|long_strangle|long_straddle|ratio_spread|ratio_backspread|bull_call_spread|bear_put_spread|calendar_spread|long_call|long_put|custom), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
 		case "strategy_create", "strategy_update":
 			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
 		case "account_strategy_upsert":
@@ -187,6 +190,7 @@ func NewServer(svc *app.Service, opts Options) *mcp.Server {
 	registerOrderTools(s, svc, opts)
 	registerMarketDataTools(s, svc, opts)
 	registerExperimentTools(s, svc, opts)
+	registerPortfolioTools(s, svc, opts)
 
 	registerResources(s, svc)
 

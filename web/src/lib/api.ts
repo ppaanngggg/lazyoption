@@ -196,6 +196,10 @@ export type StrategyType =
   | 'bear_put_spread'
   | 'strangle'
   | 'straddle'
+  | 'long_strangle'
+  | 'long_straddle'
+  | 'ratio_spread'
+  | 'ratio_backspread'
   | 'calendar_spread'
   | 'custom'
   | string
@@ -286,7 +290,9 @@ export interface SizingSpec {
 export interface EntrySpec {
   order_type: OrderType
   pricing_mode: PricingMode
+  price_concession?: number
   cancel_after_min?: number
+  fallback_to_market?: boolean
 }
 
 export type ExitTriggerType =
@@ -773,6 +779,29 @@ export interface Experiment {
   realized_pl: number
   unrealized_pl: number
   total_commissions: number
+  has_extended_metrics?: boolean
+  sizing_mode?: string
+  peak_collateral?: number
+  max_drawdown_usd?: number
+  required_capital?: number
+  romc_pct?: number
+  ann_romc_pct?: number
+  rorc_pct?: number
+  max_dd_margin_pct?: number
+  romad?: number
+  closed_trades?: number
+  wins?: number
+  losses?: number
+  win_rate?: number
+  profit_factor?: number
+  expectancy?: number
+  avg_ror_pct?: number
+  sharpe_ratio?: number
+  sortino_ratio?: number
+  calmar_ratio?: number
+  longest_drawdown_days?: number
+  worst_day_pl?: number
+  cvar_95?: number
   equity_curve: EquityPoint[]
   final_positions: PositionRecord[]
   performance: StrategyPerformance[]
@@ -806,6 +835,46 @@ export interface PaginatedResponse<T> {
   limit: number
   offset: number
   has_more: boolean
+}
+
+export type ExperimentListSortBy =
+  | 'created_at'
+  | 'sharpe_ratio'
+  | 'romc_pct'
+  | 'romad'
+  | 'profit_factor'
+  | 'expectancy'
+  | 'avg_ror_pct'
+  | 'realized_pl'
+  | 'max_drawdown_usd'
+  | 'win_rate'
+  | 'closed_trades'
+  | 'total_return_pct'
+
+export interface ExperimentListQuery {
+  status?: string
+  min_trades?: number
+  sort_by?: ExperimentListSortBy
+  sort_dir?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+}
+
+export type PortfolioListSortBy =
+  | 'created_at'
+  | 'sharpe_ratio'
+  | 'total_return_pct'
+  | 'annualized_return_pct'
+  | 'max_drawdown_pct'
+  | 'calmar_ratio'
+  | 'romad'
+  | 'alpha_pct'
+  | 'beta'
+
+export interface PortfolioListQuery {
+  sort_by?: PortfolioListSortBy
+  sort_dir?: 'asc' | 'desc'
+  limit?: number
 }
 
 export interface ExperimentOrdersQuery {
@@ -901,6 +970,17 @@ export interface ExperimentTradeSummary {
   realized_pl?: number
   total_return_pct?: number
   max_drawdown_pct?: number
+  sizing_mode?: string
+  peak_collateral?: number
+  max_drawdown_usd?: number
+  required_capital?: number
+  romc_pct?: number
+  ann_romc_pct?: number
+  rorc_pct?: number
+  max_dd_margin_pct?: number
+  romad?: number
+  avg_ror_pct?: number
+  margin_benchmark?: BenchmarkMetrics | null
   sharpe_ratio?: number
   sortino_ratio?: number
   calmar_ratio?: number
@@ -913,6 +993,7 @@ export interface ExperimentTradeSummary {
   near_pin_trades?: number
   full_itm_trades?: number
   pin_risk_runs?: number
+  benchmark?: BenchmarkMetrics | null
   exit_breakdown: ExperimentExitStat[]
   monthly_breakdown?: ExperimentMonthlyStat[]
 }
@@ -930,9 +1011,41 @@ export interface ExperimentChartTrade {
   assignment_risk_level?: string
 }
 
+export type DateAlignment = 'overlap' | 'union'
+export type WeightingMode = 'manual' | 'equal' | 'inverse_vol' | 'lots'
+export type AllocationMode = 'margin_normalized' | 'lot_multipliers' | 'account_equity'
+
+export interface BenchmarkMetrics {
+  symbol: string
+  available: boolean
+  overlap_days: number
+  total_return_pct?: number | null
+  annualized_return_pct?: number | null
+  excess_return_pct?: number | null
+  beta?: number | null
+  downside_beta?: number | null
+  alpha_pct?: number | null
+  correlation?: number | null
+  stress_day_count: number
+  stress_day_avg_return_pct?: number | null
+  stress_day_bench_avg_pct?: number | null
+}
+
+export interface PortfolioMonthlyReturn {
+  month: string
+  return_pct: number
+  trading_days: number
+  win_days: number
+}
+
 export interface CompareExperimentsRequest {
   ids: number[]
   weights?: number[]
+  weighting_mode?: WeightingMode
+  allocation_mode?: AllocationMode
+  lot_multipliers?: number[]
+  date_alignment?: DateAlignment
+  benchmark_symbol?: string
   capital?: number
   include_series?: boolean
 }
@@ -942,13 +1055,20 @@ export interface ExperimentCompareItem {
   name: string
   from_date: string
   to_date: string
+  truncated_days: number
   weight: number
   allocated_capital: number
+  peak_collateral?: number
+  lot_multiplier?: number
+  implied_lots?: number
+  max_drawdown_usd: number
+  romad: number
   initial_equity: number
   final_equity: number
   realized_pl: number
   total_return_pct: number
   annualized_return_pct: number
+  annualized_vol_pct: number
   max_drawdown_pct: number
   sharpe_ratio: number
   sortino_ratio: number
@@ -956,7 +1076,10 @@ export interface ExperimentCompareItem {
   longest_drawdown_days: number
   worst_day_pl: number
   cvar_95: number
+  return_contribution_pct: number
+  risk_contribution_pct: number
   equity_points: number
+  benchmark?: BenchmarkMetrics | null
 }
 
 export interface ExperimentCorrelationMatrix {
@@ -969,35 +1092,180 @@ export interface ExperimentCorrelationMatrix {
 export interface BlendedPortfolioSummary {
   from_date: string
   to_date: string
+  date_alignment: DateAlignment
+  weighting_mode: WeightingMode
+  allocation_mode: AllocationMode
+  dates_truncated: boolean
   trading_days: number
   initial_capital: number
   final_equity: number
   net_pl: number
   total_return_pct: number
   annualized_return_pct: number
+  annualized_vol_pct: number
   max_drawdown_pct: number
+  max_drawdown_usd: number
+  romad: number
+  estimated_peak_margin?: number
+  margin_utilization_pct?: number
   sharpe_ratio: number
   sortino_ratio: number
   calmar_ratio: number
   longest_drawdown_days: number
   worst_day_pl: number
   cvar_95: number
+  benchmark?: BenchmarkMetrics | null
+  monthly_returns?: PortfolioMonthlyReturn[]
 }
 
 export interface ExperimentComparePoint {
   date: string
   blended_return_pct: number
   blended_drawdown_pct: number
+  benchmark_return_pct?: number | null
   returns_pct: Record<string, number>
 }
 
 export interface ExperimentComparison {
   capital: number
+  date_alignment: DateAlignment
+  weighting_mode: WeightingMode
+  allocation_mode: AllocationMode
+  benchmark_symbol: string
   total_points: number
   items: ExperimentCompareItem[]
   correlation: ExperimentCorrelationMatrix
   blended: BlendedPortfolioSummary
   series?: ExperimentComparePoint[]
+}
+
+export interface PortfolioConstituentBrief {
+  experiment_id: number
+  name: string
+  weight: number
+  lot_multiplier?: number
+  implied_lots?: number
+}
+
+export interface PortfolioListItem {
+  id: number
+  name: string
+  notes: string
+  benchmark_symbol: string
+  date_alignment: DateAlignment
+  weighting_mode: WeightingMode
+  allocation_mode: AllocationMode
+  from_date: string
+  to_date: string
+  initial_capital: number
+  created_at: string
+  constituent_count: number
+  constituents: PortfolioConstituentBrief[]
+  equity_curve_points: number
+  summary: BlendedPortfolioSummary
+}
+
+export interface PortfolioEquityPoint {
+  id: number
+  portfolio_id: number
+  trading_date: string
+  total_equity: number
+  daily_return: number
+  cum_return_pct: number
+  drawdown_pct: number
+  benchmark_cum_return_pct?: number | null
+}
+
+export interface PortfolioDetail {
+  id: number
+  name: string
+  notes: string
+  benchmark_symbol: string
+  date_alignment: DateAlignment
+  weighting_mode: WeightingMode
+  allocation_mode: AllocationMode
+  from_date: string
+  to_date: string
+  initial_capital: number
+  created_at: string
+  constituent_count: number
+  items: ExperimentCompareItem[]
+  correlation: ExperimentCorrelationMatrix
+  summary: BlendedPortfolioSummary
+  equity_curve_points: number
+  equity_curve: PortfolioEquityPoint[]
+}
+
+export interface CreatePortfolioRequest {
+  name: string
+  notes?: string
+  experiment_ids: number[]
+  weights?: number[]
+  weighting_mode?: WeightingMode
+  allocation_mode?: AllocationMode
+  lot_multipliers?: number[]
+  date_alignment?: DateAlignment
+  benchmark_symbol?: string
+  capital?: number
+}
+
+export interface ComparePortfoliosRequest {
+  ids: number[]
+  date_alignment?: DateAlignment
+  benchmark_symbol?: string
+  include_series?: boolean
+}
+
+export interface PortfolioCompareItem {
+  id: number
+  name: string
+  orig_from_date: string
+  orig_to_date: string
+  truncated_days: number
+  constituent_count: number
+  weighting_mode: WeightingMode
+  allocation_mode: AllocationMode
+  initial_capital: number
+  total_return_pct: number
+  annualized_return_pct: number
+  annualized_vol_pct: number
+  max_drawdown_pct: number
+  max_drawdown_usd: number
+  romad: number
+  sharpe_ratio: number
+  sortino_ratio: number
+  calmar_ratio: number
+  longest_drawdown_days: number
+  worst_day_pl: number
+  cvar_95: number
+  benchmark?: BenchmarkMetrics | null
+}
+
+export interface PortfolioCorrelationMatrix {
+  portfolio_ids: number[]
+  labels: string[]
+  matrix: number[][]
+  overlap_days: number[][]
+}
+
+export interface PortfolioComparePoint {
+  date: string
+  benchmark_return_pct?: number | null
+  returns_pct: Record<string, number>
+  drawdowns_pct: Record<string, number>
+}
+
+export interface PortfolioComparison {
+  date_alignment: DateAlignment
+  benchmark_symbol: string
+  from_date: string
+  to_date: string
+  trading_days: number
+  dates_truncated: boolean
+  total_points: number
+  items: PortfolioCompareItem[]
+  correlation: PortfolioCorrelationMatrix
+  series?: PortfolioComparePoint[]
 }
 
 export interface ExperimentTradeItem {
@@ -1353,7 +1621,14 @@ export const api = {
     request<void>('/api/market-data', {
       method: 'DELETE',
     }),
-  getExperiments: () => request<Experiment[]>('/api/experiments'),
+  getExperiments: (q: ExperimentListQuery = {}) => {
+    const params = new URLSearchParams()
+    for (const [k, v] of Object.entries(q)) {
+      if (v !== undefined && v !== '' && v !== 'all') params.set(k, String(v))
+    }
+    const qs = params.toString()
+    return request<Experiment[]>(`/api/experiments${qs ? `?${qs}` : ''}`)
+  },
   createExperiment: (payload: CreateExperimentPayload) =>
     request<Experiment>('/api/experiments', {
       method: 'POST',
@@ -1424,5 +1699,32 @@ export const api = {
   deleteExperiment: (id: number) =>
     request<void>(`/api/experiments/${id}`, {
       method: 'DELETE',
+    }),
+
+  // Portfolios
+  listPortfolios: (q: PortfolioListQuery = {}) => {
+    const params = new URLSearchParams()
+    params.set('limit', String(q.limit ?? 100))
+    if (q.sort_by) params.set('sort_by', q.sort_by)
+    if (q.sort_dir) params.set('sort_dir', q.sort_dir)
+    return request<PortfolioListItem[]>(`/api/portfolios?${params.toString()}`)
+  },
+  createPortfolio: (req: CreatePortfolioRequest) =>
+    request<PortfolioDetail>('/api/portfolios', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+  getPortfolio: (id: number, benchmark?: string) => {
+    const qs = benchmark?.trim() ? `?benchmark=${encodeURIComponent(benchmark.trim())}` : ''
+    return request<PortfolioDetail>(`/api/portfolios/${id}${qs}`)
+  },
+  deletePortfolio: (id: number) =>
+    request<void>(`/api/portfolios/${id}`, {
+      method: 'DELETE',
+    }),
+  comparePortfolios: (req: ComparePortfoliosRequest) =>
+    request<PortfolioComparison>('/api/portfolios/compare', {
+      method: 'POST',
+      body: JSON.stringify(req),
     }),
 }

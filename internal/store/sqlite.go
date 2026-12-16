@@ -360,7 +360,35 @@ CREATE TABLE IF NOT EXISTS market_data_jobs (
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	started_at DATETIME,
 	finished_at DATETIME
-);`
+);
+
+CREATE TABLE IF NOT EXISTS portfolios (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	notes TEXT NOT NULL DEFAULT '',
+	benchmark_symbol TEXT NOT NULL DEFAULT 'SPY',
+	date_alignment TEXT NOT NULL DEFAULT 'overlap',
+	weighting_mode TEXT NOT NULL DEFAULT 'manual',
+	from_date TEXT NOT NULL DEFAULT '',
+	to_date TEXT NOT NULL DEFAULT '',
+	initial_capital REAL NOT NULL DEFAULT 100000,
+	config_json TEXT NOT NULL DEFAULT '{}',
+	summary_json TEXT NOT NULL DEFAULT '{}',
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_equity_points (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	portfolio_id INTEGER NOT NULL,
+	trading_date TEXT NOT NULL,
+	total_equity REAL NOT NULL,
+	daily_return REAL NOT NULL DEFAULT 0,
+	cum_return_pct REAL NOT NULL DEFAULT 0,
+	drawdown_pct REAL NOT NULL DEFAULT 0,
+	benchmark_cum_return_pct REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_portfolio_equity_pid ON portfolio_equity_points(portfolio_id, trading_date);`
 
 	_, err := s.db.Exec(schema)
 	return err
@@ -2561,6 +2589,29 @@ type experimentSummaryPayload struct {
 	RealizedPL          float64 `json:"realized_pl"`
 	UnrealizedPL        float64 `json:"unrealized_pl"`
 	TotalCommissions    float64 `json:"total_commissions"`
+	HasExtendedMetrics  bool    `json:"has_extended_metrics,omitempty"`
+	SizingMode          string  `json:"sizing_mode,omitempty"`
+	PeakCollateral      float64 `json:"peak_collateral,omitempty"`
+	MaxDrawdownUSD      float64 `json:"max_drawdown_usd,omitempty"`
+	RequiredCapital     float64 `json:"required_capital,omitempty"`
+	RoMCPct             float64 `json:"romc_pct,omitempty"`
+	AnnRoMCPct          float64 `json:"ann_romc_pct,omitempty"`
+	RoRCPct             float64 `json:"rorc_pct,omitempty"`
+	MaxDDMarginPct      float64 `json:"max_dd_margin_pct,omitempty"`
+	RoMaD               float64 `json:"romad,omitempty"`
+	ClosedTrades        int     `json:"closed_trades,omitempty"`
+	Wins                int     `json:"wins,omitempty"`
+	Losses              int     `json:"losses,omitempty"`
+	WinRate             float64 `json:"win_rate,omitempty"`
+	ProfitFactor        float64 `json:"profit_factor,omitempty"`
+	Expectancy          float64 `json:"expectancy,omitempty"`
+	AvgRoRPct           float64 `json:"avg_ror_pct,omitempty"`
+	SharpeRatio         float64 `json:"sharpe_ratio,omitempty"`
+	SortinoRatio        float64 `json:"sortino_ratio,omitempty"`
+	CalmarRatio         float64 `json:"calmar_ratio,omitempty"`
+	LongestDrawdownDays int     `json:"longest_drawdown_days,omitempty"`
+	WorstDayPL          float64 `json:"worst_day_pl,omitempty"`
+	CVaR95              float64 `json:"cvar_95,omitempty"`
 	FinalPositionsJSON  string  `json:"final_positions_json"`
 	PerformanceJSON     string  `json:"performance_json"`
 }
@@ -2617,6 +2668,29 @@ func marshalExperimentSummary(e ExperimentRecord) (string, error) {
 		RealizedPL:          e.RealizedPL,
 		UnrealizedPL:        e.UnrealizedPL,
 		TotalCommissions:    e.TotalCommissions,
+		HasExtendedMetrics:  e.HasExtendedMetrics,
+		SizingMode:          e.SizingMode,
+		PeakCollateral:      e.PeakCollateral,
+		MaxDrawdownUSD:      e.MaxDrawdownUSD,
+		RequiredCapital:     e.RequiredCapital,
+		RoMCPct:             e.RoMCPct,
+		AnnRoMCPct:          e.AnnRoMCPct,
+		RoRCPct:             e.RoRCPct,
+		MaxDDMarginPct:      e.MaxDDMarginPct,
+		RoMaD:               e.RoMaD,
+		ClosedTrades:        e.ClosedTrades,
+		Wins:                e.Wins,
+		Losses:              e.Losses,
+		WinRate:             e.WinRate,
+		ProfitFactor:        e.ProfitFactor,
+		Expectancy:          e.Expectancy,
+		AvgRoRPct:           e.AvgRoRPct,
+		SharpeRatio:         e.SharpeRatio,
+		SortinoRatio:        e.SortinoRatio,
+		CalmarRatio:         e.CalmarRatio,
+		LongestDrawdownDays: e.LongestDrawdownDays,
+		WorstDayPL:          e.WorstDayPL,
+		CVaR95:              e.CVaR95,
 		FinalPositionsJSON:  posJSON,
 		PerformanceJSON:     perfJSON,
 	})
@@ -2691,6 +2765,29 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		rec.RealizedPL = sum.RealizedPL
 		rec.UnrealizedPL = sum.UnrealizedPL
 		rec.TotalCommissions = sum.TotalCommissions
+		rec.HasExtendedMetrics = sum.HasExtendedMetrics
+		rec.SizingMode = sum.SizingMode
+		rec.PeakCollateral = sum.PeakCollateral
+		rec.MaxDrawdownUSD = sum.MaxDrawdownUSD
+		rec.RequiredCapital = sum.RequiredCapital
+		rec.RoMCPct = sum.RoMCPct
+		rec.AnnRoMCPct = sum.AnnRoMCPct
+		rec.RoRCPct = sum.RoRCPct
+		rec.MaxDDMarginPct = sum.MaxDDMarginPct
+		rec.RoMaD = sum.RoMaD
+		rec.ClosedTrades = sum.ClosedTrades
+		rec.Wins = sum.Wins
+		rec.Losses = sum.Losses
+		rec.WinRate = sum.WinRate
+		rec.ProfitFactor = sum.ProfitFactor
+		rec.Expectancy = sum.Expectancy
+		rec.AvgRoRPct = sum.AvgRoRPct
+		rec.SharpeRatio = sum.SharpeRatio
+		rec.SortinoRatio = sum.SortinoRatio
+		rec.CalmarRatio = sum.CalmarRatio
+		rec.LongestDrawdownDays = sum.LongestDrawdownDays
+		rec.WorstDayPL = sum.WorstDayPL
+		rec.CVaR95 = sum.CVaR95
 		rec.FinalPositionsJSON = sum.FinalPositionsJSON
 		rec.PerformanceJSON = sum.PerformanceJSON
 	}
@@ -2792,15 +2889,91 @@ func (s *SQLiteStore) ListExperiments(limit int) ([]ExperimentRecord, error) {
 
 // ListExperimentsPage returns a paginated slice of persisted experiments ordered newest first.
 func (s *SQLiteStore) ListExperimentsPage(limit, offset int) ([]ExperimentRecord, error) {
+	items, _, err := s.QueryExperiments(ExperimentListQuery{
+		Limit:  limit,
+		Offset: offset,
+	})
+	return items, err
+}
+
+// QueryExperiments returns SQL-filtered, SQL-sorted, and paginated experiments along with total matching count.
+func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecord, int, error) {
+	limit := q.Limit
 	if limit <= 0 {
 		limit = 100
 	}
+	offset := q.Offset
 	if offset < 0 {
 		offset = 0
 	}
-	rows, err := s.db.Query(`SELECT `+experimentSelectCols+` FROM experiments ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
+
+	var where []string
+	var args []any
+	switch st := strings.ToLower(strings.TrimSpace(q.Status)); st {
+	case "completed", "running", "queued", "failed":
+		where = append(where, "status = ?")
+		args = append(args, st)
+	}
+	if q.MinTrades > 0 {
+		where = append(where, "COALESCE(json_extract(summary_json, '$.has_extended_metrics'), 0) = 1 AND COALESCE(json_extract(summary_json, '$.closed_trades'), 0) >= ?")
+		args = append(args, q.MinTrades)
+	}
+
+	whereClause := ""
+	if len(where) > 0 {
+		whereClause = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM experiments`+whereClause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	dir := "DESC"
+	if strings.EqualFold(strings.TrimSpace(q.SortDir), "asc") {
+		dir = "ASC"
+	}
+
+	const extSink = "CASE WHEN status = 'completed' AND COALESCE(json_extract(summary_json, '$.has_extended_metrics'), 0) = 1 AND COALESCE(json_extract(summary_json, '$.closed_trades'), 0) > 0 THEN 0 ELSE 1 END ASC"
+	const completedSink = "CASE WHEN status = 'completed' THEN 0 ELSE 1 END ASC"
+
+	var orderBy string
+	switch strings.ToLower(strings.TrimSpace(q.SortBy)) {
+	case "", "created_at":
+		orderBy = "id " + dir
+	case "sharpe_ratio":
+		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.sharpe_ratio'), 0) " + dir + ", id DESC"
+	case "romc_pct":
+		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.romc_pct'), 0) " + dir + ", id DESC"
+	case "romad":
+		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.romad'), 0) " + dir + ", id DESC"
+	case "profit_factor":
+		orderBy = extSink + ", CASE WHEN COALESCE(json_extract(summary_json, '$.losses'), 0) = 0 AND COALESCE(json_extract(summary_json, '$.wins'), 0) > 0 THEN 1e12 ELSE COALESCE(json_extract(summary_json, '$.profit_factor'), 0) END " + dir + ", id DESC"
+	case "expectancy":
+		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.expectancy'), 0) " + dir + ", id DESC"
+	case "avg_ror_pct":
+		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.avg_ror_pct'), 0) " + dir + ", id DESC"
+	case "max_drawdown_usd":
+		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.max_drawdown_usd'), 0) " + dir + ", id DESC"
+	case "win_rate":
+		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.win_rate'), 0) " + dir + ", id DESC"
+	case "closed_trades":
+		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.closed_trades'), 0) " + dir + ", id DESC"
+	case "realized_pl":
+		orderBy = completedSink + ", COALESCE(json_extract(summary_json, '$.realized_pl'), 0) " + dir + ", id DESC"
+	case "total_return_pct":
+		orderBy = completedSink + ", COALESCE(json_extract(summary_json, '$.total_return_pct'), 0) " + dir + ", id DESC"
+	default:
+		orderBy = "id " + dir
+	}
+
+	queryArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.db.Query(
+		`SELECT `+experimentSelectCols+` FROM experiments`+whereClause+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`,
+		queryArgs...,
+	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -2808,11 +2981,11 @@ func (s *SQLiteStore) ListExperimentsPage(limit, offset int) ([]ExperimentRecord
 	for rows.Next() {
 		rec, err := scanExperiment(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, rec)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
 }
 
 // DeleteExperiment deletes an experiment and all of its associated scan runs, signals, orders, ledger events, and equity points.
@@ -3900,4 +4073,242 @@ func (s *SQLiteStore) GetAccountRealizedPL(brokerAccountID int64) (float64, erro
 		args...,
 	).Scan(&sum)
 	return sum, err
+}
+
+// CreatePortfolio atomically persists a saved portfolio header and its daily equity curve points.
+func (s *SQLiteStore) CreatePortfolio(p PortfolioRecord, points []PortfolioEquityPointRecord) (PortfolioRecord, error) {
+	if p.ConfigJSON == "" {
+		p.ConfigJSON = "{}"
+	}
+	if p.SummaryJSON == "" {
+		p.SummaryJSON = "{}"
+	}
+	if p.DateAlignment == "" {
+		p.DateAlignment = "overlap"
+	}
+	if p.WeightingMode == "" {
+		p.WeightingMode = "manual"
+	}
+	createdAt := s.nowUTC()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return PortfolioRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(
+		`INSERT INTO portfolios (
+			name, notes, benchmark_symbol, date_alignment, weighting_mode,
+			from_date, to_date, initial_capital, config_json, summary_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.Notes, p.BenchmarkSymbol, p.DateAlignment, p.WeightingMode,
+		p.FromDate, p.ToDate, p.InitialCapital, p.ConfigJSON, p.SummaryJSON, createdAt,
+	)
+	if err != nil {
+		return PortfolioRecord{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return PortfolioRecord{}, err
+	}
+	p.ID = id
+	p.CreatedAt = normalizeTimestampRFC3339(createdAt)
+
+	if len(points) > 0 {
+		stmt, err := tx.Prepare(
+			`INSERT INTO portfolio_equity_points (
+				portfolio_id, trading_date, total_equity, daily_return, cum_return_pct, drawdown_pct, benchmark_cum_return_pct
+			) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		)
+		if err != nil {
+			return PortfolioRecord{}, err
+		}
+		defer stmt.Close()
+
+		for _, pt := range points {
+			var benchVal any
+			if pt.BenchmarkCumReturnPct != nil {
+				benchVal = *pt.BenchmarkCumReturnPct
+			}
+			if _, err := stmt.Exec(
+				id, pt.TradingDate, pt.TotalEquity, pt.DailyReturn, pt.CumReturnPct, pt.DrawdownPct, benchVal,
+			); err != nil {
+				return PortfolioRecord{}, err
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return PortfolioRecord{}, err
+	}
+	return p, nil
+}
+
+// GetPortfolio fetches a single saved portfolio by ID, returning (nil, nil) if not found.
+func (s *SQLiteStore) GetPortfolio(id int64) (*PortfolioRecord, error) {
+	var rec PortfolioRecord
+	err := s.db.QueryRow(
+		`SELECT id, name, notes, benchmark_symbol, date_alignment, weighting_mode,
+			from_date, to_date, initial_capital, config_json, summary_json, created_at
+		FROM portfolios WHERE id = ?`,
+		id,
+	).Scan(
+		&rec.ID, &rec.Name, &rec.Notes, &rec.BenchmarkSymbol, &rec.DateAlignment, &rec.WeightingMode,
+		&rec.FromDate, &rec.ToDate, &rec.InitialCapital, &rec.ConfigJSON, &rec.SummaryJSON, &rec.CreatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.CreatedAt = normalizeTimestampRFC3339(rec.CreatedAt)
+	return &rec, nil
+}
+
+// ListPortfolios returns recent saved portfolios ordered by id descending.
+func (s *SQLiteStore) ListPortfolios(limit int) ([]PortfolioRecord, error) {
+	return s.QueryPortfolios(PortfolioListQuery{Limit: limit})
+}
+
+// QueryPortfolios returns SQL-sorted saved portfolios up to limit.
+func (s *SQLiteStore) QueryPortfolios(q PortfolioListQuery) ([]PortfolioRecord, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	dir := "DESC"
+	if strings.EqualFold(strings.TrimSpace(q.SortDir), "asc") {
+		dir = "ASC"
+	}
+
+	const benchSink = "CASE WHEN COALESCE(json_extract(summary_json, '$.benchmark.available'), 0) = 1 THEN 0 ELSE 1 END ASC"
+	var orderBy string
+	switch strings.ToLower(strings.TrimSpace(q.SortBy)) {
+	case "", "created_at":
+		orderBy = "id " + dir
+	case "sharpe_ratio":
+		orderBy = "COALESCE(json_extract(summary_json, '$.sharpe_ratio'), 0) " + dir + ", id DESC"
+	case "total_return_pct":
+		orderBy = "COALESCE(json_extract(summary_json, '$.total_return_pct'), 0) " + dir + ", id DESC"
+	case "annualized_return_pct":
+		orderBy = "COALESCE(json_extract(summary_json, '$.annualized_return_pct'), 0) " + dir + ", id DESC"
+	case "max_drawdown_pct":
+		orderBy = "COALESCE(json_extract(summary_json, '$.max_drawdown_pct'), 0) " + dir + ", id DESC"
+	case "calmar_ratio":
+		orderBy = "COALESCE(json_extract(summary_json, '$.calmar_ratio'), 0) " + dir + ", id DESC"
+	case "romad":
+		orderBy = "COALESCE(json_extract(summary_json, '$.romad'), 0) " + dir + ", id DESC"
+	case "alpha_pct":
+		orderBy = benchSink + ", COALESCE(json_extract(summary_json, '$.benchmark.alpha_pct'), 0) " + dir + ", id DESC"
+	case "beta":
+		orderBy = benchSink + ", COALESCE(json_extract(summary_json, '$.benchmark.beta'), 0) " + dir + ", id DESC"
+	default:
+		orderBy = "id " + dir
+	}
+
+	rows, err := s.db.Query(
+		`SELECT id, name, notes, benchmark_symbol, date_alignment, weighting_mode,
+			from_date, to_date, initial_capital, config_json, summary_json, created_at
+		FROM portfolios ORDER BY `+orderBy+` LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []PortfolioRecord{}
+	for rows.Next() {
+		var rec PortfolioRecord
+		if err := rows.Scan(
+			&rec.ID, &rec.Name, &rec.Notes, &rec.BenchmarkSymbol, &rec.DateAlignment, &rec.WeightingMode,
+			&rec.FromDate, &rec.ToDate, &rec.InitialCapital, &rec.ConfigJSON, &rec.SummaryJSON, &rec.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		rec.CreatedAt = normalizeTimestampRFC3339(rec.CreatedAt)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// DeletePortfolio deletes a saved portfolio and its equity curve points.
+func (s *SQLiteStore) DeletePortfolio(id int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM portfolio_equity_points WHERE portfolio_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM portfolios WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListPortfolioEquityPoints returns all daily equity points for a saved portfolio ordered chronologically.
+func (s *SQLiteStore) ListPortfolioEquityPoints(portfolioID int64) ([]PortfolioEquityPointRecord, error) {
+	rows, err := s.db.Query(
+		`SELECT id, portfolio_id, trading_date, total_equity, daily_return, cum_return_pct, drawdown_pct, benchmark_cum_return_pct
+		FROM portfolio_equity_points WHERE portfolio_id = ? ORDER BY trading_date ASC, id ASC`,
+		portfolioID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []PortfolioEquityPointRecord{}
+	for rows.Next() {
+		var pt PortfolioEquityPointRecord
+		var bench sql.NullFloat64
+		if err := rows.Scan(
+			&pt.ID, &pt.PortfolioID, &pt.TradingDate, &pt.TotalEquity,
+			&pt.DailyReturn, &pt.CumReturnPct, &pt.DrawdownPct, &bench,
+		); err != nil {
+			return nil, err
+		}
+		if bench.Valid {
+			v := bench.Float64
+			pt.BenchmarkCumReturnPct = &v
+		}
+		out = append(out, pt)
+	}
+	return out, rows.Err()
+}
+
+// CountPortfolioEquityPoints returns equity point counts keyed by portfolio ID in a single GROUP BY query.
+func (s *SQLiteStore) CountPortfolioEquityPoints(portfolioIDs []int64) (map[int64]int, error) {
+	counts := make(map[int64]int, len(portfolioIDs))
+	if len(portfolioIDs) == 0 {
+		return counts, nil
+	}
+	placeholders := make([]string, len(portfolioIDs))
+	args := make([]any, len(portfolioIDs))
+	for i, id := range portfolioIDs {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.db.Query(
+		`SELECT portfolio_id, COUNT(*) FROM portfolio_equity_points WHERE portfolio_id IN (`+strings.Join(placeholders, ",")+`) GROUP BY portfolio_id`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid int64
+		var cnt int
+		if err := rows.Scan(&pid, &cnt); err != nil {
+			return nil, err
+		}
+		counts[pid] = cnt
+	}
+	return counts, rows.Err()
 }

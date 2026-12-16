@@ -158,30 +158,33 @@ export function useRealtimeSync() {
           ) {
             const expId = evt.resource_id
             const progress = evt.data
-            let missingFromList = false
-            queryClient.setQueryData<Experiment[]>(queryKeys.experiments, (prev) => {
-              if (!prev) return prev
-              let found = false
-              let changed = false
-              const next = prev.map((exp) => {
-                if (exp.id !== expId) return exp
-                found = true
-                if (exp.status !== 'running' && exp.status !== 'queued') return exp
-                changed = true
-                return {
-                  ...exp,
-                  status: 'running' as const,
-                  progress_pct: progress.progress_pct,
-                  completed_days: progress.completed_days,
-                  total_days: progress.total_days,
-                  current_date: progress.current_date ?? exp.current_date,
+            let foundInAnyList = false
+            queryClient.setQueriesData<Experiment[]>(
+              { queryKey: queryKeys.experiments },
+              (prev) => {
+                if (!Array.isArray(prev)) return prev
+                let found = false
+                let changed = false
+                const next = prev.map((exp) => {
+                  if (exp.id !== expId) return exp
+                  found = true
+                  if (exp.status !== 'running' && exp.status !== 'queued') return exp
+                  changed = true
+                  return {
+                    ...exp,
+                    status: 'running' as const,
+                    progress_pct: progress.progress_pct,
+                    completed_days: progress.completed_days,
+                    total_days: progress.total_days,
+                    current_date: progress.current_date ?? exp.current_date,
+                  }
+                })
+                if (found) {
+                  foundInAnyList = true
                 }
-              })
-              if (!found) {
-                missingFromList = true
-              }
-              return changed ? next : prev
-            })
+                return changed ? next : prev
+              },
+            )
             queryClient.setQueryData<Experiment>(queryKeys.experiment(expId), (prev) => {
               if (!prev || (prev.status !== 'running' && prev.status !== 'queued')) return prev
               return {
@@ -193,7 +196,7 @@ export function useRealtimeSync() {
                 current_date: progress.current_date ?? prev.current_date,
               }
             })
-            if (missingFromList) {
+            if (!foundInAnyList) {
               queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
             }
           } else {
@@ -206,6 +209,11 @@ export function useRealtimeSync() {
               queryClient.invalidateQueries({ queryKey: ['experiment-timeline'] })
             }
           }
+          break
+        case 'portfolios':
+          queryClient.invalidateQueries({ queryKey: queryKeys.portfolios })
+          queryClient.invalidateQueries({ queryKey: ['portfolio'] })
+          queryClient.invalidateQueries({ queryKey: ['portfolios-compare'] })
           break
         case 'market_data':
           queryClient.invalidateQueries({ queryKey: queryKeys.marketDataStatus })

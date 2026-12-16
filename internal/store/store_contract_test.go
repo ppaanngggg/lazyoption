@@ -1026,6 +1026,131 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("ListAccountEquitySnapshots(limit=2) = %+v (err=%v)", snaps, err)
 		}
 	})
+
+	t.Run("Portfolios", func(t *testing.T) {
+		st := newStore(t)
+
+		if got, err := st.GetPortfolio(999); err != nil || got != nil {
+			t.Fatalf("missing GetPortfolio = (%+v, %v), want (nil, nil)", got, err)
+		}
+		if emptyCounts, err := st.CountPortfolioEquityPoints(nil); err != nil || len(emptyCounts) != 0 {
+			t.Fatalf("CountPortfolioEquityPoints(nil) = (%+v, %v)", emptyCounts, err)
+		}
+
+		bench1 := 0.5
+		bench2 := -0.25
+		p1, err := st.CreatePortfolio(PortfolioRecord{
+			Name:            "Core Income Blend",
+			Notes:           "60/40 IC + Strangle",
+			BenchmarkSymbol: "SPY",
+			DateAlignment:   "overlap",
+			WeightingMode:   "manual",
+			FromDate:        "2026-01-02",
+			ToDate:          "2026-01-03",
+			InitialCapital:  100000,
+			ConfigJSON:      `{"weighting_mode":"manual"}`,
+			SummaryJSON:     `{"total_return_pct":1.5}`,
+		}, []PortfolioEquityPointRecord{
+			{TradingDate: "2026-01-02", TotalEquity: 100500, DailyReturn: 0.005, CumReturnPct: 0.5, DrawdownPct: 0, BenchmarkCumReturnPct: &bench1},
+			{TradingDate: "2026-01-03", TotalEquity: 101500, DailyReturn: 0.00995, CumReturnPct: 1.5, DrawdownPct: 0, BenchmarkCumReturnPct: &bench2},
+		})
+		if err != nil || p1.ID <= 0 || p1.CreatedAt == "" {
+			t.Fatalf("CreatePortfolio p1 = %+v (err=%v)", p1, err)
+		}
+
+		p2, err := st.CreatePortfolio(PortfolioRecord{
+			Name:            "Equal Weight",
+			BenchmarkSymbol: "QQQ",
+			DateAlignment:   "union",
+			WeightingMode:   "equal",
+			FromDate:        "2026-01-02",
+			ToDate:          "2026-01-02",
+			InitialCapital:  50000,
+		}, []PortfolioEquityPointRecord{
+			{TradingDate: "2026-01-02", TotalEquity: 50250, DailyReturn: 0.005, CumReturnPct: 0.5, DrawdownPct: 0},
+		})
+		if err != nil || p2.ID <= p1.ID {
+			t.Fatalf("CreatePortfolio p2 = %+v (err=%v)", p2, err)
+		}
+
+		got, err := st.GetPortfolio(p1.ID)
+		if err != nil || got == nil || got.Name != "Core Income Blend" || got.Notes != "60/40 IC + Strangle" || got.BenchmarkSymbol != "SPY" {
+			t.Fatalf("GetPortfolio = %+v (err=%v)", got, err)
+		}
+
+		list, err := st.ListPortfolios(10)
+		if err != nil || len(list) != 2 || list[0].ID != p2.ID || list[1].ID != p1.ID {
+			t.Fatalf("ListPortfolios = %+v (err=%v)", list, err)
+		}
+
+		qPortAsc, err := st.QueryPortfolios(PortfolioListQuery{SortBy: "created_at", SortDir: "asc", Limit: 10})
+		if err != nil || len(qPortAsc) != 2 || qPortAsc[0].ID != p1.ID {
+			t.Fatalf("QueryPortfolios(created_at asc) = %+v (err=%v)", qPortAsc, err)
+		}
+		qPortSharpe, err := st.QueryPortfolios(PortfolioListQuery{SortBy: "sharpe_ratio", SortDir: "desc", Limit: 10})
+		if err != nil || len(qPortSharpe) != 2 {
+			t.Fatalf("QueryPortfolios(sharpe_ratio desc) = %+v (err=%v)", qPortSharpe, err)
+		}
+
+		// QueryExperiments contract: SQL-pushed sorting, min_trades, status, and sinking incomplete/legacy/zero-trade rows.
+		eLow, err := st.CreateExperiment(ExperimentRecord{
+			Name: "ExpLowSharpe", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
+			HasExtendedMetrics: true, ClosedTrades: 20, Wins: 12, Losses: 8, WinRate: 0.6, ProfitFactor: 1.5, SharpeRatio: 1.2, RoMCPct: 80, MaxDrawdownUSD: 300,
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment eLow: %v", err)
+		}
+		eHigh, err := st.CreateExperiment(ExperimentRecord{
+			Name: "ExpHighSharpeInfPF", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
+			HasExtendedMetrics: true, ClosedTrades: 10, Wins: 10, Losses: 0, WinRate: 1.0, ProfitFactor: 0, SharpeRatio: 3.1, RoMCPct: 210, MaxDrawdownUSD: 120,
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment eHigh: %v", err)
+		}
+		eLegacy, err := st.CreateExperiment(ExperimentRecord{
+			Name: "ExpLegacy", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
+			HasExtendedMetrics: false, TotalReturnPct: 50,
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment eLegacy: %v", err)
+		}
+		qExps, qTotal, err := st.QueryExperiments(ExperimentListQuery{Status: "completed", MinTrades: 15, SortBy: "sharpe_ratio", SortDir: "desc", Limit: 10})
+		if err != nil || qTotal != 1 || len(qExps) != 1 || qExps[0].ID != eLow.ID {
+			t.Fatalf("QueryExperiments(min_trades=15) = (%+v, total=%d, err=%v)", qExps, qTotal, err)
+		}
+		qExpsPF, _, err := st.QueryExperiments(ExperimentListQuery{Status: "completed", SortBy: "profit_factor", SortDir: "desc", Limit: 10})
+		if err != nil || len(qExpsPF) < 3 || qExpsPF[0].ID != eHigh.ID {
+			t.Fatalf("QueryExperiments(profit_factor desc) expected inf-PF eHigh first, got %+v (err=%v)", qExpsPF, err)
+		}
+		// Legacy row (has_extended_metrics=false) must sink behind extended rows even on asc max_drawdown_usd.
+		qExpsDD, _, err := st.QueryExperiments(ExperimentListQuery{Status: "completed", SortBy: "max_drawdown_usd", SortDir: "asc", Limit: 10})
+		if err != nil || len(qExpsDD) < 3 || qExpsDD[0].ID != eHigh.ID || qExpsDD[len(qExpsDD)-1].ID != eLegacy.ID {
+			t.Fatalf("QueryExperiments(max_drawdown_usd asc) expected eHigh first and eLegacy sunk, got %+v (err=%v)", qExpsDD, err)
+		}
+		_ = st.DeleteExperiment(eLow.ID)
+		_ = st.DeleteExperiment(eHigh.ID)
+		_ = st.DeleteExperiment(eLegacy.ID)
+
+		pts, err := st.ListPortfolioEquityPoints(p1.ID)
+		if err != nil || len(pts) != 2 || pts[0].TradingDate != "2026-01-02" || pts[1].BenchmarkCumReturnPct == nil || *pts[1].BenchmarkCumReturnPct != -0.25 {
+			t.Fatalf("ListPortfolioEquityPoints = %+v (err=%v)", pts, err)
+		}
+
+		counts, err := st.CountPortfolioEquityPoints([]int64{p1.ID, p2.ID})
+		if err != nil || counts[p1.ID] != 2 || counts[p2.ID] != 1 {
+			t.Fatalf("CountPortfolioEquityPoints = %+v (err=%v)", counts, err)
+		}
+
+		if err := st.DeletePortfolio(p1.ID); err != nil {
+			t.Fatalf("DeletePortfolio: %v", err)
+		}
+		if got, err := st.GetPortfolio(p1.ID); err != nil || got != nil {
+			t.Fatalf("GetPortfolio after delete = (%+v, %v), want (nil, nil)", got, err)
+		}
+		if ptsAfter, err := st.ListPortfolioEquityPoints(p1.ID); err != nil || len(ptsAfter) != 0 {
+			t.Fatalf("ListPortfolioEquityPoints after delete = %+v (err=%v)", ptsAfter, err)
+		}
+	})
 }
 
 func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {

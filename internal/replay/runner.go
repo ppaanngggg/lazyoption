@@ -63,6 +63,8 @@ type Result struct {
 	TotalReturnPct      float64           `json:"total_return_pct"`
 	AnnualizedReturnPct float64           `json:"annualized_return_pct"`
 	MaxDrawdownPct      float64           `json:"max_drawdown_pct"`
+	MaxDrawdownUSD      float64           `json:"max_drawdown_usd"`
+	PeakCollateral      float64           `json:"peak_collateral"`
 	RealizedPL          float64           `json:"realized_pl"`
 	UnrealizedPL        float64           `json:"unrealized_pl"`
 	TotalCommissions    float64           `json:"total_commissions"`
@@ -437,8 +439,20 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		inRegularHours := scheduler.IsRegularMarketHours(t)
 
 		if inRegularHours && simBroker.HasOpenOrders() {
-			if _, supErr := ex.SuperviseOpenOrders(ctx); supErr != nil {
+			supRes, supErr := ex.SuperviseOpenOrders(ctx)
+			if supErr != nil {
 				return nil, fmt.Errorf("supervise open orders at %s: %w", t.Format(time.RFC3339), supErr)
+			}
+			if supRes.FallbackSubmitted > 0 {
+				fbChanged, fbErr := simBroker.Step(ctx, t)
+				if fbErr != nil {
+					return nil, fmt.Errorf("sim step after TTL fallback at %s: %w", t.Format(time.RFC3339), fbErr)
+				}
+				if fbChanged {
+					if _, sErr := ex.SyncOrders(ctx); sErr != nil {
+						return nil, fmt.Errorf("sync orders after TTL fallback at %s: %w", t.Format(time.RFC3339), sErr)
+					}
+				}
 			}
 		}
 
@@ -543,6 +557,8 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		}
 	}
 
+	maxDDPct, maxDDUSD := computeMaxDrawdown(curve, sum.InitialEquity)
+
 	return &Result{
 		From:                r.cfg.From,
 		To:                  r.cfg.To,
@@ -558,7 +574,9 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 		FinalEquity:         sum.FinalEquity,
 		TotalReturnPct:      totalRetPct,
 		AnnualizedReturnPct: annRetPct,
-		MaxDrawdownPct:      computeMaxDrawdownPct(curve, sum.InitialEquity),
+		MaxDrawdownPct:      maxDDPct,
+		MaxDrawdownUSD:      math.Round(maxDDUSD*100) / 100,
+		PeakCollateral:      sum.PeakCollateral,
 		RealizedPL:          sum.RealizedPL,
 		UnrealizedPL:        sum.UnrealizedPL,
 		TotalCommissions:    sum.TotalCommissions,
@@ -619,26 +637,36 @@ func CopySelectedStrategies(src, dst store.Store, ids []int64) ([]store.Strategy
 }
 
 func computeMaxDrawdownPct(curve []sim.EquityPoint, initialEquity float64) float64 {
+	pct, _ := computeMaxDrawdown(curve, initialEquity)
+	return pct
+}
+
+func computeMaxDrawdown(curve []sim.EquityPoint, initialEquity float64) (float64, float64) {
 	if len(curve) == 0 {
-		return 0
+		return 0, 0
 	}
 	peak := curve[0].TotalEquity
 	if initialEquity > 0 {
 		peak = initialEquity
 	}
-	maxDD := 0.0
+	maxDDPct := 0.0
+	maxDDUSD := 0.0
 	for _, pt := range curve {
 		if pt.TotalEquity > peak {
 			peak = pt.TotalEquity
 		}
 		if peak > 0 {
-			dd := ((peak - pt.TotalEquity) / peak) * 100.0
-			if dd > maxDD {
-				maxDD = dd
+			ddUSD := peak - pt.TotalEquity
+			if ddUSD > maxDDUSD {
+				maxDDUSD = ddUSD
+			}
+			ddPct := (ddUSD / peak) * 100.0
+			if ddPct > maxDDPct {
+				maxDDPct = ddPct
 			}
 		}
 	}
-	return maxDD
+	return maxDDPct, maxDDUSD
 }
 
 func sessionBoundsOrDefault(d time.Time, loc *time.Location) (time.Time, time.Time) {

@@ -127,6 +127,7 @@ type Store interface {
 	GetExperiment(id int64) (*ExperimentRecord, error)
 	ListExperiments(limit int) ([]ExperimentRecord, error)
 	ListExperimentsPage(limit, offset int) ([]ExperimentRecord, error)
+	QueryExperiments(q ExperimentListQuery) ([]ExperimentRecord, int, error)
 	CountExperiments() (int, error)
 	DeleteExperiment(id int64) error
 	FailInterruptedExperiments() (int64, error)
@@ -153,4 +154,13 @@ type Store interface {
 	ListMarketDataJobs(limit int) ([]MarketDataJobRecord, error)
 	DeleteMarketDataJob(id int64) error
 	CancelInterruptedMarketDataJobs() (int64, error)
+
+	// Portfolios (immutable saved strategy combinations)
+	CreatePortfolio(p PortfolioRecord, points []PortfolioEquityPointRecord) (PortfolioRecord, error)
+	GetPortfolio(id int64) (*PortfolioRecord, error)
+	ListPortfolios(limit int) ([]PortfolioRecord, error)
+	QueryPortfolios(q PortfolioListQuery) ([]PortfolioRecord, error)
+	DeletePortfolio(id int64) error
+	ListPortfolioEquityPoints(portfolioID int64) ([]PortfolioEquityPointRecord, error)
+	CountPortfolioEquityPoints(portfolioIDs []int64) (map[int64]int, error)
 }

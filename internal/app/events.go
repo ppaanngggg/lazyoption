@@ -15,6 +15,7 @@ const (
 	TopicReconciliation = "reconciliation"
 	TopicBrokerAccounts = "broker_accounts"
 	TopicExperiments    = "experiments"
+	TopicPortfolios     = "portfolios"
 	TopicMarketData     = "market_data"
 	TopicSettings       = "settings"
 )

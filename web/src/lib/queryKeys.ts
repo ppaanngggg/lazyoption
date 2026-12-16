@@ -41,6 +41,7 @@ export const queryKeys = {
   marketDataInventory: ['market-data-inventory'] as const,
   marketDataJobs: ['market-data-jobs'] as const,
   experiments: ['experiments'] as const,
+  experimentsList: (params?: Record<string, unknown>) => ['experiments', params ?? {}] as const,
   experiment: (id: number) => ['experiment', id] as const,
   experimentOrders: (
     id: number | undefined,
@@ -64,4 +65,9 @@ export const queryKeys = {
   ) => ['experiment-timeline', id, status, params ?? {}] as const,
   experimentTradeTrack: (expId: number, groupId: number) =>
     ['experiment-trade-track', expId, groupId] as const,
+  portfolios: ['portfolios'] as const,
+  portfoliosList: (params?: Record<string, unknown>) => ['portfolios', params ?? {}] as const,
+  portfolio: (id: number, benchmark?: string) => ['portfolio', id, benchmark ?? ''] as const,
+  portfoliosCompare: (ids: number[], alignment: string, benchmark: string) =>
+    ['portfolios-compare', ids, alignment, benchmark] as const,
 }

@@ -278,6 +278,16 @@ export const GLOSSARY = {
     description:
       'Time-to-live in minutes before an unfilled entry order is automatically canceled (0 disables auto-cancel).',
   },
+  price_concession: {
+    title: 'Limit Price Concession',
+    description:
+      'Fraction (0%–100%) shifting a Limit + Mid entry price toward the natural bid/ask to improve fill rate without crossing the full spread.',
+  },
+  fallback_to_market: {
+    title: 'TTL Fallback to Market',
+    description:
+      'When a Limit entry order expires at Cancel TTL with unfilled quantity, automatically cancel it and submit a Market order for the remainder.',
+  },
   max_open_positions: {
     title: 'Max Open Positions',
     description: 'Maximum number of concurrent open trade groups allowed for this strategy.',
@@ -396,6 +406,98 @@ export const GLOSSARY = {
     title: 'Order Trigger',
     description:
       'What initiated the order: Auto Entry (strategy scan), Take Profit, Stop Loss, DTE Exit, Time Exit (forced close before market close), or Manual.',
+  },
+
+  // Portfolios & Benchmark Analytics
+  beta: {
+    title: 'Beta (β)',
+    description:
+      'Sensitivity of daily returns to the benchmark (Cov(r_p, r_b) / Var(r_b)). Near 0 means market-neutral; 1.0 moves 1:1 with the benchmark.',
+  },
+  downside_beta: {
+    title: 'Downside Beta (β⁻)',
+    description:
+      'Beta computed strictly on trading days when the benchmark finished negative. Highlights crash-day market exposure.',
+  },
+  alpha: {
+    title: 'Annualized Alpha (α)',
+    description:
+      'Annualized Jensen’s Alpha ((mean(r_p) − β · mean(r_b)) × 252), measuring excess return not explained by benchmark exposure.',
+  },
+  benchmark_corr: {
+    title: 'Benchmark Correlation',
+    description:
+      'Pearson correlation of daily simple returns against the selected benchmark over overlapping trading days (−1 to +1).',
+  },
+  stress_day: {
+    title: 'Benchmark Stress Days (≤ −1%)',
+    description:
+      'Average daily return on days when the benchmark dropped by 1% or more, compared against the benchmark’s average move on those same days.',
+  },
+  date_alignment: {
+    title: 'Date Alignment (Overlap vs Union)',
+    description:
+      'Overlap evaluates only trading days shared by every constituent (rebased to 0%), ensuring weights sum to 100% active capital. Union spans all dates and treats missing dates as 0% idle cash.',
+  },
+  inverse_vol: {
+    title: 'Inverse Volatility Weighting',
+    description:
+      'Assigns weights proportional to 1 / daily volatility so steadier strategies receive higher allocation and noisier strategies are sized down.',
+  },
+  risk_contribution: {
+    title: 'Risk Contribution (%)',
+    description:
+      'Share of total portfolio variance attributable to each constituent (w_i · Cov(r_i, r_p) / Var(r_p)). Sums to 100%.',
+  },
+  return_contribution: {
+    title: 'Return Contribution (pp)',
+    description:
+      'Additive weighted daily return contributed by each constituent over the aligned evaluation window (in percentage points).',
+  },
+  peak_margin: {
+    title: 'Peak Margin (Peak Collateral)',
+    description:
+      'Highest intraday capital simultaneously tied up by open positions during the backtest (spread max loss, debit paid, or CSP collateral, in total USD). Measured intraday, so 0DTE trades closed before the bell are still counted.',
+  },
+  romc: {
+    title: 'RoMC · Return on Peak Margin',
+    description:
+      'Net P&L divided by Peak Margin. Independent of the arbitrary Initial Cash, so fixed-size (1-lot) backtests on different symbols or widths are directly comparable. Annualized RoMC is linear (not compounded).',
+  },
+  rorc: {
+    title: 'RoRC · Return on Required Capital',
+    description:
+      'Net P&L divided by Peak Margin plus Max Drawdown (USD): the minimum capital needed to survive the worst historical drawdown while holding the peak position.',
+  },
+  romad: {
+    title: 'RoMaD · Return over Max Drawdown',
+    description:
+      'Net P&L (USD) divided by Max Drawdown (USD). Higher means more profit per dollar of worst-case pain. Does not depend on Initial Cash.',
+  },
+  avg_ror: {
+    title: 'Avg RoR · Return on Risk per Trade',
+    description:
+      'Average of each closed trade’s realized P&L divided by the capital it put at risk (collateral or max loss at entry), in percent.',
+  },
+  allocation_mode: {
+    title: 'Allocation Mode',
+    description:
+      'Margin-Normalized: daily return = daily USD P&L ÷ Peak Margin, weights split your capital, returns add up without compounding. Lot Multipliers: you choose contract counts per experiment and their daily USD P&L is added to your capital. Account Equity: legacy compounded account-level returns (used for older runs or risk-% sizing).',
+  },
+  implied_lots: {
+    title: 'Implied Lots',
+    description:
+      'Contract multiple of the original backtest size implied by the weight: (Capital × Weight) ÷ the experiment’s Peak Margin.',
+  },
+  margin_utilization: {
+    title: 'Margin Utilization',
+    description:
+      'Estimated combined Peak Margin of all constituents (lots × each Peak Margin) as a percentage of portfolio capital. Over 100% means the portfolio could not be funded.',
+  },
+  annualized_vol: {
+    title: 'Annualized Volatility',
+    description:
+      'Standard deviation of daily simple returns scaled by √252, expressed as an annualized percentage.',
   },
 } as const satisfies Record<string, GlossaryEntry>
 

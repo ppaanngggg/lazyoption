@@ -8,9 +8,17 @@ import { EChart } from '../EChart'
 interface EquityDrawdownChartProps {
   points: EquityPoint[]
   initialEquity: number
+  basis?: 'margin' | 'account'
+  peakCollateral?: number
 }
 
-export function EquityDrawdownChart({ points, initialEquity }: EquityDrawdownChartProps) {
+export function EquityDrawdownChart({
+  points,
+  initialEquity,
+  basis = 'account',
+  peakCollateral = 0,
+}: EquityDrawdownChartProps) {
+  const marginMode = basis === 'margin' && peakCollateral > 0
   const { theme } = useTheme()
   const palette = useMemo(() => getChartPalette(theme), [theme])
 
@@ -23,8 +31,11 @@ export function EquityDrawdownChart({ points, initialEquity }: EquityDrawdownCha
     const drawdowns = equities.map((eq) => {
       if (eq > peak) peak = eq
       if (peak <= 0) return 0
-      return Number((-((peak - eq) / peak) * 100).toFixed(2))
+      const ddUsd = peak - eq
+      const denom = marginMode ? peakCollateral : peak
+      return Number((-(ddUsd / denom) * 100).toFixed(2))
     })
+    const plSeries = equities.map((eq) => Number((eq - initialEquity).toFixed(2)))
 
     const finalEq = equities[equities.length - 1] ?? initialEquity
     const isProfit = finalEq >= initialEquity
@@ -58,13 +69,19 @@ export function EquityDrawdownChart({ points, initialEquity }: EquityDrawdownCha
           if (!pt) return ''
           const dd = drawdowns[idx] ?? 0
           const delta = pt.total_equity - initialEquity
-          const deltaPct = initialEquity > 0 ? (delta / initialEquity) * 100 : 0
+          const deltaPct = marginMode
+            ? (delta / peakCollateral) * 100
+            : initialEquity > 0
+              ? (delta / initialEquity) * 100
+              : 0
           const sign = delta >= 0 ? '+' : ''
           return [
             `<div style="font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.55;">`,
             `<div style="color:${palette.muted};margin-bottom:4px;">${pt.timestamp.slice(0, 10)}</div>`,
-            `<div>Equity: <b>${formatCurrency(pt.total_equity)}</b> (${sign}${deltaPct.toFixed(2)}%)</div>`,
-            `<div>Drawdown: <span style="color:${dd < 0 ? palette.loss : palette.muted};">${dd.toFixed(2)}%</span></div>`,
+            marginMode
+              ? `<div>Net P&amp;L: <b>${sign}${formatCurrency(delta)}</b> (${sign}${deltaPct.toFixed(1)}% of Peak Margin)</div>`
+              : `<div>Equity: <b>${formatCurrency(pt.total_equity)}</b> (${sign}${deltaPct.toFixed(2)}%)</div>`,
+            `<div>Drawdown: <span style="color:${dd < 0 ? palette.loss : palette.muted};">${dd.toFixed(2)}%${marginMode ? ' of margin' : ''}</span></div>`,
             `<div>Realized P&amp;L: ${formatCurrency(pt.realized_pl)}</div>`,
             `</div>`,
           ].join('')
@@ -99,7 +116,10 @@ export function EquityDrawdownChart({ points, initialEquity }: EquityDrawdownCha
           axisLabel: {
             color: palette.muted,
             fontSize: 12,
-            formatter: (v: number) => `$${Math.round(v).toLocaleString()}`,
+            formatter: (v: number) =>
+              marginMode
+                ? `${v >= 0 ? '+' : '-'}$${Math.abs(Math.round(v)).toLocaleString()}`
+                : `$${Math.round(v).toLocaleString()}`,
           },
           splitLine: { lineStyle: { color: palette.hairline } },
         },
@@ -122,7 +142,7 @@ export function EquityDrawdownChart({ points, initialEquity }: EquityDrawdownCha
           type: 'line',
           xAxisIndex: 0,
           yAxisIndex: 0,
-          data: equities,
+          data: marginMode ? plSeries : equities,
           showSymbol: equities.length <= 25,
           symbolSize: 4,
           smooth: false,
@@ -134,7 +154,7 @@ export function EquityDrawdownChart({ points, initialEquity }: EquityDrawdownCha
             symbol: 'none',
             lineStyle: { color: palette.muted, type: 'dashed', width: 1 },
             label: { show: false },
-            data: [{ yAxis: initialEquity }],
+            data: [{ yAxis: marginMode ? 0 : initialEquity }],
           },
         },
         {
@@ -151,7 +171,7 @@ export function EquityDrawdownChart({ points, initialEquity }: EquityDrawdownCha
         },
       ],
     }
-  }, [points, initialEquity, palette])
+  }, [points, initialEquity, palette, marginMode, peakCollateral])
 
   if (!points || points.length === 0) {
     return (
@@ -164,7 +184,9 @@ export function EquityDrawdownChart({ points, initialEquity }: EquityDrawdownCha
   return (
     <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-4">
       <div className="flex items-center justify-between mb-2">
-        <span className="text-sm font-medium text-(--e-ink)">Equity Curve &amp; Drawdown</span>
+        <span className="text-sm font-medium text-(--e-ink)">
+          {marginMode ? 'Cumulative P&L & Drawdown (% of Peak Margin)' : 'Equity Curve & Drawdown'}
+        </span>
         <span className="font-mono-num text-xs text-(--e-muted)">
           {points.length} sessions · Start {formatCurrency(initialEquity)}
         </span>
