@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -194,13 +195,21 @@ func (s *Service) recoverInterruptedExperiments() {
 type ExperimentDetail struct {
 	store.ExperimentRecord
 	EquityCurvePoints int                         `json:"equity_curve_points"`
-	EquityCurve       []domain.EquityPoint           `json:"equity_curve"`
+	EquityCurve       []domain.EquityPoint        `json:"equity_curve"`
 	FinalPositions    []broker.Position           `json:"final_positions"`
 	Performance       []store.StrategyPerformance `json:"performance"`
+	TradeSummary      *ExperimentTradeSummary     `json:"trade_summary,omitempty"`
 	ProgressPct       float64                     `json:"progress_pct,omitempty"`
 	CompletedDays     int                         `json:"completed_days,omitempty"`
 	TotalDays         int                         `json:"total_days,omitempty"`
 	CurrentDate       string                      `json:"current_date,omitempty"`
+}
+
+// ExperimentDetailOptions controls which optional heavy sub-payloads are loaded by GetExperimentDetail.
+type ExperimentDetailOptions struct {
+	IncludeEquityCurve        bool
+	IncludeStrategiesSnapshot bool
+	IncludeSummary            bool
 }
 
 func (s *Service) setExperimentProgress(id int64, p replay.Progress) {
@@ -389,8 +398,17 @@ func (s *Service) QueryExperimentsPage(q store.ExperimentListQuery) ([]Experimen
 	return out, total, nil
 }
 
-// GetExperiment returns a single experiment by ID with its full equity curve.
+// GetExperiment returns a single experiment by ID with its full equity curve and strategy snapshots.
 func (s *Service) GetExperiment(id int64) (ExperimentDetail, error) {
+	return s.GetExperimentDetail(id, ExperimentDetailOptions{
+		IncludeEquityCurve:        true,
+		IncludeStrategiesSnapshot: true,
+	})
+}
+
+// GetExperimentDetail returns a single experiment by ID with caller-selected optional payloads
+// (equity curve, strategy snapshots, and aggregate trade summary).
+func (s *Service) GetExperimentDetail(id int64, opts ExperimentDetailOptions) (ExperimentDetail, error) {
 	if id <= 0 {
 		return ExperimentDetail{}, invalidInput("invalid experiment id")
 	}
@@ -401,7 +419,102 @@ func (s *Service) GetExperiment(id int64) (ExperimentDetail, error) {
 	if rec == nil {
 		return ExperimentDetail{}, ErrNotFound
 	}
-	return s.toExperimentDetail(*rec, true, 0), nil
+	eqCount := 0
+	if !opts.IncludeEquityCurve {
+		if counts, cErr := s.store.CountExperimentEquityPoints([]int64{id}); cErr == nil {
+			eqCount = counts[id]
+		}
+	}
+	detail := s.toExperimentDetail(*rec, opts.IncludeEquityCurve, eqCount)
+	if !opts.IncludeEquityCurve {
+		detail.EquityCurve = nil
+	}
+	if !opts.IncludeStrategiesSnapshot {
+		detail.StrategiesSnapshot = nil
+	}
+	if opts.IncludeSummary {
+		if tl, tErr := s.GetExperimentTimeline(id, ExperimentTimelineQuery{Limit: 1}); tErr == nil {
+			sum := tl.Summary
+			detail.TradeSummary = &sum
+		}
+	}
+	return detail, nil
+}
+
+func isExperimentActiveStatus(status string) bool {
+	return status == "queued" || status == "running"
+}
+
+// WaitForExperiment blocks until experiment id leaves queued/running status, ctx is canceled,
+// or timeout elapses, using the in-process EventBus rather than polling.
+func (s *Service) WaitForExperiment(ctx context.Context, id int64, timeout time.Duration) (ExperimentDetail, error) {
+	if id <= 0 {
+		return ExperimentDetail{}, invalidInput("invalid experiment id")
+	}
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	} else if timeout > 300*time.Second {
+		timeout = 300 * time.Second
+	}
+
+	detailOpts := ExperimentDetailOptions{
+		IncludeEquityCurve:        false,
+		IncludeStrategiesSnapshot: false,
+	}
+
+	// Subscribe BEFORE checking initial status so a completion event emitted concurrently
+	// cannot be missed between the initial read and entering the select loop.
+	var ch <-chan Event
+	unsub := func() {}
+	if s.events != nil {
+		ch, unsub = s.events.Subscribe(64)
+	}
+	defer unsub()
+
+	exp, err := s.GetExperimentDetail(id, detailOpts)
+	if err != nil {
+		return ExperimentDetail{}, err
+	}
+	if !isExperimentActiveStatus(exp.Status) {
+		return exp, nil
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	for isExperimentActiveStatus(exp.Status) {
+		select {
+		case <-ctx.Done():
+			return exp, nil
+		case <-timer.C:
+			return exp, nil
+		case evt, ok := <-ch:
+			if !ok {
+				if latest, gErr := s.GetExperimentDetail(id, detailOpts); gErr == nil {
+					exp = latest
+				}
+				return exp, nil
+			}
+			if evt.Topic != TopicExperiments {
+				continue
+			}
+			if evt.ResourceID != id && evt.ResourceID != 0 {
+				continue
+			}
+			if evt.Action == "progress" {
+				continue
+			}
+			latest, gErr := s.GetExperimentDetail(id, detailOpts)
+			if gErr != nil {
+				if errors.Is(gErr, ErrNotFound) {
+					return ExperimentDetail{}, gErr
+				}
+				continue
+			}
+			exp = latest
+		}
+	}
+	return exp, nil
 }
 
 // CreateExperiment validates inputs, creates an experiment record, and launches async replay execution.

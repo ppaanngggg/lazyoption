@@ -29,7 +29,7 @@ func TestHandleEvents_SSEStream(t *testing.T) {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
 
-	srv, err := New(st, cfgMgr)
+	srv, err := New(app.New(st, cfgMgr))
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestServer_GracefulShutdownClosesSSEAndMCPStreams(t *testing.T) {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
 
-	srv, err := New(st, cfgMgr)
+	srv, err := New(app.New(st, cfgMgr))
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}

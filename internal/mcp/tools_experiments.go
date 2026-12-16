@@ -7,148 +7,25 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
-	"lazyoption/internal/broker"
 	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/store"
 )
 
 type experimentSummary struct {
-	HasExtendedMetrics  bool                        `json:"has_extended_metrics"`
-	SizingMode          string                      `json:"sizing_mode,omitempty"`
-	PeakCollateral      float64                     `json:"peak_collateral,omitempty"`
-	MaxDrawdownUSD      float64                     `json:"max_drawdown_usd,omitempty"`
-	RequiredCapital     float64                     `json:"required_capital,omitempty"`
-	RoMCPct             float64                     `json:"romc_pct,omitempty"`
-	AnnRoMCPct          float64                     `json:"ann_romc_pct,omitempty"`
-	RoRCPct             float64                     `json:"rorc_pct,omitempty"`
-	MaxDDMarginPct      float64                     `json:"max_dd_margin_pct,omitempty"`
-	RoMaD               float64                     `json:"romad,omitempty"`
-	ClosedTrades        int                         `json:"closed_trades,omitempty"`
-	Wins                int                         `json:"wins,omitempty"`
-	Losses              int                         `json:"losses,omitempty"`
-	WinRate             float64                     `json:"win_rate,omitempty"`
-	ProfitFactor        float64                     `json:"profit_factor,omitempty"`
-	Expectancy          float64                     `json:"expectancy,omitempty"`
-	AvgRoRPct           float64                     `json:"avg_ror_pct,omitempty"`
-	SharpeRatio         float64                     `json:"sharpe_ratio,omitempty"`
-	SortinoRatio        float64                     `json:"sortino_ratio,omitempty"`
-	CalmarRatio         float64                     `json:"calmar_ratio,omitempty"`
-	LongestDrawdownDays int                         `json:"longest_drawdown_days,omitempty"`
-	WorstDayPL          float64                     `json:"worst_day_pl,omitempty"`
-	CVaR95              float64                     `json:"cvar_95,omitempty"`
-	ID                  int64                       `json:"id"`
-	Name                string                      `json:"name"`
-	Tags                []string                    `json:"tags"`
-	Status              string                      `json:"status"`
-	ErrorMsg            string                      `json:"error_msg,omitempty"`
-	FromDate            string                      `json:"from_date"`
-	ToDate              string                      `json:"to_date"`
-	InitialCash         float64                     `json:"initial_cash"`
-	Commission          float64                     `json:"commission"`
-	Slippage            float64                     `json:"slippage"`
-	RiskFreeRate        float64                     `json:"risk_free_rate"`
-	StrategyIDs         []int64                     `json:"strategy_ids"`
-	ElapsedMs           int64                       `json:"elapsed_ms"`
-	ScanRuns            int                         `json:"scan_runs"`
-	TotalSignals        int                         `json:"total_signals"`
-	OrdersPlaced        int                         `json:"orders_placed"`
-	OrdersFilled        int                         `json:"orders_filled"`
-	OrdersExpired       int                         `json:"orders_expired"`
-	Assignments         int                         `json:"assignments"`
-	Expirations         int                         `json:"expirations"`
-	InitialEquity       float64                     `json:"initial_equity"`
-	FinalEquity         float64                     `json:"final_equity"`
-	TotalReturnPct      float64                     `json:"total_return_pct"`
-	AnnualizedReturnPct float64                     `json:"annualized_return_pct"`
-	MaxDrawdownPct      float64                     `json:"max_drawdown_pct"`
-	RealizedPL          float64                     `json:"realized_pl"`
-	UnrealizedPL        float64                     `json:"unrealized_pl"`
-	TotalCommissions    float64                     `json:"total_commissions"`
-	EquityCurvePoints   int                         `json:"equity_curve_points"`
-	FinalPositions      []broker.Position           `json:"final_positions"`
-	Performance         []store.StrategyPerformance `json:"performance"`
-	TradeSummary        *app.ExperimentTradeSummary `json:"trade_summary,omitempty"`
-	EquityCurve         []domain.EquityPoint           `json:"equity_curve,omitempty"`
-	StrategiesSnapshot  []store.StrategyRecord      `json:"strategies_snapshot,omitempty"`
-	ProgressPct         float64                     `json:"progress_pct,omitempty"`
-	CompletedDays       int                         `json:"completed_days,omitempty"`
-	TotalDays           int                         `json:"total_days,omitempty"`
-	CurrentDate         string                      `json:"current_date,omitempty"`
-	CreatedAt           string                      `json:"created_at"`
-	FinishedAt          *string                     `json:"finished_at,omitempty"`
+	app.ExperimentDetail
+	EquityCurve        []domain.EquityPoint   `json:"equity_curve,omitempty"`
+	StrategiesSnapshot []store.StrategyRecord `json:"strategies_snapshot,omitempty"`
 }
 
 func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot bool) experimentSummary {
-	eqPts := exp.EquityCurvePoints
-	if eqPts == 0 {
-		eqPts = len(exp.EquityCurve)
+	if exp.EquityCurvePoints == 0 {
+		exp.EquityCurvePoints = len(exp.EquityCurve)
 	}
-	out := experimentSummary{
-		ID:                  exp.ID,
-		Name:                exp.Name,
-		Tags:                exp.Tags,
-		Status:              exp.Status,
-		ErrorMsg:            exp.ErrorMsg,
-		FromDate:            exp.FromDate,
-		ToDate:              exp.ToDate,
-		InitialCash:         exp.InitialCash,
-		Commission:          exp.Commission,
-		Slippage:            exp.Slippage,
-		RiskFreeRate:        exp.RiskFreeRate,
-		StrategyIDs:         exp.StrategyIDs,
-		ElapsedMs:           exp.ElapsedMs,
-		ScanRuns:            exp.ScanRuns,
-		TotalSignals:        exp.TotalSignals,
-		OrdersPlaced:        exp.OrdersPlaced,
-		OrdersFilled:        exp.OrdersFilled,
-		OrdersExpired:       exp.OrdersExpired,
-		Assignments:         exp.Assignments,
-		Expirations:         exp.Expirations,
-		InitialEquity:       exp.InitialEquity,
-		FinalEquity:         exp.FinalEquity,
-		TotalReturnPct:      exp.TotalReturnPct,
-		AnnualizedReturnPct: exp.AnnualizedReturnPct,
-		MaxDrawdownPct:      exp.MaxDrawdownPct,
-		RealizedPL:          exp.RealizedPL,
-		UnrealizedPL:        exp.UnrealizedPL,
-		TotalCommissions:    exp.TotalCommissions,
-		HasExtendedMetrics:  exp.HasExtendedMetrics,
-		SizingMode:          exp.SizingMode,
-		PeakCollateral:      exp.PeakCollateral,
-		MaxDrawdownUSD:      exp.MaxDrawdownUSD,
-		RequiredCapital:     exp.RequiredCapital,
-		RoMCPct:             exp.RoMCPct,
-		AnnRoMCPct:          exp.AnnRoMCPct,
-		RoRCPct:             exp.RoRCPct,
-		MaxDDMarginPct:      exp.MaxDDMarginPct,
-		RoMaD:               exp.RoMaD,
-		ClosedTrades:        exp.ClosedTrades,
-		Wins:                exp.Wins,
-		Losses:              exp.Losses,
-		WinRate:             exp.WinRate,
-		ProfitFactor:        exp.ProfitFactor,
-		Expectancy:          exp.Expectancy,
-		AvgRoRPct:           exp.AvgRoRPct,
-		SharpeRatio:         exp.SharpeRatio,
-		SortinoRatio:        exp.SortinoRatio,
-		CalmarRatio:         exp.CalmarRatio,
-		LongestDrawdownDays: exp.LongestDrawdownDays,
-		WorstDayPL:          exp.WorstDayPL,
-		CVaR95:              exp.CVaR95,
-		EquityCurvePoints:   eqPts,
-		FinalPositions:      exp.FinalPositions,
-		Performance:         exp.Performance,
-		ProgressPct:         exp.ProgressPct,
-		CompletedDays:       exp.CompletedDays,
-		TotalDays:           exp.TotalDays,
-		CurrentDate:         exp.CurrentDate,
-		CreatedAt:           exp.CreatedAt,
-		FinishedAt:          exp.FinishedAt,
+	if exp.Tags == nil {
+		exp.Tags = []string{}
 	}
-	if out.Tags == nil {
-		out.Tags = []string{}
-	}
+	out := experimentSummary{ExperimentDetail: exp}
 	if includeCurve {
 		out.EquityCurve = exp.EquityCurve
 	}
@@ -350,18 +227,15 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Description: "Get detailed metrics, final positions, and strategy performance for a backtest experiment. Set include_summary=true to also include win_rate, profit_factor, expectancy (USD/trade), sharpe_ratio, sortino_ratio, calmar_ratio, max_consecutive_losses, longest_drawdown_days (trading days), worst_day_pl (USD), cvar_95 (USD), pin_risk_trades, exit_breakdown, and monthly_breakdown in one call. Set include_equity_curve=true for the full equity time-series. Note: performance[].estimated_roc is static credit_collected/collateral_deployed, NOT realized return.",
 		Annotations: readOnlyAnn("Get Experiment", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in getExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
-		exp, err := svc.GetExperiment(in.ID)
+		exp, err := svc.GetExperimentDetail(in.ID, app.ExperimentDetailOptions{
+			IncludeEquityCurve:        in.IncludeEquityCurve,
+			IncludeStrategiesSnapshot: in.IncludeStrategiesSnapshot,
+			IncludeSummary:            in.IncludeSummary,
+		})
 		if err != nil {
 			return nil, experimentSummary{}, wrapToolError("experiment_get", err)
 		}
-		out := summarizeExperiment(exp, in.IncludeEquityCurve, in.IncludeStrategiesSnapshot)
-		if in.IncludeSummary {
-			if tl, tErr := svc.GetExperimentTimeline(in.ID, app.ExperimentTimelineQuery{Limit: 1}); tErr == nil {
-				sum := tl.Summary
-				out.TradeSummary = &sum
-			}
-		}
-		return nil, out, nil
+		return nil, summarizeExperiment(exp, in.IncludeEquityCurve, in.IncludeStrategiesSnapshot), nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -539,29 +413,9 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 
 		if in.Wait {
-			timeoutSec := in.WaitTimeout
-			if timeoutSec <= 0 {
-				timeoutSec = 60
-			} else if timeoutSec > 300 {
-				timeoutSec = 300
-			}
-			deadline := time.NewTimer(time.Duration(timeoutSec) * time.Second)
-			defer deadline.Stop()
-			ticker := time.NewTicker(250 * time.Millisecond)
-			defer ticker.Stop()
-
-			for created.Status == "queued" || created.Status == "running" {
-				select {
-				case <-ctx.Done():
-					return nil, summarizeExperiment(created, false, false), nil
-				case <-deadline.C:
-					return nil, summarizeExperiment(created, false, false), nil
-				case <-ticker.C:
-					latest, gErr := svc.GetExperiment(created.ID)
-					if gErr == nil {
-						created = latest
-					}
-				}
+			waited, wErr := svc.WaitForExperiment(ctx, created.ID, time.Duration(in.WaitTimeout)*time.Second)
+			if wErr == nil {
+				created = waited
 			}
 		}
 

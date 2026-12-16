@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
+	"lazyoption/internal/executor"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
 	databentosrc "lazyoption/internal/marketdata/sources/databento"
@@ -879,5 +881,149 @@ func TestGetExperimentSignalPayoff_StrictIsolation(t *testing.T) {
 	// Cross-experiment lookup must return ErrNotFound.
 	if _, err := svc.GetExperimentSignalPayoff(expRec.ID+999, expSigID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for wrong experiment ID, got %v", err)
+	}
+}
+
+func TestGetExperimentDetailOptions(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	cspSpec, err := engine.BuildPreset("csp", engine.PresetOptions{Symbols: []string{"SPY"}})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	expRec, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:        "Detail Options Test",
+		Status:      "completed",
+		FromDate:    "2026-11-01",
+		ToDate:      "2026-11-02",
+		InitialCash: 100000,
+		StrategiesSnapshot: []store.StrategyRecord{
+			{ID: -1, Name: "Snap", Spec: cspSpec},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+	if err := st.PersistExperimentRun(expRec.ID, store.ExperimentRunData{
+		Experiment: expRec,
+		EquityPoints: []store.EquityPointRecord{
+			{ExperimentID: expRec.ID, Timestamp: "2026-11-01T21:00:00Z", TotalEquity: 100000},
+			{ExperimentID: expRec.ID, Timestamp: "2026-11-02T21:00:00Z", TotalEquity: 100250},
+		},
+	}); err != nil {
+		t.Fatalf("PersistExperimentRun: %v", err)
+	}
+
+	// Default options omit equity curve, strategy snapshots, and trade summary, while preserving equity_curve_points.
+	compact, err := svc.GetExperimentDetail(expRec.ID, ExperimentDetailOptions{})
+	if err != nil {
+		t.Fatalf("GetExperimentDetail(compact): %v", err)
+	}
+	if compact.EquityCurvePoints != 2 {
+		t.Fatalf("expected EquityCurvePoints=2, got %d", compact.EquityCurvePoints)
+	}
+	if len(compact.EquityCurve) != 0 {
+		t.Fatalf("expected omitted equity curve, got %d points", len(compact.EquityCurve))
+	}
+	if len(compact.StrategiesSnapshot) != 0 {
+		t.Fatalf("expected omitted strategies snapshot, got %d", len(compact.StrategiesSnapshot))
+	}
+	if compact.TradeSummary != nil {
+		t.Fatalf("expected nil TradeSummary when IncludeSummary=false")
+	}
+
+	// Requesting all optional payloads populates them.
+	full, err := svc.GetExperimentDetail(expRec.ID, ExperimentDetailOptions{
+		IncludeEquityCurve:        true,
+		IncludeStrategiesSnapshot: true,
+		IncludeSummary:            true,
+	})
+	if err != nil {
+		t.Fatalf("GetExperimentDetail(full): %v", err)
+	}
+	if len(full.EquityCurve) != 2 || len(full.StrategiesSnapshot) != 1 || full.TradeSummary == nil {
+		t.Fatalf("expected full payloads, got curve=%d snaps=%d summary=%v",
+			len(full.EquityCurve), len(full.StrategiesSnapshot), full.TradeSummary != nil)
+	}
+}
+
+func TestWaitForExperiment_EventDriven(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	// 1. Already completed returns immediately.
+	doneRec, err := st.CreateExperiment(store.ExperimentRecord{
+		Name: "Already Done", Status: "completed", FromDate: "2026-11-01", ToDate: "2026-11-02", InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+	got, err := svc.WaitForExperiment(context.Background(), doneRec.ID, 5*time.Second)
+	if err != nil || got.Status != "completed" {
+		t.Fatalf("WaitForExperiment(done) = (%q, %v)", got.Status, err)
+	}
+
+	// 2. Running experiment wakes promptly via EventBus when completed.
+	runRec, err := st.CreateExperiment(store.ExperimentRecord{
+		Name: "Running Exp", Status: "running", FromDate: "2026-11-01", ToDate: "2026-11-02", InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment(running): %v", err)
+	}
+
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		runRec.Status = "completed"
+		_ = st.UpdateExperiment(runRec)
+		svc.publish(TopicExperiments, "completed", runRec.ID, "completed")
+	}()
+
+	start := time.Now()
+	waited, err := svc.WaitForExperiment(context.Background(), runRec.ID, 5*time.Second)
+	if err != nil {
+		t.Fatalf("WaitForExperiment(running): %v", err)
+	}
+	if waited.Status != "completed" {
+		t.Fatalf("expected status=completed, got %q", waited.Status)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("expected event-driven wakeup well under 1s, took %v", time.Since(start))
+	}
+
+	// 3. Context cancellation returns promptly with current status.
+	stuckRec, err := st.CreateExperiment(store.ExperimentRecord{
+		Name: "Stuck Exp", Status: "running", FromDate: "2026-11-01", ToDate: "2026-11-02", InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment(stuck): %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	stillRunning, err := svc.WaitForExperiment(ctx, stuckRec.ID, 5*time.Second)
+	if err != nil || stillRunning.Status != "running" {
+		t.Fatalf("WaitForExperiment(canceled) = (%q, %v)", stillRunning.Status, err)
+	}
+}
+
+func TestClassifyError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want ErrorKind
+	}{
+		{"not_found", fmt.Errorf("wrap: %w", ErrNotFound), ErrorKindNotFound},
+		{"conflict", fmt.Errorf("wrap: %w", ErrConflict), ErrorKindConflict},
+		{"invalid_input", fmt.Errorf("wrap: %w", ErrInvalidInput), ErrorKindInvalidInput},
+		{"settings_invalid", fmt.Errorf("wrap: %w", settings.ErrInvalidInput), ErrorKindInvalidInput},
+		{"broker_unconfigured", fmt.Errorf("wrap: %w", broker.ErrNotConfigured), ErrorKindInvalidInput},
+		{"executor_no_legs", fmt.Errorf("wrap: %w", executor.ErrNoLegs), ErrorKindInvalidInput},
+		{"executor_no_account", fmt.Errorf("wrap: %w", executor.ErrNoBrokerAccount), ErrorKindInvalidInput},
+		{"upstream", fmt.Errorf("wrap: %w", ErrUpstream), ErrorKindUpstream},
+		{"broker_rejected", fmt.Errorf("wrap: %w", executor.ErrBrokerRejected), ErrorKindUpstream},
+		{"unknown", errors.New("boom"), ErrorKindInternal},
+	}
+	for _, tc := range cases {
+		if got := ClassifyError(tc.err); got != tc.want {
+			t.Errorf("ClassifyError(%s) = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

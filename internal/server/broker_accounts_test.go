@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"lazyoption/internal/app"
 	"lazyoption/internal/server"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -24,7 +25,7 @@ func newTestServer(t *testing.T) (*server.Server, store.Store, *settings.Manager
 	if err != nil {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
-	srv, err := server.New(st, cfg)
+	srv, err := server.New(app.New(st, cfg))
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}

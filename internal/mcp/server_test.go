@@ -406,9 +406,9 @@ func TestResources(t *testing.T) {
 
 func TestStreamableHTTPMount(t *testing.T) {
 	svc := setupService(t)
-	srv, err := server.NewWithService(svc)
+	srv, err := server.New(svc)
 	if err != nil {
-		t.Fatalf("server.NewWithService: %v", err)
+		t.Fatalf("server.New: %v", err)
 	}
 	srv.MountMCP(mcpserver.NewHTTPHandler(svc, mcpserver.Options{}))
 

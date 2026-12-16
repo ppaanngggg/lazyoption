@@ -819,6 +819,17 @@ func (s StrategySpec) InferStructure() string {
 	return "custom"
 }
 
+// SupportedStructures returns all canonical option structure identifiers inferred by StrategySpec.InferStructure.
+func SupportedStructures() []string {
+	return []string{
+		"csp", "cc", "bull_put_spread", "bear_call_spread",
+		"iron_condor", "iron_butterfly", "strangle", "straddle",
+		"long_strangle", "long_straddle", "ratio_spread", "ratio_backspread",
+		"bull_call_spread", "bear_put_spread", "calendar_spread",
+		"long_call", "long_put", "custom",
+	}
+}
+
 // IsCreditCapped reports whether the inferred structure has a theoretical maximum profit
 // capped at 100% of initial credit (i.e. short-premium structures where profit_pct > 1 is impossible).
 func (s StrategySpec) IsCreditCapped() bool {

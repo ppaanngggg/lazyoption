@@ -10,7 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
-	"lazyoption/internal/executor"
+	"lazyoption/internal/engine"
 )
 
 const serverInstructions = `LazyOption is an options scanning, Alpaca sandbox/live trading, trade-group reconciliation, and Databento historical replay server.
@@ -55,12 +55,14 @@ type statusOutput struct {
 	Message  string `json:"message,omitempty"`
 }
 
-var supportedStructureEnums = []any{
-	"csp", "cc", "bull_put_spread", "bear_call_spread",
-	"iron_condor", "iron_butterfly", "strangle", "straddle",
-	"long_strangle", "long_straddle", "ratio_spread", "ratio_backspread",
-	"bull_call_spread", "bear_put_spread", "calendar_spread",
-	"long_call", "long_put", "custom",
+var supportedStructureEnums = toAnySlice(engine.SupportedStructures())
+
+func toAnySlice(items []string) []any {
+	out := make([]any, len(items))
+	for i, s := range items {
+		out[i] = s
+	}
+	return out
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -121,7 +123,7 @@ func wrapToolError(toolName string, err error) error {
 		case "trade_group_mark":
 			hint = "check status (closed|expired|assigned), quantity (>0), and close_price (per-share USD, e.g. 0.50 = $50/contract)"
 		case "broker_position_claim":
-			hint = "check structure (csp|cc|bull_put_spread|bear_call_spread|iron_condor|iron_butterfly|strangle|straddle|long_strangle|long_straddle|ratio_spread|ratio_backspread|bull_call_spread|bear_put_spread|calendar_spread|long_call|long_put|custom), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
+			hint = "check structure (" + strings.Join(engine.SupportedStructures(), "|") + "), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
 		case "strategy_create", "strategy_update":
 			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
 		case "account_strategy_upsert":
@@ -133,7 +135,7 @@ func wrapToolError(toolName string, err error) error {
 		default:
 			hint = "check the tool input schema for required fields, allowed enum values, and unit conventions"
 		}
-	case errors.Is(err, executor.ErrNoBrokerAccount):
+	case errors.Is(err, app.ErrNoBrokerAccount):
 		hint = "bind a strategy to a broker account via account_strategy_upsert with mode=auto (call broker_account_list first)"
 	case errors.Is(err, app.ErrUpstream):
 		hint = "check system_health, settings_get, or broker_account_list to verify broker/Databento credentials and connectivity"

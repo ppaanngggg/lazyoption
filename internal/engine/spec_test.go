@@ -586,3 +586,25 @@ func TestEvaluateExitRules_MarketTakeProfitUsesNaturalCost(t *testing.T) {
 		t.Fatalf("expected market TP to trigger when natural close achieves >=50%% profit, got %+v", dec)
 	}
 }
+
+func TestSupportedStructures(t *testing.T) {
+	got := SupportedStructures()
+	if len(got) != 18 {
+		t.Fatalf("expected 18 supported structures, got %d: %v", len(got), got)
+	}
+	seen := make(map[string]bool, len(got))
+	for _, s := range got {
+		if s == "" {
+			t.Fatalf("empty structure name in SupportedStructures()")
+		}
+		if seen[s] {
+			t.Fatalf("duplicate structure %q in SupportedStructures()", s)
+		}
+		seen[s] = true
+	}
+	for _, want := range []string{"csp", "cc", "bull_put_spread", "iron_condor", "iron_butterfly", "calendar_spread", "custom"} {
+		if !seen[want] {
+			t.Fatalf("missing expected structure %q", want)
+		}
+	}
+}

@@ -32,7 +32,44 @@ var (
 	ErrConflict = store.ErrConflict
 	// ErrUpstream is returned when an external service (e.g., Treasury XML feed) fails.
 	ErrUpstream = errors.New("upstream error")
+	// ErrNoBrokerAccount aliases executor.ErrNoBrokerAccount so transport adapters do not import executor directly.
+	ErrNoBrokerAccount = executor.ErrNoBrokerAccount
 )
+
+// ErrorKind categorizes domain and lower-layer errors for transport adapters (HTTP/MCP).
+type ErrorKind string
+
+const (
+	ErrorKindInternal     ErrorKind = "internal"
+	ErrorKindNotFound     ErrorKind = "not_found"
+	ErrorKindConflict     ErrorKind = "conflict"
+	ErrorKindInvalidInput ErrorKind = "invalid_input"
+	ErrorKindUpstream     ErrorKind = "upstream"
+)
+
+// ClassifyError maps domain and lower-layer sentinel errors into transport-neutral categories
+// so HTTP/MCP adapters do not import broker, executor, or settings sentinels directly.
+func ClassifyError(err error) ErrorKind {
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return ErrorKindNotFound
+	case errors.Is(err, ErrConflict):
+		return ErrorKindConflict
+	case errors.Is(err, ErrInvalidInput),
+		errors.Is(err, settings.ErrInvalidInput),
+		errors.Is(err, broker.ErrNotConfigured),
+		errors.Is(err, executor.ErrNoLegs),
+		errors.Is(err, executor.ErrNoBrokerOrderID),
+		errors.Is(err, executor.ErrNoBrokerAccount),
+		errors.Is(err, executor.ErrInvalidTradeGroupOp):
+		return ErrorKindInvalidInput
+	case errors.Is(err, ErrUpstream),
+		errors.Is(err, executor.ErrBrokerRejected):
+		return ErrorKindUpstream
+	default:
+		return ErrorKindInternal
+	}
+}
 
 // CacheStoreFactory opens a historical market data CacheStore rooted at dir.
 type CacheStoreFactory func(dir string) (marketdata.CacheStore, error)
@@ -69,6 +106,9 @@ type Service struct {
 type Options struct {
 	DataDir                 string
 	Rates                   *rates.Manager
+	BrokerFactory           broker.BrokerFactory
+	MarketDataFactory       broker.MarketDataFactory
+	TradingBrokerFactory    broker.TradingBrokerFactory
 	CacheStoreFactory       CacheStoreFactory
 	HistoricalSourceFactory marketdata.SourceFactory
 }
@@ -92,6 +132,18 @@ func New(st store.Store, cfg *settings.Manager, opts ...Options) *Service {
 	sc.SetRatesManager(ratesMgr)
 	exec := executor.New(st, cfg)
 	exec.SetRatesManager(ratesMgr)
+	if opt.BrokerFactory != nil {
+		sc.SetBrokerFactory(opt.BrokerFactory)
+		exec.SetBrokerFactory(opt.BrokerFactory)
+	}
+	if opt.MarketDataFactory != nil {
+		sc.SetMarketDataFactory(opt.MarketDataFactory)
+		exec.SetMarketDataFactory(opt.MarketDataFactory)
+	}
+	if opt.TradingBrokerFactory != nil {
+		sc.SetTradingBrokerFactory(opt.TradingBrokerFactory)
+		exec.SetTradingBrokerFactory(opt.TradingBrokerFactory)
+	}
 	svc := &Service{
 		store:             st,
 		settings:          cfg,

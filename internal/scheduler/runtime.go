@@ -15,9 +15,17 @@ import (
 	"lazyoption/internal/store"
 )
 
+// Store is the minimal persistence subset required by Runtime.
+type Store interface {
+	ListStrategies() ([]store.StrategyRecord, error)
+	ListAccountStrategies(filter store.AccountStrategyFilter) ([]store.AccountStrategyRecord, error)
+	ListTradeGroups(filter store.TradeGroupFilter) ([]store.TradeGroupRecord, error)
+	ListScanRuns(limit int) ([]store.ScanRunRecord, error)
+}
+
 // RuntimeConfig configures the per-strategy and per-trade-group goroutine coordinator.
 type RuntimeConfig struct {
-	Store                   store.Store
+	Store                   Store
 	OnStrategyScan          func(ctx context.Context, strategyID int64)
 	OnMonitorTradeGroup     func(ctx context.Context, groupID int64) (stillOpen bool)
 	OnEODSnapshot           func(ctx context.Context)

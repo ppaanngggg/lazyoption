@@ -587,8 +587,14 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 	}, nil
 }
 
+// StrategyCopyStore is the minimal store subset required to copy strategies between stores.
+type StrategyCopyStore interface {
+	ListStrategies() ([]store.StrategyRecord, error)
+	CreateStrategy(rec store.StrategyRecord) (store.StrategyRecord, error)
+}
+
 // CopyStrategies copies all strategies from src store into dst store.
-func CopyStrategies(src, dst store.Store) (int, error) {
+func CopyStrategies(src, dst StrategyCopyStore) (int, error) {
 	strats, err := src.ListStrategies()
 	if err != nil {
 		return 0, fmt.Errorf("list source strategies: %w", err)
@@ -606,7 +612,7 @@ func CopyStrategies(src, dst store.Store) (int, error) {
 
 // CopySelectedStrategies copies selected strategies (or all enabled strategies if ids is empty)
 // from src into dst with Enabled=true and returns the copied strategy snapshots.
-func CopySelectedStrategies(src, dst store.Store, ids []int64) ([]store.StrategyRecord, error) {
+func CopySelectedStrategies(src, dst StrategyCopyStore, ids []int64) ([]store.StrategyRecord, error) {
 	all, err := src.ListStrategies()
 	if err != nil {
 		return nil, fmt.Errorf("list source strategies: %w", err)

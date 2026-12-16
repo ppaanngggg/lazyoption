@@ -23,7 +23,7 @@ func TestPortfolioHTTPRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
-	srv, err := New(st, cfg)
+	srv, err := New(app.New(st, cfg))
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}

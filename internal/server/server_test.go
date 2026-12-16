@@ -52,7 +52,7 @@ func setupTestServer(t *testing.T) (*server.Server, store.Store) {
 			}
 		},
 	})
-	srv, err := server.NewWithService(svc)
+	srv, err := server.New(svc)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -592,7 +592,7 @@ func TestAccountStrategiesCRUDAndOrderFiltering(t *testing.T) {
 			{ID: "ORD-2", Status: "open"},
 		},
 	}
-	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+	srv.Service().SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
 		return sb, "sandbox", nil
 	})
 	h := srv.Handler()
@@ -780,7 +780,7 @@ func TestAccountPortfolioAndAccountScopedOrders(t *testing.T) {
 	srv, st := setupTestServer(t)
 	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
 	backing := &stubBroker{exp: exp}
-	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+	srv.Service().SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
 		return backing, "sandbox", nil
 	})
 	h := srv.Handler()
@@ -909,7 +909,7 @@ func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 	backing := &reconcileStubBroker{
 		stubBroker: &stubBroker{exp: exp},
 	}
-	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+	srv.Service().SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
 		return backing, "sandbox", nil
 	})
 	h := srv.Handler()
@@ -1178,7 +1178,7 @@ func TestBrokerOrdersAndReconciliationSummaryRoutes(t *testing.T) {
 			{ID: "ALP-100", Symbol: "SPY", Status: "open", Price: 1.25, Quantity: 1},
 		},
 	}
-	srv.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+	srv.Service().SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
 		return sb, "sandbox", nil
 	})
 	h := srv.Handler()

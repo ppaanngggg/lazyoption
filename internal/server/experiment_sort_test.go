@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"lazyoption/internal/app"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
 )
@@ -22,7 +23,7 @@ func TestListExperimentsSortAndMinTradesQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
-	srv, err := New(st, cfg)
+	srv, err := New(app.New(st, cfg))
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
@@ -80,7 +81,7 @@ func TestExperimentMetadataTagsAndBatchOperations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
-	srv, err := New(st, cfg)
+	srv, err := New(app.New(st, cfg))
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}

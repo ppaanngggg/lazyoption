@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -15,10 +14,6 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"lazyoption/internal/app"
-	"lazyoption/internal/broker"
-	"lazyoption/internal/executor"
-	"lazyoption/internal/settings"
-	"lazyoption/internal/store"
 	"lazyoption/web"
 )
 
@@ -32,13 +27,8 @@ type Server struct {
 	streamCancel context.CancelFunc
 }
 
-// New constructs a configured HTTP server backed by a new app.Service.
-func New(st store.Store, cfg *settings.Manager) (*Server, error) {
-	return NewWithService(app.New(st, cfg))
-}
-
-// NewWithService constructs a configured HTTP server backed by an existing app.Service.
-func NewWithService(svc *app.Service) (*Server, error) {
+// New constructs a configured HTTP server backed by an existing app.Service.
+func New(svc *app.Service) (*Server, error) {
 	distFS, err := web.DistFS()
 	if err != nil {
 		return nil, err
@@ -189,21 +179,6 @@ func (s *Server) StopSupervisor() {
 	s.svc.StopSupervisor()
 }
 
-// SetBrokerFactory overrides both market data and trading broker factories (intended for tests).
-func (s *Server) SetBrokerFactory(fn broker.BrokerFactory) {
-	s.svc.SetBrokerFactory(fn)
-}
-
-// SetMarketDataFactory overrides the scanner and executor market data provider factory.
-func (s *Server) SetMarketDataFactory(fn broker.MarketDataFactory) {
-	s.svc.SetMarketDataFactory(fn)
-}
-
-// SetTradingBrokerFactory overrides the trading broker factory for both scanner and executor.
-func (s *Server) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
-	s.svc.SetTradingBrokerFactory(fn)
-}
-
 // SetTreasuryBaseURL overrides the Treasury XML feed base URL (intended for tests).
 func (s *Server) SetTreasuryBaseURL(url string) {
 	s.svc.SetTreasuryBaseURL(url)
@@ -270,25 +245,18 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeAppError(w http.ResponseWriter, err error, notFoundMsg string) {
-	switch {
-	case errors.Is(err, app.ErrNotFound):
+	switch app.ClassifyError(err) {
+	case app.ErrorKindNotFound:
 		if notFoundMsg != "" {
 			writeError(w, http.StatusNotFound, notFoundMsg)
 		} else {
 			writeError(w, http.StatusNotFound, err.Error())
 		}
-	case errors.Is(err, app.ErrConflict):
+	case app.ErrorKindConflict:
 		writeError(w, http.StatusConflict, cleanErrMsg(err))
-	case errors.Is(err, app.ErrInvalidInput),
-		errors.Is(err, settings.ErrInvalidInput),
-		errors.Is(err, broker.ErrNotConfigured),
-		errors.Is(err, executor.ErrNoLegs),
-		errors.Is(err, executor.ErrNoBrokerOrderID),
-		errors.Is(err, executor.ErrNoBrokerAccount),
-		errors.Is(err, executor.ErrInvalidTradeGroupOp):
+	case app.ErrorKindInvalidInput:
 		writeError(w, http.StatusBadRequest, cleanErrMsg(err))
-	case errors.Is(err, app.ErrUpstream),
-		errors.Is(err, executor.ErrBrokerRejected):
+	case app.ErrorKindUpstream:
 		writeError(w, http.StatusBadGateway, cleanErrMsg(err))
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())

@@ -54,8 +54,10 @@ func main() {
 	}
 
 	svc := app.New(st, cfgMgr, app.Options{
-		DataDir: *dataDir,
-		Rates:   ratesMgr,
+		DataDir:              *dataDir,
+		Rates:                ratesMgr,
+		MarketDataFactory:    registry.ResolveMarketData,
+		TradingBrokerFactory: registry.ResolveTradingBroker,
 		CacheStoreFactory: func(dir string) (marketdata.CacheStore, error) {
 			return parquet.Open(dir)
 		},
@@ -71,9 +73,7 @@ func main() {
 			}
 		},
 	})
-	svc.SetTradingBrokerFactory(registry.ResolveTradingBroker)
-	svc.SetMarketDataFactory(registry.ResolveMarketData)
-	srv, err := server.NewWithService(svc)
+	srv, err := server.New(svc)
 	if err != nil {
 		log.Fatalf("init server: %v", err)
 	}
