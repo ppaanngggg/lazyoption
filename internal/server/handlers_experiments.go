@@ -118,6 +118,21 @@ func (s *Server) handleClearMarketData(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func parseQueryTags(r *http.Request) []string {
+	q := r.URL.Query()
+	var out []string
+	for _, key := range []string{"tags", "tag"} {
+		for _, raw := range q[key] {
+			for _, part := range strings.Split(raw, ",") {
+				if trimmed := strings.TrimSpace(part); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (s *Server) handleListExperiments(w http.ResponseWriter, r *http.Request) {
 	limit := parseQueryInt(r, "limit")
 	if limit <= 0 {
@@ -126,6 +141,7 @@ func (s *Server) handleListExperiments(w http.ResponseWriter, r *http.Request) {
 	offset := parseQueryInt(r, "offset")
 	list, _, err := s.svc.QueryExperimentsPage(store.ExperimentListQuery{
 		Status:    r.URL.Query().Get("status"),
+		Tags:      parseQueryTags(r),
 		MinTrades: parseQueryInt(r, "min_trades"),
 		SortBy:    r.URL.Query().Get("sort_by"),
 		SortDir:   r.URL.Query().Get("sort_dir"),
@@ -137,6 +153,62 @@ func (s *Server) handleListExperiments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleListExperimentTags(w http.ResponseWriter, r *http.Request) {
+	tags, err := s.svc.ListExperimentTags()
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, tags)
+}
+
+func (s *Server) handleUpdateExperiment(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid experiment id")
+		return
+	}
+	var req app.UpdateExperimentInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	updated, err := s.svc.UpdateExperiment(id, req)
+	if err != nil {
+		writeAppError(w, err, "experiment not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleBatchDeleteExperiments(w http.ResponseWriter, r *http.Request) {
+	var req app.BatchDeleteExperimentsInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	res, err := s.svc.BatchDeleteExperiments(req.IDs)
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleBatchUpdateExperimentTags(w http.ResponseWriter, r *http.Request) {
+	var req app.BatchUpdateExperimentTagsInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	res, err := s.svc.BatchUpdateExperimentTags(req)
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleCreateExperiment(w http.ResponseWriter, r *http.Request) {

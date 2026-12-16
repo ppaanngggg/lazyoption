@@ -39,6 +39,7 @@ type experimentSummary struct {
 	CVaR95              float64                     `json:"cvar_95,omitempty"`
 	ID                  int64                       `json:"id"`
 	Name                string                      `json:"name"`
+	Tags                []string                    `json:"tags"`
 	Status              string                      `json:"status"`
 	ErrorMsg            string                      `json:"error_msg,omitempty"`
 	FromDate            string                      `json:"from_date"`
@@ -86,6 +87,7 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 	out := experimentSummary{
 		ID:                  exp.ID,
 		Name:                exp.Name,
+		Tags:                exp.Tags,
 		Status:              exp.Status,
 		ErrorMsg:            exp.ErrorMsg,
 		FromDate:            exp.FromDate,
@@ -144,6 +146,9 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 		CreatedAt:           exp.CreatedAt,
 		FinishedAt:          exp.FinishedAt,
 	}
+	if out.Tags == nil {
+		out.Tags = []string{}
+	}
 	if includeCurve {
 		out.EquityCurve = exp.EquityCurve
 	}
@@ -154,12 +159,13 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 }
 
 type listExperimentsInput struct {
-	Limit     int    `json:"limit,omitempty" jsonschema:"Maximum experiments to return (default 20, max 100)"`
-	Offset    int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
-	Status    string `json:"status,omitempty" jsonschema:"Optional status filter: all (default), completed, running, queued, or failed"`
-	MinTrades int    `json:"min_trades,omitempty" jsonschema:"Only return experiments with at least this many closed trades (count; excludes legacy runs without extended metrics). Use to avoid small-sample rankings."`
-	SortBy    string `json:"sort_by,omitempty" jsonschema:"Sort field: created_at (default, newest first), sharpe_ratio, romc_pct (return on peak margin, percent), romad (net P&L / max drawdown USD, ratio), profit_factor, expectancy (USD per closed trade), avg_ror_pct (avg return on trade risk, percent), realized_pl (total USD), max_drawdown_usd (USD), win_rate (0-1), closed_trades (count), or total_return_pct (account return, percent). Incomplete, legacy, and zero-trade experiments always sort last for performance metrics."`
-	SortDir   string `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
+	Limit     int      `json:"limit,omitempty" jsonschema:"Maximum experiments to return (default 20, max 100)"`
+	Offset    int      `json:"offset,omitempty" jsonschema:"Pagination offset"`
+	Status    string   `json:"status,omitempty" jsonschema:"Optional status filter: all (default), completed, running, queued, or failed"`
+	Tags      []string `json:"tags,omitempty" jsonschema:"Optional tag filter with AND semantics (only return experiments having ALL specified tags; normalized lowercase)"`
+	MinTrades int      `json:"min_trades,omitempty" jsonschema:"Only return experiments with at least this many closed trades (count; excludes legacy runs without extended metrics). Use to avoid small-sample rankings."`
+	SortBy    string   `json:"sort_by,omitempty" jsonschema:"Sort field: created_at (default, newest first), sharpe_ratio, romc_pct (return on peak margin, percent), romad (net P&L / max drawdown USD, ratio), profit_factor, expectancy (USD per closed trade), avg_ror_pct (avg return on trade risk, percent), realized_pl (total USD), max_drawdown_usd (USD), win_rate (0-1), closed_trades (count), or total_return_pct (account return, percent). Incomplete, legacy, and zero-trade experiments always sort last for performance metrics."`
+	SortDir   string   `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
 }
 
 type listExperimentsOutput struct {
@@ -185,7 +191,8 @@ func (in strategySnapshotInput) toRecord() store.StrategyRecord {
 }
 
 type createExperimentInput struct {
-	Name               string                   `json:"name,omitempty" jsonschema:"Optional experiment name"`
+	Name               string                   `json:"name,omitempty" jsonschema:"Optional experiment name (can be renamed later)"`
+	Tags               []string                 `json:"tags,omitempty" jsonschema:"Optional organization tags (normalized lowercase, max 20 tags, max 32 chars each; mutable after creation)"`
 	FromDate           string                   `json:"from_date" jsonschema:"Backtest start date YYYY-MM-DD (US Eastern)"`
 	ToDate             string                   `json:"to_date" jsonschema:"Backtest end date YYYY-MM-DD (US Eastern)"`
 	InitialCash        float64                  `json:"initial_cash,omitempty" jsonschema:"Starting cash balance in total USD (default 100000)"`
@@ -257,6 +264,26 @@ type experimentIDInput struct {
 	ID int64 `json:"id" jsonschema:"Experiment ID"`
 }
 
+type experimentTagsOutput struct {
+	Tags []store.ExperimentTagCount `json:"tags"`
+}
+
+type updateExperimentInput struct {
+	ID   int64     `json:"id" jsonschema:"Experiment ID"`
+	Name *string   `json:"name,omitempty" jsonschema:"New display name (non-empty; immutable config and results are never modified)"`
+	Tags *[]string `json:"tags,omitempty" jsonschema:"Complete replacement list of organization tags (normalized lowercase, max 20 tags, max 32 chars each; pass [] to clear all tags)"`
+}
+
+type batchDeleteExperimentsInput struct {
+	IDs []int64 `json:"ids" jsonschema:"List of experiment IDs to delete (1 to 200). Any running or queued experiments in this list are canceled first."`
+}
+
+type batchUpdateExperimentTagsInput struct {
+	IDs        []int64  `json:"ids" jsonschema:"List of experiment IDs to update (1 to 200)"`
+	AddTags    []string `json:"add_tags,omitempty" jsonschema:"Tags to add to each selected experiment (normalized lowercase)"`
+	RemoveTags []string `json:"remove_tags,omitempty" jsonschema:"Tags to remove from each selected experiment (normalized lowercase)"`
+}
+
 type compareExperimentsInput struct {
 	AllocationMode  string    `json:"allocation_mode,omitempty" jsonschema:"Capital basis: margin_normalized (default when every experiment has peak_collateral and not all are risk_pct; daily return = daily USD P&L / peak_collateral, additive non-compounding, weights then split capital; outputs implied_lots), lot_multipliers (daily USD P&L x lot_multipliers added onto capital; outputs estimated_peak_margin and margin_utilization_pct), or account_equity (legacy compounded account returns, used automatically for legacy experiments)"`
 	LotMultipliers  []float64 `json:"lot_multipliers,omitempty" jsonschema:"Per-experiment contract multipliers matching ids length (non-negative; used only when allocation_mode is lot_multipliers; default 1 each)"`
@@ -292,6 +319,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 		list, total, err := svc.QueryExperimentsPage(store.ExperimentListQuery{
 			Status:    in.Status,
+			Tags:      in.Tags,
 			MinTrades: in.MinTrades,
 			SortBy:    in.SortBy,
 			SortDir:   in.SortDir,
@@ -459,6 +487,18 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		return nil, track, nil
 	})
 
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "experiment_tag_list",
+		Description: "List all distinct experiment tags with usage counts, ordered by popularity then name.",
+		Annotations: readOnlyAnn("List Experiment Tags", false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, experimentTagsOutput, error) {
+		tags, err := svc.ListExperimentTags()
+		if err != nil {
+			return nil, experimentTagsOutput{}, wrapToolError("experiment_tag_list", err)
+		}
+		return nil, experimentTagsOutput{Tags: tags}, nil
+	})
+
 	if opts.ReadOnly {
 		return
 	}
@@ -477,6 +517,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 		created, err := svc.CreateExperiment(app.CreateExperimentInput{
 			Name:               in.Name,
+			Tags:               in.Tags,
 			FromDate:           in.FromDate,
 			ToDate:             in.ToDate,
 			InitialCash:        in.InitialCash,
@@ -552,6 +593,37 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "experiment_update",
+		Description: "Update mutable organization metadata (name and/or tags) of an experiment at any status (queued, running, completed, failed). Backtest configuration and results remain strictly immutable.",
+		Annotations: writeAnn("Update Experiment Metadata", true, false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in updateExperimentInput) (*mcp.CallToolResult, experimentSummary, error) {
+		updated, err := svc.UpdateExperiment(in.ID, app.UpdateExperimentInput{
+			Name: in.Name,
+			Tags: in.Tags,
+		})
+		if err != nil {
+			return nil, experimentSummary{}, wrapToolError("experiment_update", err)
+		}
+		return nil, summarizeExperiment(updated, false, false), nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "experiment_batch_tags",
+		Description: "Add and/or remove organization tags across multiple experiments (1 to 200 IDs) in a single atomic transaction.",
+		Annotations: writeAnn("Batch Update Experiment Tags", true, false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in batchUpdateExperimentTagsInput) (*mcp.CallToolResult, app.BatchUpdateExperimentTagsResult, error) {
+		res, err := svc.BatchUpdateExperimentTags(app.BatchUpdateExperimentTagsInput{
+			IDs:        in.IDs,
+			AddTags:    in.AddTags,
+			RemoveTags: in.RemoveTags,
+		})
+		if err != nil {
+			return nil, app.BatchUpdateExperimentTagsResult{}, wrapToolError("experiment_batch_tags", err)
+		}
+		return nil, res, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_delete",
 		Description: "Delete a backtest experiment and its associated ledger, signals, and simulated orders.",
 		Annotations: destructiveAnn("Delete Experiment", false),
@@ -560,5 +632,17 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			return nil, statusOutput{}, wrapToolError("experiment_delete", err)
 		}
 		return nil, statusOutput{Status: "deleted", Resource: "experiment", ID: in.ID}, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "experiment_batch_delete",
+		Description: "Delete multiple backtest experiments (1 to 200 IDs) and all of their associated artifacts in one atomic transaction. Running or queued experiments in the list are canceled first. Saved portfolios are snapshotted and unaffected.",
+		Annotations: destructiveAnn("Batch Delete Experiments", false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in batchDeleteExperimentsInput) (*mcp.CallToolResult, app.BatchDeleteExperimentsResult, error) {
+		res, err := svc.BatchDeleteExperiments(in.IDs)
+		if err != nil {
+			return nil, app.BatchDeleteExperimentsResult{}, wrapToolError("experiment_batch_delete", err)
+		}
+		return nil, res, nil
 	})
 }

@@ -312,6 +312,14 @@ CREATE TABLE IF NOT EXISTS experiments (
 	finished_at DATETIME
 );
 
+CREATE TABLE IF NOT EXISTS experiment_tags (
+	experiment_id INTEGER NOT NULL,
+	tag TEXT NOT NULL,
+	PRIMARY KEY (experiment_id, tag)
+);
+
+CREATE INDEX IF NOT EXISTS idx_experiment_tags_tag ON experiment_tags(tag, experiment_id);
+
 CREATE TABLE IF NOT EXISTS experiment_ledger (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	experiment_id INTEGER NOT NULL,
@@ -2797,13 +2805,48 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 	if rec.PerformanceJSON == "" {
 		rec.PerformanceJSON = "[]"
 	}
+	rec.Tags = []string{}
 	return rec, nil
+}
+
+func (s *SQLiteStore) loadExperimentTags(ids []int64) (map[int64][]string, error) {
+	out := make(map[int64][]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.db.Query(
+		`SELECT experiment_id, tag FROM experiment_tags WHERE experiment_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY experiment_id ASC, tag ASC`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var expID int64
+		var tag string
+		if err := rows.Scan(&expID, &tag); err != nil {
+			return nil, err
+		}
+		out[expID] = append(out[expID], tag)
+	}
+	return out, rows.Err()
 }
 
 // CreateExperiment inserts a new experiment record and returns it with its assigned ID.
 func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, error) {
 	if e.Status == "" {
 		e.Status = "running"
+	}
+	tags, err := NormalizeExperimentTags(e.Tags)
+	if err != nil {
+		return ExperimentRecord{}, err
 	}
 	cfgJSON, err := marshalExperimentConfig(e)
 	if err != nil {
@@ -2814,7 +2857,13 @@ func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, er
 		return ExperimentRecord{}, fmt.Errorf("marshal experiment summary: %w", err)
 	}
 
-	res, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ExperimentRecord{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(
 		`INSERT INTO experiments (
 			name, status, error_msg, config_json, summary_json, created_at
 		) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -2827,6 +2876,25 @@ func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, er
 	if err != nil {
 		return ExperimentRecord{}, err
 	}
+	if len(tags) > 0 {
+		stmt, err := tx.Prepare(`INSERT OR IGNORE INTO experiment_tags (experiment_id, tag) VALUES (?, ?)`)
+		if err != nil {
+			return ExperimentRecord{}, err
+		}
+		for _, tag := range tags {
+			if _, err := stmt.Exec(id, tag); err != nil {
+				_ = stmt.Close()
+				return ExperimentRecord{}, err
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			return ExperimentRecord{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ExperimentRecord{}, err
+	}
+
 	created, err := s.GetExperiment(id)
 	if err != nil {
 		return ExperimentRecord{}, err
@@ -2835,6 +2903,222 @@ func (s *SQLiteStore) CreateExperiment(e ExperimentRecord) (ExperimentRecord, er
 		return ExperimentRecord{}, fmt.Errorf("created experiment %d not found", id)
 	}
 	return *created, nil
+}
+
+// UpdateExperimentMetadata updates mutable experiment metadata (name and/or tags) without touching immutable config or results.
+func (s *SQLiteStore) UpdateExperimentMetadata(id int64, name *string, tags *[]string) (*ExperimentRecord, error) {
+	var normTags []string
+	if tags != nil {
+		var err error
+		normTags, err = NormalizeExperimentTags(*tags)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRow(`SELECT 1 FROM experiments WHERE id = ?`, id).Scan(&exists); err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+
+	if name != nil {
+		if _, err := tx.Exec(`UPDATE experiments SET name = ? WHERE id = ?`, strings.TrimSpace(*name), id); err != nil {
+			return nil, err
+		}
+	}
+	if tags != nil {
+		if _, err := tx.Exec(`DELETE FROM experiment_tags WHERE experiment_id = ?`, id); err != nil {
+			return nil, err
+		}
+		if len(normTags) > 0 {
+			stmt, err := tx.Prepare(`INSERT OR IGNORE INTO experiment_tags (experiment_id, tag) VALUES (?, ?)`)
+			if err != nil {
+				return nil, err
+			}
+			for _, tag := range normTags {
+				if _, err := stmt.Exec(id, tag); err != nil {
+					_ = stmt.Close()
+					return nil, err
+				}
+			}
+			if err := stmt.Close(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetExperiment(id)
+}
+
+// BatchUpdateExperimentTags adds and/or removes tags across existing experiments in a single transaction.
+func (s *SQLiteStore) BatchUpdateExperimentTags(ids []int64, addTags []string, removeTags []string) ([]int64, error) {
+	uniqueIDs := dedupePositiveIDs(ids)
+	if len(uniqueIDs) == 0 {
+		return []int64{}, nil
+	}
+	normAdd, err := NormalizeExperimentTags(addTags)
+	if err != nil {
+		return nil, err
+	}
+	normRemove, err := NormalizeExperimentTags(removeTags)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	existingIDs, err := queryExistingExperimentIDs(tx, uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(existingIDs) == 0 {
+		return []int64{}, nil
+	}
+
+	if len(normRemove) > 0 {
+		idPlaceholders := makePlaceholders(len(existingIDs))
+		tagPlaceholders := makePlaceholders(len(normRemove))
+		args := make([]any, 0, len(existingIDs)+len(normRemove))
+		for _, id := range existingIDs {
+			args = append(args, id)
+		}
+		for _, tag := range normRemove {
+			args = append(args, tag)
+		}
+		if _, err := tx.Exec(
+			`DELETE FROM experiment_tags WHERE experiment_id IN (`+idPlaceholders+`) AND tag IN (`+tagPlaceholders+`)`,
+			args...,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(normAdd) > 0 {
+		stmt, err := tx.Prepare(`INSERT OR IGNORE INTO experiment_tags (experiment_id, tag) VALUES (?, ?)`)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range existingIDs {
+			for _, tag := range normAdd {
+				if _, err := stmt.Exec(id, tag); err != nil {
+					_ = stmt.Close()
+					return nil, err
+				}
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			return nil, err
+		}
+
+		// Enforce per-experiment tag limit.
+		idPlaceholders := makePlaceholders(len(existingIDs))
+		args := make([]any, 0, len(existingIDs)+1)
+		for _, id := range existingIDs {
+			args = append(args, id)
+		}
+		args = append(args, MaxExperimentTags)
+		var overID int64
+		var overCnt int
+		err = tx.QueryRow(
+			`SELECT experiment_id, COUNT(*) FROM experiment_tags WHERE experiment_id IN (`+idPlaceholders+`) GROUP BY experiment_id HAVING COUNT(*) > ? LIMIT 1`,
+			args...,
+		).Scan(&overID, &overCnt)
+		if err == nil {
+			return nil, fmt.Errorf("experiment #%d would exceed max %d tags (%d)", overID, MaxExperimentTags, overCnt)
+		}
+		if err != sql.ErrNoRows {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return existingIDs, nil
+}
+
+// ListExperimentTags returns all distinct experiment tags with usage counts, ordered by popularity then name.
+func (s *SQLiteStore) ListExperimentTags() ([]ExperimentTagCount, error) {
+	rows, err := s.db.Query(`SELECT tag, COUNT(*) FROM experiment_tags GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []ExperimentTagCount{}
+	for rows.Next() {
+		var item ExperimentTagCount
+		if err := rows.Scan(&item.Tag, &item.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func dedupePositiveIDs(ids []int64) []int64 {
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func makePlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	parts := make([]string, n)
+	for i := range parts {
+		parts[i] = "?"
+	}
+	return strings.Join(parts, ",")
+}
+
+func queryExistingExperimentIDs(tx *sql.Tx, ids []int64) ([]int64, error) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := tx.Query(
+		`SELECT id FROM experiments WHERE id IN (`+makePlaceholders(len(ids))+`) ORDER BY id ASC`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	existing := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		existing = append(existing, id)
+	}
+	return existing, rows.Err()
 }
 
 // UpdateExperiment updates an experiment's status, error message, summary metrics, and finished timestamp.
@@ -2869,6 +3153,13 @@ func (s *SQLiteStore) GetExperiment(id int64) (*ExperimentRecord, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	tagMap, err := s.loadExperimentTags([]int64{rec.ID})
+	if err != nil {
+		return nil, err
+	}
+	if tags, ok := tagMap[rec.ID]; ok {
+		rec.Tags = tags
 	}
 	return &rec, nil
 }
@@ -2917,6 +3208,21 @@ func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecor
 	if q.MinTrades > 0 {
 		where = append(where, "COALESCE(json_extract(summary_json, '$.has_extended_metrics'), 0) = 1 AND COALESCE(json_extract(summary_json, '$.closed_trades'), 0) >= ?")
 		args = append(args, q.MinTrades)
+	}
+	if len(q.Tags) > 0 {
+		seen := make(map[string]struct{}, len(q.Tags))
+		for _, rawTag := range q.Tags {
+			tag := strings.ToLower(strings.TrimSpace(rawTag))
+			if tag == "" {
+				continue
+			}
+			if _, ok := seen[tag]; ok {
+				continue
+			}
+			seen[tag] = struct{}{}
+			where = append(where, "EXISTS (SELECT 1 FROM experiment_tags et WHERE et.experiment_id = experiments.id AND et.tag = ?)")
+			args = append(args, tag)
+		}
 	}
 
 	whereClause := ""
@@ -2978,17 +3284,33 @@ func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecor
 	defer rows.Close()
 
 	out := []ExperimentRecord{}
+	ids := make([]int64, 0)
 	for rows.Next() {
 		rec, err := scanExperiment(rows)
 		if err != nil {
 			return nil, 0, err
 		}
+		ids = append(ids, rec.ID)
 		out = append(out, rec)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(ids) > 0 {
+		tagMap, err := s.loadExperimentTags(ids)
+		if err != nil {
+			return nil, 0, err
+		}
+		for i := range out {
+			if tags, ok := tagMap[out[i].ID]; ok {
+				out[i].Tags = tags
+			}
+		}
+	}
+	return out, total, nil
 }
 
-// DeleteExperiment deletes an experiment and all of its associated scan runs, signals, orders, ledger events, and equity points.
+// DeleteExperiment deletes an experiment and all of its associated scan runs, signals, orders, ledger events, equity points, and tags.
 func (s *SQLiteStore) DeleteExperiment(id int64) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -3003,6 +3325,7 @@ func (s *SQLiteStore) DeleteExperiment(id int64) error {
 		`DELETE FROM trade_orders WHERE experiment_id = ?`,
 		`DELETE FROM experiment_ledger WHERE experiment_id = ?`,
 		`DELETE FROM experiment_equity_points WHERE experiment_id = ?`,
+		`DELETE FROM experiment_tags WHERE experiment_id = ?`,
 		`DELETE FROM experiments WHERE id = ?`,
 	} {
 		if _, err := tx.Exec(stmt, id); err != nil {
@@ -3010,6 +3333,55 @@ func (s *SQLiteStore) DeleteExperiment(id int64) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// BatchDeleteExperiments deletes multiple experiments and all of their associated artifacts in a single transaction,
+// returning the IDs of experiments that actually existed and were deleted.
+func (s *SQLiteStore) BatchDeleteExperiments(ids []int64) ([]int64, error) {
+	uniqueIDs := dedupePositiveIDs(ids)
+	if len(uniqueIDs) == 0 {
+		return []int64{}, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	existingIDs, err := queryExistingExperimentIDs(tx, uniqueIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(existingIDs) == 0 {
+		return []int64{}, nil
+	}
+
+	ph := makePlaceholders(len(existingIDs))
+	args := make([]any, len(existingIDs))
+	for i, id := range existingIDs {
+		args[i] = id
+	}
+	for _, table := range []string{
+		"trade_groups",
+		"signals",
+		"scan_runs",
+		"trade_orders",
+		"experiment_ledger",
+		"experiment_equity_points",
+		"experiment_tags",
+	} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE experiment_id IN (`+ph+`)`, args...); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM experiments WHERE id IN (`+ph+`)`, args...); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return existingIDs, nil
 }
 
 // PersistExperimentRun atomically persists all artifacts produced by an in-memory replay run

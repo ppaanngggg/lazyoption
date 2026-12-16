@@ -767,6 +767,7 @@ export interface PositionRecord {
 export interface Experiment {
   id: number
   name: string
+  tags: string[]
   status: 'queued' | 'running' | 'completed' | 'failed'
   error_msg: string
   from_date: string
@@ -831,6 +832,7 @@ export interface Experiment {
 
 export interface CreateExperimentPayload {
   name?: string
+  tags?: string[]
   from_date: string
   to_date: string
   initial_cash?: number
@@ -866,8 +868,37 @@ export type ExperimentListSortBy =
   | 'closed_trades'
   | 'total_return_pct'
 
+export interface ExperimentTagCount {
+  tag: string
+  count: number
+}
+
+export interface UpdateExperimentPayload {
+  name?: string
+  tags?: string[]
+}
+
+export interface BatchDeleteExperimentsResult {
+  deleted_ids: number[]
+  deleted_count: number
+}
+
+export interface BatchUpdateExperimentTagsPayload {
+  ids: number[]
+  add_tags?: string[]
+  remove_tags?: string[]
+}
+
+export interface BatchUpdateExperimentTagsResult {
+  updated_ids: number[]
+  updated_count: number
+  add_tags: string[]
+  remove_tags: string[]
+}
+
 export interface ExperimentListQuery {
   status?: string
+  tags?: string[]
   min_trades?: number
   sort_by?: ExperimentListSortBy
   sort_dir?: 'asc' | 'desc'
@@ -1639,17 +1670,39 @@ export const api = {
   getExperiments: (q: ExperimentListQuery = {}) => {
     const params = new URLSearchParams()
     for (const [k, v] of Object.entries(q)) {
+      if (k === 'tags') {
+        if (Array.isArray(v) && v.length > 0) {
+          params.set('tags', v.join(','))
+        }
+        continue
+      }
       if (v !== undefined && v !== '' && v !== 'all') params.set(k, String(v))
     }
     const qs = params.toString()
     return request<Experiment[]>(`/api/experiments${qs ? `?${qs}` : ''}`)
   },
+  getExperimentTags: () => request<ExperimentTagCount[]>('/api/experiment-tags'),
   createExperiment: (payload: CreateExperimentPayload) =>
     request<Experiment>('/api/experiments', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   getExperiment: (id: number) => request<Experiment>(`/api/experiments/${id}`),
+  updateExperiment: (id: number, payload: UpdateExperimentPayload) =>
+    request<Experiment>(`/api/experiments/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  batchDeleteExperiments: (ids: number[]) =>
+    request<BatchDeleteExperimentsResult>('/api/experiments/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  batchUpdateExperimentTags: (payload: BatchUpdateExperimentTagsPayload) =>
+    request<BatchUpdateExperimentTagsResult>('/api/experiments/batch-tags', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getExperimentOrders: (id: number, params?: ExperimentOrdersQuery) => {
     const query = new URLSearchParams()
     if (params?.status && params.status !== 'all') query.set('status', params.status)

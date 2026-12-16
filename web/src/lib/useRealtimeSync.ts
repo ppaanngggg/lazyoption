@@ -201,6 +201,7 @@ export function useRealtimeSync() {
             }
           } else {
             queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+            queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
             queryClient.invalidateQueries({ queryKey: ['experiment'] })
             if (evt.action !== 'progress') {
               queryClient.invalidateQueries({ queryKey: ['experiment-orders'] })

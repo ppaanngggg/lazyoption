@@ -110,9 +110,13 @@ func NewWithService(svc *app.Service) (*Server, error) {
 		r.Delete("/market-data", s.handleClearMarketData)
 
 		r.Get("/experiments", s.handleListExperiments)
+		r.Get("/experiment-tags", s.handleListExperimentTags)
 		r.Post("/experiments", s.handleCreateExperiment)
 		r.Post("/experiments/compare", s.handleCompareExperiments)
+		r.Post("/experiments/batch-delete", s.handleBatchDeleteExperiments)
+		r.Post("/experiments/batch-tags", s.handleBatchUpdateExperimentTags)
 		r.Get("/experiments/{id}", s.handleGetExperiment)
+		r.Patch("/experiments/{id}", s.handleUpdateExperiment)
 		r.Post("/experiments/{id}/deploy", s.handleDeployExperiment)
 		r.Get("/experiments/{id}/orders", s.handleListExperimentOrders)
 		r.Get("/experiments/{id}/signals", s.handleListExperimentSignals)

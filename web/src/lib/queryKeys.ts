@@ -42,6 +42,7 @@ export const queryKeys = {
   marketDataJobs: ['market-data-jobs'] as const,
   experiments: ['experiments'] as const,
   experimentsList: (params?: Record<string, unknown>) => ['experiments', params ?? {}] as const,
+  experimentTags: ['experiment-tags'] as const,
   experiment: (id: number) => ['experiment', id] as const,
   experimentOrders: (
     id: number | undefined,

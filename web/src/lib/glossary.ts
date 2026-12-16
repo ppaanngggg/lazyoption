@@ -504,6 +504,11 @@ export const GLOSSARY = {
     description:
       'Standard deviation of daily simple returns scaled by √252, expressed as an annualized percentage.',
   },
+  experiment_tags: {
+    title: 'Experiment Tags',
+    description:
+      'Mutable organization labels (lowercase, max 20 per experiment) that can be edited even after a backtest completes without altering frozen config or results. Selecting multiple tags filters with AND logic (must match all selected tags).',
+  },
 } as const satisfies Record<string, GlossaryEntry>
 
 export type GlossaryKey = keyof typeof GLOSSARY

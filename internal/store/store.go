@@ -124,12 +124,16 @@ type Store interface {
 	// Experiments
 	CreateExperiment(e ExperimentRecord) (ExperimentRecord, error)
 	UpdateExperiment(e ExperimentRecord) error
+	UpdateExperimentMetadata(id int64, name *string, tags *[]string) (*ExperimentRecord, error)
+	BatchUpdateExperimentTags(ids []int64, addTags []string, removeTags []string) ([]int64, error)
+	ListExperimentTags() ([]ExperimentTagCount, error)
 	GetExperiment(id int64) (*ExperimentRecord, error)
 	ListExperiments(limit int) ([]ExperimentRecord, error)
 	ListExperimentsPage(limit, offset int) ([]ExperimentRecord, error)
 	QueryExperiments(q ExperimentListQuery) ([]ExperimentRecord, int, error)
 	CountExperiments() (int, error)
 	DeleteExperiment(id int64) error
+	BatchDeleteExperiments(ids []int64) ([]int64, error)
 	FailInterruptedExperiments() (int64, error)
 	PersistExperimentRun(experimentID int64, data ExperimentRunData) error
 

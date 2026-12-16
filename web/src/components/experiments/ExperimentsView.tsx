@@ -6,23 +6,31 @@ import {
   Clock,
   Copy,
   FlaskConical,
-  GitCompareArrows,
   Loader2,
   Plus,
   Search,
+  Tag,
   Trash2,
+  X,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { api, type Experiment, type ExperimentListSortBy } from '../../lib/api'
+import {
+  api,
+  type BatchUpdateExperimentTagsPayload,
+  type Experiment,
+  type ExperimentListSortBy,
+} from '../../lib/api'
 import { formatCurrency, getStrategyMeta, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { formatSpecDTE } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
-import { ExperimentComparePanel } from './ExperimentComparePanel'
+import { Modal } from '../ui/Modal'
 import { NewExperimentModal } from './NewExperimentModal'
+import { TagInput } from './TagInput'
 
 type StatusFilter = 'all' | 'completed' | 'running' | 'queued' | 'failed'
+type BatchModalMode = null | 'add_tags' | 'remove_tags' | 'delete'
 
 function formatDuration(ms: number): string {
   if (!ms || ms <= 0) return '—'
@@ -137,22 +145,29 @@ export function ExperimentsView() {
   const [cloneSource, setCloneSource] = useState<Experiment | null>(null)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [selectedIds, setSelectedIds] = useState<number[]>([])
-  const [comparing, setComparing] = useState(false)
   const [sortBy, setSortBy] = useState<ExperimentListSortBy>('created_at')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const [minTrades, setMinTrades] = useState<(typeof MIN_TRADES_OPTIONS)[number]>(0)
+  const [batchModal, setBatchModal] = useState<BatchModalMode>(null)
+  const [batchTagsDraft, setBatchTagsDraft] = useState<string[]>([])
 
   const listParams = {
     sort_by: sortBy,
     sort_dir: sortDir,
     min_trades: minTrades > 0 ? minTrades : undefined,
+    tags: selectedTags.length > 0 ? selectedTags : undefined,
     limit: 200,
   }
   const experimentsQuery = useQuery({
     queryKey: queryKeys.experimentsList(listParams),
     queryFn: () => api.getExperiments(listParams),
     placeholderData: (prev) => prev,
+  })
+  const tagsQuery = useQuery({
+    queryKey: queryKeys.experimentTags,
+    queryFn: api.getExperimentTags,
   })
 
   const handleSort = (field: ExperimentListSortBy) => {
@@ -164,32 +179,47 @@ export function ExperimentsView() {
     }
   }
 
+  const toggleTagFilter = (tag: string) => {
+    setSelectedTags((prev) => {
+      if (prev.includes(tag)) return prev.filter((t) => t !== tag)
+      return [...prev, tag].sort()
+    })
+  }
+
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.deleteExperiment(id),
-    onSuccess: () => {
+    onSuccess: (_data, deletedId) => {
+      setSelectedIds((prev) => prev.filter((id) => id !== deletedId))
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
+    },
+  })
+
+  const batchDeleteMutation = useMutation({
+    mutationFn: (ids: number[]) => api.batchDeleteExperiments(ids),
+    onSuccess: () => {
+      setSelectedIds([])
+      setBatchModal(null)
+      queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
+    },
+  })
+
+  const batchTagsMutation = useMutation({
+    mutationFn: (payload: BatchUpdateExperimentTagsPayload) =>
+      api.batchUpdateExperimentTags(payload),
+    onSuccess: () => {
+      setBatchTagsDraft([])
+      setBatchModal(null)
+      queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
     },
   })
 
   const experiments = experimentsQuery.data ?? []
+  const allTags = tagsQuery.data ?? []
   const runningCount = experiments.filter((e) => e.status === 'running').length
   const queuedCount = experiments.filter((e) => e.status === 'queued').length
-
-  const selectedExperiments = useMemo(
-    () =>
-      selectedIds
-        .map((id) => experiments.find((e) => e.id === id && e.status === 'completed'))
-        .filter((e): e is Experiment => e !== undefined),
-    [selectedIds, experiments],
-  )
-
-  const toggleSelect = (id: number) => {
-    setSelectedIds((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id)
-      if (prev.length >= 10) return prev
-      return [...prev, id]
-    })
-  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -198,6 +228,7 @@ export function ExperimentsView() {
       if (!q) return true
       if (exp.name.toLowerCase().includes(q)) return true
       if (exp.from_date.includes(q) || exp.to_date.includes(q)) return true
+      if ((exp.tags ?? []).some((t) => t.toLowerCase().includes(q))) return true
       return (exp.strategies_snapshot ?? []).some(
         (st) =>
           st.name.toLowerCase().includes(q) ||
@@ -207,14 +238,62 @@ export function ExperimentsView() {
     })
   }, [experiments, search, statusFilter])
 
-  if (comparing && selectedExperiments.length >= 2) {
-    return (
-      <ExperimentComparePanel
-        experiments={selectedExperiments}
-        onBack={() => setComparing(false)}
-      />
-    )
+  const selectedExperiments = useMemo(
+    () =>
+      selectedIds
+        .map((id) => experiments.find((e) => e.id === id))
+        .filter((e): e is Experiment => e !== undefined),
+    [selectedIds, experiments],
+  )
+  const selectedIdSet = useMemo(
+    () => new Set(selectedExperiments.map((e) => e.id)),
+    [selectedExperiments],
+  )
+  const selectedActiveCount = useMemo(
+    () => selectedExperiments.filter((e) => e.status === 'running' || e.status === 'queued').length,
+    [selectedExperiments],
+  )
+
+  const selectedSharedTags = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const exp of selectedExperiments) {
+      for (const tag of exp.tags ?? []) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1)
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+  }, [selectedExperiments])
+
+  const filteredIds = useMemo(() => filtered.map((e) => e.id), [filtered])
+  const selectedVisibleCount = useMemo(
+    () => filteredIds.filter((id) => selectedIdSet.has(id)).length,
+    [filteredIds, selectedIdSet],
+  )
+  const allVisibleSelected = filteredIds.length > 0 && selectedVisibleCount === filteredIds.length
+  const someVisibleSelected = selectedVisibleCount > 0 && selectedVisibleCount < filteredIds.length
+
+  const toggleSelect = (id: number) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(filteredIds)
+      setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)))
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        for (const id of filteredIds) next.add(id)
+        return Array.from(next)
+      })
+    }
+  }
+
+  const hasActiveFilters =
+    search.trim() !== '' || statusFilter !== 'all' || selectedTags.length > 0 || minTrades > 0
+  const showControls = experiments.length > 0 || hasActiveFilters || allTags.length > 0
 
   return (
     <div className="space-y-6">
@@ -232,16 +311,6 @@ export function ExperimentsView() {
         </div>
 
         <div className="flex items-center gap-2">
-          {selectedExperiments.length >= 2 && (
-            <button
-              type="button"
-              onClick={() => setComparing(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-ink) text-sm font-medium hover:bg-(--e-subtle) transition-colors"
-            >
-              <GitCompareArrows className="w-4 h-4" />
-              <span>Compare ({selectedExperiments.length})</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => {
@@ -257,91 +326,202 @@ export function ExperimentsView() {
       </div>
 
       {/* Filter Bar */}
-      {experiments.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-[220px] max-w-sm">
-            <Search className="w-4 h-4 text-(--e-muted) absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter by name, symbol, or strategy..."
-              className="w-full pl-9 pr-3 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-ink)"
-            />
-          </div>
+      {showControls && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="w-4 h-4 text-(--e-muted) absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter by name, tag, symbol, or strategy..."
+                className="w-full pl-9 pr-3 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) placeholder:text-(--e-muted) focus:outline-none focus:border-(--e-ink)"
+              />
+            </div>
 
-          <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
-            {(
-              [
-                ['all', 'All'],
-                ['completed', 'Completed'],
-                ['running', 'Running'],
-                ['queued', 'Queued'],
-                ['failed', 'Failed'],
-              ] as [StatusFilter, string][]
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => setStatusFilter(val)}
-                className={`px-3 py-1.5 rounded-(--r-sm) text-sm transition-colors ${
-                  statusFilter === val
-                    ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
-                    : 'text-(--e-secondary) hover:text-(--e-ink)'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+            <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
+              {(
+                [
+                  ['all', 'All'],
+                  ['completed', 'Completed'],
+                  ['running', 'Running'],
+                  ['queued', 'Queued'],
+                  ['failed', 'Failed'],
+                ] as [StatusFilter, string][]
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setStatusFilter(val)}
+                  className={`px-3 py-1.5 rounded-(--r-sm) text-sm transition-colors ${
+                    statusFilter === val
+                      ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                      : 'text-(--e-secondary) hover:text-(--e-ink)'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
-              <span>Sort</span>
-              <select
-                value={sortBy}
-                onChange={(e) => {
-                  const f = e.target.value as ExperimentListSortBy
-                  setSortBy(f)
-                  setSortDir(f === 'max_drawdown_usd' ? 'asc' : 'desc')
-                }}
-                className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
-              >
-                {SORT_OPTIONS.map(([val, label]) => (
-                  <option key={val} value={val}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
-                className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
-                aria-label="Toggle sort direction"
-              >
-                {sortDir === 'desc' ? 'Desc' : 'Asc'}
-              </button>
-            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
+                <span>Sort</span>
+                <select
+                  value={sortBy}
+                  onChange={(e) => {
+                    const f = e.target.value as ExperimentListSortBy
+                    setSortBy(f)
+                    setSortDir(f === 'max_drawdown_usd' ? 'asc' : 'desc')
+                  }}
+                  className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
+                >
+                  {SORT_OPTIONS.map(([val, label]) => (
+                    <option key={val} value={val}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+                  className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                  aria-label="Toggle sort direction"
+                >
+                  {sortDir === 'desc' ? 'Desc' : 'Asc'}
+                </button>
+              </label>
 
-            <div className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
-              <span>Min trades</span>
-              <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
-                {MIN_TRADES_OPTIONS.map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => setMinTrades(n)}
-                    className={`px-2.5 py-1 rounded-(--r-sm) text-sm transition-colors ${
-                      minTrades === n
-                        ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
-                        : 'text-(--e-secondary) hover:text-(--e-ink)'
-                    }`}
-                  >
-                    {n === 0 ? 'All' : `≥${n}`}
-                  </button>
-                ))}
+              <div className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
+                <span>Min trades</span>
+                <div className="inline-flex rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-0.5">
+                  {MIN_TRADES_OPTIONS.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setMinTrades(n)}
+                      className={`px-2.5 py-1 rounded-(--r-sm) text-sm transition-colors ${
+                        minTrades === n
+                          ? 'bg-(--e-btn-bg) text-(--e-btn-text) font-medium'
+                          : 'text-(--e-secondary) hover:text-(--e-ink)'
+                      }`}
+                    >
+                      {n === 0 ? 'All' : `≥${n}`}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
+          </div>
+
+          {/* Tag Filter Bar (AND semantics) */}
+          {(allTags.length > 0 || selectedTags.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-xs text-(--e-muted) mr-1">
+                <Tag className="w-3.5 h-3.5" />
+                <span>Tags (AND)</span>
+                <InfoTip term="experiment_tags" />
+              </span>
+              {allTags.map((item) => {
+                const active = selectedTags.includes(item.tag)
+                return (
+                  <button
+                    key={item.tag}
+                    type="button"
+                    onClick={() => toggleTagFilter(item.tag)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border text-xs font-mono-num transition-colors ${
+                      active
+                        ? 'bg-(--e-btn-bg) text-(--e-btn-text) border-(--e-btn-bg) font-medium'
+                        : 'border-(--e-hairline) bg-(--e-surface) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong)'
+                    }`}
+                  >
+                    <span>{item.tag}</span>
+                    <span className={active ? 'opacity-75' : 'text-(--e-muted)'}>{item.count}</span>
+                  </button>
+                )
+              })}
+              {selectedTags
+                .filter((t) => !allTags.some((item) => item.tag === t))
+                .map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleTagFilter(tag)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-(--r-sm) border bg-(--e-btn-bg) text-(--e-btn-text) border-(--e-btn-bg) text-xs font-mono-num font-medium"
+                  >
+                    <span>{tag}</span>
+                    <X className="w-3 h-3" />
+                  </button>
+                ))}
+              {selectedTags.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedTags([])}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-(--r-sm) text-xs text-(--e-muted) hover:text-(--e-ink) transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Clear tags</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Contextual Batch Action Bar */}
+      {selectedExperiments.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-(--r-md) border border-(--e-hairline-strong) bg-(--e-surface)">
+          <div className="flex items-center gap-2 text-sm text-(--e-ink)">
+            <span className="font-mono-num font-medium">{selectedExperiments.length} selected</span>
+            {selectedActiveCount > 0 && (
+              <span className="text-xs text-(--e-muted)">({selectedActiveCount} active)</span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBatchTagsDraft([])
+                batchTagsMutation.reset()
+                setBatchModal('add_tags')
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) transition-colors"
+            >
+              <Tag className="w-3.5 h-3.5 text-(--e-secondary)" />
+              <span>Add Tags</span>
+            </button>
+            <button
+              type="button"
+              disabled={selectedSharedTags.length === 0}
+              onClick={() => {
+                setBatchTagsDraft([])
+                batchTagsMutation.reset()
+                setBatchModal('remove_tags')
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) hover:border-(--e-hairline-strong) text-sm text-(--e-ink) disabled:opacity-40 transition-colors"
+            >
+              <Tag className="w-3.5 h-3.5 text-(--e-secondary)" />
+              <span>Remove Tags</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                batchDeleteMutation.reset()
+                setBatchModal('delete')
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-loss)/45 bg-(--e-loss-fill) text-sm text-(--e-loss) hover:border-(--e-loss) transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete ({selectedExperiments.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="px-2.5 py-1.5 rounded-(--r-sm) text-sm text-(--e-muted) hover:text-(--e-ink) transition-colors"
+            >
+              Clear
+            </button>
           </div>
         </div>
       )}
@@ -357,7 +537,7 @@ export function ExperimentsView() {
           <div className="p-6 text-sm text-(--e-loss)">
             Failed to load experiments: {(experimentsQuery.error as Error).message}
           </div>
-        ) : experiments.length === 0 ? (
+        ) : experiments.length === 0 && !hasActiveFilters ? (
           <div className="p-12 text-center space-y-3">
             <FlaskConical className="w-7 h-7 text-(--e-muted) mx-auto" />
             <div className="text-base font-medium text-(--e-ink)">No experiments yet</div>
@@ -380,18 +560,42 @@ export function ExperimentsView() {
             </div>
           </div>
         ) : filtered.length === 0 ? (
-          <div className="p-10 text-center text-sm text-(--e-muted)">
-            No experiments match your current filter.
+          <div className="p-10 text-center space-y-2.5">
+            <div className="text-sm text-(--e-muted)">
+              No experiments match your current filter.
+            </div>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('')
+                  setStatusFilter('all')
+                  setSelectedTags([])
+                  setMinTrades(0)
+                }}
+                className="px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+              >
+                Reset filters
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm border-collapse">
               <thead>
                 <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                  <th
-                    className="py-3 pl-4 pr-2 font-medium w-8"
-                    aria-label="Select for comparison"
-                  />
+                  <th className="py-3 pl-4 pr-2 font-medium w-8">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someVisibleSelected
+                      }}
+                      onChange={toggleSelectAllVisible}
+                      aria-label="Select all visible experiments"
+                      className="w-4 h-4 accent-(--e-ink) cursor-pointer"
+                    />
+                  </th>
                   <SortHeader
                     label="Experiment"
                     field="created_at"
@@ -464,6 +668,9 @@ export function ExperimentsView() {
                   const isRiskPct = exp.sizing_mode === 'risk_pct'
                   const badge = sizingBadge(exp.sizing_mode)
                   const allWins = (exp.losses ?? 0) === 0 && (exp.wins ?? 0) > 0
+                  const expTags = exp.tags ?? []
+                  const visibleTags = expTags.slice(0, 3)
+                  const extraTagCount = expTags.length - visibleTags.length
                   return (
                     <tr
                       key={exp.id}
@@ -471,16 +678,14 @@ export function ExperimentsView() {
                       className="cursor-pointer hover:bg-(--e-row-active) transition-colors"
                     >
                       <td className="py-3.5 pl-4 pr-2 w-8">
-                        {done && (
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.includes(exp.id)}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={() => toggleSelect(exp.id)}
-                            aria-label={`Select experiment ${exp.id} for comparison`}
-                            className="w-4 h-4 accent-(--e-ink) cursor-pointer"
-                          />
-                        )}
+                        <input
+                          type="checkbox"
+                          checked={selectedIdSet.has(exp.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleSelect(exp.id)}
+                          aria-label={`Select experiment ${exp.id}`}
+                          className="w-4 h-4 accent-(--e-ink) cursor-pointer"
+                        />
                       </td>
                       <td className="py-3.5 pl-2 pr-4 min-w-[220px]">
                         <Link
@@ -493,6 +698,41 @@ export function ExperimentsView() {
                         <div className="font-mono-num text-xs text-(--e-muted) mt-0.5">
                           #{exp.id} · {exp.created_at}
                         </div>
+                        {visibleTags.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                            {visibleTags.map((tag) => {
+                              const active = selectedTags.includes(tag)
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    toggleTagFilter(tag)
+                                  }}
+                                  className={`px-1.5 py-0 rounded-(--r-sm) border text-xs font-mono-num transition-colors ${
+                                    active
+                                      ? 'bg-(--e-btn-bg) text-(--e-btn-text) border-(--e-btn-bg)'
+                                      : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong)'
+                                  }`}
+                                  title={
+                                    active ? `Remove tag filter "${tag}"` : `Filter by tag "${tag}"`
+                                  }
+                                >
+                                  {tag}
+                                </button>
+                              )
+                            })}
+                            {extraTagCount > 0 && (
+                              <span
+                                className="px-1.5 rounded-(--r-sm) border border-(--e-hairline) text-xs font-mono-num text-(--e-muted)"
+                                title={expTags.slice(3).join(', ')}
+                              >
+                                +{extraTagCount}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="py-3.5 pr-4 whitespace-nowrap">
@@ -679,6 +919,203 @@ export function ExperimentsView() {
           </div>
         )}
       </div>
+
+      {/* Batch Add Tags Modal */}
+      {batchModal === 'add_tags' && (
+        <Modal
+          title="Add Tags to Selected Experiments"
+          subtitle={`Applies to ${selectedExperiments.length} selected ${selectedExperiments.length === 1 ? 'experiment' : 'experiments'}. Existing tags on each experiment are kept.`}
+          maxWidthClass="max-w-lg"
+          onClose={() => setBatchModal(null)}
+        >
+          <div className="p-6 space-y-5">
+            <TagInput
+              tags={batchTagsDraft}
+              onChange={setBatchTagsDraft}
+              suggestions={allTags}
+              placeholder="Enter tags to add (Enter or comma)..."
+            />
+            {batchTagsMutation.isError && (
+              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
+                {(batchTagsMutation.error as Error).message}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
+              <button
+                type="button"
+                onClick={() => setBatchModal(null)}
+                className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink)"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={batchTagsMutation.isPending || batchTagsDraft.length === 0}
+                onClick={() =>
+                  batchTagsMutation.mutate({
+                    ids: selectedExperiments.map((e) => e.id),
+                    add_tags: batchTagsDraft,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium disabled:opacity-50"
+              >
+                {batchTagsMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Add Tags</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Batch Remove Tags Modal */}
+      {batchModal === 'remove_tags' && (
+        <Modal
+          title="Remove Tags from Selected Experiments"
+          subtitle={`Select one or more tags to remove across ${selectedExperiments.length} selected ${selectedExperiments.length === 1 ? 'experiment' : 'experiments'}.`}
+          maxWidthClass="max-w-lg"
+          onClose={() => setBatchModal(null)}
+        >
+          <div className="p-6 space-y-5">
+            {selectedSharedTags.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs text-(--e-muted)">
+                  Tags present on selected experiments (click to mark for removal):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedSharedTags.map((item) => {
+                    const marked = batchTagsDraft.includes(item.tag)
+                    return (
+                      <button
+                        key={item.tag}
+                        type="button"
+                        onClick={() =>
+                          setBatchTagsDraft((prev) =>
+                            prev.includes(item.tag)
+                              ? prev.filter((t) => t !== item.tag)
+                              : [...prev, item.tag].sort(),
+                          )
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border text-xs font-mono-num transition-colors ${
+                          marked
+                            ? 'border-(--e-loss)/50 bg-(--e-loss-fill) text-(--e-loss) font-medium'
+                            : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong)'
+                        }`}
+                      >
+                        <span>{item.tag}</span>
+                        <span className="opacity-75">
+                          {item.count}/{selectedExperiments.length}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            <TagInput
+              tags={batchTagsDraft}
+              onChange={setBatchTagsDraft}
+              placeholder="Or type tags to remove..."
+            />
+
+            {batchTagsMutation.isError && (
+              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
+                {(batchTagsMutation.error as Error).message}
+              </div>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
+              <button
+                type="button"
+                onClick={() => setBatchModal(null)}
+                className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink)"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={batchTagsMutation.isPending || batchTagsDraft.length === 0}
+                onClick={() =>
+                  batchTagsMutation.mutate({
+                    ids: selectedExperiments.map((e) => e.id),
+                    remove_tags: batchTagsDraft,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium disabled:opacity-50"
+              >
+                {batchTagsMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Remove Tags</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Batch Delete Confirmation Modal */}
+      {batchModal === 'delete' && (
+        <Modal
+          title={`Delete ${selectedExperiments.length} ${selectedExperiments.length === 1 ? 'Experiment' : 'Experiments'}?`}
+          subtitle="This permanently deletes the selected experiments and their simulated orders, signals, ledger, and equity curves. Saved portfolios are snapshotted and unaffected."
+          maxWidthClass="max-w-lg"
+          onClose={() => setBatchModal(null)}
+        >
+          <div className="p-6 space-y-4">
+            {selectedActiveCount > 0 && (
+              <div className="rounded-(--r-sm) border border-(--e-caution)/40 bg-(--e-caution-fill) px-3.5 py-2.5 text-sm text-(--e-caution)">
+                {selectedActiveCount} selected{' '}
+                {selectedActiveCount === 1 ? 'experiment is' : 'experiments are'} currently running
+                or queued and will be canceled before deletion.
+              </div>
+            )}
+
+            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) divide-y divide-(--e-hairline) text-sm">
+              {selectedExperiments.slice(0, 5).map((exp) => (
+                <div
+                  key={exp.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 min-w-0"
+                >
+                  <span className="truncate text-(--e-ink)">
+                    <span className="font-mono-num text-(--e-muted) mr-1.5">#{exp.id}</span>
+                    {exp.name}
+                  </span>
+                  <span className="font-mono-num text-xs uppercase text-(--e-muted) shrink-0">
+                    {exp.status}
+                  </span>
+                </div>
+              ))}
+              {selectedExperiments.length > 5 && (
+                <div className="px-3 py-2 text-xs text-(--e-muted) font-mono-num">
+                  +{selectedExperiments.length - 5} more experiments
+                </div>
+              )}
+            </div>
+
+            {batchDeleteMutation.isError && (
+              <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
+                {(batchDeleteMutation.error as Error).message}
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-(--e-hairline)">
+              <button
+                type="button"
+                onClick={() => setBatchModal(null)}
+                className="px-3.5 py-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink)"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={batchDeleteMutation.isPending}
+                onClick={() => batchDeleteMutation.mutate(selectedExperiments.map((e) => e.id))}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-(--r-sm) border border-(--e-loss) bg-(--e-loss-fill) text-(--e-loss) text-sm font-medium hover:opacity-90 disabled:opacity-50"
+              >
+                {batchDeleteMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Delete {selectedExperiments.length}</span>
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {newExpOpen && (
         <NewExperimentModal

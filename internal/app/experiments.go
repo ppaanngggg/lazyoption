@@ -227,18 +227,52 @@ func (s *Service) getExperimentProgress(id int64) (replay.Progress, bool) {
 
 // CreateExperimentInput holds parameters for creating and starting a replay experiment.
 type CreateExperimentInput struct {
-	Name               string                 `json:"name,omitempty"`
-	FromDate           string                 `json:"from_date"`
-	ToDate             string                 `json:"to_date"`
-	InitialCash        float64                `json:"initial_cash,omitempty"`
-	Commission         *float64               `json:"commission,omitempty"`
-	Slippage           *float64               `json:"slippage,omitempty"`
-	RiskFreeRate       float64                `json:"risk_free_rate,omitempty"`
+	Name               string                   `json:"name,omitempty"`
+	Tags               []string                 `json:"tags,omitempty"`
+	FromDate           string                   `json:"from_date"`
+	ToDate             string                   `json:"to_date"`
+	InitialCash        float64                  `json:"initial_cash,omitempty"`
+	Commission         *float64                 `json:"commission,omitempty"`
+	Slippage           *float64                 `json:"slippage,omitempty"`
+	RiskFreeRate       float64                  `json:"risk_free_rate,omitempty"`
 	StrategyIDs        []int64                  `json:"strategy_ids,omitempty"`
 	StrategiesSnapshot []store.StrategyRecord   `json:"strategies_snapshot,omitempty"`
 	RiskPolicy         engine.PortfolioRiskSpec `json:"risk_policy,omitempty"`
 	APIKey             string                   `json:"api_key,omitempty"`
-	AutoDownload       bool                   `json:"auto_download,omitempty"`
+	AutoDownload       bool                     `json:"auto_download,omitempty"`
+}
+
+// UpdateExperimentInput holds mutable organization metadata for an experiment.
+// Backtest configuration and results remain strictly immutable.
+type UpdateExperimentInput struct {
+	Name *string   `json:"name,omitempty"`
+	Tags *[]string `json:"tags,omitempty"`
+}
+
+// BatchDeleteExperimentsInput identifies experiments to delete in one operation.
+type BatchDeleteExperimentsInput struct {
+	IDs []int64 `json:"ids"`
+}
+
+// BatchDeleteExperimentsResult reports which experiments were deleted.
+type BatchDeleteExperimentsResult struct {
+	DeletedIDs   []int64 `json:"deleted_ids"`
+	DeletedCount int     `json:"deleted_count"`
+}
+
+// BatchUpdateExperimentTagsInput adds and/or removes tags across multiple experiments.
+type BatchUpdateExperimentTagsInput struct {
+	IDs        []int64  `json:"ids"`
+	AddTags    []string `json:"add_tags,omitempty"`
+	RemoveTags []string `json:"remove_tags,omitempty"`
+}
+
+// BatchUpdateExperimentTagsResult reports the experiments updated by a batch tag mutation.
+type BatchUpdateExperimentTagsResult struct {
+	UpdatedIDs   []int64  `json:"updated_ids"`
+	UpdatedCount int      `json:"updated_count"`
+	AddTags      []string `json:"add_tags"`
+	RemoveTags   []string `json:"remove_tags"`
 }
 
 // ExperimentSignalsResult pairs an experiment's scan runs and signals.
@@ -288,6 +322,9 @@ func (s *Service) toExperimentDetail(rec store.ExperimentRecord, includeEquityCu
 	}
 	if dto.Performance == nil {
 		dto.Performance = []store.StrategyPerformance{}
+	}
+	if dto.Tags == nil {
+		dto.Tags = []string{}
 	}
 	if rec.Status == "running" {
 		if p, ok := s.getExperimentProgress(rec.ID); ok {
@@ -465,6 +502,10 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 	if name == "" {
 		name = fmt.Sprintf("Replay %s → %s", req.FromDate, req.ToDate)
 	}
+	tags, err := store.NormalizeExperimentTags(req.Tags)
+	if err != nil {
+		return ExperimentDetail{}, invalidInput(err.Error())
+	}
 	if req.InitialCash <= 0 {
 		req.InitialCash = 100000
 	}
@@ -498,6 +539,7 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 
 	created, err := s.store.CreateExperiment(store.ExperimentRecord{
 		Name:               name,
+		Tags:               tags,
 		Status:             initialStatus,
 		FromDate:           strings.TrimSpace(req.FromDate),
 		ToDate:             strings.TrimSpace(req.ToDate),
@@ -934,4 +976,136 @@ func (s *Service) DeleteExperiment(id int64) error {
 	}
 	s.publish(TopicExperiments, "deleted", id, fmt.Sprintf("Deleted experiment #%d", id))
 	return nil
+}
+
+// UpdateExperiment updates mutable experiment metadata (name and/or tags) without altering backtest config or results.
+func (s *Service) UpdateExperiment(id int64, in UpdateExperimentInput) (ExperimentDetail, error) {
+	if id <= 0 {
+		return ExperimentDetail{}, invalidInput("invalid experiment id")
+	}
+	if in.Name == nil && in.Tags == nil {
+		return ExperimentDetail{}, invalidInput("provide name and/or tags to update")
+	}
+	var cleanName *string
+	if in.Name != nil {
+		trimmed := strings.TrimSpace(*in.Name)
+		if trimmed == "" {
+			return ExperimentDetail{}, invalidInput("experiment name cannot be empty")
+		}
+		cleanName = &trimmed
+	}
+	var normTags *[]string
+	if in.Tags != nil {
+		normalized, err := store.NormalizeExperimentTags(*in.Tags)
+		if err != nil {
+			return ExperimentDetail{}, invalidInput(err.Error())
+		}
+		normTags = &normalized
+	}
+	updated, err := s.store.UpdateExperimentMetadata(id, cleanName, normTags)
+	if err != nil {
+		return ExperimentDetail{}, err
+	}
+	if updated == nil {
+		return ExperimentDetail{}, ErrNotFound
+	}
+	s.publish(TopicExperiments, "updated", id, fmt.Sprintf("Updated experiment #%d", id))
+	return s.toExperimentDetail(*updated, true, 0), nil
+}
+
+// ListExperimentTags returns all distinct experiment tags with their usage counts.
+func (s *Service) ListExperimentTags() ([]store.ExperimentTagCount, error) {
+	tags, err := s.store.ListExperimentTags()
+	if err != nil {
+		return nil, err
+	}
+	if tags == nil {
+		tags = []store.ExperimentTagCount{}
+	}
+	return tags, nil
+}
+
+func validateBatchExperimentIDs(ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, invalidInput("at least one experiment id is required")
+	}
+	if len(ids) > MaxExperimentPageLimit {
+		return nil, invalidInput(fmt.Sprintf("too many experiment ids (%d; max %d)", len(ids), MaxExperimentPageLimit))
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, invalidInput(fmt.Sprintf("invalid experiment id: %d", id))
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// BatchDeleteExperiments cancels any running/queued runs among ids and deletes the matching experiments atomically.
+func (s *Service) BatchDeleteExperiments(ids []int64) (BatchDeleteExperimentsResult, error) {
+	uniqueIDs, err := validateBatchExperimentIDs(ids)
+	if err != nil {
+		return BatchDeleteExperimentsResult{}, err
+	}
+	for _, id := range uniqueIDs {
+		s.cancelExperiment(id)
+	}
+	deletedIDs, err := s.store.BatchDeleteExperiments(uniqueIDs)
+	if err != nil {
+		return BatchDeleteExperimentsResult{}, err
+	}
+	if deletedIDs == nil {
+		deletedIDs = []int64{}
+	}
+	if len(deletedIDs) > 0 {
+		s.publish(TopicExperiments, "batch_deleted", 0, fmt.Sprintf("Deleted %d experiment(s)", len(deletedIDs)))
+	}
+	return BatchDeleteExperimentsResult{
+		DeletedIDs:   deletedIDs,
+		DeletedCount: len(deletedIDs),
+	}, nil
+}
+
+// BatchUpdateExperimentTags adds and/or removes tags across multiple experiments in a single transaction.
+func (s *Service) BatchUpdateExperimentTags(in BatchUpdateExperimentTagsInput) (BatchUpdateExperimentTagsResult, error) {
+	uniqueIDs, err := validateBatchExperimentIDs(in.IDs)
+	if err != nil {
+		return BatchUpdateExperimentTagsResult{}, err
+	}
+	addTags, err := store.NormalizeExperimentTags(in.AddTags)
+	if err != nil {
+		return BatchUpdateExperimentTagsResult{}, invalidInput(err.Error())
+	}
+	removeTags, err := store.NormalizeExperimentTags(in.RemoveTags)
+	if err != nil {
+		return BatchUpdateExperimentTagsResult{}, invalidInput(err.Error())
+	}
+	if len(addTags) == 0 && len(removeTags) == 0 {
+		return BatchUpdateExperimentTagsResult{}, invalidInput("provide at least one tag in add_tags or remove_tags")
+	}
+	updatedIDs, err := s.store.BatchUpdateExperimentTags(uniqueIDs, addTags, removeTags)
+	if err != nil {
+		if strings.Contains(err.Error(), "would exceed max") {
+			return BatchUpdateExperimentTagsResult{}, invalidInput(err.Error())
+		}
+		return BatchUpdateExperimentTagsResult{}, err
+	}
+	if updatedIDs == nil {
+		updatedIDs = []int64{}
+	}
+	if len(updatedIDs) > 0 {
+		s.publish(TopicExperiments, "tags_updated", 0, fmt.Sprintf("Updated tags on %d experiment(s)", len(updatedIDs)))
+	}
+	return BatchUpdateExperimentTagsResult{
+		UpdatedIDs:   updatedIDs,
+		UpdatedCount: len(updatedIDs),
+		AddTags:      addTags,
+		RemoveTags:   removeTags,
+	}, nil
 }

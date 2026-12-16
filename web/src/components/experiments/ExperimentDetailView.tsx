@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Loader2, Rocket, Trash2 } from 'lucide-react'
+import { Check, Copy, Loader2, Pencil, Rocket, Tag, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { api } from '../../lib/api'
+import { api, type UpdateExperimentPayload } from '../../lib/api'
 import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import type { GlossaryKey } from '../../lib/glossary'
 import { queryKeys } from '../../lib/queryKeys'
@@ -20,6 +20,7 @@ import {
 } from './ExperimentTables'
 import { ExperimentTimeline, type TimelineFilter, type TimelineSortBy } from './ExperimentTimeline'
 import { NewExperimentModal } from './NewExperimentModal'
+import { TagInput } from './TagInput'
 
 const DETAIL_TABS = ['timeline', 'orders', 'ledger', 'signals'] as const
 type DetailTab = (typeof DETAIL_TABS)[number]
@@ -36,6 +37,10 @@ export function ExperimentDetailView() {
   const [cloneOpen, setCloneOpen] = useState(false)
   const [deployOpen, setDeployOpen] = useState(false)
   const [focusedTradeGroupId, setFocusedTradeGroupId] = useState<number | null>(null)
+  const [editingName, setEditingName] = useState(false)
+  const [nameDraft, setNameDraft] = useState('')
+  const [editingTags, setEditingTags] = useState(false)
+  const [tagsDraft, setTagsDraft] = useState<string[]>([])
 
   // Backend filter/sort/pagination state per tab (50 rows/page)
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all')
@@ -67,6 +72,11 @@ export function ExperimentDetailView() {
     queryKey: queryKeys.experiment(expId ?? 0),
     queryFn: () => api.getExperiment(expId as number),
     enabled: expId !== null,
+  })
+  const allTagsQuery = useQuery({
+    queryKey: queryKeys.experimentTags,
+    queryFn: api.getExperimentTags,
+    enabled: editingTags,
   })
 
   const experiment = expQuery.data ?? null
@@ -127,7 +137,20 @@ export function ExperimentDetailView() {
     mutationFn: (id: number) => api.deleteExperiment(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
       navigate('/experiments', { replace: true })
+    },
+  })
+
+  const updateMetaMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: number; payload: UpdateExperimentPayload }) =>
+      api.updateExperiment(id, payload),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.experiment(updated.id), updated)
+      queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
+      setEditingName(false)
+      setEditingTags(false)
     },
   })
 
@@ -239,11 +262,71 @@ export function ExperimentDetailView() {
       />
 
       {/* Title & Metadata */}
-      <div className="min-w-0">
+      <div className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
-            {experiment.name}
-          </h2>
+          {editingName ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const trimmed = nameDraft.trim()
+                if (!trimmed) return
+                updateMetaMutation.mutate({ id: experiment.id, payload: { name: trimmed } })
+              }}
+              className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px] max-w-xl"
+            >
+              <input
+                type="text"
+                value={nameDraft}
+                onChange={(e) => setNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setEditingName(false)
+                    updateMetaMutation.reset()
+                  }
+                }}
+                aria-label="Experiment name"
+                className="flex-1 min-w-[200px] px-3 py-1.5 rounded-(--r-sm) border border-(--e-ink) bg-(--e-surface) text-base text-(--e-ink) focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={updateMetaMutation.isPending || !nameDraft.trim()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingName(false)
+                  updateMetaMutation.reset()
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-secondary) hover:text-(--e-ink)"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
+            </form>
+          ) : (
+            <>
+              <h2 className="font-serif-editorial text-2xl sm:text-3xl font-normal tracking-tight text-(--e-ink)">
+                {experiment.name}
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setNameDraft(experiment.name)
+                  setEditingName(true)
+                  updateMetaMutation.reset()
+                }}
+                className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors"
+                title="Rename experiment"
+                aria-label="Rename experiment"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
           <span
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border font-mono-num text-xs uppercase ${statusBadgeClass(
               experiment.status,
@@ -253,10 +336,90 @@ export function ExperimentDetailView() {
             {experiment.status}
           </span>
         </div>
-        <div className="font-mono-num text-xs text-(--e-muted) mt-1.5">
+
+        <div className="font-mono-num text-xs text-(--e-muted)">
           {experiment.from_date} → {experiment.to_date} · {experiment.elapsed_ms} ms · Created{' '}
           {experiment.created_at}
         </div>
+
+        {/* Mutable Tags */}
+        <div className="pt-0.5">
+          {editingTags ? (
+            <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) p-3 space-y-2.5 max-w-2xl">
+              <div className="flex items-center justify-between gap-2 text-xs text-(--e-secondary)">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Tag className="w-3.5 h-3.5" />
+                  <span>Edit Experiment Tags</span>
+                  <InfoTip term="experiment_tags" />
+                </span>
+                <span className="text-(--e-muted)">Config and results remain immutable</span>
+              </div>
+              <TagInput
+                tags={tagsDraft}
+                onChange={setTagsDraft}
+                suggestions={allTagsQuery.data ?? []}
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingTags(false)
+                    updateMetaMutation.reset()
+                  }}
+                  className="px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-secondary) hover:text-(--e-ink)"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={updateMetaMutation.isPending}
+                  onClick={() =>
+                    updateMetaMutation.mutate({ id: experiment.id, payload: { tags: tagsDraft } })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium disabled:opacity-50"
+                >
+                  {updateMetaMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Save Tags</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Tag className="w-3.5 h-3.5 text-(--e-muted)" />
+              {(experiment.tags ?? []).length === 0 ? (
+                <span className="text-xs text-(--e-muted)">No tags</span>
+              ) : (
+                (experiment.tags ?? []).map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-mono-num text-(--e-secondary)"
+                  >
+                    {tag}
+                  </span>
+                ))
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setTagsDraft([...(experiment.tags ?? [])])
+                  setEditingTags(true)
+                  updateMetaMutation.reset()
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) hover:border-(--e-hairline-strong) text-xs text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>{(experiment.tags ?? []).length === 0 ? 'Add tags' : 'Edit tags'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {updateMetaMutation.isError && (
+          <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3 py-2 text-sm text-(--e-loss)">
+            {(updateMetaMutation.error as Error).message}
+          </div>
+        )}
+
         {experiment.status === 'failed' && experiment.error_msg && (
           <div className="mt-3 rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">
             {experiment.error_msg}

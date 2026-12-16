@@ -1,6 +1,14 @@
 package store
 
-import "lazyoption/internal/engine"
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"lazyoption/internal/engine"
+)
 
 // BrokerAccountRecord represents a configured brokerage profile (provider + credentials).
 type BrokerAccountRecord struct {
@@ -253,6 +261,7 @@ type StrategyPerformance struct {
 type ExperimentRecord struct {
 	ID                  int64            `json:"id"`
 	Name                string           `json:"name"`
+	Tags                []string         `json:"tags"`
 	Status              string           `json:"status"` // "running", "completed", "failed"
 	ErrorMsg            string           `json:"error_msg"`
 	FromDate            string           `json:"from_date"`
@@ -311,12 +320,59 @@ type ExperimentRecord struct {
 
 // ExperimentListQuery configures SQL-pushed filtering, sorting, and pagination for experiments.
 type ExperimentListQuery struct {
-	Status    string // "", "all", "completed", "running", "queued", "failed"
-	MinTrades int    // > 0 filters closed_trades >= MinTrades (with has_extended_metrics = 1)
-	SortBy    string // "created_at" (default), "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"
-	SortDir   string // "desc" (default) or "asc"
+	Status    string   // "", "all", "completed", "running", "queued", "failed"
+	Tags      []string // AND semantics: experiment must have every tag in this slice
+	MinTrades int      // > 0 filters closed_trades >= MinTrades (with has_extended_metrics = 1)
+	SortBy    string   // "created_at" (default), "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"
+	SortDir   string   // "desc" (default) or "asc"
 	Limit     int
 	Offset    int
+}
+
+// ExperimentTagCount pairs a normalized experiment tag with the number of experiments using it.
+type ExperimentTagCount struct {
+	Tag   string `json:"tag"`
+	Count int    `json:"count"`
+}
+
+const (
+	// MaxExperimentTags is the maximum number of tags allowed on a single experiment.
+	MaxExperimentTags = 20
+	// MaxExperimentTagLength is the maximum rune length of a single experiment tag.
+	MaxExperimentTagLength = 32
+)
+
+// NormalizeExperimentTags trims, lowercases, validates, deduplicates, and sorts experiment tags.
+func NormalizeExperimentTags(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		tag := strings.ToLower(strings.TrimSpace(item))
+		if tag == "" {
+			continue
+		}
+		if utf8.RuneCountInString(tag) > MaxExperimentTagLength {
+			return nil, fmt.Errorf("tag %q exceeds %d characters", tag, MaxExperimentTagLength)
+		}
+		for _, r := range tag {
+			if unicode.IsSpace(r) || unicode.IsControl(r) || r == ',' {
+				return nil, fmt.Errorf("tag %q cannot contain whitespace, commas, or control characters", tag)
+			}
+		}
+		if _, dup := seen[tag]; dup {
+			continue
+		}
+		seen[tag] = struct{}{}
+		out = append(out, tag)
+	}
+	if len(out) > MaxExperimentTags {
+		return nil, fmt.Errorf("too many tags (%d; max %d)", len(out), MaxExperimentTags)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // PortfolioListQuery configures SQL-pushed sorting and pagination for saved portfolios.

@@ -107,10 +107,11 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		"market_data_status", "market_data_inventory", "market_data_job_list",
 		"market_data_job_create", "market_data_job_cancel", "market_data_delete",
 		"market_data_download", "market_data_clear",
-		// Experiments (11)
-		"experiment_list", "experiment_create", "experiment_get", "experiment_deploy",
-		"experiment_orders", "experiment_signals", "experiment_ledger",
-		"experiment_timeline", "experiment_trade_group_track", "experiment_compare", "experiment_delete",
+		// Experiments (15)
+		"experiment_list", "experiment_tag_list", "experiment_create", "experiment_get", "experiment_update",
+		"experiment_deploy", "experiment_orders", "experiment_signals", "experiment_ledger",
+		"experiment_timeline", "experiment_trade_group_track", "experiment_compare",
+		"experiment_batch_tags", "experiment_delete", "experiment_batch_delete",
 		// Portfolios (5)
 		"portfolio_list", "portfolio_get", "portfolio_compare", "portfolio_create", "portfolio_delete",
 	}
@@ -157,8 +158,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools read-only: %v", err)
 	}
-	if len(roTools.Tools) != 30 {
-		t.Fatalf("expected 30 read-only tools, got %d", len(roTools.Tools))
+	if len(roTools.Tools) != 31 {
+		t.Fatalf("expected 31 read-only tools, got %d", len(roTools.Tools))
 	}
 	for _, tool := range roTools.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
@@ -536,4 +537,87 @@ func TestOpenOrdersResourceAndExpandedStructureEnums(t *testing.T) {
 		"structure": "bull_call_spread",
 		"all_runs":  true,
 	})
+}
+
+func TestExperimentMetadataTagsAndBatchViaMCP(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("settings.NewManager: %v", err)
+	}
+	svc := app.New(st, cfgMgr)
+	session := connectInMemory(t, svc, mcpserver.Options{})
+
+	e1, err := st.CreateExperiment(store.ExperimentRecord{
+		Name: "MCP Exp 1", Tags: []string{"spy", "0dte"}, Status: "completed",
+		FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000, RealizedPL: 350,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment e1: %v", err)
+	}
+	e2, err := st.CreateExperiment(store.ExperimentRecord{
+		Name: "MCP Exp 2", Tags: []string{"spy"}, Status: "failed",
+		FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment e2: %v", err)
+	}
+
+	// Update name and tags via experiment_update; immutable result stays intact.
+	updated := callToolJSON[struct {
+		ID         int64    `json:"id"`
+		Name       string   `json:"name"`
+		Tags       []string `json:"tags"`
+		RealizedPL float64  `json:"realized_pl"`
+	}](t, session, "experiment_update", map[string]any{
+		"id":   e1.ID,
+		"name": "MCP Exp 1 Updated",
+		"tags": []string{"SPY", "0dte", "winner"},
+	})
+	if updated.Name != "MCP Exp 1 Updated" || len(updated.Tags) != 3 || updated.RealizedPL != 350 {
+		t.Fatalf("unexpected experiment_update output: %+v", updated)
+	}
+
+	// List distinct tags via experiment_tag_list.
+	tagList := callToolJSON[struct {
+		Tags []store.ExperimentTagCount `json:"tags"`
+	}](t, session, "experiment_tag_list", map[string]any{})
+	if len(tagList.Tags) != 3 || tagList.Tags[0].Tag != "spy" || tagList.Tags[0].Count != 2 {
+		t.Fatalf("unexpected experiment_tag_list: %+v", tagList)
+	}
+
+	// Filter experiment_list with AND tag semantics.
+	listed := callToolJSON[struct {
+		Experiments []struct {
+			ID int64 `json:"id"`
+		} `json:"experiments"`
+		Total int `json:"total"`
+	}](t, session, "experiment_list", map[string]any{
+		"tags": []string{"spy", "winner"},
+	})
+	if listed.Total != 1 || len(listed.Experiments) != 1 || listed.Experiments[0].ID != e1.ID {
+		t.Fatalf("unexpected experiment_list(tags=spy,winner): %+v", listed)
+	}
+
+	// Batch tag add & remove.
+	batchTagRes := callToolJSON[app.BatchUpdateExperimentTagsResult](t, session, "experiment_batch_tags", map[string]any{
+		"ids":         []int64{e1.ID, e2.ID},
+		"add_tags":    []string{"batch-tag"},
+		"remove_tags": []string{"winner"},
+	})
+	if batchTagRes.UpdatedCount != 2 {
+		t.Fatalf("unexpected experiment_batch_tags: %+v", batchTagRes)
+	}
+
+	// Batch delete both experiments.
+	batchDelRes := callToolJSON[app.BatchDeleteExperimentsResult](t, session, "experiment_batch_delete", map[string]any{
+		"ids": []int64{e1.ID, e2.ID},
+	})
+	if batchDelRes.DeletedCount != 2 {
+		t.Fatalf("unexpected experiment_batch_delete: %+v", batchDelRes)
+	}
 }

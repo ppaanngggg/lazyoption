@@ -1131,6 +1131,100 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		_ = st.DeleteExperiment(eHigh.ID)
 		_ = st.DeleteExperiment(eLegacy.ID)
 
+		// Experiment tags, metadata immutability, AND filtering, batch tags & batch delete contract.
+		tExp1, err := st.CreateExperiment(ExperimentRecord{
+			Name: "Tag Exp 1", Tags: []string{" SPY ", "0DTE", "spy"}, Status: "running",
+			FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment tExp1: %v", err)
+		}
+		if len(tExp1.Tags) != 2 || tExp1.Tags[0] != "0dte" || tExp1.Tags[1] != "spy" {
+			t.Fatalf("tExp1 normalized tags = %v, want [0dte spy]", tExp1.Tags)
+		}
+		tExp2, err := st.CreateExperiment(ExperimentRecord{
+			Name: "Tag Exp 2", Tags: []string{"spy", "baseline"}, Status: "completed",
+			FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment tExp2: %v", err)
+		}
+		// Rename & retag while running; subsequent UpdateExperiment & PersistExperimentRun must NOT overwrite name or tags.
+		newName := "Renamed While Running"
+		newTags := []string{"0dte", "spy", "v2"}
+		updatedMeta, err := st.UpdateExperimentMetadata(tExp1.ID, &newName, &newTags)
+		if err != nil || updatedMeta == nil || updatedMeta.Name != newName || len(updatedMeta.Tags) != 3 {
+			t.Fatalf("UpdateExperimentMetadata = (%+v, %v)", updatedMeta, err)
+		}
+		if _, err := st.UpdateExperimentMetadata(999999, &newName, nil); err != ErrNotFound {
+			t.Fatalf("UpdateExperimentMetadata missing id = %v, want ErrNotFound", err)
+		}
+		tExp1.Status = "completed"
+		tExp1.RealizedPL = 420
+		if err := st.UpdateExperiment(tExp1); err != nil {
+			t.Fatalf("UpdateExperiment after rename: %v", err)
+		}
+		afterFinish, err := st.GetExperiment(tExp1.ID)
+		if err != nil || afterFinish == nil || afterFinish.Name != newName || len(afterFinish.Tags) != 3 || afterFinish.RealizedPL != 420 {
+			t.Fatalf("GetExperiment after UpdateExperiment = (%+v, %v), expected preserved name/tags", afterFinish, err)
+		}
+		if err := st.PersistExperimentRun(tExp1.ID, ExperimentRunData{Experiment: tExp1}); err != nil {
+			t.Fatalf("PersistExperimentRun after rename: %v", err)
+		}
+		afterPersist, err := st.GetExperiment(tExp1.ID)
+		if err != nil || afterPersist == nil || afterPersist.Name != newName || len(afterPersist.Tags) != 3 {
+			t.Fatalf("GetExperiment after PersistExperimentRun = (%+v, %v), expected preserved name/tags", afterPersist, err)
+		}
+
+		// ListExperimentTags counts & ordering.
+		tagCounts, err := st.ListExperimentTags()
+		if err != nil || len(tagCounts) != 4 || tagCounts[0].Tag != "spy" || tagCounts[0].Count != 2 {
+			t.Fatalf("ListExperimentTags = (%+v, %v), want spy=2 first", tagCounts, err)
+		}
+
+		// QueryExperiments AND tag filter semantics.
+		bySpy, spyTotal, err := st.QueryExperiments(ExperimentListQuery{Tags: []string{"SPY"}, Limit: 10})
+		if err != nil || spyTotal != 2 || len(bySpy) != 2 {
+			t.Fatalf("QueryExperiments(tags=[SPY]) = (%d, total=%d, err=%v), want 2", len(bySpy), spyTotal, err)
+		}
+		byBoth, bothTotal, err := st.QueryExperiments(ExperimentListQuery{Tags: []string{"spy", "v2"}, Limit: 10})
+		if err != nil || bothTotal != 1 || len(byBoth) != 1 || byBoth[0].ID != tExp1.ID || len(byBoth[0].Tags) != 3 {
+			t.Fatalf("QueryExperiments(tags=[spy,v2]) = (%+v, total=%d, err=%v)", byBoth, bothTotal, err)
+		}
+		byDisjoint, disjointTotal, err := st.QueryExperiments(ExperimentListQuery{Tags: []string{"baseline", "v2"}, Limit: 10})
+		if err != nil || disjointTotal != 0 || len(byDisjoint) != 0 {
+			t.Fatalf("QueryExperiments(tags=[baseline,v2]) = (%+v, total=%d, err=%v), want 0", byDisjoint, disjointTotal, err)
+		}
+
+		// BatchUpdateExperimentTags: add + remove atomically, ignoring missing IDs.
+		batchUpdated, err := st.BatchUpdateExperimentTags([]int64{tExp1.ID, tExp2.ID, 999999}, []string{"reviewed"}, []string{"v2"})
+		if err != nil || len(batchUpdated) != 2 {
+			t.Fatalf("BatchUpdateExperimentTags = (%v, %v), want 2 ids", batchUpdated, err)
+		}
+		got1, _ := st.GetExperiment(tExp1.ID)
+		got2, _ := st.GetExperiment(tExp2.ID)
+		if got1 == nil || got2 == nil {
+			t.Fatalf("GetExperiment after batch tags returned nil")
+		}
+		if len(got1.Tags) != 3 || got1.Tags[0] != "0dte" || got1.Tags[1] != "reviewed" || got1.Tags[2] != "spy" {
+			t.Fatalf("got1.Tags = %v, want [0dte reviewed spy]", got1.Tags)
+		}
+		if len(got2.Tags) != 3 || got2.Tags[0] != "baseline" || got2.Tags[1] != "reviewed" || got2.Tags[2] != "spy" {
+			t.Fatalf("got2.Tags = %v, want [baseline reviewed spy]", got2.Tags)
+		}
+
+		// BatchDeleteExperiments: deletes both and cleans up experiment_tags.
+		batchDeleted, err := st.BatchDeleteExperiments([]int64{tExp1.ID, tExp2.ID, 999999})
+		if err != nil || len(batchDeleted) != 2 {
+			t.Fatalf("BatchDeleteExperiments = (%v, %v), want 2 ids", batchDeleted, err)
+		}
+		if got, err := st.GetExperiment(tExp1.ID); err != nil || got != nil {
+			t.Fatalf("tExp1 should be deleted, got (%+v, %v)", got, err)
+		}
+		if tagsAfterDel, err := st.ListExperimentTags(); err != nil || len(tagsAfterDel) != 0 {
+			t.Fatalf("ListExperimentTags after batch delete = (%+v, %v), want empty", tagsAfterDel, err)
+		}
+
 		pts, err := st.ListPortfolioEquityPoints(p1.ID)
 		if err != nil || len(pts) != 2 || pts[0].TradingDate != "2026-01-02" || pts[1].BenchmarkCumReturnPct == nil || *pts[1].BenchmarkCumReturnPct != -0.25 {
 			t.Fatalf("ListPortfolioEquityPoints = %+v (err=%v)", pts, err)

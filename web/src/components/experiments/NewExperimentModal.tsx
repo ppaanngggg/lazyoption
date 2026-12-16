@@ -13,6 +13,7 @@ import { StrategyDrawer } from '../signals/StrategyDrawer'
 import { formatSpecSchedule } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
+import { TagInput } from './TagInput'
 
 interface NewExperimentModalProps {
   initialExperiment?: Experiment | null
@@ -44,6 +45,11 @@ export function NewExperimentModal({
     queryFn: api.getStrategies,
   })
   const savedStrategies = strategiesQuery.data ?? []
+  const tagsQuery = useQuery({
+    queryKey: queryKeys.experimentTags,
+    queryFn: api.getExperimentTags,
+  })
+  const existingTags = tagsQuery.data ?? []
 
   const nextLocalIdRef = useRef(-1)
   const allocLocalId = () => {
@@ -59,6 +65,7 @@ export function NewExperimentModal({
         ? `${initialStrategy.name} Backtest`
         : '',
   )
+  const [tags, setTags] = useState<string[]>(() => [...(initialExperiment?.tags ?? [])])
   const [fromDate, setFromDate] = useState(initialExperiment?.from_date || '2026-11-02')
   const [toDate, setToDate] = useState(initialExperiment?.to_date || '2026-11-30')
   const [initialCash, setInitialCash] = useState(String(initialExperiment?.initial_cash ?? 100000))
@@ -133,6 +140,7 @@ export function NewExperimentModal({
     mutationFn: (payload: CreateExperimentPayload) => api.createExperiment(payload),
     onSuccess: (exp) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
       onCreated(exp)
       onClose()
     },
@@ -146,6 +154,7 @@ export function NewExperimentModal({
     const maxDaily = Math.max(0, Number.parseInt(maxTradesPerDay, 10) || 0)
     createMutation.mutate({
       name: name.trim() || undefined,
+      tags: tags.length > 0 ? tags : undefined,
       from_date: fromDate,
       to_date: toDate,
       initial_cash: parseFloat(initialCash) || 100000,
@@ -184,6 +193,20 @@ export function NewExperimentModal({
               className={inputClass}
             />
           </label>
+
+          <div className="space-y-1.5 text-sm">
+            <div className="flex items-center gap-1.5 text-(--e-secondary) font-medium">
+              <span>Tags</span>
+              <InfoTip term="experiment_tags" />
+              <span className="text-xs font-normal text-(--e-muted)">Optional</span>
+            </div>
+            <TagInput
+              tags={tags}
+              onChange={setTags}
+              suggestions={existingTags}
+              placeholder="e.g. spy, 0dte, baseline (Enter or comma)..."
+            />
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-sm">
