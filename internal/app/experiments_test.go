@@ -742,3 +742,52 @@ func TestCreateExperiment_ZeroSQLiteWritesDuringRunAndIsolatedFromLiveAccounts(t
 		}
 	}
 }
+
+func TestExperimentSummary_MonthlyBreakdownUsesClosedAtNotExpiration(t *testing.T) {
+	svc, st, _ := setupTestAppService(t)
+
+	expRec, err := st.CreateExperiment(store.ExperimentRecord{
+		Name:          "Monthly Grouping Regression",
+		Status:        "completed",
+		FromDate:      "2026-11-01",
+		ToDate:        "2026-11-30",
+		InitialCash:   100000,
+		InitialEquity: 100000,
+		FinalEquity:   100094.6,
+		RealizedPL:    94.6,
+	})
+	if err != nil {
+		t.Fatalf("CreateExperiment: %v", err)
+	}
+
+	sq := st.(*store.SQLiteStore)
+	view := sq.ForExperiment(expRec.ID, nil, nil)
+	stratID := int64(-1)
+	closedAt := "2026-11-30T14:30:00Z"
+	if _, err := view.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID:   &stratID,
+		StrategyName: "Weekly BPS",
+		Symbol:       "SPY",
+		Structure:    "bull_put_spread",
+		Expiration:   "2026-12-02",
+		EntryCredit:  1.75,
+		RealizedPL:   94.6,
+		Status:       "closed",
+		CloseReason:  "auto_tp",
+		OpenedAt:     "2026-11-27T15:30:00Z",
+		ClosedAt:     &closedAt,
+	}); err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	tl, err := svc.GetExperimentTimeline(expRec.ID, ExperimentTimelineQuery{})
+	if err != nil {
+		t.Fatalf("GetExperimentTimeline: %v", err)
+	}
+	if len(tl.Summary.MonthlyBreakdown) != 1 {
+		t.Fatalf("expected 1 month in breakdown, got %+v", tl.Summary.MonthlyBreakdown)
+	}
+	if tl.Summary.MonthlyBreakdown[0].Month != "2026-11" {
+		t.Fatalf("expected closed trade with Dec expiration to bucket under 2026-11, got %q", tl.Summary.MonthlyBreakdown[0].Month)
+	}
+}

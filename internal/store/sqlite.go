@@ -251,6 +251,7 @@ CREATE TABLE IF NOT EXISTS trade_orders (
 CREATE INDEX IF NOT EXISTS idx_trade_orders_strategy_id ON trade_orders(strategy_id);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_broker_order_id ON trade_orders(broker_order_id);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_exp_id ON trade_orders(experiment_id, id);
+CREATE INDEX IF NOT EXISTS idx_trade_orders_exp_run ON trade_orders(experiment_id, run_id);
 CREATE INDEX IF NOT EXISTS idx_trade_orders_group_id ON trade_orders(experiment_id, trade_group_id);
 
 CREATE TABLE IF NOT EXISTS trade_groups (
@@ -1218,6 +1219,190 @@ func (s *SQLiteStore) ListScanRuns(limit int) ([]ScanRunRecord, error) {
 	return out, rows.Err()
 }
 
+// QueryExperimentTimelineRuns pushes timeline filtering, sorting, counting, and pagination
+// over an experiment's scan_runs down to SQLite without loading signals or equity curves.
+func (s *SQLiteStore) QueryExperimentTimelineRuns(experimentID int64, q ExperimentTimelineRunQuery) ([]ScanRunRecord, int, int, error) {
+	if experimentID <= 0 {
+		return []ScanRunRecord{}, 0, 0, nil
+	}
+	var totalAll int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM scan_runs WHERE experiment_id = ?`, experimentID).Scan(&totalAll); err != nil {
+		return nil, 0, 0, err
+	}
+	if totalAll == 0 {
+		return []ScanRunRecord{}, 0, 0, nil
+	}
+
+	filter := strings.ToLower(strings.TrimSpace(q.Filter))
+	sortBy := strings.ToLower(strings.TrimSpace(q.SortBy))
+	sortDir := strings.ToLower(strings.TrimSpace(q.SortDir))
+	if sortDir != "asc" && sortDir != "desc" {
+		if sortBy == "" || sortBy == "time" {
+			sortDir = "asc"
+		} else {
+			sortDir = "desc"
+		}
+	}
+	dirSQL := "ASC"
+	if sortDir == "desc" {
+		dirSQL = "DESC"
+	}
+
+	var reasonFilter string
+	switch filter {
+	case "take_profit", "stop_loss", "trailing_stop", "breakeven", "underlying_breach",
+		"delta_exit", "time_exit", "dte_exit", "expired", "assigned":
+		reasonFilter = filter
+	}
+
+	cteArgs := make([]any, 0, 4)
+	reasonExpr := "0"
+	if reasonFilter != "" {
+		reasonExpr = `SUM(CASE WHEN tg.id IS NOT NULL AND (
+			CASE
+				WHEN LOWER(TRIM(tg.status)) NOT IN ('closed', 'expired', 'assigned') THEN 'open'
+				WHEN TRIM(COALESCE(tg.close_reason, '')) != '' THEN LOWER(TRIM(tg.close_reason))
+				ELSE LOWER(TRIM(tg.status))
+			END
+		) = ? THEN 1 ELSE 0 END)`
+		cteArgs = append(cteArgs, reasonFilter)
+	}
+
+	tgIDExpr := "0"
+	if q.TradeGroupID > 0 {
+		tgIDExpr = `SUM(CASE WHEN tg.id = ? THEN 1 ELSE 0 END)`
+		cteArgs = append(cteArgs, q.TradeGroupID)
+	}
+
+	stratTgExpr := "0"
+	if q.StrategyID != nil {
+		stratTgExpr = `SUM(CASE WHEN tg.strategy_id = ? THEN 1 ELSE 0 END)`
+		cteArgs = append(cteArgs, *q.StrategyID)
+	}
+
+	cteArgs = append(cteArgs, experimentID)
+
+	cteSQL := `WITH run_stats AS (
+		SELECT
+			sr.id AS run_id,
+			sr.strategy_id AS run_strategy_id,
+			COUNT(tg.id) AS tg_count,
+			SUM(CASE WHEN o.id IS NOT NULL AND LOWER(TRIM(o.status)) IN ('canceled', 'expired', 'rejected') THEN 1 ELSE 0 END) AS missed_order_count,
+			COALESCE(SUM(CASE WHEN tg.id IS NOT NULL THEN tg.realized_pl ELSE 0.0 END), 0.0) AS sum_pl,
+			COALESCE(AVG(
+				CASE WHEN tg.id IS NOT NULL THEN
+					CASE WHEN ABS(tg.entry_credit) * tg.open_quantity * 100.0 > 0
+						THEN tg.realized_pl / (ABS(tg.entry_credit) * tg.open_quantity * 100.0)
+						ELSE 0.0
+					END
+				ELSE NULL END
+			), 0.0) AS avg_pl_pct,
+			COALESCE(MAX(
+				CASE WHEN tg.id IS NOT NULL AND tg.closed_at IS NOT NULL AND tg.closed_at != ''
+					AND julianday(tg.closed_at) >= julianday(tg.opened_at)
+					THEN ROUND((julianday(tg.closed_at) - julianday(tg.opened_at)) * 1440.0, 1)
+				ELSE 0.0 END
+			), 0.0) AS max_hold_min,
+			` + reasonExpr + ` AS reason_match_count,
+			` + tgIDExpr + ` AS tg_id_match_count,
+			` + stratTgExpr + ` AS strat_tg_match_count
+		FROM scan_runs sr
+		LEFT JOIN trade_orders o
+			ON o.experiment_id = sr.experiment_id
+		   AND o.run_id = sr.id
+		   AND LOWER(TRIM(COALESCE(o.order_intent, ''))) != 'close'
+		LEFT JOIN trade_groups tg
+			ON tg.experiment_id = sr.experiment_id
+		   AND tg.open_order_id = o.id
+		WHERE sr.experiment_id = ?
+		GROUP BY sr.id
+	)`
+
+	whereClauses := []string{}
+	whereArgs := []any{}
+	if q.TradeGroupID > 0 {
+		whereClauses = append(whereClauses, "rs.tg_id_match_count > 0")
+	} else {
+		if q.StrategyID != nil {
+			whereClauses = append(whereClauses, "(rs.run_strategy_id = ? OR rs.strat_tg_match_count > 0)")
+			whereArgs = append(whereArgs, *q.StrategyID)
+		}
+		switch filter {
+		case "", "all":
+			// no extra filter
+		case "filled":
+			whereClauses = append(whereClauses, "rs.tg_count > 0")
+		case "missed":
+			whereClauses = append(whereClauses, "rs.tg_count = 0 AND rs.missed_order_count > 0")
+		case "winners":
+			whereClauses = append(whereClauses, "rs.tg_count > 0 AND rs.sum_pl > 0")
+		case "losers":
+			whereClauses = append(whereClauses, "rs.tg_count > 0 AND rs.sum_pl < 0")
+		default:
+			if reasonFilter != "" {
+				whereClauses = append(whereClauses, "rs.reason_match_count > 0")
+			}
+		}
+	}
+
+	whereSQL := ""
+	if len(whereClauses) > 0 {
+		whereSQL = " WHERE " + strings.Join(whereClauses, " AND ")
+	}
+
+	countArgs := append(append([]any{}, cteArgs...), whereArgs...)
+	var total int
+	if err := s.db.QueryRow(cteSQL+` SELECT COUNT(*) FROM run_stats rs`+whereSQL, countArgs...).Scan(&total); err != nil {
+		return nil, 0, 0, err
+	}
+	if total == 0 {
+		return []ScanRunRecord{}, 0, totalAll, nil
+	}
+
+	orderSQL := "rs.run_id " + dirSQL
+	switch sortBy {
+	case "realized_pl":
+		orderSQL = "rs.sum_pl " + dirSQL + ", rs.run_id " + dirSQL
+	case "pl_pct":
+		orderSQL = "rs.avg_pl_pct " + dirSQL + ", rs.run_id " + dirSQL
+	case "hold_minutes":
+		orderSQL = "rs.max_hold_min " + dirSQL + ", rs.run_id " + dirSQL
+	}
+
+	dataArgs := append(append([]any{}, cteArgs...), whereArgs...)
+	dataSQL := cteSQL + `
+		SELECT ` + scanRunSelectCols + `
+		FROM run_stats rs
+		INNER JOIN scan_runs sr ON sr.id = rs.run_id
+		LEFT JOIN strategies st ON st.id = sr.strategy_id` +
+		whereSQL + `
+		ORDER BY ` + orderSQL
+	if q.Limit > 0 {
+		dataSQL += ` LIMIT ?`
+		dataArgs = append(dataArgs, q.Limit)
+		if q.Offset > 0 {
+			dataSQL += ` OFFSET ?`
+			dataArgs = append(dataArgs, q.Offset)
+		}
+	}
+
+	rows, err := s.db.Query(dataSQL, dataArgs...)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer rows.Close()
+
+	out := []ScanRunRecord{}
+	for rows.Next() {
+		sr, err := scanScanRun(rows)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		out = append(out, sr)
+	}
+	return out, total, totalAll, rows.Err()
+}
+
 // RecordAccountScanRuns records that the given scan run was delivered to each brokerAccountID.
 func (s *SQLiteStore) RecordAccountScanRuns(runID int64, strategyName string, brokerAccountIDs []int64) error {
 	if runID <= 0 || len(brokerAccountIDs) == 0 {
@@ -1489,6 +1674,14 @@ func (s *SQLiteStore) buildSignalWhere(f SignalFilter) (string, []string, []any)
 	if f.RunID != nil {
 		clauses = append(clauses, "s.run_id = ?")
 		args = append(args, *f.RunID)
+	}
+	if len(f.RunIDs) > 0 {
+		placeholders := make([]string, len(f.RunIDs))
+		for i, rid := range f.RunIDs {
+			placeholders[i] = "?"
+			args = append(args, rid)
+		}
+		clauses = append(clauses, "s.run_id IN ("+strings.Join(placeholders, ",")+")")
 	}
 	if f.StrategyID != nil {
 		clauses = append(clauses, "s.strategy_id = ?")
@@ -1771,6 +1964,28 @@ func (s *SQLiteStore) buildTradeOrderWhere(f TradeOrderFilter) ([]string, []any)
 	if f.TradeGroupID != nil {
 		clauses = append(clauses, "trade_group_id = ?")
 		args = append(args, *f.TradeGroupID)
+	}
+	if len(f.TradeGroupIDs) > 0 {
+		placeholders := make([]string, len(f.TradeGroupIDs))
+		for i, gid := range f.TradeGroupIDs {
+			placeholders[i] = "?"
+			args = append(args, gid)
+		}
+		clauses = append(clauses, "trade_group_id IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if len(f.RunIDs) > 0 {
+		placeholders := make([]string, len(f.RunIDs))
+		for i, rid := range f.RunIDs {
+			placeholders[i] = "?"
+			args = append(args, rid)
+		}
+		clauses = append(clauses, "run_id IN ("+strings.Join(placeholders, ",")+")")
+	}
+	switch strings.ToLower(strings.TrimSpace(f.OrderIntent)) {
+	case "open":
+		clauses = append(clauses, "LOWER(TRIM(COALESCE(order_intent, ''))) != 'close'")
+	case "close":
+		clauses = append(clauses, "LOWER(TRIM(COALESCE(order_intent, ''))) = 'close'")
 	}
 	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
 		if st == "active" {
@@ -2422,6 +2637,14 @@ func (s *SQLiteStore) buildTradeGroupWhere(f TradeGroupFilter) ([]string, []any)
 	if f.StrategyID != nil {
 		clauses = append(clauses, "strategy_id = ?")
 		args = append(args, *f.StrategyID)
+	}
+	if len(f.OpenOrderIDs) > 0 {
+		placeholders := make([]string, len(f.OpenOrderIDs))
+		for i, oid := range f.OpenOrderIDs {
+			placeholders[i] = "?"
+			args = append(args, oid)
+		}
+		clauses = append(clauses, "open_order_id IN ("+strings.Join(placeholders, ",")+")")
 	}
 	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
 		clauses = append(clauses, "LOWER(status) = ?")
@@ -3205,6 +3428,11 @@ func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecor
 		where = append(where, "status = ?")
 		args = append(args, st)
 	}
+	if search := strings.ToLower(strings.TrimSpace(q.Search)); search != "" {
+		like := "%" + search + "%"
+		where = append(where, `(LOWER(name) LIKE ? OR LOWER(config_json) LIKE ? OR EXISTS (SELECT 1 FROM experiment_tags et WHERE et.experiment_id = experiments.id AND et.tag LIKE ?))`)
+		args = append(args, like, like, like)
+	}
 	if q.MinTrades > 0 {
 		where = append(where, "COALESCE(json_extract(summary_json, '$.has_extended_metrics'), 0) = 1 AND COALESCE(json_extract(summary_json, '$.closed_trades'), 0) >= ?")
 		args = append(args, q.MinTrades)
@@ -3831,6 +4059,14 @@ func (s *SQLiteStore) QueryExperimentLedger(experimentID int64, f LedgerEventFil
 	if sym := strings.ToUpper(strings.TrimSpace(f.Symbol)); sym != "" {
 		clauses = append(clauses, "UPPER(symbol) = ?")
 		args = append(args, sym)
+	}
+	if fromTS := strings.TrimSpace(f.FromTS); fromTS != "" {
+		clauses = append(clauses, "ts >= ?")
+		args = append(args, fromTS)
+	}
+	if toTS := strings.TrimSpace(f.ToTS); toTS != "" {
+		clauses = append(clauses, "ts <= ?")
+		args = append(args, toTS)
 	}
 	whereSQL := strings.Join(clauses, " AND ")
 

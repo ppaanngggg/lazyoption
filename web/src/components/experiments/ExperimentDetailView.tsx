@@ -111,6 +111,7 @@ export function ExperimentDetailView() {
     trade_group_id: focusedTradeGroupId ?? undefined,
     limit: PAGE_SIZE,
     offset: focusedTradeGroupId ? 0 : timelineOffset,
+    include_summary: false,
     include_chart_trades: false,
   }
   const timelineQuery = useQuery({

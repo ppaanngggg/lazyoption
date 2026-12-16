@@ -133,6 +133,7 @@ type SignalRecord struct {
 // SignalFilter filters persisted signals when querying.
 type SignalFilter struct {
 	RunID           *int64
+	RunIDs          []int64
 	BrokerAccountID *int64
 	StrategyID      *int64
 	Structure       string
@@ -142,6 +143,18 @@ type SignalFilter struct {
 	SortDir         string // "asc" or "desc"
 	Limit           int
 	Offset          int
+}
+
+// ExperimentTimelineRunQuery specifies SQL-pushed filtering, sorting, and pagination
+// over scan_runs joined with their entry trade_orders and trade_groups.
+type ExperimentTimelineRunQuery struct {
+	StrategyID   *int64
+	TradeGroupID int64
+	Filter       string // "", "all", "filled", "missed", "winners", "losers", or normalized exit reason
+	SortBy       string // "time" (default), "realized_pl", "pl_pct", "hold_minutes"
+	SortDir      string // "asc" or "desc"
+	Limit        int
+	Offset       int
 }
 
 // TradeOrderRecord represents a persisted broker order placed manually or automatically by a strategy.
@@ -216,6 +229,7 @@ type TradeGroupRecord struct {
 type TradeGroupFilter struct {
 	BrokerAccountID *int64
 	StrategyID      *int64
+	OpenOrderIDs    []int64
 	Status          string
 	Limit           int
 	Offset          int
@@ -226,6 +240,9 @@ type TradeOrderFilter struct {
 	BrokerAccountID *int64
 	StrategyID      *int64
 	TradeGroupID    *int64
+	TradeGroupIDs   []int64
+	RunIDs          []int64
+	OrderIntent     string // "", "open", "close"
 	Status          string
 	Symbol          string
 	SortDir         string // "desc" (default) or "asc"
@@ -237,6 +254,8 @@ type TradeOrderFilter struct {
 type LedgerEventFilter struct {
 	EventType string
 	Symbol    string
+	FromTS    string // Inclusive RFC3339 UTC lower bound on ts
+	ToTS      string // Inclusive RFC3339 UTC upper bound on ts
 	SortDir   string // "asc" (default) or "desc"
 	Limit     int
 	Offset    int
@@ -321,6 +340,7 @@ type ExperimentRecord struct {
 // ExperimentListQuery configures SQL-pushed filtering, sorting, and pagination for experiments.
 type ExperimentListQuery struct {
 	Status    string   // "", "all", "completed", "running", "queued", "failed"
+	Search    string   // Case-insensitive substring match across name, dates, strategies snapshot, and tags
 	Tags      []string // AND semantics: experiment must have every tag in this slice
 	MinTrades int      // > 0 filters closed_trades >= MinTrades (with has_extended_metrics = 1)
 	SortBy    string   // "created_at" (default), "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"

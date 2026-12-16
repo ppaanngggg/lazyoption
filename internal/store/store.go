@@ -138,6 +138,7 @@ type Store interface {
 	PersistExperimentRun(experimentID int64, data ExperimentRunData) error
 
 	// Experiment Ledger & Equity Curve
+	QueryExperimentTimelineRuns(experimentID int64, q ExperimentTimelineRunQuery) (runs []ScanRunRecord, total int, totalAll int, err error)
 	SaveExperimentLedger(experimentID int64, events []LedgerEventRecord) error
 	ListExperimentLedger(experimentID int64) ([]LedgerEventRecord, error)
 	QueryExperimentLedger(experimentID int64, f LedgerEventFilter) ([]LedgerEventRecord, int, error)

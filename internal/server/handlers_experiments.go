@@ -139,7 +139,8 @@ func (s *Server) handleListExperiments(w http.ResponseWriter, r *http.Request) {
 		limit = 100
 	}
 	offset := parseQueryInt(r, "offset")
-	list, _, err := s.svc.QueryExperimentsPage(store.ExperimentListQuery{
+	list, total, err := s.svc.QueryExperimentsPage(store.ExperimentListQuery{
+		Search:    r.URL.Query().Get("q"),
 		Status:    r.URL.Query().Get("status"),
 		Tags:      parseQueryTags(r),
 		MinTrades: parseQueryInt(r, "min_trades"),
@@ -152,6 +153,7 @@ func (s *Server) handleListExperiments(w http.ResponseWriter, r *http.Request) {
 		writeAppError(w, err, "")
 		return
 	}
+	w.Header().Set("X-Total-Count", strconv.Itoa(total))
 	writeJSON(w, http.StatusOK, list)
 }
 
@@ -379,6 +381,10 @@ func (s *Server) handleGetExperimentTimeline(w http.ResponseWriter, r *http.Requ
 		Limit:              parseQueryInt(r, "limit"),
 		Offset:             parseQueryInt(r, "offset"),
 		IncludeChartTrades: parseQueryBool(r, "include_chart_trades"),
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("include_summary")); raw != "" {
+		v := parseQueryBool(r, "include_summary")
+		q.IncludeSummary = &v
 	}
 	tl, err := s.svc.GetExperimentTimeline(id, q)
 	if err != nil {

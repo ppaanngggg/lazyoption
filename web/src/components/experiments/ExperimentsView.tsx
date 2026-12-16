@@ -28,17 +28,20 @@ import {
   parseAllowedInt,
   parseCsvParam,
   parseEnumParam,
+  parsePositiveInt,
   saveListSearch,
 } from '../../lib/routing'
 import { formatSpecDTE } from '../signals/strategyUtils'
 import { InfoTip } from '../ui/InfoTip'
 import { Modal } from '../ui/Modal'
+import { PaginationBar } from './ExperimentTables'
 import { NewExperimentModal } from './NewExperimentModal'
 import { TagInput } from './TagInput'
 
 const STATUS_FILTERS = ['all', 'completed', 'running', 'queued', 'failed'] as const
 type StatusFilter = (typeof STATUS_FILTERS)[number]
 const SORT_DIRS = ['asc', 'desc'] as const
+const PAGE_SIZE = 50
 type BatchModalMode = null | 'add_tags' | 'remove_tags' | 'delete'
 
 function formatDuration(ms: number): string {
@@ -183,6 +186,8 @@ export function ExperimentsView() {
     defaultSortDirFor(sortBy),
   )
   const minTrades = parseAllowedInt(searchParams.get('min_trades'), MIN_TRADES_OPTIONS, 0)
+  const page = parsePositiveInt(searchParams.get('page')) ?? 1
+  const offset = (page - 1) * PAGE_SIZE
 
   useEffect(() => {
     saveListSearch('experiments', location.search)
@@ -198,29 +203,35 @@ export function ExperimentsView() {
   }
 
   const setSearch = (value: string) => {
-    updateSearchParams({ q: value.trim() === '' ? null : value })
+    updateSearchParams({ q: value.trim() === '' ? null : value, page: null })
   }
 
   const setStatusFilter = (value: StatusFilter) => {
-    updateSearchParams({ status: value === 'all' ? null : value })
+    updateSearchParams({ status: value === 'all' ? null : value, page: null })
   }
 
   const setSelectedTags = (tags: string[]) => {
     const normalized = Array.from(new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean)))
       .sort()
       .join(',')
-    updateSearchParams({ tags: normalized || null })
+    updateSearchParams({ tags: normalized || null, page: null })
   }
 
   const setSort = (field: ExperimentListSortBy, dir: 'asc' | 'desc') => {
     updateSearchParams({
       sort: field === 'created_at' ? null : field,
       dir: dir === defaultSortDirFor(field) ? null : dir,
+      page: null,
     })
   }
 
   const setMinTrades = (value: (typeof MIN_TRADES_OPTIONS)[number]) => {
-    updateSearchParams({ min_trades: value === 0 ? null : String(value) })
+    updateSearchParams({ min_trades: value === 0 ? null : String(value), page: null })
+  }
+
+  const setPageOffset = (nextOffset: number) => {
+    const nextPage = Math.floor(Math.max(0, nextOffset) / PAGE_SIZE) + 1
+    updateSearchParams({ page: nextPage <= 1 ? null : String(nextPage) })
   }
 
   const resetFilters = () => {
@@ -229,19 +240,23 @@ export function ExperimentsView() {
       status: null,
       tags: null,
       min_trades: null,
+      page: null,
     })
   }
 
   const listParams = {
+    q: search.trim() || undefined,
+    status: statusFilter !== 'all' ? statusFilter : undefined,
     sort_by: sortBy,
     sort_dir: sortDir,
     min_trades: minTrades > 0 ? minTrades : undefined,
     tags: selectedTags.length > 0 ? selectedTags : undefined,
-    limit: 200,
+    limit: PAGE_SIZE,
+    offset,
   }
   const experimentsQuery = useQuery({
     queryKey: queryKeys.experimentsList(listParams),
-    queryFn: () => api.getExperiments(listParams),
+    queryFn: () => api.getExperimentsPage(listParams),
     placeholderData: (prev) => prev,
   })
   const tagsQuery = useQuery({
@@ -295,27 +310,11 @@ export function ExperimentsView() {
     },
   })
 
-  const experiments = experimentsQuery.data ?? []
+  const experiments = experimentsQuery.data?.items ?? []
+  const totalExperiments = experimentsQuery.data?.total ?? experiments.length
   const allTags = tagsQuery.data ?? []
   const runningCount = experiments.filter((e) => e.status === 'running').length
   const queuedCount = experiments.filter((e) => e.status === 'queued').length
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return experiments.filter((exp) => {
-      if (statusFilter !== 'all' && exp.status !== statusFilter) return false
-      if (!q) return true
-      if (exp.name.toLowerCase().includes(q)) return true
-      if (exp.from_date.includes(q) || exp.to_date.includes(q)) return true
-      if ((exp.tags ?? []).some((t) => t.toLowerCase().includes(q))) return true
-      return (exp.strategies_snapshot ?? []).some(
-        (st) =>
-          st.name.toLowerCase().includes(q) ||
-          st.structure.toLowerCase().includes(q) ||
-          (st.spec?.symbols ?? []).some((sym) => sym.toLowerCase().includes(q)),
-      )
-    })
-  }, [experiments, search, statusFilter])
 
   const selectedExperiments = useMemo(
     () =>
@@ -345,13 +344,13 @@ export function ExperimentsView() {
       .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
   }, [selectedExperiments])
 
-  const filteredIds = useMemo(() => filtered.map((e) => e.id), [filtered])
+  const visibleIds = useMemo(() => experiments.map((e) => e.id), [experiments])
   const selectedVisibleCount = useMemo(
-    () => filteredIds.filter((id) => selectedIdSet.has(id)).length,
-    [filteredIds, selectedIdSet],
+    () => visibleIds.filter((id) => selectedIdSet.has(id)).length,
+    [visibleIds, selectedIdSet],
   )
-  const allVisibleSelected = filteredIds.length > 0 && selectedVisibleCount === filteredIds.length
-  const someVisibleSelected = selectedVisibleCount > 0 && selectedVisibleCount < filteredIds.length
+  const allVisibleSelected = visibleIds.length > 0 && selectedVisibleCount === visibleIds.length
+  const someVisibleSelected = selectedVisibleCount > 0 && selectedVisibleCount < visibleIds.length
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
@@ -359,12 +358,12 @@ export function ExperimentsView() {
 
   const toggleSelectAllVisible = () => {
     if (allVisibleSelected) {
-      const visibleSet = new Set(filteredIds)
+      const visibleSet = new Set(visibleIds)
       setSelectedIds((prev) => prev.filter((id) => !visibleSet.has(id)))
     } else {
       setSelectedIds((prev) => {
         const next = new Set(prev)
-        for (const id of filteredIds) next.add(id)
+        for (const id of visibleIds) next.add(id)
         return Array.from(next)
       })
     }
@@ -372,7 +371,8 @@ export function ExperimentsView() {
 
   const hasActiveFilters =
     search.trim() !== '' || statusFilter !== 'all' || selectedTags.length > 0 || minTrades > 0
-  const showControls = experiments.length > 0 || hasActiveFilters || allTags.length > 0
+  const showControls =
+    totalExperiments > 0 || experiments.length > 0 || hasActiveFilters || allTags.length > 0
 
   return (
     <div className="space-y-6">
@@ -383,7 +383,7 @@ export function ExperimentsView() {
             Experiments
           </h2>
           <p className="text-sm text-(--e-muted) mt-1 font-mono-num">
-            {experiments.length} {experiments.length === 1 ? 'run' : 'runs'}
+            {totalExperiments} {totalExperiments === 1 ? 'run' : 'runs'}
             {runningCount > 0 && ` · ${runningCount} running`}
             {queuedCount > 0 && ` · ${queuedCount} queued`}
           </p>
@@ -636,7 +636,7 @@ export function ExperimentsView() {
           <div className="p-6 text-sm text-(--e-loss)">
             Failed to load experiments: {(experimentsQuery.error as Error).message}
           </div>
-        ) : experiments.length === 0 && !hasActiveFilters ? (
+        ) : totalExperiments === 0 && !hasActiveFilters ? (
           <div className="p-12 text-center space-y-3">
             <FlaskConical className="w-7 h-7 text-(--e-muted) mx-auto" />
             <div className="text-base font-medium text-(--e-ink)">No experiments yet</div>
@@ -658,19 +658,31 @@ export function ExperimentsView() {
               </button>
             </div>
           </div>
-        ) : filtered.length === 0 ? (
+        ) : experiments.length === 0 ? (
           <div className="p-10 text-center space-y-2.5">
             <div className="text-sm text-(--e-muted)">
-              No experiments match your current filter.
+              {offset > 0
+                ? 'No experiments on this page.'
+                : 'No experiments match your current filter.'}
             </div>
-            {hasActiveFilters && (
+            {offset > 0 ? (
               <button
                 type="button"
-                onClick={resetFilters}
+                onClick={() => setPageOffset(0)}
                 className="px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
               >
-                Reset filters
+                Back to first page
               </button>
+            ) : (
+              hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-sm text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+                >
+                  Reset filters
+                </button>
+              )
             )}
           </div>
         ) : (
@@ -753,7 +765,7 @@ export function ExperimentsView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-(--e-hairline)">
-                {filtered.map((exp) => {
+                {experiments.map((exp) => {
                   const plPos = exp.realized_pl >= 0
                   const stratSummary = summarizeStrategies(exp)
                   const done = exp.status === 'completed'
@@ -1001,6 +1013,18 @@ export function ExperimentsView() {
                 })}
               </tbody>
             </table>
+            {(totalExperiments > PAGE_SIZE || offset > 0) && (
+              <div className="px-4 pb-3">
+                <PaginationBar
+                  total={totalExperiments}
+                  limit={PAGE_SIZE}
+                  offset={offset}
+                  hasMore={offset + experiments.length < totalExperiments}
+                  itemLabel="experiments"
+                  onOffsetChange={setPageOffset}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

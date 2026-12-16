@@ -911,11 +911,11 @@ func TestGetExperimentTimeline_InstitutionalRiskMetrics(t *testing.T) {
 	}
 }
 
-func TestGetExperimentTimeline_CacheAndEviction(t *testing.T) {
+func TestGetExperimentTimeline_SQLitePushdownAndScopedSignals(t *testing.T) {
 	svc, st, _ := setupTestAppService(t)
 
 	exp, err := st.CreateExperiment(store.ExperimentRecord{
-		Name:          "Cache Test",
+		Name:          "SQLite Pushdown Test",
 		FromDate:      "2026-01-02",
 		ToDate:        "2026-01-05",
 		Status:        "completed",
@@ -926,20 +926,34 @@ func TestGetExperimentTimeline_CacheAndEviction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	run1, run2 := int64(1), int64(2)
+	ord1, ord2 := int64(1), int64(2)
 	closed1 := "2026-01-02T20:00:00Z"
 	closed2 := "2026-01-05T20:00:00Z"
 	if err := st.PersistExperimentRun(exp.ID, store.ExperimentRunData{
 		Experiment: exp,
+		ScanRuns: []store.ScanRunRecord{
+			{ID: run1, TriggerType: "schedule", Status: "completed", StartedAt: "2026-01-02T15:00:00Z"},
+			{ID: run2, TriggerType: "schedule", Status: "completed", StartedAt: "2026-01-05T15:00:00Z"},
+		},
+		Signals: []store.SignalRecord{
+			{ID: 1, RunID: run1, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-01-02"},
+			{ID: 2, RunID: run2, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-01-05"},
+		},
+		TradeOrders: []store.TradeOrderRecord{
+			{ID: ord1, RunID: &run1, Symbol: "SPY", Structure: "bull_put_spread", OrderIntent: "open", Status: "filled"},
+			{ID: ord2, RunID: &run2, Symbol: "SPY", Structure: "bull_put_spread", OrderIntent: "open", Status: "filled"},
+		},
 		TradeGroups: []store.TradeGroupRecord{
 			{
-				Symbol: "SPY", Expiration: "2026-01-02", Status: "closed",
-				OpenedAt: "2026-01-02T15:00:00Z", ClosedAt: &closed1,
-				RealizedPL: 400, Collateral: 1000, CloseReason: "expired",
+				ID: 1, OpenOrderID: &ord1, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-01-02",
+				Status: "expired", CloseReason: "expired", OpenQuantity: 1, EntryCredit: 1.0,
+				OpenedAt: "2026-01-02T15:00:00Z", ClosedAt: &closed1, RealizedPL: 400, Collateral: 1000,
 			},
 			{
-				Symbol: "SPY", Expiration: "2026-01-05", Status: "closed",
-				OpenedAt: "2026-01-05T15:00:00Z", ClosedAt: &closed2,
-				RealizedPL: -150, Collateral: 1000, CloseReason: "delta_exit",
+				ID: 2, OpenOrderID: &ord2, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-01-05",
+				Status: "closed", CloseReason: "delta_exit", OpenQuantity: 1, EntryCredit: 1.0,
+				OpenedAt: "2026-01-05T15:00:00Z", ClosedAt: &closed2, RealizedPL: -150, Collateral: 1000,
 			},
 		},
 	}); err != nil {
@@ -950,28 +964,29 @@ func TestGetExperimentTimeline_CacheAndEviction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("overview GetExperimentTimeline: %v", err)
 	}
-	if len(overview.ChartTrades) != 2 {
-		t.Fatalf("expected 2 chart trades, got %d", len(overview.ChartTrades))
-	}
-	if svc.getCachedTimeline(exp.ID) == nil {
-		t.Fatalf("expected completed experiment timeline to be cached")
+	if overview.Summary.TotalSignals != 2 || len(overview.ChartTrades) != 2 || len(overview.Items) != 1 || len(overview.Items[0].Signals) != 1 {
+		t.Fatalf("unexpected overview: signals=%d chart=%d items=%d item0Sigs=%d",
+			overview.Summary.TotalSignals, len(overview.ChartTrades), len(overview.Items), len(overview.Items[0].Signals))
 	}
 
-	page, err := svc.GetExperimentTimeline(exp.ID, ExperimentTimelineQuery{Filter: "losers", Limit: 50, IncludeChartTrades: false})
+	noSummary := false
+	page, err := svc.GetExperimentTimeline(exp.ID, ExperimentTimelineQuery{
+		Filter:         "losers",
+		SortBy:         "realized_pl",
+		SortDir:        "asc",
+		Limit:          50,
+		IncludeSummary: &noSummary,
+	})
 	if err != nil {
-		t.Fatalf("filtered GetExperimentTimeline: %v", err)
+		t.Fatalf("pushdown GetExperimentTimeline: %v", err)
 	}
-	if len(page.ChartTrades) != 0 {
-		t.Fatalf("expected chart_trades omitted when IncludeChartTrades=false, got %d", len(page.ChartTrades))
+	if page.Total != 1 || page.TotalAll != 2 || len(page.Items) != 1 {
+		t.Fatalf("expected Total=1 TotalAll=2 Items=1, got Total=%d TotalAll=%d Items=%d", page.Total, page.TotalAll, len(page.Items))
 	}
-	if page.Total != 1 || page.TotalAll != 2 {
-		t.Fatalf("expected Total=1 TotalAll=2, got Total=%d TotalAll=%d", page.Total, page.TotalAll)
+	if len(page.Items[0].Signals) != 1 || len(page.Items[0].TradeGroups) != 1 || page.Items[0].TradeGroups[0].TradeGroup.RealizedPL != -150 {
+		t.Fatalf("expected hydrated loser signal & trade group, got %+v", page.Items[0])
 	}
-
-	if err := svc.DeleteExperiment(exp.ID); err != nil {
-		t.Fatalf("DeleteExperiment: %v", err)
-	}
-	if svc.getCachedTimeline(exp.ID) != nil {
-		t.Fatalf("expected timeline cache entry to be evicted on DeleteExperiment")
+	if page.Summary.TotalScans != 0 || len(page.ChartTrades) != 0 {
+		t.Fatalf("expected summary & chart_trades omitted when include_summary=false")
 	}
 }

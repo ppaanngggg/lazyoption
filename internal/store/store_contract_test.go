@@ -819,6 +819,10 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(expsPage2) != 1 || expsPage2[0].ID != exp1.ID {
 			t.Fatalf("ListExperimentsPage(1, 1) = %+v (err=%v)", expsPage2, err)
 		}
+		qExps, qExpTotal, err := st.QueryExperiments(ExperimentListQuery{Search: "run 2", Status: "running", Limit: 10})
+		if err != nil || qExpTotal != 1 || len(qExps) != 1 || qExps[0].ID != exp2.ID {
+			t.Fatalf("QueryExperiments(Search=run 2, Status=running) = (%+v, total=%d, err=%v)", qExps, qExpTotal, err)
+		}
 
 		// Save and overwrite ledger events
 		if err := st.SaveExperimentLedger(exp1.ID, []LedgerEventRecord{
@@ -840,6 +844,10 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || qTotal != 1 || len(qLedger) != 1 || qLedger[0].EventType != "expiration" {
 			t.Fatalf("QueryExperimentLedger = (%+v, total=%d, err=%v)", qLedger, qTotal, err)
 		}
+		qLedgerWin, qWinTotal, err := st.QueryExperimentLedger(exp1.ID, LedgerEventFilter{FromTS: "2026-11-10T00:00:00Z", ToTS: "2026-11-21T00:00:00Z", Limit: 10})
+		if err != nil || qWinTotal != 1 || len(qLedgerWin) != 1 || qLedgerWin[0].EventType != "expiration" {
+			t.Fatalf("QueryExperimentLedger time window = (%+v, total=%d, err=%v)", qLedgerWin, qWinTotal, err)
+		}
 
 		// Save and overwrite equity curve points
 		if err := st.SaveExperimentEquityPoints(exp1.ID, []EquityPointRecord{
@@ -860,6 +868,62 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		eqCounts, err := st.CountExperimentEquityPoints([]int64{exp1.ID, 999999})
 		if err != nil || eqCounts[exp1.ID] != 2 || eqCounts[999999] != 0 {
 			t.Fatalf("CountExperimentEquityPoints = %+v (err=%v)", eqCounts, err)
+		}
+
+		// QueryExperimentTimelineRuns on persisted experiment run
+		expTL, err := st.CreateExperiment(ExperimentRecord{
+			Name:     "Timeline Pushdown Test",
+			Status:   "completed",
+			FromDate: "2026-11-01",
+			ToDate:   "2026-11-03",
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment expTL: %v", err)
+		}
+		run1ID, run2ID := int64(1), int64(2)
+		ord1ID, ord2ID := int64(1), int64(2)
+		tlClosedTS := "2026-11-01T20:00:00Z"
+		if err := st.PersistExperimentRun(expTL.ID, ExperimentRunData{
+			Experiment: expTL,
+			ScanRuns: []ScanRunRecord{
+				{ID: run1ID, TriggerType: "schedule", Status: "completed", StartedAt: "2026-11-01T15:00:00Z"},
+				{ID: run2ID, TriggerType: "schedule", Status: "completed", StartedAt: "2026-11-02T15:00:00Z"},
+			},
+			Signals: []SignalRecord{
+				{ID: 1, RunID: run1ID, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-11-01"},
+				{ID: 2, RunID: run2ID, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-11-02"},
+			},
+			TradeOrders: []TradeOrderRecord{
+				{ID: ord1ID, RunID: &run1ID, Symbol: "SPY", Structure: "bull_put_spread", OrderIntent: "open", Status: "filled"},
+				{ID: ord2ID, RunID: &run2ID, Symbol: "SPY", Structure: "bull_put_spread", OrderIntent: "open", Status: "filled"},
+			},
+			TradeGroups: []TradeGroupRecord{
+				{ID: 1, OpenOrderID: &ord1ID, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-11-01", OpenQuantity: 1, EntryCredit: 1.0, RealizedPL: 100, Status: "expired", CloseReason: "expired", OpenedAt: "2026-11-01T15:00:00Z", ClosedAt: &tlClosedTS},
+				{ID: 2, OpenOrderID: &ord2ID, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-11-02", OpenQuantity: 1, EntryCredit: 1.0, RealizedPL: -200, Status: "closed", CloseReason: "delta_exit", OpenedAt: "2026-11-02T15:00:00Z", ClosedAt: &tlClosedTS},
+			},
+		}); err != nil {
+			t.Fatalf("PersistExperimentRun expTL: %v", err)
+		}
+		tlRuns, tlTotal, tlTotalAll, err := st.QueryExperimentTimelineRuns(expTL.ID, ExperimentTimelineRunQuery{
+			Filter:  "losers",
+			SortBy:  "realized_pl",
+			SortDir: "asc",
+			Limit:   10,
+		})
+		if err != nil || tlTotal != 1 || tlTotalAll != 2 || len(tlRuns) != 1 {
+			t.Fatalf("QueryExperimentTimelineRuns losers = (len=%d, total=%d, totalAll=%d, err=%v)", len(tlRuns), tlTotal, tlTotalAll, err)
+		}
+		tlPage, tlPageTotal, _, err := st.QueryExperimentTimelineRuns(expTL.ID, ExperimentTimelineRunQuery{
+			SortBy:  "realized_pl",
+			SortDir: "desc",
+			Limit:   1,
+			Offset:  0,
+		})
+		if err != nil || tlPageTotal != 2 || len(tlPage) != 1 {
+			t.Fatalf("QueryExperimentTimelineRuns page = (len=%d, total=%d, err=%v)", len(tlPage), tlPageTotal, err)
+		}
+		if err := st.DeleteExperiment(expTL.ID); err != nil {
+			t.Fatalf("DeleteExperiment expTL: %v", err)
 		}
 
 		// DeleteExperiment cascades to ledger and equity points

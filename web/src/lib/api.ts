@@ -897,6 +897,7 @@ export interface BatchUpdateExperimentTagsResult {
 }
 
 export interface ExperimentListQuery {
+  q?: string
   status?: string
   tags?: string[]
   min_trades?: number
@@ -958,6 +959,7 @@ export interface ExperimentTimelineQuery {
   trade_group_id?: number
   limit?: number
   offset?: number
+  include_summary?: boolean
   include_chart_trades?: boolean
 }
 
@@ -1681,6 +1683,41 @@ export const api = {
     const qs = params.toString()
     return request<Experiment[]>(`/api/experiments${qs ? `?${qs}` : ''}`)
   },
+  getExperimentsPage: async (
+    q: ExperimentListQuery = {},
+  ): Promise<{ items: Experiment[]; total: number }> => {
+    const params = new URLSearchParams()
+    for (const [k, v] of Object.entries(q)) {
+      if (k === 'tags') {
+        if (Array.isArray(v) && v.length > 0) {
+          params.set('tags', v.join(','))
+        }
+        continue
+      }
+      if (v !== undefined && v !== '' && v !== 'all') params.set(k, String(v))
+    }
+    const qs = params.toString()
+    const res = await fetch(`/api/experiments${qs ? `?${qs}` : ''}`, {
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!res.ok) {
+      const text = await res.text()
+      let message = text
+      try {
+        const parsed = JSON.parse(text) as { error?: string; message?: string }
+        if (parsed.error) message = parsed.error
+        else if (parsed.message) message = parsed.message
+      } catch {
+        // keep raw text
+      }
+      throw new Error(message || `Request failed with status ${res.status}`)
+    }
+    const items = (await res.json()) as Experiment[]
+    const rawTotal = res.headers.get('X-Total-Count')
+    const parsedTotal = rawTotal != null ? Number.parseInt(rawTotal, 10) : Number.NaN
+    const total = Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : items.length
+    return { items, total }
+  },
   getExperimentTags: () => request<ExperimentTagCount[]>('/api/experiment-tags'),
   createExperiment: (payload: CreateExperimentPayload) =>
     request<Experiment>('/api/experiments', {
@@ -1753,6 +1790,7 @@ export const api = {
     }
     if (params?.limit != null) query.set('limit', String(params.limit))
     if (params?.offset != null) query.set('offset', String(params.offset))
+    if (params?.include_summary === false) query.set('include_summary', 'false')
     if (params?.include_chart_trades) query.set('include_chart_trades', 'true')
     const qs = query.toString()
     return request<ExperimentTimeline>(`/api/experiments/${id}/timeline${qs ? `?${qs}` : ''}`)

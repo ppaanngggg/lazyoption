@@ -161,6 +161,7 @@ func summarizeExperiment(exp app.ExperimentDetail, includeCurve, includeSnapshot
 type listExperimentsInput struct {
 	Limit     int      `json:"limit,omitempty" jsonschema:"Maximum experiments to return (default 20, max 100)"`
 	Offset    int      `json:"offset,omitempty" jsonschema:"Pagination offset"`
+	Search    string   `json:"search,omitempty" jsonschema:"Optional case-insensitive keyword search matching experiment name, date range, tag, or snapshotted strategy name/symbol"`
 	Status    string   `json:"status,omitempty" jsonschema:"Optional status filter: all (default), completed, running, queued, or failed"`
 	Tags      []string `json:"tags,omitempty" jsonschema:"Optional tag filter with AND semantics (only return experiments having ALL specified tags; normalized lowercase)"`
 	MinTrades int      `json:"min_trades,omitempty" jsonschema:"Only return experiments with at least this many closed trades (count; excludes legacy runs without extended metrics). Use to avoid small-sample rankings."`
@@ -257,6 +258,7 @@ type experimentTimelineInput struct {
 	TradeGroupID       int64  `json:"trade_group_id,omitempty" jsonschema:"Optional trade group ID to locate its exact lifecycle entry"`
 	Limit              int    `json:"limit,omitempty" jsonschema:"Maximum lifecycle entries per page (default 50, max 200)"`
 	Offset             int    `json:"offset,omitempty" jsonschema:"Pagination offset"`
+	IncludeSummary     *bool  `json:"include_summary,omitempty" jsonschema:"Include aggregate trade summary and benchmark metrics (default true; set false for fast SQL-pushed pagination)"`
 	IncludeChartTrades bool   `json:"include_chart_trades,omitempty" jsonschema:"Include compact per-trade chart summaries for all trades (default false to save context)"`
 }
 
@@ -318,6 +320,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			offset = 0
 		}
 		list, total, err := svc.QueryExperimentsPage(store.ExperimentListQuery{
+			Search:    in.Search,
 			Status:    in.Status,
 			Tags:      in.Tags,
 			MinTrades: in.MinTrades,
@@ -451,6 +454,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			TradeGroupID:       in.TradeGroupID,
 			Limit:              in.Limit,
 			Offset:             in.Offset,
+			IncludeSummary:     in.IncludeSummary,
 			IncludeChartTrades: in.IncludeChartTrades,
 		})
 		if err != nil {

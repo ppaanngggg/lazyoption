@@ -171,6 +171,35 @@ func TestExperimentMetadataTagsAndBatchOperations(t *testing.T) {
 	if len(filtered) != 1 || filtered[0].ID != e1.ID {
 		t.Fatalf("expected only e1 for tags=spy,baseline, got %+v", filtered)
 	}
+	if gotTotal := rr.Header().Get("X-Total-Count"); gotTotal != "1" {
+		t.Fatalf("X-Total-Count = %q, want 1", gotTotal)
+	}
+
+	// GET /api/experiments?q=renamed&status=completed pushes search & status to SQLite and reports X-Total-Count.
+	rr = doReq(http.MethodGet, "/api/experiments?q=renamed&status=completed&limit=1&offset=0", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET search+status experiments = %d: %s", rr.Code, rr.Body.String())
+	}
+	filtered = nil
+	if err := json.Unmarshal(rr.Body.Bytes(), &filtered); err != nil {
+		t.Fatalf("decode search filtered: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].ID != e1.ID || rr.Header().Get("X-Total-Count") != "1" {
+		t.Fatalf("unexpected search+status response: %+v, X-Total-Count=%q", filtered, rr.Header().Get("X-Total-Count"))
+	}
+
+	// Pagination reports full X-Total-Count even when limit < total.
+	rr = doReq(http.MethodGet, "/api/experiments?limit=1&offset=0", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET paginated experiments = %d: %s", rr.Code, rr.Body.String())
+	}
+	filtered = nil
+	if err := json.Unmarshal(rr.Body.Bytes(), &filtered); err != nil {
+		t.Fatalf("decode paginated: %v", err)
+	}
+	if len(filtered) != 1 || rr.Header().Get("X-Total-Count") != "2" {
+		t.Fatalf("expected 1 row with X-Total-Count=2, got len=%d X-Total-Count=%q", len(filtered), rr.Header().Get("X-Total-Count"))
+	}
 
 	// POST /api/experiments/batch-tags adds and removes tags across both experiments.
 	rr = doReq(http.MethodPost, "/api/experiments/batch-tags", map[string]any{

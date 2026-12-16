@@ -276,6 +276,15 @@ func (r *ReplayStore) ListSignals(f SignalFilter) ([]SignalRecord, error) {
 	var indices []int
 	if f.RunID != nil {
 		indices = r.signalsByRun[*f.RunID]
+	} else if len(f.RunIDs) > 0 {
+		seen := make(map[int64]struct{}, len(f.RunIDs))
+		for _, rid := range f.RunIDs {
+			if _, ok := seen[rid]; ok {
+				continue
+			}
+			seen[rid] = struct{}{}
+			indices = append(indices, r.signalsByRun[rid]...)
+		}
 	} else {
 		indices = make([]int, len(r.signals))
 		for i := range r.signals {
@@ -419,6 +428,21 @@ func (r *ReplayStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 
 	stFilter := strings.ToLower(strings.TrimSpace(f.Status))
 	symUpper := strings.ToUpper(strings.TrimSpace(f.Symbol))
+	intentFilter := strings.ToLower(strings.TrimSpace(f.OrderIntent))
+	var tgSet map[int64]struct{}
+	if len(f.TradeGroupIDs) > 0 {
+		tgSet = make(map[int64]struct{}, len(f.TradeGroupIDs))
+		for _, id := range f.TradeGroupIDs {
+			tgSet[id] = struct{}{}
+		}
+	}
+	var runSet map[int64]struct{}
+	if len(f.RunIDs) > 0 {
+		runSet = make(map[int64]struct{}, len(f.RunIDs))
+		for _, id := range f.RunIDs {
+			runSet[id] = struct{}{}
+		}
+	}
 
 	matchOrder := func(o TradeOrderRecord) bool {
 		if f.BrokerAccountID != nil && (o.BrokerAccountID == nil || *o.BrokerAccountID != *f.BrokerAccountID) {
@@ -429,6 +453,31 @@ func (r *ReplayStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 		}
 		if f.TradeGroupID != nil && (o.TradeGroupID == nil || *o.TradeGroupID != *f.TradeGroupID) {
 			return false
+		}
+		if tgSet != nil {
+			if o.TradeGroupID == nil {
+				return false
+			}
+			if _, ok := tgSet[*o.TradeGroupID]; !ok {
+				return false
+			}
+		}
+		if runSet != nil {
+			if o.RunID == nil {
+				return false
+			}
+			if _, ok := runSet[*o.RunID]; !ok {
+				return false
+			}
+		}
+		if intentFilter == "close" {
+			if !strings.EqualFold(o.OrderIntent, "close") {
+				return false
+			}
+		} else if intentFilter == "open" {
+			if strings.EqualFold(o.OrderIntent, "close") {
+				return false
+			}
 		}
 		if stFilter != "" && stFilter != "all" {
 			if stFilter == "active" {
@@ -860,6 +909,13 @@ func (r *ReplayStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, e
 	defer r.mu.RUnlock()
 
 	stFilter := strings.ToLower(strings.TrimSpace(f.Status))
+	var openOrderSet map[int64]struct{}
+	if len(f.OpenOrderIDs) > 0 {
+		openOrderSet = make(map[int64]struct{}, len(f.OpenOrderIDs))
+		for _, id := range f.OpenOrderIDs {
+			openOrderSet[id] = struct{}{}
+		}
+	}
 
 	matchGroup := func(g TradeGroupRecord) bool {
 		if f.BrokerAccountID != nil && (g.BrokerAccountID == nil || *g.BrokerAccountID != *f.BrokerAccountID) {
@@ -867,6 +923,14 @@ func (r *ReplayStore) ListTradeGroups(f TradeGroupFilter) ([]TradeGroupRecord, e
 		}
 		if f.StrategyID != nil && (g.StrategyID == nil || *g.StrategyID != *f.StrategyID) {
 			return false
+		}
+		if openOrderSet != nil {
+			if g.OpenOrderID == nil {
+				return false
+			}
+			if _, ok := openOrderSet[*g.OpenOrderID]; !ok {
+				return false
+			}
 		}
 		if stFilter != "" && stFilter != "all" {
 			if stFilter == "active" {
