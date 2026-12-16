@@ -341,9 +341,10 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     queryFn: () => api.getAccountStrategies(),
   })
 
-  // When statusFilter === 'open', fetch unfiltered status from SQLite and match all active
-  // working statuses client-side so partially_filled / pending / submitting / accepted / new are never hidden.
-  const backendStatusFilter = statusFilter && statusFilter !== 'open' ? statusFilter : undefined
+  // Push down status=active to SQLite when filtering for "Open" orders so working GTC orders
+  // older than the default 200-row window are never dropped, while keeping client-side
+  // isWorkingOrderStatus in useMemo as defense-in-depth.
+  const backendStatusFilter = statusFilter === 'open' ? 'active' : statusFilter || undefined
 
   const ordersQuery = useQuery({
     queryKey: queryKeys.orders(selectedAccountId, selectedStrategyId, backendStatusFilter ?? ''),
