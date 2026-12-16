@@ -132,6 +132,20 @@ func EvaluateStrategySpec(
 					}
 				}
 			}
+		} else if inferredStruct != "calendar_spread" && len(chosen) > 0 {
+			// For same-expiration multi-leg structures (e.g. iron_condor, iron_butterfly,
+			// strangle, straddle), independent legs sharing the same DTE range must stay
+			// on the same expiration rather than mixing different expirations across wings.
+			for _, prev := range chosen {
+				if leg.DTE.Min == prev.spec.DTE.Min && leg.DTE.Max == prev.spec.DTE.Max {
+					if ed, exists := enrichedByExp[prev.exp]; exists {
+						matchingExps = []expData{ed}
+					} else {
+						return
+					}
+					break
+				}
+			}
 		}
 
 		for _, ed := range matchingExps {

@@ -578,6 +578,8 @@ func (e *Executor) evaluateTradeGroupExit(
 		EntryNetCredit:   tg.EntryCredit,
 		CloseCost:        markCost,
 		HasCloseQuote:    hasQuote,
+		CloseNaturalCost: closeNatural,
+		HasCloseNatural:  hasQuote,
 		UnderlyingSpot:   spot,
 		ShortPutStrikes:  shortPuts,
 		ShortCallStrikes: shortCalls,

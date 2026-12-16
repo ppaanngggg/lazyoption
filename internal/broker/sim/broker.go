@@ -191,31 +191,86 @@ func (b *Broker) GetBalances(ctx context.Context, _ string) (broker.Balance, err
 }
 
 // GetPositions returns current non-zero equity and option positions.
-func (b *Broker) GetPositions(_ context.Context, _ string) ([]broker.Position, error) {
+func (b *Broker) GetPositions(ctx context.Context, _ string) ([]broker.Position, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	var eqQuotes map[string]float64
+	if len(b.equities) > 0 && b.md != nil {
+		syms := make([]string, 0, len(b.equities))
+		for sym, eq := range b.equities {
+			if math.Abs(eq.quantity) >= 1e-9 {
+				syms = append(syms, sym)
+			}
+		}
+		if len(syms) > 0 {
+			eqQuotes, _ = b.md.GetQuotes(ctx, syms)
+		}
+	}
 
 	out := make([]broker.Position, 0, len(b.equities)+len(b.options))
 	for _, eq := range b.equities {
 		if math.Abs(eq.quantity) < 1e-9 {
 			continue
 		}
+		avgEntry := math.Abs(eq.costBasis / eq.quantity)
+		curPx := 0.0
+		if eqQuotes != nil {
+			curPx = eqQuotes[eq.symbol]
+		}
+		mktVal := eq.costBasis
+		if curPx > 0 {
+			mktVal = eq.quantity * curPx
+		}
+		upl := roundSimMoney(mktVal - eq.costBasis)
+		uplPct := 0.0
+		if denom := math.Abs(eq.costBasis); denom > 1e-9 {
+			uplPct = math.Round((upl/denom)*10000) / 100
+		}
 		out = append(out, broker.Position{
-			Symbol:       eq.symbol,
-			Quantity:     eq.quantity,
-			CostBasis:    eq.costBasis,
-			DateAcquired: eq.dateAcq,
+			Symbol:          eq.symbol,
+			Quantity:        eq.quantity,
+			CostBasis:       roundSimMoney(eq.costBasis),
+			AvgEntryPrice:   math.Round(avgEntry*10000) / 10000,
+			CurrentPrice:    math.Round(curPx*10000) / 10000,
+			MarketValue:     roundSimMoney(mktVal),
+			UnrealizedPL:    upl,
+			UnrealizedPLPct: uplPct,
+			DateAcquired:    eq.dateAcq,
 		})
+	}
+
+	var chainCache map[string]map[string]broker.OptionContract
+	if len(b.options) > 0 {
+		chainCache = make(map[string]map[string]broker.OptionContract)
 	}
 	for _, op := range b.options {
 		if op.quantity == 0 {
 			continue
 		}
+		avgEntry := math.Abs(op.costBasis) / (math.Abs(float64(op.quantity)) * 100.0)
+		mark := b.lookupOptionMarkLocked(ctx, chainCache, op)
+		curPx := 0.0
+		mktVal := op.costBasis
+		if mark >= 0 {
+			curPx = mark
+			mktVal = float64(op.quantity) * mark * 100.0
+		}
+		upl := roundSimMoney(mktVal - op.costBasis)
+		uplPct := 0.0
+		if denom := math.Abs(op.costBasis); denom > 1e-9 {
+			uplPct = math.Round((upl/denom)*10000) / 100
+		}
 		out = append(out, broker.Position{
-			Symbol:       op.symbol,
-			Quantity:     float64(op.quantity),
-			CostBasis:    op.costBasis,
-			DateAcquired: op.dateAcq,
+			Symbol:          op.symbol,
+			Quantity:        float64(op.quantity),
+			CostBasis:       roundSimMoney(op.costBasis),
+			AvgEntryPrice:   math.Round(avgEntry*10000) / 10000,
+			CurrentPrice:    math.Round(curPx*10000) / 10000,
+			MarketValue:     roundSimMoney(mktVal),
+			UnrealizedPL:    upl,
+			UnrealizedPLPct: uplPct,
+			DateAcquired:    op.dateAcq,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -661,13 +716,10 @@ func (b *Broker) positionReservedCollateralLocked(ctx context.Context) (float64,
 		callCollateral, usedCovered := sideCollateralWithCovered(calls, "call", spot, coveredContracts)
 		uncoveredShares[k.underlying] -= float64(usedCovered * 100)
 
-		// If both put spread and call spread exist (Iron Condor), collateral is max of the two sides
-		// when neither side has naked short legs.
-		if hasSpread(puts) && hasSpread(calls) && !hasNakedShort(puts) && !hasNakedShort(calls) {
-			totalReserved += math.Max(putCollateral, callCollateral)
-		} else {
-			totalReserved += putCollateral + callCollateral
-		}
+		// Same-underlying, same-expiration put and call short exposures (Iron Condor,
+		// Iron Butterfly, Short Strangle, Short Straddle) cannot both expire ITM
+		// simultaneously, so collateral only needs to cover the larger side.
+		totalReserved += combineTwoSidedCollateral(putCollateral, callCollateral, puts, calls)
 	}
 
 	return totalReserved, uncoveredShares
@@ -806,28 +858,36 @@ func sideCollateralWithCovered(legs []*optionPos, optType string, spot float64, 
 	return collateral, usedCovered
 }
 
-func hasSpread(legs []*optionPos) bool {
-	hasShort, hasLong := false, false
-	for _, l := range legs {
-		if l.quantity < 0 {
-			hasShort = true
-		} else if l.quantity > 0 {
-			hasLong = true
-		}
+func combineTwoSidedCollateral(putCol, callCol float64, puts, calls []*optionPos) float64 {
+	if putCol > 0 && callCol > 0 && legsShareExpiration(puts, calls) {
+		return math.Max(putCol, callCol)
 	}
-	return hasShort && hasLong
+	return putCol + callCol
 }
 
-func hasNakedShort(legs []*optionPos) bool {
-	shortTotal, longTotal := 0, 0
-	for _, l := range legs {
-		if l.quantity < 0 {
-			shortTotal += -l.quantity
-		} else if l.quantity > 0 {
-			longTotal += l.quantity
+func legsShareExpiration(puts, calls []*optionPos) bool {
+	exp := ""
+	for _, l := range puts {
+		if l.expiration == "" {
+			return false
+		}
+		if exp == "" {
+			exp = l.expiration
+		} else if l.expiration != exp {
+			return false
 		}
 	}
-	return shortTotal > longTotal
+	for _, l := range calls {
+		if l.expiration == "" {
+			return false
+		}
+		if exp == "" {
+			exp = l.expiration
+		} else if l.expiration != exp {
+			return false
+		}
+	}
+	return exp != ""
 }
 
 func (b *Broker) reducesExistingOptionsOnlyLocked(legs []broker.OrderLeg) bool {
@@ -907,12 +967,7 @@ func (b *Broker) orderRequiredBPLocked(ctx context.Context, req broker.OrderRequ
 	if uncoveredShares != nil && usedCovered > 0 {
 		uncoveredShares[underlyingSym] -= float64(usedCovered * 100)
 	}
-	var colReq float64
-	if hasSpread(puts) && hasSpread(calls) && !hasNakedShort(puts) && !hasNakedShort(calls) {
-		colReq = math.Max(putCol, callCol)
-	} else {
-		colReq = putCol + callCol
-	}
+	colReq := combineTwoSidedCollateral(putCol, callCol, puts, calls)
 
 	debitReq := 0.0
 	if isDebitOrder(req) {
@@ -977,10 +1032,7 @@ func estimateOrderCollateral(req broker.OrderRequest) float64 {
 	}
 	putCol := sideCollateral(puts, "put", 0, 0)
 	callCol := sideCollateral(calls, "call", 0, 0)
-	if hasSpread(puts) && hasSpread(calls) && !hasNakedShort(puts) && !hasNakedShort(calls) {
-		return math.Max(putCol, callCol)
-	}
-	return putCol + callCol
+	return combineTwoSidedCollateral(putCol, callCol, puts, calls)
 }
 
 func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool, error) {

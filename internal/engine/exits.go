@@ -7,17 +7,19 @@ import (
 
 // ExitState holds the current mark-to-market state of an open TradeGroup for pure-function exit evaluation.
 type ExitState struct {
-	EntryNetCredit      float64 // per-share USD (>0 for credit, <0 for debit)
-	CloseCost           float64 // per-share USD cost to close (>0 means paying debit to close, <0 means receiving credit)
-	HasCloseQuote       bool    // true if option chain quotes for close valuation are available
-	PeakProfitFrac      float64 // highest profit fraction achieved since entry (for trailing_stop / breakeven)
-	UnderlyingSpot      float64 // current underlying price
-	ShortPutStrikes     []float64
-	ShortCallStrikes    []float64
-	MaxShortAbsDelta    float64 // max |delta| among short legs
-	RemainingDTE        int
-	MinutesToClose      float64 // minutes remaining until NYSE session close (accounts for early-close days)
-	HasTimeToClose      bool
+	EntryNetCredit   float64 // per-share USD (>0 for credit, <0 for debit)
+	CloseCost        float64 // per-share USD cost to close (>0 means paying debit to close, <0 means receiving credit)
+	HasCloseQuote    bool    // true if option chain quotes for close valuation are available
+	CloseNaturalCost float64 // optional natural (ask-to-buy / bid-to-sell) per-share close cost
+	HasCloseNatural  bool    // true if CloseNaturalCost is populated
+	PeakProfitFrac   float64 // highest profit fraction achieved since entry (for trailing_stop / breakeven)
+	UnderlyingSpot   float64 // current underlying price
+	ShortPutStrikes  []float64
+	ShortCallStrikes []float64
+	MaxShortAbsDelta float64 // max |delta| among short legs
+	RemainingDTE     int
+	MinutesToClose   float64 // minutes remaining until NYSE session close (accounts for early-close days)
+	HasTimeToClose   bool
 }
 
 // ExitDecision describes the outcome of EvaluateExitRules.
@@ -42,6 +44,18 @@ func (s ExitState) ProfitFraction() (float64, bool) {
 		return 0, false
 	}
 	return (s.EntryNetCredit - s.CloseCost) / basis, true
+}
+
+// NaturalProfitFraction returns the realized-if-closed profit fraction evaluated at natural bid/ask.
+func (s ExitState) NaturalProfitFraction() (float64, bool) {
+	if !s.HasCloseNatural {
+		return 0, false
+	}
+	basis := math.Abs(s.EntryNetCredit)
+	if basis <= 1e-9 {
+		return 0, false
+	}
+	return (s.EntryNetCredit - s.CloseNaturalCost) / basis, true
 }
 
 // exitRulePriority returns the urgency rank of an exit trigger type.
@@ -131,14 +145,23 @@ func EvaluateExitRules(rules []ExitRuleSpec, state ExitState) ExitDecision {
 		}
 		switch t.Type {
 		case "profit_pct":
-			if hasPL && plFrac >= t.Value-1e-9 {
+			// Market take-profit orders execute at natural bid/ask, so evaluate against
+			// CloseNaturalCost when available to prevent wide spreads or zero-bid quotes
+			// from triggering a losing market fill.
+			tpFrac, tpHasPL := plFrac, hasPL
+			if rule.OrderType == "market" {
+				if natFrac, ok := state.NaturalProfitFraction(); ok {
+					tpFrac, tpHasPL = natFrac, true
+				}
+			}
+			if tpHasPL && tpFrac >= t.Value-1e-9 {
 				consider(rule, ExitDecision{
 					Triggered:   true,
 					RuleName:    rule.Name,
 					TriggerType: t.Type,
 					OrderType:   rule.OrderType,
 					CloseReason: "auto_tp",
-					Detail:      fmt.Sprintf("profit %.1f%% >= target %.1f%%", plFrac*100, t.Value*100),
+					Detail:      fmt.Sprintf("profit %.1f%% >= target %.1f%%", tpFrac*100, t.Value*100),
 				})
 			}
 

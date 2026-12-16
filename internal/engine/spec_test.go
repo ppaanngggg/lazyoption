@@ -498,3 +498,91 @@ func TestEntryConcession_Fallback_ProfitPct_And_RatioStructures(t *testing.T) {
 		t.Fatal("expected bull_put_spread with profit_pct=1.50 to fail validation")
 	}
 }
+
+func TestAssembleSpec_IronCondorLocksSameExpirationAcrossWings(t *testing.T) {
+	spec, err := BuildPreset("iron_condor", PresetOptions{
+		Symbols:   []string{"SPY"},
+		MinDTE:    5,
+		MaxDTE:    7,
+		MinDelta:  0.10,
+		MaxDelta:  0.25,
+		WingWidth: 10,
+	})
+	if err != nil {
+		t.Fatalf("BuildPreset: %v", err)
+	}
+	now := time.Date(2025, 2, 4, 15, 30, 0, 0, time.UTC)
+	chains := map[string][]broker.OptionContract{
+		"2025-02-10": {
+			{Symbol: "SPY   250210P00578000", Underlying: "SPY", OptionType: "put", Strike: 578, ExpirationDate: "2025-02-10", Bid: 0.34, Ask: 0.36, Volume: 10},
+			{Symbol: "SPY   250210P00588000", Underlying: "SPY", OptionType: "put", Strike: 588, ExpirationDate: "2025-02-10", Bid: 1.18, Ask: 1.22, Volume: 10},
+			{Symbol: "SPY   250210C00612000", Underlying: "SPY", OptionType: "call", Strike: 612, ExpirationDate: "2025-02-10", Bid: 1.08, Ask: 1.12, Volume: 10},
+			{Symbol: "SPY   250210C00622000", Underlying: "SPY", OptionType: "call", Strike: 622, ExpirationDate: "2025-02-10", Bid: 0.24, Ask: 0.26, Volume: 10},
+		},
+		"2025-02-11": {
+			{Symbol: "SPY   250211P00578000", Underlying: "SPY", OptionType: "put", Strike: 578, ExpirationDate: "2025-02-11", Bid: 0.44, Ask: 0.46, Volume: 10},
+			{Symbol: "SPY   250211P00588000", Underlying: "SPY", OptionType: "put", Strike: 588, ExpirationDate: "2025-02-11", Bid: 1.38, Ask: 1.42, Volume: 10},
+			{Symbol: "SPY   250211C00612000", Underlying: "SPY", OptionType: "call", Strike: 612, ExpirationDate: "2025-02-11", Bid: 1.28, Ask: 1.32, Volume: 10},
+			{Symbol: "SPY   250211C00622000", Underlying: "SPY", OptionType: "call", Strike: 622, ExpirationDate: "2025-02-11", Bid: 0.30, Ask: 0.32, Volume: 10},
+		},
+	}
+
+	cands, err := EvaluateStrategySpec(spec, "SPY", MarketContext{
+		Now:             now,
+		UnderlyingPrice: 600.0,
+		RiskFreeRate:    0.045,
+	}, chains)
+	if err != nil {
+		t.Fatalf("AssembleCandidates: %v", err)
+	}
+	if len(cands) == 0 {
+		t.Fatal("expected at least 1 iron_condor candidate")
+	}
+	for i, cand := range cands {
+		exp0 := cand.Legs[0].Expiration
+		for _, leg := range cand.Legs[1:] {
+			if leg.Expiration != exp0 {
+				t.Fatalf("candidate[%d] mixed expirations across wings: %s vs %s", i, exp0, leg.Expiration)
+			}
+		}
+		if cand.Collateral > 1000.01 {
+			t.Fatalf("candidate[%d] unexpected collateral %.2f for $10-wide iron_condor", i, cand.Collateral)
+		}
+	}
+}
+
+func TestEvaluateExitRules_MarketTakeProfitUsesNaturalCost(t *testing.T) {
+	mktTP := []ExitRuleSpec{
+		{Name: "TP 50%", Trigger: ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "market"},
+	}
+	limTP := []ExitRuleSpec{
+		{Name: "TP 50%", Trigger: ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"},
+	}
+
+	// Wide spread / zero-bid snapshot: mid implies 67% profit, but natural close cost is $2.18 (a loss).
+	wideState := ExitState{
+		EntryNetCredit:   1.77,
+		CloseCost:        0.585,
+		HasCloseQuote:    true,
+		CloseNaturalCost: 2.18,
+		HasCloseNatural:  true,
+	}
+	if dec := EvaluateExitRules(mktTP, wideState); dec.Triggered {
+		t.Fatalf("market TP must NOT trigger when natural close cost is a loss, got %+v", dec)
+	}
+	if dec := EvaluateExitRules(limTP, wideState); !dec.Triggered {
+		t.Fatalf("limit TP should still evaluate against CloseCost (mid), got %+v", dec)
+	}
+
+	// When natural close cost itself achieves >= 50% profit, market TP triggers normally.
+	goodState := ExitState{
+		EntryNetCredit:   1.77,
+		CloseCost:        0.80,
+		HasCloseQuote:    true,
+		CloseNaturalCost: 0.85,
+		HasCloseNatural:  true,
+	}
+	if dec := EvaluateExitRules(mktTP, goodState); !dec.Triggered || dec.CloseReason != "auto_tp" {
+		t.Fatalf("expected market TP to trigger when natural close achieves >=50%% profit, got %+v", dec)
+	}
+}

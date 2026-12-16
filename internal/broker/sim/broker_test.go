@@ -2013,3 +2013,75 @@ func TestBroker_PeakCollateralIntradayAcrossStructures(t *testing.T) {
 		t.Fatalf("long call PeakCollateral = %.2f, want 250.00", got)
 	}
 }
+
+func TestSimBroker_ShortStrangleMaxSideCollateralAndPositionMark(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 5, 4, 10, 30, 0, 0, loc)
+	t1 := time.Date(2026, 5, 4, 15, 0, 0, 0, loc)
+	clock := NewClock(t0)
+
+	putSym := "SPY   260511P00600000"
+	callSym := "SPY   260511C00650000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"SPY": 625.0},
+		chains: map[string][]broker.OptionContract{
+			"SPY|2026-05-11": {
+				{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 600, ExpirationDate: "2026-05-11", Bid: 2.00, Ask: 2.10},
+				{Symbol: callSym, Underlying: "SPY", OptionType: "call", Strike: 650, ExpirationDate: "2026-05-11", Bid: 1.50, Ask: 1.60},
+			},
+		},
+	}
+
+	// Put collateral = $60,000, Call collateral = $65,000.
+	// Same-expiration Short Strangle must require max($60k, $65k) = $65,000 (fits in $100k cash),
+	// NOT $60k + $65k = $125,000.
+	b := New(clock, md, Config{InitialCash: 100000, CommissionPerContract: 0})
+	if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: putSym, Quantity: 1},
+			{Action: "sell_to_open", OptionSymbol: callSym, Quantity: 1},
+		},
+	}); err != nil {
+		t.Fatalf("PlaceOrder short strangle should succeed with $100k cash, got err: %v", err)
+	}
+	if _, err := b.Step(ctx, t0); err != nil {
+		t.Fatalf("Step t0: %v", err)
+	}
+
+	// Update quotes so both short legs lose value (profit for short strangle).
+	md.chains["SPY|2026-05-11"] = []broker.OptionContract{
+		{Symbol: putSym, Underlying: "SPY", OptionType: "put", Strike: 600, ExpirationDate: "2026-05-11", Bid: 1.00, Ask: 1.20},
+		{Symbol: callSym, Underlying: "SPY", OptionType: "call", Strike: 650, ExpirationDate: "2026-05-11", Bid: 0.70, Ask: 0.90},
+	}
+	clock.Set(t1)
+
+	positions, err := b.GetPositions(ctx, "sim")
+	if err != nil {
+		t.Fatalf("GetPositions: %v", err)
+	}
+	if len(positions) != 2 {
+		t.Fatalf("expected 2 open positions, got %d", len(positions))
+	}
+	var sumUPL float64
+	for _, pos := range positions {
+		if pos.CurrentPrice <= 0 {
+			t.Fatalf("expected non-zero CurrentPrice for %s, got %+v", pos.Symbol, pos)
+		}
+		if pos.AvgEntryPrice <= 0 {
+			t.Fatalf("expected non-zero AvgEntryPrice for %s, got %+v", pos.Symbol, pos)
+		}
+		if pos.MarketValue == 0 {
+			t.Fatalf("expected non-zero MarketValue for %s, got %+v", pos.Symbol, pos)
+		}
+		sumUPL += pos.UnrealizedPL
+	}
+	bal := b.Summary(ctx)
+	if math.Abs(sumUPL-bal.UnrealizedPL) > 0.05 {
+		t.Fatalf("sum(position.UnrealizedPL)=%.2f != Summary.UnrealizedPL=%.2f", sumUPL, bal.UnrealizedPL)
+	}
+}

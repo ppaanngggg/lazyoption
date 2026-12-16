@@ -706,6 +706,9 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 					log.Printf("executor: failed to mark order #%d rejected: %v", createdOrder.ID, uErr)
 				}
 				warnings = append(warnings, fmt.Sprintf("strategy %d (%s) order rejected: %v", strat.ID, strat.Name, err))
+				if strings.Contains(strings.ToLower(err.Error()), "insufficient") && strings.Contains(strings.ToLower(err.Error()), "buying power") {
+					break
+				}
 				continue
 			}
 
