@@ -82,7 +82,7 @@ func TestSyncOrders_PointLookupFallbackWhenMissingFromListWindow(t *testing.T) {
 	}
 }
 
-func TestHasActiveOrderForAccountContracts_AllowsSameDayReentryAfterCleanClose(t *testing.T) {
+func TestHasActiveOrderForAccountStrategyContracts_AllowsSameDayReentryAndCrossStrategySameSide(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
@@ -90,7 +90,8 @@ func TestHasActiveOrderForAccountContracts_AllowsSameDayReentryAfterCleanClose(t
 	defer st.Close()
 
 	acc, _ := st.CreateBrokerAccount(store.BrokerAccountRecord{Name: "Paper", Provider: "alpaca", Env: "sandbox", AccountID: "PA-1", Token: "tok"})
-	strat, _ := st.CreateStrategy(store.StrategyRecord{Name: "0DTE CSP", Structure: "csp", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}})
+	strat, _ := st.CreateStrategy(store.StrategyRecord{Name: "0DTE CSP A", Structure: "csp", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}})
+	stratB, _ := st.CreateStrategy(store.StrategyRecord{Name: "0DTE CSP B", Structure: "csp", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}})
 	ord, _ := st.CreateTradeOrder(store.TradeOrderRecord{
 		BrokerAccountID: &acc.ID, StrategyID: &strat.ID, BrokerOrderID: "B-1",
 		Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19", ContractKey: "sell:SPY260619P00500000",
@@ -102,9 +103,13 @@ func TestHasActiveOrderForAccountContracts_AllowsSameDayReentryAfterCleanClose(t
 		OpenQuantity: 1, RemainingQuantity: 1, Status: "open",
 	})
 
-	dupOpen, err := st.HasActiveOrderForAccountContracts(acc.ID, "sell:SPY260619P00500000", "2026-06-19")
+	dupOpen, err := st.HasActiveOrderForAccountStrategyContracts(acc.ID, strat.ID, "sell:SPY260619P00500000", "2026-06-19")
 	if err != nil || !dupOpen {
-		t.Fatalf("expected duplicate blocked while trade group is open, got (%v, %v)", dupOpen, err)
+		t.Fatalf("expected duplicate blocked for same strategy while trade group is open, got (%v, %v)", dupOpen, err)
+	}
+	dupOtherStrat, err := st.HasActiveOrderForAccountStrategyContracts(acc.ID, stratB.ID, "sell:SPY260619P00500000", "2026-06-19")
+	if err != nil || dupOtherStrat {
+		t.Fatalf("expected different strategy on same account allowed on same contract_key, got (%v, %v)", dupOtherStrat, err)
 	}
 
 	tg.Status = "closed"
@@ -113,7 +118,7 @@ func TestHasActiveOrderForAccountContracts_AllowsSameDayReentryAfterCleanClose(t
 		t.Fatalf("UpdateTradeGroup: %v", err)
 	}
 
-	dupClosed, err := st.HasActiveOrderForAccountContracts(acc.ID, "sell:SPY260619P00500000", "2026-06-19")
+	dupClosed, err := st.HasActiveOrderForAccountStrategyContracts(acc.ID, strat.ID, "sell:SPY260619P00500000", "2026-06-19")
 	if err != nil || dupClosed {
 		t.Fatalf("expected same-day re-entry allowed after clean close, got (%v, %v)", dupClosed, err)
 	}
@@ -472,13 +477,14 @@ func TestPartialFillOpeningOrder_CreatesAndGrowsTradeGroup(t *testing.T) {
 		t.Fatalf("after partial close 2: got %+v", tgMid)
 	}
 
-	// 3) Remaining 5 contracts of opening order fill (10/10 cumulative avg $2.10) -> OpenQuantity=10, RemainingQuantity=3+5=8, Collateral=3000+5000=8000, EntryCredit=2.10.
+	// 3) Remaining 5 contracts of opening order fill (10/10 cumulative avg $2.10 -> marginal 5 filled @ $2.20).
+	// Blended over remaining 8 open contracts (3 @ $2.00 + 5 @ $2.20): EntryCredit = 17.00 / 8 = $2.125.
 	c2 := 2.10
 	if err := syncTradeGroupOnFillSigned(st, openOrd, "partially_filled", "filled", 10, 2.10, &c2, nowTS, 0); err != nil {
 		t.Fatalf("final fill 10/10: %v", err)
 	}
 	tgFinal, _ := st.GetTradeGroup(tg.ID)
-	if tgFinal.Status != "open" || tgFinal.OpenQuantity != 10 || tgFinal.RemainingQuantity != 8 || math.Abs(tgFinal.Collateral-8000) > 1e-6 || math.Abs(tgFinal.EntryCredit-2.10) > 1e-6 {
+	if tgFinal.Status != "open" || tgFinal.OpenQuantity != 10 || tgFinal.RemainingQuantity != 8 || math.Abs(tgFinal.Collateral-8000) > 1e-6 || math.Abs(tgFinal.EntryCredit-2.125) > 1e-6 {
 		t.Fatalf("after 10/10 fill: got %+v", tgFinal)
 	}
 }
@@ -543,5 +549,218 @@ func TestSuperviseTradeGroup_DeduplicatesOrderSyncWithinTTL(t *testing.T) {
 	}
 	if cb.getOrdersCalls != 2 {
 		t.Fatalf("expected 2 GetOrders calls after TTL expired, got %d", cb.getOrdersCalls)
+	}
+}
+
+func TestLimitExitReprice_SkipsCancelWhenAlignedPriceUnchanged(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	t0 := time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	*nowPtr = t0
+	if sq, ok := st.(*store.SQLiteStore); ok {
+		sq.SetClock(func() time.Time { return *nowPtr })
+	}
+
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name: "Limit SL NoChurn", Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits:   []engine.ExitRuleSpec{{Name: "SL", Trigger: engine.ExitTrigger{Type: "loss_pct", Value: 1.0}, OrderType: "limit"}},
+		},
+	})
+	tg, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-15", OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 1.00, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260515P00500000", Strike: 500, Expiration: "2026-05-15", Quantity: 1}},
+	})
+
+	mock.positions = []broker.Position{{Symbol: "SPY260515P00500000", Quantity: -1}}
+	mock.chains["SPY|2026-05-15"] = []broker.OptionContract{
+		{Symbol: "SPY260515P00500000", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 2.10, Ask: 2.30},
+	}
+
+	// Pass 1 places limit close @ 2.20.
+	res1, _, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || res1.ExitsTriggered != 1 {
+		t.Fatalf("pass 1: res=%+v err=%v", res1, err)
+	}
+
+	// 45s later (>= 30s timeout), quotes are UNCHANGED (mid still 2.20) -> MUST NOT cancel or re-place!
+	*nowPtr = t0.Add(45 * time.Second)
+	res2, _, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || res2.Canceled != 0 || res2.ExitsTriggered != 0 {
+		t.Fatalf("expected 0 cancels and 0 re-submissions when limit price unchanged (2.20), got res=%+v err=%v", res2, err)
+	}
+	orders, _ := st.ListTradeOrders(store.TradeOrderFilter{})
+	if len(orders) != 1 || orders[0].Status != "open" {
+		t.Fatalf("expected original resting order untouched, got %+v", orders)
+	}
+}
+
+func TestPartialFillExit_CancelsRestingOpeningOrderBeforeClosing(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	t0 := time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	*nowPtr = t0
+
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name: "Partial SL", Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits:   []engine.ExitRuleSpec{{Name: "SL", Trigger: engine.ExitTrigger{Type: "loss_pct", Value: 1.0}, OrderType: "market"}},
+		},
+	})
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+
+	// Opening order PART-OPEN-1: 5/10 filled (still "partially_filled" at broker!).
+	openOrd, _ := st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accID, StrategyID: &strat.ID, BrokerOrderID: "PART-OPEN-1",
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-05-15", ContractKey: "sell:SPY260515P00500000",
+		Quantity: 10, FilledQuantity: 5, AvgFillPrice: 1.00, LimitPrice: 1.00, Status: "partially_filled", OrderIntent: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260515P00500000", Strike: 500, Expiration: "2026-05-15", Quantity: 1}},
+	})
+	c1 := 1.00
+	mock.orders["PART-OPEN-1"] = broker.BrokerOrder{
+		ID: "PART-OPEN-1", Status: "partially_filled", Quantity: 10, ExecQuantity: 5, AvgFillPrice: 1.00, NetFillCredit: &c1,
+	}
+	tg, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, StrategyID: &strat.ID, StrategyName: strat.Name, OpenOrderID: &openOrd.ID,
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-05-15", ContractKey: "sell:SPY260515P00500000",
+		OpenQuantity: 5, RemainingQuantity: 5, EntryCredit: 1.00, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260515P00500000", Strike: 500, Expiration: "2026-05-15", Quantity: 1}},
+	})
+
+	mock.positions = []broker.Position{{Symbol: "SPY260515P00500000", Quantity: -5}}
+	mock.chains["SPY|2026-05-15"] = []broker.OptionContract{
+		{Symbol: "SPY260515P00500000", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 2.40, Ask: 2.60},
+	}
+
+	res, _, err := exec.SuperviseTradeGroup(ctx, tg.ID)
+	if err != nil || res.Canceled != 1 || res.ExitsTriggered != 1 {
+		t.Fatalf("expected resting open order canceled=1 and exit triggered=1, got res=%+v err=%v", res, err)
+	}
+	gotOpen, _ := st.GetTradeOrder(openOrd.ID)
+	if gotOpen == nil || gotOpen.Status != "canceled" || gotOpen.FilledQuantity != 5 {
+		t.Fatalf("expected PART-OPEN-1 canceled with FilledQuantity=5 preserved, got %+v", gotOpen)
+	}
+}
+
+func TestSharedContractPreCloseSafetyValve_AndManualClosePreemptsRestingClose(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	t0 := time.Date(2026, 5, 1, 11, 0, 0, 0, time.FixedZone("EDT", -4*3600))
+	*nowPtr = t0
+
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+	strat, _ := st.CreateStrategy(store.StrategyRecord{
+		Name: "Shared Safety", Structure: "csp",
+		Spec: engine.StrategySpec{
+			Symbols: []string{"SPY"},
+			Exits:   []engine.ExitRuleSpec{{Name: "TP", Trigger: engine.ExitTrigger{Type: "profit_pct", Value: 0.50}, OrderType: "limit"}},
+		},
+	})
+
+	// Two TradeGroups each believe they hold -5 contracts, while broker only holds -5 total (drifted!).
+	legs := []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260515P00500000", Strike: 500, Expiration: "2026-05-15", Quantity: 1}}
+	tg1, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-15", OpenQuantity: 5, RemainingQuantity: 5, EntryCredit: 2.00, Status: "open", Legs: legs,
+	})
+	tg2, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, StrategyID: &strat.ID, StrategyName: strat.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-15", OpenQuantity: 5, RemainingQuantity: 5, EntryCredit: 2.00, Status: "open", Legs: legs,
+	})
+
+	mock.positions = []broker.Position{{Symbol: "SPY260515P00500000", Quantity: -5}}
+	mock.chains["SPY|2026-05-15"] = []broker.OptionContract{
+		{Symbol: "SPY260515P00500000", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-15", Bid: 0.40, Ask: 0.60},
+	}
+
+	// TG1 places 5 buy_to_close contracts, consuming all -5 available broker contracts.
+	res1, _, err := exec.SuperviseTradeGroup(ctx, tg1.ID)
+	if err != nil || res1.ExitsTriggered != 1 || res1.DriftBlocked != 0 {
+		t.Fatalf("TG1 close: res=%+v err=%v", res1, err)
+	}
+
+	// TG2 MUST be blocked by the safety valve because TG1's resting close already committed all 5 contracts!
+	res2, _, err := exec.SuperviseTradeGroup(ctx, tg2.ID)
+	if err != nil || res2.ExitsTriggered != 0 || res2.DriftBlocked != 1 {
+		t.Fatalf("TG2 expected DriftBlocked=1 ExitsTriggered=0, got res=%+v err=%v", res2, err)
+	}
+	if _, err := exec.CloseTradeGroup(ctx, tg2.ID, CloseTradeGroupOptions{OrderType: "limit", LimitPrice: 0.55}); !errors.Is(err, ErrInvalidTradeGroupOp) {
+		t.Fatalf("manual CloseTradeGroup on TG2 expected drift block ErrInvalidTradeGroupOp, got %v", err)
+	}
+
+	// Manual CloseTradeGroup on TG1 preempts/cancels TG1's resting auto-TP limit close and places the manual close!
+	manualOrd, err := exec.CloseTradeGroup(ctx, tg1.ID, CloseTradeGroupOptions{OrderType: "limit", LimitPrice: 0.65})
+	if err != nil || manualOrd.Status != "open" || math.Abs(manualOrd.LimitPrice-0.65) > 1e-6 {
+		t.Fatalf("manual CloseTradeGroup on TG1 expected preempt + new order @ 0.65, got (%+v, %v)", manualOrd, err)
+	}
+	tg1Orders, _ := st.ListTradeOrders(store.TradeOrderFilter{TradeGroupID: &tg1.ID, SortDir: "asc"})
+	if len(tg1Orders) != 2 || tg1Orders[0].Status != "canceled" || tg1Orders[1].Status != "open" {
+		t.Fatalf("expected old close canceled and new manual close open, got %+v", tg1Orders)
+	}
+}
+
+func TestDebitMarkTradeGroup_LateFillReopenClearsCloseReason_AndPositionZeroJSON(t *testing.T) {
+	exec, st, _ := setupExecutorUnitTest(t)
+
+	// 1) Debit MarkTradeGroup: long call opened at -$2.00 debit, manually marked closed at $3.00 -> +$100 profit!
+	debitTG, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		Symbol: "SPY", Structure: "long_call", Expiration: "2026-06-19",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: -2.00, Collateral: 200, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "buy", OptionType: "call", ContractSymbol: "SPY260619C00500000", Strike: 500, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup debit: %v", err)
+	}
+	markedDebit, err := exec.MarkTradeGroup(debitTG.ID, MarkTradeGroupInput{
+		Status:     "closed",
+		ClosePrice: 3.00,
+	})
+	if err != nil || markedDebit.Status != "closed" || math.Abs(markedDebit.RealizedPL-100.0) > 1e-6 {
+		t.Fatalf("debit MarkTradeGroup($2 -> $3) = (%+v, %v), want RealizedPL=+100.0", markedDebit, err)
+	}
+
+	// 2) Reopening a closed partial-fill TradeGroup on late fill computes marginal EntryCredit & clears CloseReason.
+	openOrd, _ := st.CreateTradeOrder(store.TradeOrderRecord{
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19", ContractKey: "sell:SPY260619P00500000",
+		Quantity: 10, FilledQuantity: 5, AvgFillPrice: 2.00, Status: "partially_filled", OrderIntent: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260619P00500000", Strike: 500, Quantity: 1}},
+	})
+	nowTS := "2026-06-10T15:00:00Z"
+	c1 := 2.00
+	_ = syncTradeGroupOnFillSigned(st, openOrd, "open", "partially_filled", 5, 2.00, &c1, nowTS, 0)
+	tg, _ := st.GetTradeGroupByOpenOrderID(openOrd.ID)
+	closeOrd := store.TradeOrderRecord{ID: 888, TradeGroupID: &tg.ID, OrderIntent: "close", OrderType: "limit", Quantity: 5, TriggerSource: "auto_tp"}
+	_ = syncTradeGroupOnFill(st, closeOrd, "open", "filled", 5, 1.00, nowTS, 0)
+	closedTG, _ := st.GetTradeGroup(tg.ID)
+	if closedTG.Status != "closed" || closedTG.CloseReason != "take_profit" || closedTG.ClosedAt == nil {
+		t.Fatalf("expected closed group with CloseReason=take_profit, got %+v", closedTG)
+	}
+
+	// Remaining 5 contracts fill at $2.40 (cumulative 10-lot avg = $2.20).
+	c2 := 2.20
+	if err := syncTradeGroupOnFillSigned(st, openOrd, "partially_filled", "filled", 10, 2.20, &c2, "2026-06-10T15:05:00Z", 0); err != nil {
+		t.Fatalf("late fill reopen: %v", err)
+	}
+	reopened, _ := st.GetTradeGroup(tg.ID)
+	if reopened.Status != "open" || reopened.CloseReason != "" || reopened.ClosedAt != nil || reopened.RemainingQuantity != 5 || math.Abs(reopened.EntryCredit-2.40) > 1e-6 {
+		t.Fatalf("expected reopened group with CloseReason=\"\", ClosedAt=nil, Remaining=5, EntryCredit=2.40, got %+v", reopened)
+	}
+
+	// 3) broker.Position serializes zero numeric fields explicitly without omitempty.
+	rawPos, err := json.Marshal(broker.Position{Symbol: "SPY260619P00500000", Quantity: -1})
+	if err != nil {
+		t.Fatalf("json.Marshal Position: %v", err)
+	}
+	var posMap map[string]any
+	_ = json.Unmarshal(rawPos, &posMap)
+	for _, field := range []string{"avg_entry_price", "current_price", "market_value", "unrealized_pl", "unrealized_pl_pct"} {
+		if _, exists := posMap[field]; !exists {
+			t.Fatalf("expected zero field %q present in Position JSON: %s", field, string(rawPos))
+		}
 	}
 }

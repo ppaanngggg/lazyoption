@@ -458,6 +458,26 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 				sides[contract] = -1
 			}
 		}
+		if workingOrders, oErr := e.store.ListTradeOrders(store.TradeOrderFilter{
+			BrokerAccountID: acct.BrokerAccountID,
+			Status:          "active",
+			Limit:           500,
+		}); oErr == nil {
+			for _, wo := range workingOrders {
+				if strings.EqualFold(wo.OrderIntent, "close") {
+					continue
+				}
+				for _, leg := range wo.Legs {
+					contract := normalizeOCCContract(leg.ContractSymbol)
+					side := legOpenSide(leg.Action)
+					if contract != "" && side != 0 {
+						if _, exists := sides[contract]; !exists {
+							sides[contract] = side
+						}
+					}
+				}
+			}
+		}
 
 		rt := &accountRuntime{
 			acct:          acct,
@@ -604,7 +624,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 			var dup bool
 			var err error
 			if rt.acct.BrokerAccountID != nil {
-				dup, err = e.store.HasActiveOrderForAccountContracts(*rt.acct.BrokerAccountID, sigKey, today)
+				dup, err = e.store.HasActiveOrderForAccountStrategyContracts(*rt.acct.BrokerAccountID, strat.ID, sigKey, today)
 			} else {
 				dup, err = e.store.HasActiveOrderForContracts(strat.ID, sigKey, today)
 			}
@@ -924,16 +944,19 @@ func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.Trade
 		return nil, err
 	}
 
-	if err := client.CancelOrder(ctx, creds.AccountID, ord.BrokerOrderID); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
-	}
-	if err := e.store.UpdateTradeOrderStatus(ord.ID, "pending_cancel", ord.FilledQuantity, ord.AvgFillPrice, ""); err != nil {
-		return nil, err
-	}
 	var accIDPtr *int64
 	if acc != nil {
 		idCopy := acc.ID
 		accIDPtr = &idCopy
+	}
+	if err := client.CancelOrder(ctx, creds.AccountID, ord.BrokerOrderID); err != nil {
+		if _, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, e.now().UTC().Format(time.RFC3339)); sErr != nil {
+			log.Printf("executor: post-cancel-error sync for order #%d failed: %v", ord.ID, sErr)
+		}
+		return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
+	}
+	if err := e.store.UpdateTradeOrderStatus(ord.ID, "pending_cancel", ord.FilledQuantity, ord.AvgFillPrice, ""); err != nil {
+		return nil, err
 	}
 	if _, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, e.now().UTC().Format(time.RFC3339)); sErr != nil {
 		log.Printf("executor: post-cancel sync for order #%d failed (supervisor will retry): %v", ord.ID, sErr)
@@ -1039,7 +1062,7 @@ func contractSignature(legs []store.SignalLegRecord) string {
 
 func isActiveLocalOrderStatus(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "submitting", "pending", "open", "partially_filled", "pending_cancel":
+	case "submitting", "pending", "pending_new", "open", "partially_filled", "pending_cancel", "accepted", "new", "held":
 		return true
 	default:
 		return false

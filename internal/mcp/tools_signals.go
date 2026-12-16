@@ -24,7 +24,7 @@ type listSignalsInput struct {
 	BrokerAccountID *int64 `json:"broker_account_id,omitempty" jsonschema:"Filter by broker account ID to return only signals delivered to that account (preserved even if strategies are later unlinked or deleted)"`
 	StrategyID      *int64 `json:"strategy_id,omitempty" jsonschema:"Filter by strategy ID"`
 	AllRuns        bool   `json:"all_runs,omitempty" jsonschema:"When true, return recent signals across all scan runs (newest runs first) instead of a single run"`
-	Structure      string `json:"structure,omitempty" jsonschema:"Filter by structure: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
+	Structure      string `json:"structure,omitempty" jsonschema:"Filter by option structure (e.g. csp, cc, bull_put_spread, bear_call_spread, iron_condor, iron_butterfly, strangle, straddle, bull_call_spread, bear_put_spread, calendar_spread, long_call, long_put, custom)"`
 	Symbol         string `json:"symbol,omitempty" jsonschema:"Filter by underlying ticker symbol"`
 	OnlyAffordable bool   `json:"only_affordable,omitempty" jsonschema:"Only return signals that fit available option buying power"`
 	Limit          int    `json:"limit,omitempty" jsonschema:"Maximum signals to return (default 50, max 200)"`
@@ -78,7 +78,7 @@ func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "signal_list",
 		Description: "List option trade signals from a scan run (defaults to the latest completed run, or across all runs when all_runs=true), with optional broker_account_id/strategy_id/structure/symbol filters and pagination. Prices on signals are per-share USD; collateral/max_profit/max_loss are total USD per contract.",
 		InputSchema: schemaWithEnums[listSignalsInput](map[string][]any{
-			"structure": {"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"},
+			"structure": supportedStructureEnums,
 		}),
 		Annotations: readOnlyAnn("List Signals", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listSignalsInput) (*mcp.CallToolResult, listSignalsOutput, error) {

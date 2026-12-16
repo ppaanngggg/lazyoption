@@ -243,3 +243,103 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 		t.Fatalf("expected remapped close order TradeGroupID=%d, got %v (closeOrd=%d)", sqlGroups[0].ID, remappedCloseGroupID, closeOrd.ID)
 	}
 }
+
+func TestActiveCountsAndDedupe_PartialFillCanceledAndClaimedParity(t *testing.T) {
+	sqlSt, err := OpenSQLite(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer sqlSt.Close()
+
+	now := time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	sqlSt.SetClock(func() time.Time { return now })
+
+	acc, _ := sqlSt.CreateBrokerAccount(BrokerAccountRecord{Name: "Paper", Provider: "alpaca", Env: "sandbox", AccountID: "PA-1", Token: "tok"})
+	s1, _ := sqlSt.CreateStrategy(StrategyRecord{Name: "S1", Structure: "csp", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}})
+	s2, _ := sqlSt.CreateStrategy(StrategyRecord{Name: "S2", Structure: "csp", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}})
+
+	rs := NewReplayStore([]StrategyRecord{s1, s2}, func() time.Time { return now })
+
+	for _, tc := range []struct {
+		name string
+		st   ExecutionStore
+		acc  *int64
+	}{
+		{"SQLiteStore", sqlSt, &acc.ID},
+		{"ReplayStore", rs, &acc.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 1. Unfilled canceled order (filled_quantity=0) -> 0 active, 0 daily trades.
+			unfilled, _ := tc.st.CreateTradeOrder(TradeOrderRecord{
+				BrokerAccountID: tc.acc, StrategyID: &s1.ID, Symbol: "SPY", Structure: "csp",
+				Expiration: "2026-06-19", ContractKey: "sell:SPY260619P00490000", Quantity: 5, Status: "open", OrderIntent: "open",
+			})
+			_ = tc.st.UpdateTradeOrderStatus(unfilled.ID, "canceled", 0, 0, "cancel_after_min")
+
+			if cnt, _ := tc.st.CountOpeningOrdersBetween(tc.acc, "2026-06-10 00:00:00", "2026-06-11 00:00:00"); cnt != 0 {
+				t.Fatalf("unfilled canceled order counted in CountOpeningOrdersBetween: %d, want 0", cnt)
+			}
+
+			// 2. Partial-fill opening order (5/10 filled) then canceled by CancelAfterMin, with open TradeGroup (5 remaining).
+			partOrd, _ := tc.st.CreateTradeOrder(TradeOrderRecord{
+				BrokerAccountID: tc.acc, StrategyID: &s1.ID, Symbol: "SPY", Structure: "csp",
+				Expiration: "2026-06-19", ContractKey: "sell:SPY260619P00500000", Quantity: 10, Status: "partially_filled", FilledQuantity: 5, AvgFillPrice: 2.0, OrderIntent: "open",
+			})
+			partTG, _ := tc.st.CreateTradeGroup(TradeGroupRecord{
+				BrokerAccountID: tc.acc, StrategyID: &s1.ID, OpenOrderID: &partOrd.ID, Symbol: "SPY", Structure: "csp",
+				Expiration: "2026-06-19", ContractKey: "sell:SPY260619P00500000", OpenQuantity: 5, RemainingQuantity: 5, EntryCredit: 2.0, Status: "open",
+			})
+
+			// While still partially_filled, MUST NOT double-count order + TradeGroup!
+			if cnt, _ := tc.st.CountActiveOrdersForStrategy(s1.ID, "2026-06-10"); cnt != 1 {
+				t.Fatalf("while partially_filled CountActiveOrdersForStrategy = %d, want 1", cnt)
+			}
+
+			// Now CancelAfterMin cancels the remaining 5 contracts -> order status becomes "canceled", TradeGroup remains "open"!
+			_ = tc.st.UpdateTradeOrderStatus(partOrd.ID, "canceled", 5, 2.0, "cancel_after_min")
+
+			if cnt, _ := tc.st.CountActiveOrdersForStrategy(s1.ID, "2026-06-10"); cnt != 1 {
+				t.Fatalf("after partial-fill cancel CountActiveOrdersForStrategy = %d, want 1", cnt)
+			}
+			if cnt, _ := tc.st.CountActiveOrdersForAccountStrategy(*tc.acc, s1.ID, "2026-06-10"); cnt != 1 {
+				t.Fatalf("after partial-fill cancel CountActiveOrdersForAccountStrategy = %d, want 1", cnt)
+			}
+			if cnt, _ := tc.st.CountActiveOrdersForAccount(tc.acc, "2026-06-10"); cnt != 1 {
+				t.Fatalf("after partial-fill cancel CountActiveOrdersForAccount = %d, want 1", cnt)
+			}
+			if cnt, _ := tc.st.CountOpeningOrdersBetween(tc.acc, "2026-06-10 00:00:00", "2026-06-11 00:00:00"); cnt != 1 {
+				t.Fatalf("partial-fill canceled order CountOpeningOrdersBetween = %d, want 1", cnt)
+			}
+			if has, _ := tc.st.HasActiveOrderForContracts(s1.ID, "sell:SPY260619P00500000", "2026-06-10"); !has {
+				t.Fatalf("HasActiveOrderForContracts after partial-fill cancel = false, want true")
+			}
+			if has, _ := tc.st.HasActiveOrderForAccountStrategyContracts(*tc.acc, s1.ID, "sell:SPY260619P00500000", "2026-06-10"); !has {
+				t.Fatalf("HasActiveOrderForAccountStrategyContracts(s1) = false, want true")
+			}
+			// Cross-strategy rule: s2 on the same account is NOT deduped by s1's contract_key.
+			if has2, _ := tc.st.HasActiveOrderForAccountStrategyContracts(*tc.acc, s2.ID, "sell:SPY260619P00500000", "2026-06-10"); has2 {
+				t.Fatalf("HasActiveOrderForAccountStrategyContracts(s2) = true, want false")
+			}
+
+			// 3. Manually claimed TradeGroup (no OpenOrderID) counts toward MaxOpenPositions!
+			_, _ = tc.st.CreateTradeGroup(TradeGroupRecord{
+				BrokerAccountID: tc.acc, StrategyID: &s2.ID, Symbol: "QQQ", Structure: "csp",
+				Expiration: "2026-06-19", ContractKey: "sell:QQQ260619P00480000", OpenQuantity: 2, RemainingQuantity: 2, EntryCredit: 1.5, Status: "open", Source: "claimed",
+			})
+			if cnt, _ := tc.st.CountActiveOrdersForAccountStrategy(*tc.acc, s2.ID, "2026-06-10"); cnt != 1 {
+				t.Fatalf("claimed group CountActiveOrdersForAccountStrategy(s2) = %d, want 1", cnt)
+			}
+			if cnt, _ := tc.st.CountActiveOrdersForAccount(tc.acc, "2026-06-10"); cnt != 2 {
+				t.Fatalf("total CountActiveOrdersForAccount = %d, want 2", cnt)
+			}
+
+			// Once partTG closes, s1's active count drops to 0.
+			partTG.Status = "closed"
+			partTG.RemainingQuantity = 0
+			_, _ = tc.st.UpdateTradeGroup(partTG)
+			if cnt, _ := tc.st.CountActiveOrdersForAccountStrategy(*tc.acc, s1.ID, "2026-06-10"); cnt != 0 {
+				t.Fatalf("after closing partTG CountActiveOrdersForAccountStrategy(s1) = %d, want 0", cnt)
+			}
+		})
+	}
+}

@@ -75,7 +75,7 @@ func (r *ReplayStore) nowUTC() string {
 
 func isActiveOrderStatusStr(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "submitting", "pending", "open", "partially_filled", "pending_cancel":
+	case "submitting", "pending", "pending_new", "open", "partially_filled", "pending_cancel", "accepted", "new", "held":
 		return true
 	default:
 		return false
@@ -543,7 +543,11 @@ func (r *ReplayStore) UpdateTradeOrderReplacement(id int64, brokerOrderID string
 	return nil
 }
 
-func (r *ReplayStore) isActiveOpeningOrderLocked(o TradeOrderRecord, today string) bool {
+func isActiveTradeGroupForToday(g TradeGroupRecord, today string) bool {
+	return strings.EqualFold(g.Status, "open") && g.RemainingQuantity > 0 && (g.Expiration == "" || g.Expiration >= today)
+}
+
+func (r *ReplayStore) isUnrepresentedActiveOpeningOrderLocked(o TradeOrderRecord, today string) bool {
 	intent := strings.ToLower(strings.TrimSpace(o.OrderIntent))
 	if intent == "" {
 		intent = "open"
@@ -551,16 +555,21 @@ func (r *ReplayStore) isActiveOpeningOrderLocked(o TradeOrderRecord, today strin
 	if intent == "close" {
 		return false
 	}
+	if o.Expiration != "" && o.Expiration < today {
+		return false
+	}
 	st := strings.ToLower(strings.TrimSpace(o.Status))
 	if isActiveOrderStatusStr(st) {
-		return o.Expiration == "" || o.Expiration >= today
+		if gIdx, ok := r.groupByOpenOrderID[o.ID]; ok {
+			if isActiveTradeGroupForToday(r.groups[gIdx], today) {
+				return false
+			}
+		}
+		return true
 	}
 	if st == "filled" {
-		if gIdx, ok := r.groupByOpenOrderID[o.ID]; ok {
-			g := r.groups[gIdx]
-			return strings.EqualFold(g.Status, "open") && g.RemainingQuantity > 0 && (g.Expiration == "" || g.Expiration >= today)
-		}
-		return o.Expiration == "" || o.Expiration >= today
+		_, hasGroup := r.groupByOpenOrderID[o.ID]
+		return !hasGroup
 	}
 	return false
 }
@@ -569,11 +578,20 @@ func (r *ReplayStore) CountActiveOrdersForStrategy(strategyID int64, today strin
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	count := 0
+	for id := range r.openGroupIDs {
+		g := r.groups[r.groupsByID[id]]
+		if g.StrategyID == nil || *g.StrategyID != strategyID {
+			continue
+		}
+		if isActiveTradeGroupForToday(g, today) {
+			count++
+		}
+	}
 	for _, o := range r.orders {
 		if o.StrategyID == nil || *o.StrategyID != strategyID {
 			continue
 		}
-		if r.isActiveOpeningOrderLocked(o, today) {
+		if r.isUnrepresentedActiveOpeningOrderLocked(o, today) {
 			count++
 		}
 	}
@@ -584,6 +602,18 @@ func (r *ReplayStore) CountActiveOrdersForAccountStrategy(brokerAccountID, strat
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	count := 0
+	for id := range r.openGroupIDs {
+		g := r.groups[r.groupsByID[id]]
+		if g.BrokerAccountID == nil || *g.BrokerAccountID != brokerAccountID {
+			continue
+		}
+		if g.StrategyID == nil || *g.StrategyID != strategyID {
+			continue
+		}
+		if isActiveTradeGroupForToday(g, today) {
+			count++
+		}
+	}
 	for _, o := range r.orders {
 		if o.BrokerAccountID == nil || *o.BrokerAccountID != brokerAccountID {
 			continue
@@ -591,7 +621,7 @@ func (r *ReplayStore) CountActiveOrdersForAccountStrategy(brokerAccountID, strat
 		if o.StrategyID == nil || *o.StrategyID != strategyID {
 			continue
 		}
-		if r.isActiveOpeningOrderLocked(o, today) {
+		if r.isUnrepresentedActiveOpeningOrderLocked(o, today) {
 			count++
 		}
 	}
@@ -602,11 +632,20 @@ func (r *ReplayStore) CountActiveOrdersForAccount(brokerAccountID *int64, today 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	count := 0
+	for id := range r.openGroupIDs {
+		g := r.groups[r.groupsByID[id]]
+		if brokerAccountID != nil && (g.BrokerAccountID == nil || *g.BrokerAccountID != *brokerAccountID) {
+			continue
+		}
+		if isActiveTradeGroupForToday(g, today) {
+			count++
+		}
+	}
 	for _, o := range r.orders {
 		if brokerAccountID != nil && (o.BrokerAccountID == nil || *o.BrokerAccountID != *brokerAccountID) {
 			continue
 		}
-		if r.isActiveOpeningOrderLocked(o, today) {
+		if r.isUnrepresentedActiveOpeningOrderLocked(o, today) {
 			count++
 		}
 	}
@@ -626,8 +665,10 @@ func (r *ReplayStore) CountOpeningOrdersBetween(brokerAccountID *int64, startUTC
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(o.Status)) {
-		case "rejected", "canceled", "cancelled", "error":
-			continue
+		case "rejected", "canceled", "cancelled", "expired", "error":
+			if o.FilledQuantity <= 0 {
+				continue
+			}
 		}
 		if o.CreatedAt >= startUTC && o.CreatedAt < endUTC {
 			count++
@@ -639,6 +680,15 @@ func (r *ReplayStore) CountOpeningOrdersBetween(brokerAccountID *int64, startUTC
 func (r *ReplayStore) HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	for id := range r.openGroupIDs {
+		g := r.groups[r.groupsByID[id]]
+		if g.StrategyID == nil || *g.StrategyID != strategyID {
+			continue
+		}
+		if g.ContractKey == contractKey && isActiveTradeGroupForToday(g, today) {
+			return true, nil
+		}
+	}
 	for _, o := range r.orders {
 		if o.StrategyID == nil || *o.StrategyID != strategyID {
 			continue
@@ -646,24 +696,39 @@ func (r *ReplayStore) HasActiveOrderForContracts(strategyID int64, contractKey s
 		if o.ContractKey != contractKey {
 			continue
 		}
-		if r.isActiveOpeningOrderLocked(o, today) {
+		if r.isUnrepresentedActiveOpeningOrderLocked(o, today) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func (r *ReplayStore) HasActiveOrderForAccountContracts(brokerAccountID int64, contractKey string, today string) (bool, error) {
+func (r *ReplayStore) HasActiveOrderForAccountStrategyContracts(brokerAccountID, strategyID int64, contractKey string, today string) (bool, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	for id := range r.openGroupIDs {
+		g := r.groups[r.groupsByID[id]]
+		if g.BrokerAccountID == nil || *g.BrokerAccountID != brokerAccountID {
+			continue
+		}
+		if g.StrategyID == nil || *g.StrategyID != strategyID {
+			continue
+		}
+		if g.ContractKey == contractKey && isActiveTradeGroupForToday(g, today) {
+			return true, nil
+		}
+	}
 	for _, o := range r.orders {
 		if o.BrokerAccountID == nil || *o.BrokerAccountID != brokerAccountID {
+			continue
+		}
+		if o.StrategyID == nil || *o.StrategyID != strategyID {
 			continue
 		}
 		if o.ContractKey != contractKey {
 			continue
 		}
-		if r.isActiveOpeningOrderLocked(o, today) {
+		if r.isUnrepresentedActiveOpeningOrderLocked(o, today) {
 			return true, nil
 		}
 	}

@@ -568,18 +568,18 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 				if hasNonPreemptableActiveClose(restingCloses) {
 					continue
 				}
-				if tg.StrategyID == nil || len(tg.Legs) == 0 {
+				if len(tg.Legs) == 0 {
 					continue
 				}
 
-				strat, err := e.store.GetStrategy(*tg.StrategyID)
+				strat, err := e.resolveStrategyForTradeGroup(tg)
 				if err != nil || strat == nil || len(strat.Spec.Exits) == 0 {
 					continue
 				}
 
 				needsChain, needsSpot, _ := exitRulesNeedQuotes(strat.Spec.Exits)
 				if (needsChain || needsSpot) && !mdResolved {
-					mdClient, _ = e.ResolveMarketData(creds)
+					mdClient, _ = e.ResolveMarketData(e.resolveMarketDataCredentials(creds))
 					mdResolved = true
 				}
 
@@ -591,15 +591,24 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					continue
 				}
 
+				limitPx := signedCloseLimitPrice(markCost)
+				_, newBrokerOrderType, newAlignedPrice := computeAlignedCloseOrderPriceAndType(tg, client, dec.OrderType, limitPx)
+
 				if len(restingCloses) > 0 {
-					updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, dec, client, creds.AccountID, accIDPtr, nowTS, &res)
+					updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, dec, newAlignedPrice, newBrokerOrderType, false, client, creds.AccountID, accIDPtr, nowTS, &res)
 					if !proceed {
 						continue
 					}
 					tg = updatedTG
 				}
 
-				limitPx := signedCloseLimitPrice(markCost)
+				if tg.OpenOrderID != nil {
+					updatedTG, proceed := e.cancelRestingOpenOrderBeforeCloseLocked(ctx, tg, dec.CloseReason, client, creds.AccountID, accIDPtr, &res)
+					if !proceed {
+						continue
+					}
+					tg = updatedTG
+				}
 
 				createdOrd, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
 					Quantity:      tg.RemainingQuantity,
@@ -654,9 +663,9 @@ const limitExitRepriceTimeout = 30 * time.Second
 
 // shouldPreemptRestingClose returns true if a newly triggered exit decision should cancel
 // and replace an unfilled resting limit close order (e.g. SL/breach/EOD/market superseding TP limit,
-// or a resting limit exit order that has gone unfilled past limitExitRepriceTimeout and needs repricing).
-// A limit exit rule is NEVER converted to a market order.
-func shouldPreemptRestingClose(resting store.TradeOrderRecord, dec engine.ExitDecision, now time.Time) bool {
+// or a resting limit exit order that has gone unfilled past limitExitRepriceTimeout and needs repricing
+// to a DIFFERENT tick-aligned limit price). A limit exit rule is NEVER converted to a market order.
+func shouldPreemptRestingClose(resting store.TradeOrderRecord, dec engine.ExitDecision, newAlignedPrice float64, newBrokerOrderType string, now time.Time) bool {
 	if strings.EqualFold(resting.OrderType, "market") {
 		return false
 	}
@@ -665,11 +674,24 @@ func shouldPreemptRestingClose(resting store.TradeOrderRecord, dec engine.ExitDe
 	}
 	if strings.EqualFold(strings.TrimSpace(resting.TriggerSource), strings.TrimSpace(dec.CloseReason)) {
 		if createdAt, ok := parseOrderTimestamp(resting.CreatedAt); ok && now.Sub(createdAt) >= limitExitRepriceTimeout {
+			if math.Abs(newAlignedPrice-resting.LimitPrice) < 1e-6 &&
+				(newBrokerOrderType == "" || strings.EqualFold(resting.OrderType, newBrokerOrderType)) {
+				return false
+			}
 			return true
 		}
 		return false
 	}
 	return exitTriggerUrgency(dec.CloseReason) > exitTriggerUrgency(resting.TriggerSource)
+}
+
+func isTerminalOrderStatus(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "canceled", "cancelled", "expired", "rejected", "filled", "error":
+		return true
+	default:
+		return false
+	}
 }
 
 func hasNonPreemptableActiveClose(restingCloses []store.TradeOrderRecord) bool {
@@ -682,14 +704,110 @@ func hasNonPreemptableActiveClose(restingCloses []store.TradeOrderRecord) bool {
 	return false
 }
 
-// preemptRestingClosesLocked cancels unfilled resting limit close orders when a more urgent exit triggers,
-// syncs with the broker, confirms terminal cancel status, and re-fetches the TradeGroup.
+// cancelRestingOpenOrderBeforeCloseLocked cancels any still-working opening order on tg.OpenOrderID
+// (e.g. a partially_filled entry whose remaining contracts are still resting at the broker) and syncs
+// fills before submitting a closing order, preventing broker wash-trade opposite-order rejections.
 // Caller must hold the per-account lock.
+func (e *Executor) cancelRestingOpenOrderBeforeCloseLocked(
+	ctx context.Context,
+	tg *store.TradeGroupRecord,
+	reason string,
+	client broker.TradingBroker,
+	brokerAccountID string,
+	accIDPtr *int64,
+	res *SuperviseResult,
+) (*store.TradeGroupRecord, bool) {
+	if tg == nil || tg.OpenOrderID == nil {
+		return tg, true
+	}
+	openOrd, err := e.store.GetTradeOrder(*tg.OpenOrderID)
+	if err != nil {
+		if res != nil {
+			res.Errors++
+		}
+		return tg, false
+	}
+	if openOrd == nil || !isActiveLocalOrderStatus(openOrd.Status) {
+		return tg, true
+	}
+
+	if openOrd.BrokerOrderID != "" && !strings.EqualFold(openOrd.Status, "pending_cancel") {
+		if cErr := client.CancelOrder(ctx, brokerAccountID, openOrd.BrokerOrderID); cErr != nil {
+			syncTS := e.now().UTC().Format(time.RFC3339)
+			_, _ = e.syncOrdersWithBroker(ctx, client, brokerAccountID, accIDPtr, syncTS)
+			refreshedOrd, gErr := e.store.GetTradeOrder(openOrd.ID)
+			if gErr != nil || refreshedOrd == nil || !isTerminalOrderStatus(refreshedOrd.Status) {
+				if res != nil {
+					res.Errors++
+				}
+				log.Printf("supervisor: cancel resting open order #%d (%s) before %s close failed: %v", openOrd.ID, openOrd.BrokerOrderID, reason, cErr)
+				refreshedTG, _ := e.store.GetTradeGroup(tg.ID)
+				return refreshedTG, false
+			}
+		} else {
+			if uErr := e.store.UpdateTradeOrderStatus(openOrd.ID, "pending_cancel", openOrd.FilledQuantity, openOrd.AvgFillPrice, fmt.Sprintf("canceled remainder before %s close", reason)); uErr != nil {
+				if res != nil {
+					res.Errors++
+				}
+				return tg, false
+			}
+			if res != nil {
+				res.Canceled++
+			}
+		}
+	}
+
+	maxAttempts := 1
+	if !e.isReplay && e.preemptSyncRetries > 0 {
+		maxAttempts += e.preemptSyncRetries
+	}
+	confirmed := false
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := e.preemptSyncInterval
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return tg, false
+				case <-timer.C:
+				}
+			}
+		}
+		syncTS := e.now().UTC().Format(time.RFC3339)
+		if _, sErr := e.syncOrdersWithBroker(ctx, client, brokerAccountID, accIDPtr, syncTS); sErr != nil {
+			log.Printf("supervisor: post-open-cancel sync for trade group #%d failed: %v", tg.ID, sErr)
+			return tg, false
+		}
+		curOrd, gErr := e.store.GetTradeOrder(openOrd.ID)
+		if gErr == nil && (curOrd == nil || isTerminalOrderStatus(curOrd.Status)) {
+			confirmed = true
+			break
+		}
+	}
+	if !confirmed {
+		refreshedTG, _ := e.store.GetTradeGroup(tg.ID)
+		return refreshedTG, false
+	}
+	refreshedTG, err := e.store.GetTradeGroup(tg.ID)
+	if err != nil || refreshedTG == nil || !strings.EqualFold(refreshedTG.Status, "open") || refreshedTG.RemainingQuantity <= 0 {
+		return refreshedTG, false
+	}
+	return refreshedTG, true
+}
+
+// preemptRestingClosesLocked cancels unfilled resting limit close orders when a more urgent exit triggers
+// (or when force=true on manual CloseTradeGroup), syncs with the broker, confirms terminal cancel status,
+// and re-fetches the TradeGroup. Caller must hold the per-account lock.
 func (e *Executor) preemptRestingClosesLocked(
 	ctx context.Context,
 	tgID int64,
 	restingCloses []store.TradeOrderRecord,
 	dec engine.ExitDecision,
+	newAlignedPrice float64,
+	newBrokerOrderType string,
+	force bool,
 	client broker.TradingBroker,
 	brokerAccountID string,
 	accIDPtr *int64,
@@ -697,31 +815,45 @@ func (e *Executor) preemptRestingClosesLocked(
 	res *SuperviseResult,
 ) (*store.TradeGroupRecord, bool) {
 	now := e.now()
-	for _, rc := range restingCloses {
-		if !shouldPreemptRestingClose(rc, dec, now) {
-			return nil, false
+	if !force {
+		for _, rc := range restingCloses {
+			if !shouldPreemptRestingClose(rc, dec, newAlignedPrice, newBrokerOrderType, now) {
+				return nil, false
+			}
 		}
 	}
 	for _, rc := range restingCloses {
 		if rc.BrokerOrderID != "" {
 			if cErr := client.CancelOrder(ctx, brokerAccountID, rc.BrokerOrderID); cErr != nil {
-				res.Errors++
+				syncTS := e.now().UTC().Format(time.RFC3339)
+				_, _ = e.syncOrdersWithBroker(ctx, client, brokerAccountID, accIDPtr, syncTS)
+				curOrd, gErr := e.store.GetTradeOrder(rc.ID)
+				if gErr == nil && curOrd != nil && isTerminalOrderStatus(curOrd.Status) {
+					continue
+				}
+				if res != nil {
+					res.Errors++
+				}
 				log.Printf("supervisor: cancel resting close order #%d (%s) for %s failed: %v", rc.ID, rc.BrokerOrderID, dec.CloseReason, cErr)
-				return nil, false
+				tg, _ := e.store.GetTradeGroup(tgID)
+				return tg, false
 			}
 		}
 		if uErr := e.store.UpdateTradeOrderStatus(rc.ID, "pending_cancel", rc.FilledQuantity, rc.AvgFillPrice, fmt.Sprintf("superseded by %s exit", dec.CloseReason)); uErr != nil {
-			res.Errors++
+			if res != nil {
+				res.Errors++
+			}
 			log.Printf("supervisor: mark pending_cancel on order #%d failed: %v", rc.ID, uErr)
 			return nil, false
 		}
-		res.Canceled++
+		if res != nil {
+			res.Canceled++
+		}
 	}
 	allTerminal := func() bool {
 		for _, rc := range restingCloses {
 			if curOrd, gErr := e.store.GetTradeOrder(rc.ID); gErr == nil && curOrd != nil {
-				stLower := strings.ToLower(strings.TrimSpace(curOrd.Status))
-				if stLower != "canceled" && stLower != "expired" && stLower != "rejected" && stLower != "filled" {
+				if !isTerminalOrderStatus(curOrd.Status) {
 					return false
 				}
 			}
@@ -820,11 +952,16 @@ func (e *Executor) resolveStrategyForTradeGroup(tg *store.TradeGroupRecord) (*st
 }
 
 // verifyBrokerHoldsTradeGroup checks that the live broker actually holds the option contracts
-// and sufficient quantities for every leg of tg before submitting an automated closing order.
-// This prevents opening a naked/opposite position if the user already closed the trade externally.
-func verifyBrokerHoldsTradeGroup(positions []broker.Position, tg *store.TradeGroupRecord) (bool, string) {
+// and sufficient uncommitted quantities (after subtracting contracts already committed to other
+// resting active close orders on the same account) for every leg of tg before submitting a closing order.
+// This prevents opening a naked/opposite position if the user already closed the trade externally
+// or if multiple drifted TradeGroups share the same underlying broker contracts.
+func verifyBrokerHoldsTradeGroup(positions []broker.Position, tg *store.TradeGroupRecord, closeQty int, activeOrders []store.TradeOrderRecord) (bool, string) {
 	if tg == nil || len(tg.Legs) == 0 || tg.RemainingQuantity <= 0 {
 		return false, "empty trade group"
+	}
+	if closeQty <= 0 {
+		closeQty = tg.RemainingQuantity
 	}
 	byContract := make(map[string]float64, len(positions))
 	for _, p := range positions {
@@ -833,6 +970,39 @@ func verifyBrokerHoldsTradeGroup(positions []broker.Position, tg *store.TradeGro
 			byContract[sym] += p.Quantity
 		}
 	}
+	committedBuyClose := make(map[string]float64)
+	committedSellClose := make(map[string]float64)
+	for _, ord := range activeOrders {
+		if !strings.EqualFold(ord.OrderIntent, "close") || !isActiveLocalOrderStatus(ord.Status) {
+			continue
+		}
+		if ord.TradeGroupID != nil && *ord.TradeGroupID == tg.ID {
+			continue
+		}
+		unfilledPkgs := ord.Quantity - ord.FilledQuantity
+		if unfilledPkgs <= 0 {
+			continue
+		}
+		for _, oLeg := range ord.Legs {
+			sym := normalizeOCCContract(oLeg.ContractSymbol)
+			if sym == "" {
+				continue
+			}
+			legRatio := oLeg.Quantity
+			if legRatio < 1 {
+				legRatio = 1
+			}
+			committed := float64(legRatio * unfilledPkgs)
+			act := strings.ToLower(strings.TrimSpace(oLeg.Action))
+			switch act {
+			case "buy", "buy_to_close":
+				committedBuyClose[sym] += committed
+			case "sell", "sell_to_close":
+				committedSellClose[sym] += committed
+			}
+		}
+	}
+
 	for _, leg := range tg.Legs {
 		sym := normalizeOCCContract(leg.ContractSymbol)
 		if sym == "" {
@@ -842,14 +1012,22 @@ func verifyBrokerHoldsTradeGroup(positions []broker.Position, tg *store.TradeGro
 		if legQty < 1 {
 			legQty = 1
 		}
-		reqAbs := float64(legQty * tg.RemainingQuantity)
+		reqAbs := float64(legQty * closeQty)
 		held := byContract[sym]
 		if isShortOpeningLegAction(leg.Action) {
-			if held > -reqAbs+1e-6 {
+			available := held + committedBuyClose[sym]
+			if available > -reqAbs+1e-6 {
+				if committedBuyClose[sym] > 0 {
+					return false, fmt.Sprintf("%s: expected <= %.0f, broker available %.0f (held %.0f, other working closes +%.0f)", sym, -reqAbs, available, held, committedBuyClose[sym])
+				}
 				return false, fmt.Sprintf("%s: expected <= %.0f, broker holds %.0f", sym, -reqAbs, held)
 			}
 		} else {
-			if held < reqAbs-1e-6 {
+			available := held - committedSellClose[sym]
+			if available < reqAbs-1e-6 {
+				if committedSellClose[sym] > 0 {
+					return false, fmt.Sprintf("%s: expected >= %.0f, broker available %.0f (held %.0f, other working closes -%.0f)", sym, reqAbs, available, held, committedSellClose[sym])
+				}
 				return false, fmt.Sprintf("%s: expected >= %.0f, broker holds %.0f", sym, reqAbs, held)
 			}
 		}
@@ -959,8 +1137,11 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		return res, true, nil
 	}
 
+	limitPx := signedCloseLimitPrice(markCost)
+	_, newBrokerOrderType, newAlignedPrice := computeAlignedCloseOrderPriceAndType(tg, client, dec.OrderType, limitPx)
+
 	if len(restingCloses) > 0 {
-		updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, dec, client, creds.AccountID, accIDPtr, nowTS, &res)
+		updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, dec, newAlignedPrice, newBrokerOrderType, false, client, creds.AccountID, accIDPtr, nowTS, &res)
 		if !proceed {
 			if updatedTG != nil && (!strings.EqualFold(updatedTG.Status, "open") || updatedTG.RemainingQuantity <= 0) {
 				return res, false, nil
@@ -970,7 +1151,26 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 		tg = updatedTG
 	}
 
-	limitPx := signedCloseLimitPrice(markCost)
+	if tg.OpenOrderID != nil {
+		updatedTG, proceed := e.cancelRestingOpenOrderBeforeCloseLocked(ctx, tg, dec.CloseReason, client, creds.AccountID, accIDPtr, &res)
+		if !proceed {
+			if updatedTG != nil && (!strings.EqualFold(updatedTG.Status, "open") || updatedTG.RemainingQuantity <= 0) {
+				return res, false, nil
+			}
+			return res, true, nil
+		}
+		tg = updatedTG
+	}
+
+	if len(restingCloses) > 0 || tg.OpenOrderID != nil {
+		if refreshedActive, aErr := e.store.ListTradeOrders(store.TradeOrderFilter{
+			BrokerAccountID: accIDPtr,
+			Status:          "active",
+			Limit:           500,
+		}); aErr == nil {
+			activeOrders = refreshedActive
+		}
+	}
 
 	// Pre-close safety valve: verify the broker actually holds the required contracts/quantities
 	// before submitting an automated closing order, preventing naked/opposite orders on external closes.
@@ -981,7 +1181,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 			log.Printf("supervisor: pre-close position check for trade group #%d failed: %v", tg.ID, pErr)
 			return res, true, pErr
 		}
-		if ok, detail := verifyBrokerHoldsTradeGroup(positions, tg); !ok {
+		if ok, detail := verifyBrokerHoldsTradeGroup(positions, tg, tg.RemainingQuantity, activeOrders); !ok {
 			res.DriftBlocked++
 			log.Printf("supervisor: BLOCKED auto-close for trade group #%d (%s): broker position drift (%s)", tg.ID, dec.CloseReason, detail)
 			return res, true, nil

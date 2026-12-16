@@ -93,10 +93,10 @@ func registerResources(s *mcp.Server, svc *app.Service) {
 		URI:         "lazyoption://orders/open",
 		Name:        "open-orders",
 		Title:       "Open Orders",
-		Description: "Currently open broker trade orders.",
+		Description: "Currently active working broker trade orders (open, partially_filled, pending, pending_cancel, submitting, accepted, new).",
 		MIMEType:    "application/json",
 	}, func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
-		orders, err := svc.ListOrders(store.TradeOrderFilter{Status: "open"})
+		orders, err := svc.ListOrders(store.TradeOrderFilter{Status: "active"})
 		if err != nil {
 			return nil, err
 		}

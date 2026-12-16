@@ -1738,7 +1738,7 @@ func (s *SQLiteStore) buildTradeOrderWhere(f TradeOrderFilter) ([]string, []any)
 	}
 	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
 		if st == "active" {
-			clauses = append(clauses, "LOWER(status) IN ('submitting', 'pending', 'open', 'partially_filled', 'pending_cancel')")
+			clauses = append(clauses, "LOWER(status) IN "+activeWorkingOrderStatusesSQL)
 		} else {
 			clauses = append(clauses, "LOWER(status) = ?")
 			args = append(args, st)
@@ -1840,113 +1840,154 @@ func (s *SQLiteStore) UpdateTradeOrderReplacement(id int64, brokerOrderID string
 	return err
 }
 
-// CountActiveOrdersForStrategy counts active opening orders or still-open TradeGroups for a strategy.
+const activeWorkingOrderStatusesSQL = "('submitting', 'pending', 'pending_new', 'open', 'partially_filled', 'pending_cancel', 'accepted', 'new', 'held')"
+
+// CountActiveOrdersForStrategy counts open TradeGroups plus working/unlinked-filled opening orders for a strategy.
 func (s *SQLiteStore) CountActiveOrdersForStrategy(strategyID int64, today string) (int, error) {
-	whereExp, expArgs := s.expWhere("o.experiment_id")
-	args := append(expArgs, strategyID, today, today, today)
+	tgWhereExp, tgExpArgs := s.expWhere("tg.experiment_id")
+	oWhereExp, oExpArgs := s.expWhere("o.experiment_id")
+	args := make([]any, 0, len(tgExpArgs)+len(oExpArgs)+5)
+	args = append(args, tgExpArgs...)
+	args = append(args, strategyID, today)
+	args = append(args, oExpArgs...)
+	args = append(args, strategyID, today, today)
+
 	var count int
 	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM trade_orders o
-		 WHERE `+whereExp+`
-		   AND o.strategy_id = ?
-		   AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
-		   AND (
-		     (LOWER(o.status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel')
-		       AND (o.expiration = '' OR o.expiration >= ?))
-		     OR
-		     (LOWER(o.status) = 'filled' AND (
-		       EXISTS (
-		         SELECT 1 FROM trade_groups tg
-		         WHERE tg.open_order_id = o.id
-		           AND LOWER(tg.status) = 'open'
-		           AND tg.remaining_quantity > 0
-		           AND (tg.expiration = '' OR tg.expiration >= ?)
-		       )
-		       OR (
-		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)
-		         AND (o.expiration = '' OR o.expiration >= ?)
-		       )
-		     ))
-		   )`,
+		`SELECT (
+			SELECT COUNT(*) FROM trade_groups tg
+			WHERE `+tgWhereExp+`
+			  AND tg.strategy_id = ?
+			  AND LOWER(tg.status) = 'open'
+			  AND tg.remaining_quantity > 0
+			  AND (tg.expiration = '' OR tg.expiration >= ?)
+		) + (
+			SELECT COUNT(*) FROM trade_orders o
+			WHERE `+oWhereExp+`
+			  AND o.strategy_id = ?
+			  AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
+			  AND (o.expiration = '' OR o.expiration >= ?)
+			  AND (
+			    (LOWER(o.status) IN `+activeWorkingOrderStatusesSQL+`
+			      AND NOT EXISTS (
+			        SELECT 1 FROM trade_groups tg
+			        WHERE tg.open_order_id = o.id
+			          AND LOWER(tg.status) = 'open'
+			          AND tg.remaining_quantity > 0
+			          AND (tg.expiration = '' OR tg.expiration >= ?)
+			      ))
+			    OR
+			    (LOWER(o.status) = 'filled'
+			      AND NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id))
+			  )
+		)`,
 		args...,
 	).Scan(&count)
 	return count, err
 }
 
-// CountActiveOrdersForAccountStrategy counts active opening orders or still-open TradeGroups
+// CountActiveOrdersForAccountStrategy counts open TradeGroups plus working/unlinked-filled opening orders
 // for a specific strategy within a specific broker account.
 func (s *SQLiteStore) CountActiveOrdersForAccountStrategy(brokerAccountID, strategyID int64, today string) (int, error) {
-	whereExp, expArgs := s.expWhere("o.experiment_id")
-	args := append(expArgs, brokerAccountID, strategyID, today, today, today)
+	tgWhereExp, tgExpArgs := s.expWhere("tg.experiment_id")
+	oWhereExp, oExpArgs := s.expWhere("o.experiment_id")
+	args := make([]any, 0, len(tgExpArgs)+len(oExpArgs)+7)
+	args = append(args, tgExpArgs...)
+	args = append(args, brokerAccountID, strategyID, today)
+	args = append(args, oExpArgs...)
+	args = append(args, brokerAccountID, strategyID, today, today)
+
 	var count int
 	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM trade_orders o
-		 WHERE `+whereExp+`
-		   AND o.broker_account_id = ?
-		   AND o.strategy_id = ?
-		   AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
-		   AND (
-		     (LOWER(o.status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel')
-		       AND (o.expiration = '' OR o.expiration >= ?))
-		     OR
-		     (LOWER(o.status) = 'filled' AND (
-		       EXISTS (
-		         SELECT 1 FROM trade_groups tg
-		         WHERE tg.open_order_id = o.id
-		           AND LOWER(tg.status) = 'open'
-		           AND tg.remaining_quantity > 0
-		           AND (tg.expiration = '' OR tg.expiration >= ?)
-		       )
-		       OR (
-		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)
-		         AND (o.expiration = '' OR o.expiration >= ?)
-		       )
-		     ))
-		   )`,
+		`SELECT (
+			SELECT COUNT(*) FROM trade_groups tg
+			WHERE `+tgWhereExp+`
+			  AND tg.broker_account_id = ?
+			  AND tg.strategy_id = ?
+			  AND LOWER(tg.status) = 'open'
+			  AND tg.remaining_quantity > 0
+			  AND (tg.expiration = '' OR tg.expiration >= ?)
+		) + (
+			SELECT COUNT(*) FROM trade_orders o
+			WHERE `+oWhereExp+`
+			  AND o.broker_account_id = ?
+			  AND o.strategy_id = ?
+			  AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
+			  AND (o.expiration = '' OR o.expiration >= ?)
+			  AND (
+			    (LOWER(o.status) IN `+activeWorkingOrderStatusesSQL+`
+			      AND NOT EXISTS (
+			        SELECT 1 FROM trade_groups tg
+			        WHERE tg.open_order_id = o.id
+			          AND LOWER(tg.status) = 'open'
+			          AND tg.remaining_quantity > 0
+			          AND (tg.expiration = '' OR tg.expiration >= ?)
+			      ))
+			    OR
+			    (LOWER(o.status) = 'filled'
+			      AND NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id))
+			  )
+		)`,
 		args...,
 	).Scan(&count)
 	return count, err
 }
 
-// CountActiveOrdersForAccount counts active opening orders or still-open TradeGroups across all strategies
+// CountActiveOrdersForAccount counts open TradeGroups plus working/unlinked-filled opening orders across all strategies
 // belonging to the given brokerAccountID (or all strategies in the scoped experiment if brokerAccountID == nil).
 func (s *SQLiteStore) CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error) {
-	whereExp, args := s.expWhere("o.experiment_id")
-	accClause := ""
+	tgWhereExp, tgExpArgs := s.expWhere("tg.experiment_id")
+	oWhereExp, oExpArgs := s.expWhere("o.experiment_id")
+	tgAccClause := ""
+	oAccClause := ""
+	args := make([]any, 0, len(tgExpArgs)+len(oExpArgs)+5)
+	args = append(args, tgExpArgs...)
 	if brokerAccountID != nil {
-		accClause = " AND o.broker_account_id = ?"
+		tgAccClause = " AND tg.broker_account_id = ?"
+		oAccClause = " AND o.broker_account_id = ?"
 		args = append(args, *brokerAccountID)
 	}
-	args = append(args, today, today, today)
+	args = append(args, today)
+	args = append(args, oExpArgs...)
+	if brokerAccountID != nil {
+		args = append(args, *brokerAccountID)
+	}
+	args = append(args, today, today)
+
 	var count int
 	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM trade_orders o
-		 WHERE `+whereExp+accClause+`
-		   AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
-		   AND (
-		     (LOWER(o.status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel')
-		       AND (o.expiration = '' OR o.expiration >= ?))
-		     OR
-		     (LOWER(o.status) = 'filled' AND (
-		       EXISTS (
-		         SELECT 1 FROM trade_groups tg
-		         WHERE tg.open_order_id = o.id
-		           AND LOWER(tg.status) = 'open'
-		           AND tg.remaining_quantity > 0
-		           AND (tg.expiration = '' OR tg.expiration >= ?)
-		       )
-		       OR (
-		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)
-		         AND (o.expiration = '' OR o.expiration >= ?)
-		       )
-		     ))
-		   )`,
+		`SELECT (
+			SELECT COUNT(*) FROM trade_groups tg
+			WHERE `+tgWhereExp+tgAccClause+`
+			  AND LOWER(tg.status) = 'open'
+			  AND tg.remaining_quantity > 0
+			  AND (tg.expiration = '' OR tg.expiration >= ?)
+		) + (
+			SELECT COUNT(*) FROM trade_orders o
+			WHERE `+oWhereExp+oAccClause+`
+			  AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
+			  AND (o.expiration = '' OR o.expiration >= ?)
+			  AND (
+			    (LOWER(o.status) IN `+activeWorkingOrderStatusesSQL+`
+			      AND NOT EXISTS (
+			        SELECT 1 FROM trade_groups tg
+			        WHERE tg.open_order_id = o.id
+			          AND LOWER(tg.status) = 'open'
+			          AND tg.remaining_quantity > 0
+			          AND (tg.expiration = '' OR tg.expiration >= ?)
+			      ))
+			    OR
+			    (LOWER(o.status) = 'filled'
+			      AND NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id))
+			  )
+		)`,
 		args...,
 	).Scan(&count)
 	return count, err
 }
 
-// CountOpeningOrdersBetween counts non-rejected, non-canceled opening orders created within [startUTC, endUTC).
+// CountOpeningOrdersBetween counts opening orders created within [startUTC, endUTC) that are working,
+// filled, or had partial fills before cancellation/expiration.
 func (s *SQLiteStore) CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error) {
 	whereExp, args := s.expWhere("experiment_id")
 	accClause := ""
@@ -1960,76 +2001,103 @@ func (s *SQLiteStore) CountOpeningOrdersBetween(brokerAccountID *int64, startUTC
 		`SELECT COUNT(*) FROM trade_orders
 		 WHERE `+whereExp+accClause+`
 		   AND LOWER(COALESCE(NULLIF(order_intent, ''), 'open')) != 'close'
-		   AND LOWER(status) NOT IN ('rejected', 'canceled', 'cancelled', 'error')
+		   AND (LOWER(status) NOT IN ('rejected', 'canceled', 'cancelled', 'expired', 'error') OR filled_quantity > 0)
 		   AND created_at >= ? AND created_at < ?`,
 		args...,
 	).Scan(&count)
 	return count, err
 }
 
-// HasActiveOrderForContracts checks whether an active opening order or still-open TradeGroup already exists for a strategy and contract signature.
+// HasActiveOrderForContracts checks whether an open TradeGroup or working opening order already exists for a strategy and contract signature.
 func (s *SQLiteStore) HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error) {
-	whereExp, expArgs := s.expWhere("o.experiment_id")
-	args := append(expArgs, strategyID, contractKey, today, today, today)
+	tgWhereExp, tgExpArgs := s.expWhere("tg.experiment_id")
+	oWhereExp, oExpArgs := s.expWhere("o.experiment_id")
+	args := make([]any, 0, len(tgExpArgs)+len(oExpArgs)+7)
+	args = append(args, tgExpArgs...)
+	args = append(args, strategyID, contractKey, today)
+	args = append(args, oExpArgs...)
+	args = append(args, strategyID, contractKey, today, today)
+
 	var count int
 	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM trade_orders o
-		 WHERE `+whereExp+`
-		   AND o.strategy_id = ?
-		   AND o.contract_key = ?
-		   AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
-		   AND (
-		     (LOWER(o.status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel')
-		       AND (o.expiration = '' OR o.expiration >= ?))
-		     OR
-		     (LOWER(o.status) = 'filled' AND (
-		       EXISTS (
-		         SELECT 1 FROM trade_groups tg
-		         WHERE tg.open_order_id = o.id
-		           AND LOWER(tg.status) = 'open'
-		           AND tg.remaining_quantity > 0
-		           AND (tg.expiration = '' OR tg.expiration >= ?)
-		       )
-		       OR (
-		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)
-		         AND (o.expiration = '' OR o.expiration >= ?)
-		       )
-		     ))
-		   )`,
+		`SELECT (
+			SELECT COUNT(*) FROM trade_groups tg
+			WHERE `+tgWhereExp+`
+			  AND tg.strategy_id = ?
+			  AND tg.contract_key = ?
+			  AND LOWER(tg.status) = 'open'
+			  AND tg.remaining_quantity > 0
+			  AND (tg.expiration = '' OR tg.expiration >= ?)
+		) + (
+			SELECT COUNT(*) FROM trade_orders o
+			WHERE `+oWhereExp+`
+			  AND o.strategy_id = ?
+			  AND o.contract_key = ?
+			  AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
+			  AND (o.expiration = '' OR o.expiration >= ?)
+			  AND (
+			    (LOWER(o.status) IN `+activeWorkingOrderStatusesSQL+`
+			      AND NOT EXISTS (
+			        SELECT 1 FROM trade_groups tg
+			        WHERE tg.open_order_id = o.id
+			          AND LOWER(tg.status) = 'open'
+			          AND tg.remaining_quantity > 0
+			          AND (tg.expiration = '' OR tg.expiration >= ?)
+			      ))
+			    OR
+			    (LOWER(o.status) = 'filled'
+			      AND NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id))
+			  )
+		)`,
 		args...,
 	).Scan(&count)
 	return count > 0, err
 }
 
-// HasActiveOrderForAccountContracts checks whether an active opening order or still-open TradeGroup already exists for a broker account and contract signature.
-func (s *SQLiteStore) HasActiveOrderForAccountContracts(brokerAccountID int64, contractKey string, today string) (bool, error) {
-	whereExp, expArgs := s.expWhere("o.experiment_id")
-	args := append(expArgs, brokerAccountID, contractKey, today, today, today)
+// HasActiveOrderForAccountStrategyContracts checks whether an open TradeGroup or working opening order
+// already exists for a (brokerAccountID, strategyID, contractKey) tuple.
+func (s *SQLiteStore) HasActiveOrderForAccountStrategyContracts(brokerAccountID, strategyID int64, contractKey string, today string) (bool, error) {
+	tgWhereExp, tgExpArgs := s.expWhere("tg.experiment_id")
+	oWhereExp, oExpArgs := s.expWhere("o.experiment_id")
+	args := make([]any, 0, len(tgExpArgs)+len(oExpArgs)+9)
+	args = append(args, tgExpArgs...)
+	args = append(args, brokerAccountID, strategyID, contractKey, today)
+	args = append(args, oExpArgs...)
+	args = append(args, brokerAccountID, strategyID, contractKey, today, today)
+
 	var count int
 	err := s.db.QueryRow(
-		`SELECT COUNT(*) FROM trade_orders o
-		 WHERE `+whereExp+`
-		   AND o.broker_account_id = ?
-		   AND o.contract_key = ?
-		   AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
-		   AND (
-		     (LOWER(o.status) IN ('submitting', 'open', 'pending', 'partially_filled', 'pending_cancel')
-		       AND (o.expiration = '' OR o.expiration >= ?))
-		     OR
-		     (LOWER(o.status) = 'filled' AND (
-		       EXISTS (
-		         SELECT 1 FROM trade_groups tg
-		         WHERE tg.open_order_id = o.id
-		           AND LOWER(tg.status) = 'open'
-		           AND tg.remaining_quantity > 0
-		           AND (tg.expiration = '' OR tg.expiration >= ?)
-		       )
-		       OR (
-		         NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id)
-		         AND (o.expiration = '' OR o.expiration >= ?)
-		       )
-		     ))
-		   )`,
+		`SELECT (
+			SELECT COUNT(*) FROM trade_groups tg
+			WHERE `+tgWhereExp+`
+			  AND tg.broker_account_id = ?
+			  AND tg.strategy_id = ?
+			  AND tg.contract_key = ?
+			  AND LOWER(tg.status) = 'open'
+			  AND tg.remaining_quantity > 0
+			  AND (tg.expiration = '' OR tg.expiration >= ?)
+		) + (
+			SELECT COUNT(*) FROM trade_orders o
+			WHERE `+oWhereExp+`
+			  AND o.broker_account_id = ?
+			  AND o.strategy_id = ?
+			  AND o.contract_key = ?
+			  AND LOWER(COALESCE(NULLIF(o.order_intent, ''), 'open')) != 'close'
+			  AND (o.expiration = '' OR o.expiration >= ?)
+			  AND (
+			    (LOWER(o.status) IN `+activeWorkingOrderStatusesSQL+`
+			      AND NOT EXISTS (
+			        SELECT 1 FROM trade_groups tg
+			        WHERE tg.open_order_id = o.id
+			          AND LOWER(tg.status) = 'open'
+			          AND tg.remaining_quantity > 0
+			          AND (tg.expiration = '' OR tg.expiration >= ?)
+			      ))
+			    OR
+			    (LOWER(o.status) = 'filled'
+			      AND NOT EXISTS (SELECT 1 FROM trade_groups tg WHERE tg.open_order_id = o.id))
+			  )
+		)`,
 		args...,
 	).Scan(&count)
 	return count > 0, err
@@ -2320,12 +2388,8 @@ func (s *SQLiteStore) buildTradeGroupWhere(f TradeGroupFilter) ([]string, []any)
 		args = append(args, *f.StrategyID)
 	}
 	if st := strings.ToLower(strings.TrimSpace(f.Status)); st != "" && st != "all" {
-		if st == "active" {
-			clauses = append(clauses, "LOWER(status) IN ('submitting', 'pending', 'open', 'partially_filled', 'pending_cancel')")
-		} else {
-			clauses = append(clauses, "LOWER(status) = ?")
-			args = append(args, st)
-		}
+		clauses = append(clauses, "LOWER(status) = ?")
+		args = append(args, st)
 	}
 	return clauses, args
 }
@@ -3780,7 +3844,7 @@ func (s *SQLiteStore) UpsertAccountEquitySnapshot(snap AccountEquitySnapshotReco
 	return err
 }
 
-// ListAccountEquitySnapshots returns daily equity snapshots for brokerAccountID ordered by trading_date ascending.
+// ListAccountEquitySnapshots returns the newest `limit` daily equity snapshots for brokerAccountID ordered by trading_date ascending.
 func (s *SQLiteStore) ListAccountEquitySnapshots(brokerAccountID int64, fromDate, toDate string, limit int) ([]AccountEquitySnapshotRecord, error) {
 	if limit <= 0 {
 		limit = 365
@@ -3797,10 +3861,14 @@ func (s *SQLiteStore) ListAccountEquitySnapshots(brokerAccountID int64, fromDate
 	}
 	args = append(args, limit)
 	query := `SELECT id, broker_account_id, trading_date, ts, total_equity, total_cash, option_bp, unrealized_pl, realized_pl
-		FROM account_equity_snapshots
-		WHERE ` + strings.Join(clauses, " AND ") + `
-		ORDER BY trading_date ASC
-		LIMIT ?`
+		FROM (
+			SELECT id, broker_account_id, trading_date, ts, total_equity, total_cash, option_bp, unrealized_pl, realized_pl
+			FROM account_equity_snapshots
+			WHERE ` + strings.Join(clauses, " AND ") + `
+			ORDER BY trading_date DESC
+			LIMIT ?
+		)
+		ORDER BY trading_date ASC`
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -3820,4 +3888,16 @@ func (s *SQLiteStore) ListAccountEquitySnapshots(brokerAccountID int64, fromDate
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+// GetAccountRealizedPL sums cumulative realized_pl across all live/sandbox trade_groups belonging to brokerAccountID.
+func (s *SQLiteStore) GetAccountRealizedPL(brokerAccountID int64) (float64, error) {
+	whereExp, args := s.expWhere("experiment_id")
+	args = append(args, brokerAccountID)
+	var sum float64
+	err := s.db.QueryRow(
+		`SELECT COALESCE(SUM(realized_pl), 0) FROM trade_groups WHERE `+whereExp+` AND broker_account_id = ?`,
+		args...,
+	).Scan(&sum)
+	return sum, err
 }

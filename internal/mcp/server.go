@@ -55,6 +55,13 @@ type statusOutput struct {
 	Message  string `json:"message,omitempty"`
 }
 
+var supportedStructureEnums = []any{
+	"csp", "cc", "bull_put_spread", "bear_call_spread",
+	"iron_condor", "iron_butterfly", "strangle", "straddle",
+	"bull_call_spread", "bear_put_spread", "calendar_spread",
+	"long_call", "long_put", "custom",
+}
+
 func boolPtr(v bool) *bool { return &v }
 
 func schemaWithEnums[T any](enums map[string][]any) *jsonschema.Schema {
@@ -111,7 +118,7 @@ func wrapToolError(toolName string, err error) error {
 		case "trade_group_mark":
 			hint = "check status (closed|expired|assigned), quantity (>0), and close_price (per-share USD, e.g. 0.50 = $50/contract)"
 		case "broker_position_claim":
-			hint = "check structure (csp|cc|bull_put_spread|bear_call_spread|iron_condor), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
+			hint = "check structure (csp|cc|bull_put_spread|bear_call_spread|iron_condor|iron_butterfly|strangle|straddle|bull_call_spread|bear_put_spread|calendar_spread|long_call|long_put|custom), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
 		case "strategy_create", "strategy_update":
 			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
 		case "account_strategy_upsert":

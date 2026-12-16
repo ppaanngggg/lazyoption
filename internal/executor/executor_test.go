@@ -337,9 +337,10 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 		t.Fatalf("CreateStrategy B: %v", err)
 	}
 
-	// Strategy A has an open claimed TradeGroup for sell:SPY270115P00500000
+	// Strategy A has an open claimed TradeGroup for sell:SPY270115P00500000 on accID
 	legs := []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, ContractSymbol: "SPY270115P00500000", Quantity: 1}}
 	_, err = st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID:   accID,
 		StrategyID:        &stratA.ID,
 		StrategyName:      stratA.Name,
 		Symbol:            "SPY",
@@ -393,6 +394,10 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 	}
 	if placed != 1 || len(stub.placed) != 1 {
 		t.Fatalf("placed = %d (stub %d), want 1 (Strategy A deduped, Strategy B allowed)", placed, len(stub.placed))
+	}
+	orders, _ := st.ListTradeOrders(store.TradeOrderFilter{})
+	if len(orders) != 1 || orders[0].StrategyID == nil || *orders[0].StrategyID != stratB.ID {
+		t.Fatalf("expected Strategy B order placed (Strategy A deduped), got %+v", orders)
 	}
 	if stub.placed[0].Tag == "" || stub.placed[0].Legs[0].OptionSymbol != "SPY270115P00500000" {
 		t.Fatalf("unexpected placed order: %+v", stub.placed[0])

@@ -46,15 +46,25 @@ type markTradeGroupInput struct {
 	Notes      string  `json:"notes,omitempty" jsonschema:"Optional note explaining manual status update"`
 }
 
+type claimPositionLegInput struct {
+	LegIndex       int     `json:"leg_index,omitempty" jsonschema:"Optional 0-based leg index"`
+	Action         string  `json:"action" jsonschema:"Opening leg action: sell, buy, sell_to_open, or buy_to_open"`
+	OptionType     string  `json:"option_type" jsonschema:"Option right: put or call"`
+	ContractSymbol string  `json:"contract_symbol" jsonschema:"OCC option contract symbol (e.g. AAPL260619P00190000)"`
+	Strike         float64 `json:"strike" jsonschema:"Option strike price in USD"`
+	Expiration     string  `json:"expiration,omitempty" jsonschema:"Optional leg expiration YYYY-MM-DD (defaults to group expiration)"`
+	Quantity       int     `json:"quantity,omitempty" jsonschema:"Optional per-spread leg ratio (default 1)"`
+}
+
 type claimBrokerPositionInput struct {
 	BrokerAccountID int64                   `json:"broker_account_id" jsonschema:"Broker account ID owning the untracked position (from broker_account_list)"`
 	StrategyID      *int64                  `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID to associate with this trade group"`
 	Symbol          string                  `json:"symbol" jsonschema:"Underlying ticker symbol (e.g. AAPL)"`
-	Structure       string                  `json:"structure" jsonschema:"Option structure: csp, cc, bull_put_spread, bear_call_spread, or iron_condor"`
+	Structure       string                  `json:"structure" jsonschema:"Option structure (csp, cc, bull_put_spread, bear_call_spread, iron_condor, iron_butterfly, strangle, straddle, bull_call_spread, bear_put_spread, calendar_spread, long_call, long_put, or custom)"`
 	Expiration      string                  `json:"expiration" jsonschema:"Expiration date YYYY-MM-DD (US Eastern)"`
-	Legs            []store.SignalLegRecord `json:"legs" jsonschema:"Option legs matching the broker positions"`
+	Legs            []claimPositionLegInput `json:"legs" jsonschema:"Option legs matching the broker positions"`
 	Quantity        int                     `json:"quantity" jsonschema:"Number of contracts"`
-	EntryCredit     float64                 `json:"entry_credit" jsonschema:"Entry credit in per-share USD (e.g. 2.00 = $200 credit per 100-share contract)"`
+	EntryCredit     float64                 `json:"entry_credit" jsonschema:"Signed entry net credit in per-share USD (>0 for credit received, <0 for debit paid; e.g. 2.00 = $200 credit, -2.50 = $250 debit per 100-share contract)"`
 	Collateral      float64                 `json:"collateral,omitempty" jsonschema:"Optional total collateral in USD (e.g. 5000 for a $50 strike CSP x 1 contract)"`
 	Notes           string                  `json:"notes,omitempty" jsonschema:"Optional notes"`
 }
@@ -182,16 +192,40 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "broker_position_claim",
 		Description: "Claim untracked broker option position(s) into a local trade group so reconciliation and exit monitoring track them. Call broker_account_reconcile first to inspect untracked legs.",
 		InputSchema: schemaWithEnums[claimBrokerPositionInput](map[string][]any{
-			"structure": {"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"},
+			"structure": supportedStructureEnums,
 		}),
 		Annotations: writeAnn("Claim Broker Position", false, false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in claimBrokerPositionInput) (*mcp.CallToolResult, store.TradeGroupRecord, error) {
+		legs := make([]store.SignalLegRecord, 0, len(in.Legs))
+		for i, l := range in.Legs {
+			idx := l.LegIndex
+			if idx == 0 && i > 0 {
+				idx = i
+			}
+			exp := l.Expiration
+			if exp == "" {
+				exp = in.Expiration
+			}
+			qty := l.Quantity
+			if qty <= 0 {
+				qty = 1
+			}
+			legs = append(legs, store.SignalLegRecord{
+				LegIndex:       idx,
+				Action:         l.Action,
+				OptionType:     l.OptionType,
+				ContractSymbol: l.ContractSymbol,
+				Strike:         l.Strike,
+				Expiration:     exp,
+				Quantity:       qty,
+			})
+		}
 		created, err := svc.ClaimBrokerPosition(in.BrokerAccountID, executor.ClaimPositionInput{
 			StrategyID:  in.StrategyID,
 			Symbol:      in.Symbol,
 			Structure:   in.Structure,
 			Expiration:  in.Expiration,
-			Legs:        in.Legs,
+			Legs:        legs,
 			Quantity:    in.Quantity,
 			EntryCredit: in.EntryCredit,
 			Collateral:  in.Collateral,

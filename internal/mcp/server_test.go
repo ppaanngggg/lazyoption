@@ -10,6 +10,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
 	mcpserver "lazyoption/internal/mcp"
 	"lazyoption/internal/server"
@@ -133,17 +134,17 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		}
 	}
 
-	// 2. DisableTrading mode: hides exactly the 2 broker trading tools (trade_group_close, order_cancel)
+	// 2. DisableTrading mode: hides the 3 broker trading tools (trade_group_close, order_cancel, broker_account_order_cancel)
 	noTradeSession := connectInMemory(t, svc, mcpserver.Options{DisableTrading: true})
 	noTradeTools, err := noTradeSession.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ListTools no-trade: %v", err)
 	}
-	if len(noTradeTools.Tools) != len(expectedAll)-2 {
-		t.Fatalf("expected %d tools with DisableTrading, got %d", len(expectedAll)-2, len(noTradeTools.Tools))
+	if len(noTradeTools.Tools) != len(expectedAll)-3 {
+		t.Fatalf("expected %d tools with DisableTrading, got %d", len(expectedAll)-3, len(noTradeTools.Tools))
 	}
 	for _, tool := range noTradeTools.Tools {
-		if tool.Name == "trade_group_close" || tool.Name == "order_cancel" {
+		if tool.Name == "trade_group_close" || tool.Name == "order_cancel" || tool.Name == "broker_account_order_cancel" {
 			t.Errorf("trading tool %s should be hidden when DisableTrading=true", tool.Name)
 		}
 	}
@@ -462,4 +463,75 @@ func TestExperimentCreate_RequiresStrategyAndAcceptsSnapshot(t *testing.T) {
 	if !res2.IsError {
 		t.Fatalf("expected validation error for unnamed strategy in strategies_snapshot")
 	}
+}
+
+func TestOpenOrdersResourceAndExpandedStructureEnums(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("settings.NewManager: %v", err)
+	}
+	svc := app.New(st, cfgMgr)
+	svc.SetTradingBrokerFactory(func(_ broker.Credentials) (broker.TradingBroker, string, error) {
+		return nil, "", broker.ErrNotConfigured
+	})
+	session := connectInMemory(t, svc, mcpserver.Options{})
+
+	acc := callToolJSON[store.BrokerAccountRecord](t, session, "broker_account_create", map[string]any{
+		"name":       "MCP Paper",
+		"provider":   "alpaca",
+		"env":        "sandbox",
+		"account_id": "PA-MCP",
+		"token":      "sec-mcp",
+	})
+
+	// Seed a partially_filled order and a filled order; lazyoption://orders/open must return the partially_filled order via status="active".
+	partOrd, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &acc.ID, Symbol: "SPY", Structure: "long_call", Expiration: "2026-06-19",
+		Quantity: 4, FilledQuantity: 2, LimitPrice: 3.10, Status: "partially_filled", OrderIntent: "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder(partially_filled): %v", err)
+	}
+	_, _ = st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &acc.ID, Symbol: "SPY", Structure: "csp", Expiration: "2026-06-19",
+		Quantity: 1, FilledQuantity: 1, LimitPrice: 1.50, Status: "filled", OrderIntent: "open",
+	})
+
+	rr, err := session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "lazyoption://orders/open"})
+	if err != nil || len(rr.Contents) != 1 {
+		t.Fatalf("ReadResource(orders/open): (%+v, %v)", rr, err)
+	}
+	var openOrders []store.TradeOrderRecord
+	if err := json.Unmarshal([]byte(rr.Contents[0].Text), &openOrders); err != nil {
+		t.Fatalf("unmarshal open orders: %v", err)
+	}
+	if len(openOrders) != 1 || openOrders[0].ID != partOrd.ID {
+		t.Fatalf("expected lazyoption://orders/open to return partially_filled order #%d, got %+v", partOrd.ID, openOrders)
+	}
+
+	// Verify expanded structure enums on broker_position_claim and signal_list (e.g. long_call, bull_call_spread).
+	claimed := callToolJSON[store.TradeGroupRecord](t, session, "broker_position_claim", map[string]any{
+		"broker_account_id": acc.ID,
+		"symbol":            "SPY",
+		"structure":         "long_call",
+		"expiration":        "2026-06-19",
+		"quantity":          1,
+		"entry_credit":      -2.50,
+		"legs": []map[string]any{
+			{"action": "buy", "option_type": "call", "strike": 500, "contract_symbol": "SPY260619C00500000", "quantity": 1},
+		},
+	})
+	if claimed.Structure != "long_call" || claimed.EntryCredit != -2.50 {
+		t.Fatalf("unexpected claimed long_call group: %+v", claimed)
+	}
+
+	_ = callToolJSON[map[string]any](t, session, "signal_list", map[string]any{
+		"structure": "bull_call_spread",
+		"all_runs":  true,
+	})
 }

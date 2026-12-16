@@ -134,16 +134,18 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 		return
 	}
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "broker_account_order_cancel",
-		Description: "Cancel a live open order directly at the brokerage by broker_order_id (works for both LazyOption-managed and external/manual broker orders) and sync local orders.",
-		Annotations: destructiveAnn("Cancel Live Broker Order", true),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountOrderCancelInput) (*mcp.CallToolResult, statusOutput, error) {
-		if err := svc.CancelBrokerAccountOrder(ctx, in.ID, in.BrokerOrderID); err != nil {
-			return nil, statusOutput{}, wrapToolError("broker_account_order_cancel", err)
-		}
-		return nil, statusOutput{Status: "canceled", Resource: "broker_order"}, nil
-	})
+	if !opts.DisableTrading {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "broker_account_order_cancel",
+			Description: "Cancel a live open order directly at the brokerage by broker_order_id (works for both LazyOption-managed and external/manual broker orders) and sync local orders.",
+			Annotations: destructiveAnn("Cancel Live Broker Order", true),
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountOrderCancelInput) (*mcp.CallToolResult, statusOutput, error) {
+			if err := svc.CancelBrokerAccountOrder(ctx, in.ID, in.BrokerOrderID); err != nil {
+				return nil, statusOutput{}, wrapToolError("broker_account_order_cancel", err)
+			}
+			return nil, statusOutput{Status: "canceled", Resource: "broker_order"}, nil
+		})
+	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_create",

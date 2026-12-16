@@ -118,6 +118,15 @@ func (r *Runtime) Start(ctx context.Context) {
 			r.maybeRunEODSnapshot(runCtx)
 			r.maybeRunDriftCheck(runCtx)
 		}
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					log.Printf("runtime: panic in initial reconcile tick: %v\n%s", rec, debug.Stack())
+				}
+			}()
+			r.maybeRunEODSnapshot(runCtx)
+			r.maybeRunDriftCheck(runCtx)
+		}()
 		ticker := time.NewTicker(r.cfg.ReconcileInterval)
 		defer ticker.Stop()
 		for {
@@ -167,11 +176,13 @@ func (r *Runtime) maybeRunDriftCheck(ctx context.Context) {
 		return
 	}
 	now := r.cfg.Clock()
-	if !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(now) {
+	r.mu.Lock()
+	isInitial := r.lastDriftCheck.IsZero()
+	if !isInitial && !r.cfg.DisableMarketHoursCheck && !IsRegularMarketHours(now) {
+		r.mu.Unlock()
 		return
 	}
-	r.mu.Lock()
-	if !r.lastDriftCheck.IsZero() && now.Sub(r.lastDriftCheck) < r.cfg.ReconcileDriftInterval {
+	if !isInitial && now.Sub(r.lastDriftCheck) < r.cfg.ReconcileDriftInterval {
 		r.mu.Unlock()
 		return
 	}

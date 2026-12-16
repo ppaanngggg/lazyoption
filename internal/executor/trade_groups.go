@@ -438,11 +438,25 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 			if settledQty <= existing.OpenQuantity {
 				return nil
 			}
-			deltaQty := settledQty - existing.OpenQuantity
+			prevOpenQty := existing.OpenQuantity
+			prevRemQty := existing.RemainingQuantity
+			deltaQty := settledQty - prevOpenQty
 			existing.OpenQuantity = settledQty
 			existing.RemainingQuantity += deltaQty
 			if entryCredit != 0 || netFillCredit != nil {
-				existing.EntryCredit = entryCredit
+				if prevRemQty == prevOpenQty {
+					existing.EntryCredit = entryCredit
+				} else if existing.RemainingQuantity > 0 {
+					prevCumCredit := existing.EntryCredit
+					if lo.FilledQuantity == prevOpenQty && lo.AvgFillPrice > 0 {
+						prevCumCredit = lo.AvgFillPrice
+						if existing.EntryCredit < 0 || (existing.EntryCredit == 0 && isOpenOrderDebit(lo)) {
+							prevCumCredit = -lo.AvgFillPrice
+						}
+					}
+					marginalTotalCredit := float64(settledQty)*entryCredit - float64(prevOpenQty)*prevCumCredit
+					existing.EntryCredit = (float64(prevRemQty)*existing.EntryCredit + marginalTotalCredit) / float64(existing.RemainingQuantity)
+				}
 			}
 			if lo.Quantity > 0 && lo.Collateral > 0 {
 				existing.Collateral += lo.Collateral * (float64(deltaQty) / float64(lo.Quantity))
@@ -451,6 +465,7 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 			existing.RealizedPL = roundMoney(existing.RealizedPL - deltaComm)
 			if existing.RemainingQuantity > 0 && !strings.EqualFold(existing.Status, "open") {
 				existing.Status = "open"
+				existing.CloseReason = ""
 				existing.ClosedAt = nil
 			}
 			_, err = st.UpdateTradeGroup(*existing)
@@ -577,7 +592,8 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 	return nil
 }
 
-// CloseTradeGroup submits a reversed closing order for a single TradeGroup in sandbox/paper mode.
+// CloseTradeGroup submits a reversed closing order for a single TradeGroup (canceling any resting opening
+// or closing order on the group first and verifying live broker position availability).
 func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts CloseTradeGroupOptions) (store.TradeOrderRecord, error) {
 	tg, err := e.store.GetTradeGroup(tradeGroupID)
 	if err != nil {
@@ -592,13 +608,11 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 	if len(tg.Legs) == 0 {
 		return store.TradeOrderRecord{}, ErrNoLegs
 	}
-
-	qty := opts.Quantity
-	if qty <= 0 {
-		qty = tg.RemainingQuantity
+	if opts.Quantity > tg.RemainingQuantity {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: close quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, opts.Quantity, tg.RemainingQuantity)
 	}
-	if qty > tg.RemainingQuantity {
-		return store.TradeOrderRecord{}, fmt.Errorf("%w: close quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, qty, tg.RemainingQuantity)
+	if !strings.EqualFold(strings.TrimSpace(opts.OrderType), "market") && opts.LimitPrice <= 0 {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: limit_price must be > 0 for limit close orders", ErrInvalidTradeGroupOp)
 	}
 
 	acc, creds, err := e.resolveAccount(tg.BrokerAccountID)
@@ -621,11 +635,131 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 		return store.TradeOrderRecord{}, err
 	}
 
-	if !strings.EqualFold(strings.TrimSpace(opts.OrderType), "market") && opts.LimitPrice <= 0 {
-		return store.TradeOrderRecord{}, fmt.Errorf("%w: limit_price must be > 0 for limit close orders", ErrInvalidTradeGroupOp)
+	// Re-fetch under per-account lock.
+	tg, err = e.store.GetTradeGroup(tradeGroupID)
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	if tg == nil {
+		return store.TradeOrderRecord{}, store.ErrNotFound
+	}
+	if !strings.EqualFold(tg.Status, "open") || tg.RemainingQuantity <= 0 {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: trade group #%d is not open", ErrInvalidTradeGroupOp, tg.ID)
+	}
+
+	nowTS := e.now().UTC().Format(time.RFC3339)
+
+	// 1) If tg still has an active/partially-filled opening order, cancel the remaining resting open order first.
+	if tg.OpenOrderID != nil {
+		updatedTG, proceed := e.cancelRestingOpenOrderBeforeCloseLocked(ctx, tg, "manual", client, creds.AccountID, accIDPtr, nil)
+		if !proceed {
+			if updatedTG != nil && (!strings.EqualFold(updatedTG.Status, "open") || updatedTG.RemainingQuantity <= 0) {
+				return store.TradeOrderRecord{}, fmt.Errorf("%w: trade group #%d is no longer open", ErrInvalidTradeGroupOp, tradeGroupID)
+			}
+			return store.TradeOrderRecord{}, fmt.Errorf("%w: failed to cancel resting opening order before closing trade group #%d", ErrBrokerRejected, tradeGroupID)
+		}
+		tg = updatedTG
+	}
+
+	// 2) Inspect active orders on this account and preempt/cancel any resting limit close order on tg.ID.
+	activeOrders, err := e.store.ListTradeOrders(store.TradeOrderFilter{
+		BrokerAccountID: accIDPtr,
+		Status:          "active",
+		Limit:           500,
+	})
+	if err != nil {
+		return store.TradeOrderRecord{}, err
+	}
+	var restingCloses []store.TradeOrderRecord
+	for _, ord := range activeOrders {
+		if strings.EqualFold(ord.OrderIntent, "close") && ord.TradeGroupID != nil && *ord.TradeGroupID == tg.ID {
+			restingCloses = append(restingCloses, ord)
+		}
+	}
+	if hasNonPreemptableActiveClose(restingCloses) {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: an in-flight closing order already exists for trade group #%d", ErrInvalidTradeGroupOp, tg.ID)
+	}
+	if len(restingCloses) > 0 {
+		manualDec := engine.ExitDecision{
+			Triggered:   true,
+			CloseReason: "manual",
+			OrderType:   opts.OrderType,
+		}
+		updatedTG, proceed := e.preemptRestingClosesLocked(ctx, tg.ID, restingCloses, manualDec, 0, "", true, client, creds.AccountID, accIDPtr, nowTS, nil)
+		if !proceed {
+			if updatedTG != nil && (!strings.EqualFold(updatedTG.Status, "open") || updatedTG.RemainingQuantity <= 0) {
+				return store.TradeOrderRecord{}, fmt.Errorf("%w: trade group #%d already closed while canceling prior close order", ErrInvalidTradeGroupOp, tg.ID)
+			}
+			return store.TradeOrderRecord{}, fmt.Errorf("%w: failed to cancel existing resting close order for trade group #%d", ErrBrokerRejected, tg.ID)
+		}
+		tg = updatedTG
+		if refreshedActive, aErr := e.store.ListTradeOrders(store.TradeOrderFilter{
+			BrokerAccountID: accIDPtr,
+			Status:          "active",
+			Limit:           500,
+		}); aErr == nil {
+			activeOrders = refreshedActive
+		}
+	}
+
+	qty := opts.Quantity
+	if qty <= 0 {
+		qty = tg.RemainingQuantity
+	}
+	if qty > tg.RemainingQuantity {
+		return store.TradeOrderRecord{}, fmt.Errorf("%w: close quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, qty, tg.RemainingQuantity)
+	}
+	opts.Quantity = qty
+
+	// 3) Pre-close safety valve: verify broker holds sufficient uncommitted contracts across the account.
+	if !e.isReplay {
+		positions, pErr := client.GetPositions(ctx, creds.AccountID)
+		if pErr != nil {
+			return store.TradeOrderRecord{}, fmt.Errorf("%w: pre-close position check failed: %v", ErrBrokerRejected, pErr)
+		}
+		if ok, detail := verifyBrokerHoldsTradeGroup(positions, tg, qty, activeOrders); !ok {
+			return store.TradeOrderRecord{}, fmt.Errorf("%w: broker position drift prevents closing trade group #%d (%s)", ErrInvalidTradeGroupOp, tg.ID, detail)
+		}
 	}
 
 	return e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, opts)
+}
+
+func computeAlignedCloseOrderPriceAndType(
+	tg *store.TradeGroupRecord,
+	client broker.TradingBroker,
+	rawOrderType string,
+	signedLimitPx float64,
+) (orderType, brokerOrderType string, alignedPrice float64) {
+	orderType = "limit"
+	if strings.EqualFold(strings.TrimSpace(rawOrderType), "market") {
+		orderType = "market"
+	}
+	brokerOrderType = orderType
+	multiLeg := tg != nil && len(tg.Legs) > 1
+	if multiLeg && orderType == "limit" {
+		if signedLimitPx < 0 || tg.EntryCredit < 0 {
+			brokerOrderType = "credit"
+		} else {
+			brokerOrderType = "debit"
+		}
+	}
+	if orderType == "market" {
+		return orderType, brokerOrderType, 0
+	}
+	isPenny := true
+	if pp, ok := client.(broker.PennyProgramProvider); ok && tg != nil {
+		if v, known := pp.IsPennyProgram(tg.Symbol); known {
+			isPenny = v
+		}
+	}
+	sym := ""
+	if tg != nil {
+		sym = tg.Symbol
+	}
+	price := math.Round(math.Abs(signedLimitPx)*100) / 100
+	price = engine.AlignOptionPrice(sym, price, isPenny, multiLeg, 0)
+	return orderType, brokerOrderType, price
 }
 
 func (e *Executor) submitCloseTradeGroupLocked(
@@ -680,30 +814,12 @@ func (e *Executor) submitCloseTradeGroupLocked(
 	}
 
 	class := "option"
-	brokerOrderType := orderType
 	if len(brokerLegs) > 1 {
 		class = "multileg"
-		if orderType == "limit" {
-			if opts.LimitPrice < 0 || tg.EntryCredit < 0 {
-				brokerOrderType = "credit"
-			} else {
-				brokerOrderType = "debit"
-			}
-		}
 	}
-
-	isPenny := true
-	if pp, ok := client.(broker.PennyProgramProvider); ok {
-		if v, known := pp.IsPennyProgram(tg.Symbol); known {
-			isPenny = v
-		}
-	}
-	price := math.Round(math.Abs(opts.LimitPrice)*100) / 100
-	if orderType == "limit" {
-		price = engine.AlignOptionPrice(tg.Symbol, price, isPenny, len(brokerLegs) > 1, 0)
-	}
-	if orderType == "market" {
-		price = 0
+	_, brokerOrderType, price := computeAlignedCloseOrderPriceAndType(tg, client, opts.OrderType, opts.LimitPrice)
+	if len(brokerLegs) <= 1 && orderType == "limit" {
+		brokerOrderType = "limit"
 	}
 
 	clientTag := nextClientTag(e.now())
@@ -802,15 +918,18 @@ func (e *Executor) MarkTradeGroup(tradeGroupID int64, input MarkTradeGroupInput)
 		return store.TradeGroupRecord{}, fmt.Errorf("%w: quantity %d exceeds remaining %d", ErrInvalidTradeGroupOp, qty, tg.RemainingQuantity)
 	}
 
-	closePx := math.Max(0, input.ClosePrice)
+	closeCost := math.Max(0, input.ClosePrice)
 	if status == "expired" {
-		closePx = 0
+		closeCost = 0
+	} else if tg.EntryCredit < 0 {
+		closeCost = -closeCost
 	}
 
-	tg.RealizedPL += (tg.EntryCredit - closePx) * 100.0 * float64(qty)
+	tg.RealizedPL = roundMoney(tg.RealizedPL + (tg.EntryCredit-closeCost)*100.0*float64(qty))
+	prevRemaining := tg.RemainingQuantity
 	tg.RemainingQuantity -= qty
-	if tg.OpenQuantity > 0 && tg.Collateral > 0 {
-		tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(tg.OpenQuantity))
+	if prevRemaining > 0 && tg.Collateral > 0 {
+		tg.Collateral = tg.Collateral * (float64(tg.RemainingQuantity) / float64(prevRemaining))
 	}
 	if strings.TrimSpace(input.Notes) != "" {
 		tg.Notes = strings.TrimSpace(input.Notes)

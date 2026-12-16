@@ -207,16 +207,7 @@ func (s *Service) GetBrokerAccountPortfolio(ctx context.Context, id int64) (exec
 		return executor.AccountPortfolio{}, err
 	}
 	if portfolio.Balance.TotalEquity > 0 || portfolio.Balance.TotalCash > 0 {
-		now := time.Now()
-		_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
-			BrokerAccountID: id,
-			TradingDate:     now.In(scheduler.NYLocation()).Format("2006-01-02"),
-			Timestamp:       now.UTC().Format(time.RFC3339),
-			TotalEquity:     portfolio.Balance.TotalEquity,
-			TotalCash:       portfolio.Balance.TotalCash,
-			OptionBP:        portfolio.Balance.OptionBP,
-			UnrealizedPL:    portfolio.Balance.UnrealizedPL,
-		})
+		s.recordAccountEquitySnapshot(id, portfolio.Balance, time.Now())
 	}
 	return portfolio, nil
 }
@@ -335,6 +326,7 @@ func (s *Service) CancelBrokerAccountOrder(ctx context.Context, id int64, broker
 		return err
 	}
 	if err := client.CancelOrder(ctx, creds.AccountID, brokerOrderID); err != nil {
+		_, _ = s.SyncOrders(ctx, &id)
 		return fmt.Errorf("%w: cancel broker order %s: %v", ErrUpstream, brokerOrderID, err)
 	}
 	_, _ = s.SyncOrders(ctx, &id)
@@ -390,20 +382,49 @@ func (s *Service) recordAccountDrift(accID int64, accName string, driftCount int
 	}
 	s.driftMu.Unlock()
 
+	stateChanged := (!hadPrev && driftCount > 0) || (hadPrev && prev.DriftCount != driftCount)
+	if !stateChanged {
+		return
+	}
 	if driftCount > 0 {
 		s.publish(TopicReconciliation, "drift", accID, fmt.Sprintf("Position drift detected on %s (%d item(s))", accName, driftCount))
-	} else if hadPrev && prev.DriftCount > 0 {
+	} else {
 		s.publish(TopicReconciliation, "synced", accID, fmt.Sprintf("Position drift resolved on %s", accName))
 	}
 }
 
+func (s *Service) refreshAccountDriftBestEffort(accountID int64) {
+	if accountID <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = s.ReconcileBrokerAccount(ctx, accountID)
+}
+
+func (s *Service) recordAccountEquitySnapshot(accountID int64, bal broker.Balance, now time.Time) {
+	if accountID <= 0 || (bal.TotalEquity <= 0 && bal.TotalCash <= 0) {
+		return
+	}
+	realizedPL, _ := s.store.GetAccountRealizedPL(accountID)
+	_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
+		BrokerAccountID: accountID,
+		TradingDate:     now.In(scheduler.NYLocation()).Format("2006-01-02"),
+		Timestamp:       now.UTC().Format(time.RFC3339),
+		TotalEquity:     bal.TotalEquity,
+		TotalCash:       bal.TotalCash,
+		OptionBP:        bal.OptionBP,
+		UnrealizedPL:    bal.UnrealizedPL,
+		RealizedPL:      realizedPL,
+	})
+}
+
 // ReconcileActiveAccounts runs lightweight position reconciliation for all broker accounts
-// that have open trade groups or enabled auto account-strategy bindings.
+// that have open trade groups, enabled account-strategy bindings, or cached positive drift.
 func (s *Service) ReconcileActiveAccounts(ctx context.Context) {
 	accIDs := make(map[int64]bool)
 	enabledTrue := true
 	if bindings, err := s.store.ListAccountStrategies(store.AccountStrategyFilter{
-		Mode:    store.AccountStrategyModeAuto,
 		Enabled: &enabledTrue,
 	}); err == nil {
 		for _, b := range bindings {
@@ -417,6 +438,13 @@ func (s *Service) ReconcileActiveAccounts(ctx context.Context) {
 			}
 		}
 	}
+	s.driftMu.RLock()
+	for accID, st := range s.driftByAccount {
+		if st.DriftCount > 0 {
+			accIDs[accID] = true
+		}
+	}
+	s.driftMu.RUnlock()
 	for accID := range accIDs {
 		if ctx.Err() != nil {
 			return
@@ -448,9 +476,6 @@ func (s *Service) captureEODEquitySnapshots(ctx context.Context) {
 	}
 
 	now := time.Now()
-	tradingDate := now.In(scheduler.NYLocation()).Format("2006-01-02")
-	tsUTC := now.UTC().Format(time.RFC3339)
-
 	for accID := range accIDs {
 		if ctx.Err() != nil {
 			return
@@ -473,16 +498,6 @@ func (s *Service) captureEODEquitySnapshots(ctx context.Context) {
 		if bErr != nil {
 			continue
 		}
-		if bal.TotalEquity > 0 || bal.TotalCash > 0 {
-			_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
-				BrokerAccountID: accID,
-				TradingDate:     tradingDate,
-				Timestamp:       tsUTC,
-				TotalEquity:     bal.TotalEquity,
-				TotalCash:       bal.TotalCash,
-				OptionBP:        bal.OptionBP,
-				UnrealizedPL:    bal.UnrealizedPL,
-			})
-		}
+		s.recordAccountEquitySnapshot(accID, bal, now)
 	}
 }

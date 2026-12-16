@@ -587,8 +587,11 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if cnt, err := st.CountActiveOrdersForAccountStrategy(acc.ID, strat.ID+999, "2026-12-08"); err != nil || cnt != 0 {
 			t.Fatalf("CountActiveOrdersForAccountStrategy(other) = (%d, %v), want (0, nil)", cnt, err)
 		}
-		if dup, err := st.HasActiveOrderForAccountContracts(acc.ID, "sell:AAPL261218P00220000", "2026-12-08"); err != nil || !dup {
-			t.Fatalf("HasActiveOrderForAccountContracts = (%v, %v), want (true, nil)", dup, err)
+		if dup, err := st.HasActiveOrderForAccountStrategyContracts(acc.ID, strat.ID, "sell:AAPL261218P00220000", "2026-12-08"); err != nil || !dup {
+			t.Fatalf("HasActiveOrderForAccountStrategyContracts(same strat) = (%v, %v), want (true, nil)", dup, err)
+		}
+		if dupOther, err := st.HasActiveOrderForAccountStrategyContracts(acc.ID, strat.ID+999, "sell:AAPL261218P00220000", "2026-12-08"); err != nil || dupOther {
+			t.Fatalf("HasActiveOrderForAccountStrategyContracts(other strat) = (%v, %v), want (false, nil)", dupOther, err)
 		}
 
 		perfs, err := st.GetStrategyPerformance()
@@ -988,6 +991,41 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("ListTreasuryCurves = %+v (err=%v)", list, err)
 		}
 	})
+
+	t.Run("AccountEquitySnapshotsAndRealizedPL", func(t *testing.T) {
+		st := newStore(t)
+		acc, err := st.CreateBrokerAccount(BrokerAccountRecord{
+			Name: "Snap Account", Provider: "alpaca", Env: "sandbox", AccountID: "PA-SNAP", Token: "tok",
+		})
+		if err != nil {
+			t.Fatalf("CreateBrokerAccount: %v", err)
+		}
+		if _, err := st.CreateTradeGroup(TradeGroupRecord{
+			BrokerAccountID: &acc.ID, Symbol: "SPY", Structure: "csp", OpenQuantity: 1, RemainingQuantity: 0, RealizedPL: 120.5, Status: "closed",
+		}); err != nil {
+			t.Fatalf("CreateTradeGroup 1: %v", err)
+		}
+		if _, err := st.CreateTradeGroup(TradeGroupRecord{
+			BrokerAccountID: &acc.ID, Symbol: "QQQ", Structure: "csp", OpenQuantity: 1, RemainingQuantity: 1, RealizedPL: -20.5, Status: "open",
+		}); err != nil {
+			t.Fatalf("CreateTradeGroup 2: %v", err)
+		}
+		rpl, err := st.GetAccountRealizedPL(acc.ID)
+		if err != nil || math.Abs(rpl-100.0) > 1e-6 {
+			t.Fatalf("GetAccountRealizedPL = (%v, %v), want 100.0", rpl, err)
+		}
+		for _, d := range []string{"2026-06-08", "2026-06-09", "2026-06-10"} {
+			if err := st.UpsertAccountEquitySnapshot(AccountEquitySnapshotRecord{
+				BrokerAccountID: acc.ID, TradingDate: d, TotalEquity: 100000, RealizedPL: rpl,
+			}); err != nil {
+				t.Fatalf("UpsertAccountEquitySnapshot(%s): %v", d, err)
+			}
+		}
+		snaps, err := st.ListAccountEquitySnapshots(acc.ID, "", "", 2)
+		if err != nil || len(snaps) != 2 || snaps[0].TradingDate != "2026-06-09" || snaps[1].TradingDate != "2026-06-10" || math.Abs(snaps[1].RealizedPL-100.0) > 1e-6 {
+			t.Fatalf("ListAccountEquitySnapshots(limit=2) = %+v (err=%v)", snaps, err)
+		}
+	})
 }
 
 func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
@@ -1230,13 +1268,17 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 			t.Fatalf("GetTradeOrder chase/filled_at = %+v (err=%v)", gotOrd, err)
 		}
 
-		// TradeGroup PeakProfitFrac, StrategySpecJSON, ExitSnapshotJSON
+		// TradeGroup PeakProfitFrac, StrategySpecJSON, ExitSnapshotJSON, GetAccountRealizedPL
+		accID := int64(1)
 		tg, err := st.CreateTradeGroup(TradeGroupRecord{
+			BrokerAccountID:   &accID,
 			Symbol:            "SPY",
 			Structure:         "csp",
 			OpenQuantity:      1,
-			RemainingQuantity: 1,
+			RemainingQuantity: 0,
 			EntryCredit:       1.46,
+			RealizedPL:        146.0,
+			Status:            "closed",
 			StrategySpecJSON:  `{"symbols":["SPY"]}`,
 		})
 		if err != nil {
@@ -1252,8 +1294,33 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 		if err != nil || gotTG == nil || gotTG.PeakProfitFrac != 0.42 || gotTG.StrategySpecJSON != `{"symbols":["SPY"]}` {
 			t.Fatalf("GetTradeGroup peak/spec = %+v (err=%v)", gotTG, err)
 		}
+		if sumRPL, err := st.GetAccountRealizedPL(accID); err != nil || math.Abs(sumRPL-146.0) > 1e-6 {
+			t.Fatalf("GetAccountRealizedPL = (%v, %v), want 146.0", sumRPL, err)
+		}
 
-		// AccountEquitySnapshots upsert & range list
+		// AccountEquitySnapshots upsert & newest-limit ascending range list
+		if err := st.UpsertAccountEquitySnapshot(AccountEquitySnapshotRecord{
+			BrokerAccountID: 1,
+			TradingDate:     "2026-06-08",
+			TotalEquity:     100100,
+			TotalCash:       95000,
+			OptionBP:        95000,
+			UnrealizedPL:    100,
+			RealizedPL:      0,
+		}); err != nil {
+			t.Fatalf("UpsertAccountEquitySnapshot d1: %v", err)
+		}
+		if err := st.UpsertAccountEquitySnapshot(AccountEquitySnapshotRecord{
+			BrokerAccountID: 1,
+			TradingDate:     "2026-06-09",
+			TotalEquity:     100300,
+			TotalCash:       95000,
+			OptionBP:        95000,
+			UnrealizedPL:    300,
+			RealizedPL:      0,
+		}); err != nil {
+			t.Fatalf("UpsertAccountEquitySnapshot d2: %v", err)
+		}
 		if err := st.UpsertAccountEquitySnapshot(AccountEquitySnapshotRecord{
 			BrokerAccountID: 1,
 			TradingDate:     "2026-06-10",
@@ -1277,9 +1344,9 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("UpsertAccountEquitySnapshot 2: %v", err)
 		}
-		snaps, err := st.ListAccountEquitySnapshots(1, "2026-06-01", "2026-06-30", 10)
-		if err != nil || len(snaps) != 1 || snaps[0].TotalEquity != 100800 {
-			t.Fatalf("ListAccountEquitySnapshots = %+v (err=%v)", snaps, err)
+		snaps, err := st.ListAccountEquitySnapshots(1, "2026-06-01", "2026-06-30", 2)
+		if err != nil || len(snaps) != 2 || snaps[0].TradingDate != "2026-06-09" || snaps[1].TradingDate != "2026-06-10" || snaps[1].TotalEquity != 100800 {
+			t.Fatalf("ListAccountEquitySnapshots(limit=2 newest asc) = %+v (err=%v)", snaps, err)
 		}
 	})
 }

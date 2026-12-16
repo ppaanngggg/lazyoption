@@ -78,6 +78,9 @@ func (s *Service) MarkTradeGroup(id int64, input executor.MarkTradeGroupInput) (
 	}
 	s.ReconcileRuntime()
 	s.publish(TopicTradeGroups, "marked", id, fmt.Sprintf("Marked trade group #%d (%s)", id, updated.Status))
+	if updated.BrokerAccountID != nil {
+		s.refreshAccountDriftBestEffort(*updated.BrokerAccountID)
+	}
 	return updated, nil
 }
 
@@ -86,11 +89,15 @@ func (s *Service) DeleteTradeGroup(id int64) error {
 	if id <= 0 {
 		return invalidInput("invalid trade group id")
 	}
+	existing, _ := s.store.GetTradeGroup(id)
 	if err := s.store.DeleteTradeGroup(id); err != nil {
 		return err
 	}
 	s.ReconcileRuntime()
 	s.publish(TopicTradeGroups, "deleted", id, fmt.Sprintf("Deleted trade group #%d", id))
+	if existing != nil && existing.BrokerAccountID != nil {
+		s.refreshAccountDriftBestEffort(*existing.BrokerAccountID)
+	}
 	return nil
 }
 
@@ -123,5 +130,6 @@ func (s *Service) ClaimBrokerPosition(accountID int64, input executor.ClaimPosit
 	}
 	s.ReconcileRuntime()
 	s.publish(TopicTradeGroups, "claimed", created.ID, fmt.Sprintf("Claimed position into trade group #%d", created.ID))
+	s.refreshAccountDriftBestEffort(accountID)
 	return created, nil
 }

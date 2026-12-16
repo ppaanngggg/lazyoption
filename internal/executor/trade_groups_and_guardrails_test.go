@@ -255,10 +255,14 @@ func TestTradeGroups_ClaimMarkClose_AndGuardrails(t *testing.T) {
 		t.Fatalf("unexpected partial mark state: %+v", partial)
 	}
 
-	// Close quantity exceeding remaining is rejected; valid close places closing order.
+	// Close quantity exceeding remaining is rejected; valid close places closing order once broker holds -1 contract.
 	if _, err := exec.CloseTradeGroup(ctx, tg.ID, CloseTradeGroupOptions{Quantity: 5, OrderType: "market"}); !errors.Is(err, ErrInvalidTradeGroupOp) {
 		t.Fatalf("CloseTradeGroup(excess qty) err=%v, want ErrInvalidTradeGroupOp", err)
 	}
+	if _, err := exec.CloseTradeGroup(ctx, tg.ID, CloseTradeGroupOptions{OrderType: "limit", LimitPrice: 0.80}); !errors.Is(err, ErrInvalidTradeGroupOp) {
+		t.Fatalf("CloseTradeGroup(broker drift 0 contracts) err=%v, want ErrInvalidTradeGroupOp", err)
+	}
+	tb.positions = []broker.Position{{Symbol: "SPY260619P00500000", Quantity: -1}}
 	closeOrd, err := exec.CloseTradeGroup(ctx, tg.ID, CloseTradeGroupOptions{
 		OrderType:  "limit",
 		LimitPrice: 0.80,

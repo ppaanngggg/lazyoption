@@ -81,6 +81,8 @@ func (s *Service) CancelOrder(ctx context.Context, orderID int64) (*store.TradeO
 	}
 	ord, err := s.executor.CancelOrder(ctx, orderID)
 	if err != nil {
+		s.publish(TopicOrders, "synced", orderID, "Synced orders after cancel failure")
+		s.publish(TopicTradeGroups, "updated", 0, "")
 		return nil, err
 	}
 	s.publish(TopicOrders, "canceled", orderID, fmt.Sprintf("Canceled order #%d", orderID))

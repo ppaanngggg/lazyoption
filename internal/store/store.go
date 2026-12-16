@@ -60,7 +60,7 @@ type ExecutionStore interface {
 	CountActiveOrdersForAccount(brokerAccountID *int64, today string) (int, error)
 	CountOpeningOrdersBetween(brokerAccountID *int64, startUTC, endUTC string) (int, error)
 	HasActiveOrderForContracts(strategyID int64, contractKey string, today string) (bool, error)
-	HasActiveOrderForAccountContracts(brokerAccountID int64, contractKey string, today string) (bool, error)
+	HasActiveOrderForAccountStrategyContracts(brokerAccountID, strategyID int64, contractKey string, today string) (bool, error)
 	GetStrategyPerformance() ([]StrategyPerformance, error)
 
 	// Trade groups (virtual sub-ledger)
@@ -119,6 +119,7 @@ type Store interface {
 	// Account equity snapshots (live/sandbox daily equity history)
 	UpsertAccountEquitySnapshot(s AccountEquitySnapshotRecord) error
 	ListAccountEquitySnapshots(brokerAccountID int64, fromDate, toDate string, limit int) ([]AccountEquitySnapshotRecord, error)
+	GetAccountRealizedPL(brokerAccountID int64) (float64, error)
 
 	// Experiments
 	CreateExperiment(e ExperimentRecord) (ExperimentRecord, error)

@@ -10,7 +10,6 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/engine"
 	"lazyoption/internal/executor"
-	"lazyoption/internal/scheduler"
 	"lazyoption/internal/store"
 )
 
@@ -274,23 +273,11 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 
 	// Persist daily equity snapshots for live/sandbox auto accounts (zero extra API calls).
 	now := time.Now()
-	tradingDate := now.In(scheduler.NYLocation()).Format("2006-01-02")
-	tsUTC := now.UTC().Format(time.RFC3339)
 	for accID, st := range accountStates {
 		if st == nil || st.err != nil || st.mode == "replay" {
 			continue
 		}
-		if st.bal.TotalEquity > 0 || st.bal.TotalCash > 0 {
-			_ = s.store.UpsertAccountEquitySnapshot(store.AccountEquitySnapshotRecord{
-				BrokerAccountID: accID,
-				TradingDate:     tradingDate,
-				Timestamp:       tsUTC,
-				TotalEquity:     st.bal.TotalEquity,
-				TotalCash:       st.bal.TotalCash,
-				OptionBP:        st.bal.OptionBP,
-				UnrealizedPL:    st.bal.UnrealizedPL,
-			})
-		}
+		s.recordAccountEquitySnapshot(accID, st.bal, now)
 	}
 
 	s.publish(TopicSignals, "scan_completed", finalRun.ID, fmt.Sprintf("Scan completed (%d signals)", finalRun.SignalCount))

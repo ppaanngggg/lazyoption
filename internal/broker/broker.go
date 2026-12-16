@@ -24,11 +24,11 @@ type Position struct {
 	Side            string  `json:"side,omitempty"` // "long" or "short"
 	Quantity        float64 `json:"quantity"`
 	CostBasis       float64 `json:"cost_basis"`
-	AvgEntryPrice   float64 `json:"avg_entry_price,omitempty"`
-	CurrentPrice    float64 `json:"current_price,omitempty"`
-	MarketValue     float64 `json:"market_value,omitempty"`
-	UnrealizedPL    float64 `json:"unrealized_pl,omitempty"`
-	UnrealizedPLPct float64 `json:"unrealized_pl_pct,omitempty"`
+	AvgEntryPrice   float64 `json:"avg_entry_price"`
+	CurrentPrice    float64 `json:"current_price"`
+	MarketValue     float64 `json:"market_value"`
+	UnrealizedPL    float64 `json:"unrealized_pl"`
+	UnrealizedPLPct float64 `json:"unrealized_pl_pct"`
 	DateAcquired    string  `json:"date_acquired"`
 }
 

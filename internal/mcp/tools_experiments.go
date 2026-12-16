@@ -293,7 +293,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		Name:        "experiment_signals",
 		Description: "List signals generated during a backtest experiment with SQL-backed filtering, sorting, and pagination (default 50/page, max 200).",
 		InputSchema: schemaWithEnums[experimentSignalsInput](map[string][]any{
-			"structure": {"csp", "cc", "bull_put_spread", "bear_call_spread", "iron_condor"},
+			"structure": supportedStructureEnums,
 			"sort_by":   {"time", "annual_return", "net_credit"},
 			"sort_dir":  {"desc", "asc"},
 		}),
