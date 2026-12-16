@@ -186,6 +186,8 @@ export interface UpdateSettingsPayload {
 export type StrategyType =
   | 'csp'
   | 'cc'
+  | 'long_call'
+  | 'long_put'
   | 'bull_put_spread'
   | 'bear_call_spread'
   | 'iron_condor'

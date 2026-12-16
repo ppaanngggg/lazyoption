@@ -13,7 +13,7 @@ import {
   formatCurrency,
   formatLegsSummary,
   formatPct,
-  STRATEGY_META,
+  getStrategyMeta,
   statusBadgeClass,
 } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
@@ -356,7 +356,7 @@ export function ExperimentSignalsTable({
                     <span className="text-(--e-muted)">@ ${sig.underlying_price.toFixed(2)}</span>
                   </td>
                   <td className="py-2 pr-3 text-(--e-secondary)">
-                    {STRATEGY_META[sig.structure]?.label ?? sig.structure}
+                    {getStrategyMeta(sig.structure).label}
                   </td>
                   <td className="py-2 pr-3 font-mono-num text-(--e-ink)">
                     {formatLegsSummary(sig.legs)}
@@ -365,7 +365,7 @@ export function ExperimentSignalsTable({
                     {sig.expiration} ({sig.dte}d)
                   </td>
                   <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
-                    ${sig.net_credit.toFixed(2)}
+                    {formatCurrency(sig.net_credit)}
                   </td>
                   <td className="py-2 font-mono-num text-right text-(--e-profit)">
                     {formatPct(sig.annual_return)}
@@ -498,7 +498,7 @@ export function ExperimentConfigSnapshot({ exp }: { exp: Experiment }) {
                       </span>
                     )}
                     <span className="font-mono-num text-xs uppercase text-(--e-secondary)">
-                      {STRATEGY_META[st.structure]?.label ?? st.structure}
+                      {getStrategyMeta(st.structure).label}
                     </span>
                     <span className="font-mono-num text-xs text-(--e-ink)">
                       {(st.spec?.symbols ?? []).join(', ') || 'No symbols'}

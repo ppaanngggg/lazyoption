@@ -12,7 +12,7 @@ import {
   formatCurrency,
   formatLegsSummary,
   formatPct,
-  STRATEGY_META,
+  getStrategyMeta,
   statusBadgeClass,
 } from '../../lib/format'
 import { formatOrderTypeLabel, formatTriggerSourceLabel } from '../../lib/glossary'
@@ -537,9 +537,8 @@ export function ExperimentTimeline({
                                   2. Selected Legs &amp; Greeks
                                 </span>
                                 <span className="font-mono-num text-(--e-muted)">
-                                  {STRATEGY_META[activeSignal.structure]?.label ??
-                                    activeSignal.structure}{' '}
-                                  · Exp {activeSignal.expiration} ({activeSignal.dte}d)
+                                  {getStrategyMeta(activeSignal.structure).label} · Exp{' '}
+                                  {activeSignal.expiration} ({activeSignal.dte}d)
                                 </span>
                               </div>
                               <div className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) overflow-x-auto">

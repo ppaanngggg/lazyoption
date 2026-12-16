@@ -288,8 +288,16 @@ export function buildSignalExecutionMap(
 }
 
 export function isCancelableOrderStatus(status: string): boolean {
-  const s = status.toLowerCase()
-  return s === 'open' || s === 'pending' || s === 'partially_filled'
+  const s = status.trim().toLowerCase()
+  return (
+    s === 'open' ||
+    s === 'new' ||
+    s === 'accepted' ||
+    s === 'pending' ||
+    s === 'pending_new' ||
+    s === 'partially_filled' ||
+    s === 'held'
+  )
 }
 
 export function formatShortDateTime(iso: string | null | undefined): string {

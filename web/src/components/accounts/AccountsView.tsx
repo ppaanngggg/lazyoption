@@ -20,7 +20,7 @@ import {
   formatCurrency,
   formatLegsSummary,
   formatPct,
-  STRATEGY_META,
+  getStrategyMeta,
   statusBadgeClass,
 } from '../../lib/format'
 import { formatTriggerSourceLabel } from '../../lib/glossary'
@@ -65,12 +65,30 @@ type SignalSortBy = (typeof SIGNAL_SORT_OPTIONS)[number]
 
 const OCC_OPTION_RE = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/
 
+const WORKING_ORDER_STATUSES = new Set([
+  'open',
+  'partially_filled',
+  'pending',
+  'pending_new',
+  'pending_cancel',
+  'submitting',
+  'accepted',
+  'new',
+  'held',
+])
+
+const DEBIT_STRUCTURES = new Set(['long_call', 'long_put', 'bull_call_spread', 'bear_put_spread'])
+
 function isOptionSymbol(symbol: string): boolean {
   return OCC_OPTION_RE.test(symbol.trim().toUpperCase())
 }
 
+function isWorkingOrderStatus(status: string): boolean {
+  return WORKING_ORDER_STATUSES.has(status.trim().toLowerCase())
+}
+
 function isCancelableStatus(status: string): boolean {
-  const s = status.toLowerCase()
+  const s = status.trim().toLowerCase()
   return (
     s === 'open' ||
     s === 'new' ||
@@ -80,6 +98,65 @@ function isCancelableStatus(status: string): boolean {
     s === 'partially_filled' ||
     s === 'held'
   )
+}
+
+function isOpeningCreditOrder(ord: TradeOrder): boolean {
+  if ((ord.order_intent || 'open').trim().toLowerCase() === 'close') {
+    return false
+  }
+  const ot = (ord.order_type || '').trim().toLowerCase()
+  if (ot === 'debit') return false
+  if (ot === 'credit') return true
+  if (DEBIT_STRUCTURES.has((ord.structure || '').trim().toLowerCase())) {
+    return false
+  }
+  if (ord.legs && ord.legs.length === 1) {
+    const act = (ord.legs[0].action || '').trim().toLowerCase()
+    return act === 'sell' || act === 'sell_to_open'
+  }
+  if (ord.legs && ord.legs.length > 1) {
+    let netMid = 0
+    for (const leg of ord.legs) {
+      const sign = (leg.action || '').trim().toLowerCase().startsWith('sell') ? 1 : -1
+      const mid = leg.mid > 0 ? leg.mid : (leg.bid + leg.ask) / 2
+      netMid += sign * mid * Math.max(1, leg.quantity || 1)
+    }
+    if (Math.abs(netMid) > 1e-9) {
+      return netMid > 0
+    }
+  }
+  return true
+}
+
+function openingOrderCreditCollected(ord: TradeOrder): number {
+  if (!isOpeningCreditOrder(ord)) return 0
+  const status = ord.status.trim().toLowerCase()
+  const filledQty =
+    (ord.filled_quantity ?? 0) > 0
+      ? (ord.filled_quantity as number)
+      : status === 'filled'
+        ? ord.quantity
+        : 0
+  if (filledQty <= 0) return 0
+  const ot = (ord.order_type || '').trim().toLowerCase()
+  const price = ord.avg_fill_price > 0 ? ord.avg_fill_price : ot !== 'market' ? ord.limit_price : 0
+  if (price <= 0) return 0
+  return price * 100 * filledQty
+}
+
+function inferOrderCashflowTag(ord: TradeOrder): 'CR' | 'DB' {
+  const ot = (ord.order_type || '').trim().toLowerCase()
+  if (ot === 'debit') return 'DB'
+  if (ot === 'credit') return 'CR'
+  if (ord.legs && ord.legs.length === 1) {
+    const act = (ord.legs[0].action || '').trim().toLowerCase()
+    return act.startsWith('buy') ? 'DB' : 'CR'
+  }
+  const isDebitStruct = DEBIT_STRUCTURES.has((ord.structure || '').trim().toLowerCase())
+  if ((ord.order_intent || 'open').trim().toLowerCase() === 'close') {
+    return isDebitStruct ? 'CR' : 'DB'
+  }
+  return isDebitStruct ? 'DB' : 'CR'
 }
 
 function formatFetchedTime(iso: string): string {
@@ -121,13 +198,15 @@ function formatRunLabel(run: ScanRun): string {
 }
 
 function formatSignedCurrency(val: number): string {
-  const sign = val > 0 ? '+' : ''
-  return `${sign}${formatCurrency(val)}`
+  const normalized = Object.is(val, -0) || Math.abs(val) < 1e-9 ? 0 : val
+  const sign = normalized > 0 ? '+' : ''
+  return `${sign}${formatCurrency(normalized)}`
 }
 
-function formatSignedPct(val: number): string {
-  const pct = Math.abs(val) <= 1 ? val * 100 : val
-  const sign = pct > 0 ? '+' : ''
+function formatSignedPct(decimalRatio: number): string {
+  const rawPct = decimalRatio * 100
+  const pct = Object.is(rawPct, -0) || Math.abs(rawPct) < 1e-9 ? 0 : rawPct
+  const sign = pct >= 0 ? '+' : ''
   return `${sign}${pct.toFixed(2)}%`
 }
 
@@ -262,22 +341,21 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     queryFn: () => api.getAccountStrategies(),
   })
 
-  const perfQuery = useQuery({
-    queryKey: queryKeys.strategyPerformance,
-    queryFn: api.getStrategyPerformance,
-  })
+  // When statusFilter === 'open', fetch unfiltered status from SQLite and match all active
+  // working statuses client-side so partially_filled / pending / submitting / accepted / new are never hidden.
+  const backendStatusFilter = statusFilter && statusFilter !== 'open' ? statusFilter : undefined
 
   const ordersQuery = useQuery({
-    queryKey: queryKeys.orders(selectedAccountId, selectedStrategyId, statusFilter),
+    queryKey: queryKeys.orders(selectedAccountId, selectedStrategyId, backendStatusFilter ?? ''),
     queryFn: () =>
       api.getOrders({
         broker_account_id: selectedAccountId,
         strategy_id: selectedStrategyId,
-        status: statusFilter || undefined,
+        status: backendStatusFilter,
       }),
   })
 
-  // Unfiltered account orders for linking signals <-> execution
+  // Unfiltered account orders for linking signals <-> execution and per-account strategy stats
   const accountAllOrdersQuery = useQuery({
     queryKey: queryKeys.orders(selectedAccountId, null, ''),
     queryFn: () => api.getOrders({ broker_account_id: selectedAccountId }),
@@ -287,6 +365,12 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   const allOrdersForOverviewQuery = useQuery({
     queryKey: queryKeys.orders(null, null, ''),
     queryFn: () => api.getOrders({}),
+    enabled: selectedAccountId === null,
+  })
+
+  const allOpenTradeGroupsForOverviewQuery = useQuery({
+    queryKey: queryKeys.tradeGroups(null, null, 'open'),
+    queryFn: () => api.getTradeGroups({ status: 'open' }),
     enabled: selectedAccountId === null,
   })
 
@@ -444,7 +528,11 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     onSuccess: (ord) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
+      queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
       if (selectedAccountId !== null) {
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.accountPortfolio(selectedAccountId),
+        })
         queryClient.invalidateQueries({
           queryKey: queryKeys.accountReconciliation(selectedAccountId),
         })
@@ -565,35 +653,48 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
   })
 
   const allBindings = accountStrategiesQuery.data ?? []
-  const perfList = perfQuery.data ?? []
-  const orders = ordersQuery.data ?? []
+  const orders = useMemo(() => {
+    const raw = ordersQuery.data ?? []
+    if (statusFilter === 'open') {
+      return raw.filter((o) => isWorkingOrderStatus(o.status))
+    }
+    return raw
+  }, [ordersQuery.data, statusFilter])
   const rawSignals = signalsQuery.data?.signals ?? []
   const accountRuns = scanRunsQuery.data ?? []
 
   // Per-account overview rows
   const accountOverviewRows = useMemo(() => {
     const allOrders = allOrdersForOverviewQuery.data ?? []
+    const allOpenGroups = allOpenTradeGroupsForOverviewQuery.data ?? []
     return accounts.map((acc) => {
       const accBindings = allBindings.filter((b) => b.broker_account_id === acc.id)
       const runningCount = accBindings.filter((b) => b.enabled).length
       const autoCount = accBindings.filter((b) => b.enabled && b.mode === 'auto').length
       const accOrders = allOrders.filter((o) => o.broker_account_id === acc.id)
+      const accOpenGroups = allOpenGroups.filter(
+        (tg) =>
+          tg.broker_account_id === acc.id &&
+          tg.status.toLowerCase() === 'open' &&
+          tg.remaining_quantity > 0,
+      )
 
       let filled = 0
       let open = 0
       let credit = 0
-      let collateral = 0
       for (const o of accOrders) {
-        const s = o.status.toLowerCase()
+        const s = o.status.trim().toLowerCase()
         if (s === 'filled') {
           filled++
-          const price = o.avg_fill_price > 0 ? o.avg_fill_price : o.limit_price
-          credit += price * 100 * o.quantity
-          collateral += o.collateral
-        } else if (isCancelableStatus(s)) {
+        } else if (isWorkingOrderStatus(s)) {
           open++
-          collateral += o.collateral
         }
+        credit += openingOrderCreditCollected(o)
+      }
+
+      let collateral = 0
+      for (const tg of accOpenGroups) {
+        collateral += Math.max(0, tg.collateral)
       }
 
       return {
@@ -609,7 +710,13 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
         collateralDeployed: collateral,
       }
     })
-  }, [accounts, allBindings, allOrdersForOverviewQuery.data, driftCountByAccountId])
+  }, [
+    accounts,
+    allBindings,
+    allOrdersForOverviewQuery.data,
+    allOpenTradeGroupsForOverviewQuery.data,
+    driftCountByAccountId,
+  ])
 
   // Strategies attached to the selected account
   const accountBindings = useMemo(() => {
@@ -621,9 +728,39 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     return new Map((strategiesQuery.data ?? []).map((s) => [s.id, s]))
   }, [strategiesQuery.data])
 
-  const perfByStrategyId = useMemo(() => {
-    return new Map(perfList.map((p) => [p.strategy_id, p]))
-  }, [perfList])
+  // Per-strategy stats scoped strictly to the selected account's tradeGroups and orders
+  const accountStrategyStatsById = useMemo(() => {
+    const map = new Map<
+      number,
+      { openPositions: number; filledOrders: number; creditCollected: number }
+    >()
+    const ensure = (strategyId: number) => {
+      let cur = map.get(strategyId)
+      if (!cur) {
+        cur = { openPositions: 0, filledOrders: 0, creditCollected: 0 }
+        map.set(strategyId, cur)
+      }
+      return cur
+    }
+
+    for (const tg of accountAllTradeGroupsQuery.data ?? []) {
+      if (tg.strategy_id == null) continue
+      if (tg.status.toLowerCase() === 'open' && tg.remaining_quantity > 0) {
+        ensure(tg.strategy_id).openPositions += 1
+      }
+    }
+
+    for (const ord of accountAllOrdersQuery.data ?? []) {
+      if (ord.strategy_id == null) continue
+      const stats = ensure(ord.strategy_id)
+      if (ord.status.trim().toLowerCase() === 'filled' || (ord.filled_quantity ?? 0) > 0) {
+        stats.filledOrders += 1
+      }
+      stats.creditCollected += openingOrderCreditCollected(ord)
+    }
+
+    return map
+  }, [accountAllTradeGroupsQuery.data, accountAllOrdersQuery.data])
 
   const runById = useMemo(() => {
     const map = new Map<number, ScanRun>()
@@ -1116,7 +1253,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                             </span>
                           </th>
                           <th className="px-3 py-2.5 font-medium">Status</th>
-                          <th className="px-3 py-2.5 font-medium text-right">Orders</th>
+                          <th className="px-3 py-2.5 font-medium text-right">Open</th>
                           <th className="px-3 py-2.5 font-medium text-right">Filled</th>
                           <th className="px-3 py-2.5 font-medium text-right">Credit</th>
                           <th className="pl-3 pr-4 py-2.5 font-medium text-right">Actions</th>
@@ -1126,10 +1263,10 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                         {accountBindings.map((binding) => {
                           const active = selectedStrategyId === binding.strategy_id
                           const strat = strategyById.get(binding.strategy_id)
-                          const perf = perfByStrategyId.get(binding.strategy_id)
+                          const stats = accountStrategyStatsById.get(binding.strategy_id)
                           const structKey =
                             binding.strategy_structure ?? strat?.structure ?? 'custom'
-                          const structLabel = STRATEGY_META[structKey]?.shortLabel ?? structKey
+                          const structLabel = getStrategyMeta(structKey).shortLabel
                           const stratName =
                             binding.strategy_name ||
                             strat?.name ||
@@ -1203,13 +1340,13 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                                 </button>
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
-                                {perf?.total_orders ?? 0}
+                                {stats?.openPositions ?? 0}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                                {perf?.filled_orders ?? 0}
+                                {stats?.filledOrders ?? 0}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                                {formatCurrency(perf?.credit_collected ?? 0)}
+                                {formatCurrency(stats?.creditCollected ?? 0)}
                               </td>
                               <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
                                 <button
@@ -1478,7 +1615,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                             </thead>
                             <tbody>
                               {(tradeGroupsQuery.data ?? []).map((tg) => {
-                                const meta = STRATEGY_META[tg.structure]
+                                const meta = getStrategyMeta(tg.structure)
                                 const isOpen = tg.status.toLowerCase() === 'open'
                                 return (
                                   <tr
@@ -1494,7 +1631,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                                       )}
                                     </td>
                                     <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
-                                      {meta ? meta.shortLabel : tg.structure}
+                                      {meta.shortLabel}
                                     </td>
                                     <td className="px-3 py-2.5 whitespace-nowrap">
                                       <span className="font-semibold text-(--e-ink)">
@@ -1516,7 +1653,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                                       {tg.remaining_quantity} / {tg.open_quantity}
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      ${tg.entry_credit.toFixed(2)}
+                                      {formatCurrency(tg.entry_credit)}
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
                                       {formatCurrency(tg.collateral, 0)}
@@ -1637,8 +1774,9 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                               {portfolioQuery.data?.positions.map((pos) => {
                                 const opt = isOptionSymbol(pos.symbol)
                                 const sideLabel = pos.side || (pos.quantity < 0 ? 'short' : 'long')
-                                const hasPL = pos.unrealized_pl !== undefined
                                 const plVal = pos.unrealized_pl ?? 0
+                                const plPctVal = pos.unrealized_pl_pct ?? 0
+                                const mktVal = pos.market_value ?? 0
                                 const plClass =
                                   plVal > 0
                                     ? 'text-(--e-profit)'
@@ -1682,37 +1820,29 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                                       {pos.quantity > 0 ? `+${pos.quantity}` : pos.quantity}
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
-                                      {pos.avg_entry_price != null && pos.avg_entry_price !== 0
-                                        ? `$${Math.abs(pos.avg_entry_price).toFixed(2)}`
+                                      {pos.avg_entry_price != null
+                                        ? formatCurrency(Math.abs(pos.avg_entry_price))
                                         : '—'}
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                                      {pos.current_price != null && pos.current_price !== 0
-                                        ? `$${Math.abs(pos.current_price).toFixed(2)}`
-                                        : '—'}
+                                      {pos.current_price != null
+                                        ? formatCurrency(Math.abs(pos.current_price))
+                                        : formatCurrency(0)}
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink) whitespace-nowrap">
-                                      {pos.market_value != null
-                                        ? formatCurrency(pos.market_value)
-                                        : '—'}
+                                      {formatCurrency(mktVal)}
                                     </td>
                                     <td
                                       className={`px-3 py-2.5 text-right font-mono-num whitespace-nowrap ${plClass}`}
                                     >
-                                      {hasPL ? (
-                                        <div>
-                                          <div className="font-medium">
-                                            {formatSignedCurrency(plVal)}
-                                          </div>
-                                          {pos.unrealized_pl_pct != null && (
-                                            <div className="text-xs opacity-85">
-                                              {formatSignedPct(pos.unrealized_pl_pct)}
-                                            </div>
-                                          )}
+                                      <div>
+                                        <div className="font-medium">
+                                          {formatSignedCurrency(plVal)}
                                         </div>
-                                      ) : (
-                                        '—'
-                                      )}
+                                        <div className="text-xs opacity-85">
+                                          {formatSignedPct(plPctVal)}
+                                        </div>
+                                      </div>
                                     </td>
                                     <td className="pl-3 pr-4 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
                                       {formatCurrency(pos.cost_basis)}
@@ -1955,7 +2085,13 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                                     <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
                                       {formatLegsSummary(sig.legs)}
                                     </td>
-                                    <td className="px-3 py-2.5 text-right font-mono-num font-medium text-(--e-profit) whitespace-nowrap">
+                                    <td
+                                      className={`px-3 py-2.5 text-right font-mono-num font-medium whitespace-nowrap ${
+                                        sig.net_credit < 0
+                                          ? 'text-(--e-secondary)'
+                                          : 'text-(--e-profit)'
+                                      }`}
+                                    >
                                       {formatCurrency(sig.net_credit)}
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
@@ -2404,10 +2540,7 @@ function OrderTableBody({
               </td>
               <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
                 {(() => {
-                  const cfTag =
-                    ord.order_intent === 'close' || ord.order_type?.toLowerCase() === 'debit'
-                      ? 'DB'
-                      : 'CR'
+                  const cfTag = inferOrderCashflowTag(ord)
                   const isMarket = ord.order_type?.toLowerCase() === 'market'
                   return (
                     <>

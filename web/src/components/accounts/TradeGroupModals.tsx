@@ -13,10 +13,19 @@ import type {
 import {
   formatCurrency,
   formatLegsSummary,
-  STRATEGY_META,
+  getStrategyMeta,
   STRATEGY_OPTIONS,
 } from '../../lib/format'
 import { INPUT_CLASS, Modal } from '../ui/Modal'
+
+export function estimateCloseRealizedPL(
+  entryCredit: number,
+  closePrice: number,
+  quantity: number,
+): number {
+  const perSharePL = entryCredit < 0 ? closePrice - Math.abs(entryCredit) : entryCredit - closePrice
+  return perSharePL * 100 * quantity
+}
 
 interface CloseTradeGroupModalProps {
   group: TradeGroup
@@ -35,12 +44,16 @@ export function CloseTradeGroupModal({
   onClose,
   onSubmit,
 }: CloseTradeGroupModalProps) {
+  const isDebitPosition = group.entry_credit < 0
   const [quantity, setQuantity] = useState(group.remaining_quantity)
   const [orderType, setOrderType] = useState<OrderType>('limit')
   const [limitPrice, setLimitPrice] = useState(() =>
-    Math.max(0.05, Number((group.entry_credit * 0.5).toFixed(2))),
+    isDebitPosition
+      ? Math.max(0.01, Number(Math.abs(group.entry_credit).toFixed(2)))
+      : Math.max(0.05, Number((group.entry_credit * 0.5).toFixed(2))),
   )
   const [duration, setDuration] = useState<OrderDuration>('day')
+  const estRealizedPL = estimateCloseRealizedPL(group.entry_credit, limitPrice, quantity)
 
   const reversedLegs = group.legs.map((leg) => ({
     ...leg,
@@ -60,15 +73,14 @@ export function CloseTradeGroupModal({
   return (
     <Modal
       title={`Close ${group.symbol} Position`}
-      subtitle={`${group.strategy_name || 'Manual'} · ${STRATEGY_META[group.structure]?.label ?? group.structure}`}
+      subtitle={`${group.strategy_name || 'Manual'} · ${getStrategyMeta(group.structure).label}`}
       onClose={onClose}
       maxWidthClass="max-w-lg"
     >
       <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
         {isProduction && (
-          <div className="rounded-(--r-sm) border border-(--e-loss)/35 bg-(--e-loss-fill) px-3.5 py-2.5 text-sm text-(--e-loss)">
-            Live production order placement is currently disabled by the Sandbox-only guardrail. Use{' '}
-            <strong>Mark</strong> to record external closes on live accounts.
+          <div className="rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) px-3.5 py-2.5 text-sm text-(--e-caution)">
+            Live account — submitting will send a real closing order to your broker.
           </div>
         )}
 
@@ -95,7 +107,11 @@ export function CloseTradeGroupModal({
             ))}
           </div>
           <div className="pt-1.5 border-t border-(--e-hairline) flex items-center justify-between text-(--e-muted)">
-            <span>Entry Credit: ${group.entry_credit.toFixed(2)}</span>
+            <span>
+              {isDebitPosition
+                ? `Entry Debit: $${Math.abs(group.entry_credit).toFixed(2)}`
+                : `Entry Credit: $${group.entry_credit.toFixed(2)}`}
+            </span>
             <span>
               Remaining: {group.remaining_quantity} / {group.open_quantity}
             </span>
@@ -134,7 +150,7 @@ export function CloseTradeGroupModal({
           {orderType === 'limit' && (
             <>
               <label className="block text-sm">
-                <span className="text-(--e-secondary) font-medium">Limit Price (Max Debit $)</span>
+                <span className="text-(--e-secondary) font-medium">Limit Price (per share)</span>
                 <input
                   type="number"
                   step="0.01"
@@ -163,12 +179,9 @@ export function CloseTradeGroupModal({
         {orderType === 'limit' && (
           <p className="text-sm text-(--e-muted) font-mono-num">
             Est. Realized P&amp;L on fill:{' '}
-            <span
-              className={
-                group.entry_credit - limitPrice >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
-              }
-            >
-              {formatCurrency((group.entry_credit - limitPrice) * 100 * quantity)}
+            <span className={estRealizedPL >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
+              {estRealizedPL > 0 ? '+' : ''}
+              {formatCurrency(estRealizedPL)}
             </span>
           </p>
         )}
@@ -185,7 +198,7 @@ export function CloseTradeGroupModal({
           </button>
           <button
             type="submit"
-            disabled={isPending || isProduction}
+            disabled={isPending}
             className="px-4 py-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 disabled:opacity-45 transition-opacity"
           >
             {isPending ? 'Submitting...' : 'Submit Close Order'}
@@ -211,12 +224,14 @@ export function MarkTradeGroupModal({
   onClose,
   onSubmit,
 }: MarkTradeGroupModalProps) {
+  const isDebitPosition = group.entry_credit < 0
   const [status, setStatus] = useState<'closed' | 'expired' | 'assigned'>('closed')
   const [quantity, setQuantity] = useState(group.remaining_quantity)
   const [closePrice, setClosePrice] = useState(0)
   const [notes, setNotes] = useState(group.notes || '')
 
   const effectiveClosePx = status === 'expired' ? 0 : closePrice
+  const previewPLDelta = estimateCloseRealizedPL(group.entry_credit, effectiveClosePx, quantity)
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -273,7 +288,11 @@ export function MarkTradeGroupModal({
 
           {status !== 'expired' && (
             <label className="block text-sm col-span-2">
-              <span className="text-(--e-secondary) font-medium">Close Debit / Price ($)</span>
+              <span className="text-(--e-secondary) font-medium">
+                {isDebitPosition
+                  ? 'Close Credit / Price ($ per share)'
+                  : 'Close Debit / Price ($ per share)'}
+              </span>
               <input
                 type="number"
                 step="0.01"
@@ -299,12 +318,9 @@ export function MarkTradeGroupModal({
 
         <p className="text-sm text-(--e-muted) font-mono-num">
           Realized P&amp;L delta:{' '}
-          <span
-            className={
-              group.entry_credit - effectiveClosePx >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
-            }
-          >
-            {formatCurrency((group.entry_credit - effectiveClosePx) * 100 * quantity)}
+          <span className={previewPLDelta >= 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'}>
+            {previewPLDelta > 0 ? '+' : ''}
+            {formatCurrency(previewPLDelta)}
           </span>
         </p>
 
@@ -371,12 +387,20 @@ export function ClaimPositionModal({
   const parsed = parseOCCSymbol(contractSymbol)
   const defaultAction: 'sell' | 'buy' = deltaQty < 0 ? 'sell' : 'buy'
   const [strategyId, setStrategyId] = useState<string>('')
-  const [structure, setStructure] = useState<StrategyType>(
-    parsed?.optionType === 'call' ? 'cc' : 'csp',
-  )
+  const [structure, setStructure] = useState<StrategyType>(() => {
+    if (defaultAction === 'buy') {
+      return parsed?.optionType === 'call' ? 'long_call' : 'long_put'
+    }
+    return parsed?.optionType === 'call' ? 'cc' : 'csp'
+  })
   const [quantity, setQuantity] = useState(Math.max(1, Math.abs(deltaQty)))
-  const [entryCredit, setEntryCredit] = useState(1.0)
+  const [entryCreditInput, setEntryCreditInput] = useState(() =>
+    defaultAction === 'buy' ? '-1.00' : '1.00',
+  )
   const [notes, setNotes] = useState('Claimed from broker position')
+
+  const parsedEntryCredit = Number(entryCreditInput)
+  const entryCredit = Number.isFinite(parsedEntryCredit) ? parsedEntryCredit : 0
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -398,6 +422,12 @@ export function ClaimPositionModal({
       volume: 0,
       spread_pct: 0,
     }
+    const computedCollateral =
+      defaultAction === 'sell' && parsed?.optionType === 'put'
+        ? parsed.strike * 100 * quantity
+        : defaultAction === 'buy' && entryCredit < 0
+          ? Math.abs(entryCredit) * 100 * quantity
+          : 0
     onSubmit({
       strategy_id: strategyId ? Number(strategyId) : null,
       symbol: parsed?.underlying ?? contractSymbol,
@@ -406,10 +436,7 @@ export function ClaimPositionModal({
       legs: [leg],
       quantity,
       entry_credit: entryCredit,
-      collateral:
-        defaultAction === 'sell' && parsed?.optionType === 'put'
-          ? parsed.strike * 100 * quantity
-          : 0,
+      collateral: computedCollateral,
       notes: notes.trim() || undefined,
     })
   }
@@ -470,7 +497,7 @@ export function ClaimPositionModal({
             >
               {STRATEGY_OPTIONS.map((st) => (
                 <option key={st} value={st}>
-                  {STRATEGY_META[st].label}
+                  {getStrategyMeta(st).label}
                 </option>
               ))}
             </select>
@@ -488,16 +515,32 @@ export function ClaimPositionModal({
           </label>
 
           <label className="block text-sm">
-            <span className="text-(--e-secondary) font-medium">Entry Credit / Price ($)</span>
+            <span className="flex items-center justify-between gap-2">
+              <span className="text-(--e-secondary) font-medium">Entry Credit / Debit ($/sh)</span>
+              <button
+                type="button"
+                onClick={() => setEntryCreditInput((-entryCredit).toFixed(2))}
+                className="text-xs font-mono-num text-(--e-muted) hover:text-(--e-ink) underline"
+              >
+                {entryCredit < 0 ? 'Debit (-)' : 'Credit (+)'}
+              </button>
+            </span>
             <input
               type="number"
               step="0.01"
-              min="0"
-              value={entryCredit}
-              onChange={(e) => setEntryCredit(Math.max(0, Number(e.target.value) || 0))}
+              value={entryCreditInput}
+              onChange={(e) => setEntryCreditInput(e.target.value)}
               className={`${INPUT_CLASS} font-mono-num`}
             />
           </label>
+
+          <div className="col-span-2 text-xs font-mono-num text-(--e-muted)">
+            {entryCredit < 0
+              ? `Net debit paid: $${Math.abs(entryCredit).toFixed(2)}/sh (${formatCurrency(Math.abs(entryCredit) * 100 * quantity)} total)`
+              : entryCredit > 0
+                ? `Net credit received: $${entryCredit.toFixed(2)}/sh (${formatCurrency(entryCredit * 100 * quantity)} total)`
+                : 'Net entry: $0.00/sh'}
+          </div>
 
           <label className="block text-sm col-span-2">
             <span className="text-(--e-secondary) font-medium">Notes</span>

@@ -124,7 +124,8 @@ export const GLOSSARY = {
   },
   min_volume: {
     title: 'Min Leg Volume',
-    description: 'Minimum contract trading volume required for this leg to qualify (0 disables).',
+    description:
+      'Minimum contract trading volume required for this leg to qualify (0 disables). Note: live Alpaca checks cumulative daily volume (dailyBar.v), whereas Databento cbbo-1m backtests check 1-minute last-trade print size—prefer Max Bid-Ask Spread (max_spread_pct / max_spread_abs) for strict live/backtest parity.',
   },
   max_tolerance: {
     title: 'Strike Offset Tolerance ($)',
@@ -338,7 +339,7 @@ export const GLOSSARY = {
   structure: {
     title: 'Option Structure',
     description:
-      'Strategy payoff profile: CSP (sell put), CC (sell call against shares), Bull Put / Bear Call Spread (defined-risk credit vertical), or Iron Condor (neutral short put + call spreads).',
+      'Strategy payoff profile: CSP (sell put), CC (sell call), Long Call / Long Put, Bull Put / Bear Call Spread (credit vertical), Bull Call / Bear Put Spread (debit vertical), Straddle / Strangle, Calendar Spread, or Iron Condor / Iron Butterfly.',
   },
   long_delta: {
     title: 'Long Leg Delta Range',

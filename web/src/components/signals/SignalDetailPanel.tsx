@@ -3,7 +3,7 @@ import type { EChartsOption } from 'echarts'
 import { Loader2, X, XCircle } from 'lucide-react'
 import { useMemo } from 'react'
 import { api, type Signal, type TradeGroup } from '../../lib/api'
-import { formatCurrency, formatPct, STRATEGY_META, statusBadgeClass } from '../../lib/format'
+import { formatCurrency, formatPct, getStrategyMeta, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { getChartPalette, useTheme } from '../../lib/theme'
 import { EChart } from '../EChart'
@@ -41,11 +41,12 @@ export function SignalDetailPanel({
     queryFn: () => api.getSignalPayoff(signal.id),
   })
 
-  const strategyMeta = STRATEGY_META[signal.structure]
+  const strategyMeta = getStrategyMeta(signal.structure)
 
   const payoffOption = useMemo<EChartsOption>(() => {
     const payoff = payoffQuery.data
     const points = payoff?.series ?? []
+    if (points.length === 0) return {}
     const spot = payoff?.underlying_price ?? signal.underlying_price
     const breakevens = payoff?.breakevens ?? signal.breakevens ?? []
 
@@ -194,9 +195,15 @@ export function SignalDetailPanel({
         {/* Compact 2x3 Key-Value Ledger */}
         <div className="grid grid-cols-2 border border-(--e-hairline) rounded-(--r-sm)">
           <div className="p-3 border-b border-r border-(--e-hairline)">
-            <p className="text-xs text-(--e-muted)">Net Credit</p>
-            <p className="font-mono-num text-base font-semibold text-(--e-profit) mt-0.5">
-              {formatCurrency(signal.net_credit)}
+            <p className="text-xs text-(--e-muted)">
+              {signal.net_credit < 0 ? 'Net Debit' : 'Net Credit'}
+            </p>
+            <p
+              className={`font-mono-num text-base font-semibold mt-0.5 ${
+                signal.net_credit < 0 ? 'text-(--e-ink)' : 'text-(--e-profit)'
+              }`}
+            >
+              {formatCurrency(Math.abs(signal.net_credit))}
             </p>
           </div>
           <div className="p-3 border-b border-(--e-hairline)">
@@ -230,7 +237,8 @@ export function SignalDetailPanel({
           <div className="p-3">
             <p className="text-xs text-(--e-muted)">Delta / Theta</p>
             <p className="font-mono-num text-base font-semibold text-(--e-ink) mt-0.5">
-              {signal.net_delta.toFixed(2)}Δ · +{signal.net_theta.toFixed(2)}θ
+              {signal.net_delta.toFixed(2)}Δ · {signal.net_theta >= 0 ? '+' : ''}
+              {signal.net_theta.toFixed(2)}θ
             </p>
           </div>
         </div>
@@ -291,9 +299,17 @@ export function SignalDetailPanel({
 
                         <div className="grid grid-cols-3 gap-2 text-xs font-mono-num">
                           <div>
-                            <span className="text-(--e-muted) block">Entry Credit</span>
-                            <span className="text-(--e-profit) font-medium">
-                              {formatCurrency(tg.entry_credit)}
+                            <span className="text-(--e-muted) block">
+                              {tg.entry_credit < 0 ? 'Entry Debit' : 'Entry Credit'}
+                            </span>
+                            <span
+                              className={
+                                tg.entry_credit < 0
+                                  ? 'text-(--e-ink) font-medium'
+                                  : 'text-(--e-profit) font-medium'
+                              }
+                            >
+                              {formatCurrency(Math.abs(tg.entry_credit))}
                             </span>
                           </div>
                           <div>

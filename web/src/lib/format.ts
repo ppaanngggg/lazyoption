@@ -8,6 +8,8 @@ export const STRATEGY_META: Record<
 > = {
   csp: { label: 'Cash-Secured Put', shortLabel: 'CSP', badgeClass: BADGE_CLASS },
   cc: { label: 'Covered Call', shortLabel: 'CC', badgeClass: BADGE_CLASS },
+  long_call: { label: 'Long Call', shortLabel: 'Long Call', badgeClass: BADGE_CLASS },
+  long_put: { label: 'Long Put', shortLabel: 'Long Put', badgeClass: BADGE_CLASS },
   bull_put_spread: { label: 'Bull Put Spread', shortLabel: 'Bull Put', badgeClass: BADGE_CLASS },
   bear_call_spread: { label: 'Bear Call Spread', shortLabel: 'Bear Call', badgeClass: BADGE_CLASS },
   iron_condor: { label: 'Iron Condor', shortLabel: 'Iron Condor', badgeClass: BADGE_CLASS },
@@ -20,23 +22,32 @@ export const STRATEGY_META: Record<
   custom: { label: 'Custom Structure', shortLabel: 'Custom', badgeClass: BADGE_CLASS },
 }
 
+function humanizeStructure(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'Custom'
+  return trimmed.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
+}
+
 export function getStrategyMeta(structure: string): {
   label: string
   shortLabel: string
   badgeClass: string
 } {
-  return (
-    STRATEGY_META[structure] ?? {
-      label: structure || 'Custom',
-      shortLabel: structure || 'Custom',
-      badgeClass: BADGE_CLASS,
-    }
-  )
+  const hit = STRATEGY_META[structure]
+  if (hit) return hit
+  const fallback = humanizeStructure(structure)
+  return {
+    label: fallback,
+    shortLabel: fallback,
+    badgeClass: BADGE_CLASS,
+  }
 }
 
 export const STRATEGY_OPTIONS: StrategyType[] = [
   'csp',
   'cc',
+  'long_call',
+  'long_put',
   'bull_put_spread',
   'bear_call_spread',
   'iron_condor',
@@ -130,9 +141,13 @@ export function statusBadgeClass(status: string): string {
     s === 'running' ||
     s === 'open' ||
     s === 'pending' ||
+    s === 'pending_new' ||
     s === 'partially_filled' ||
     s === 'submitting' ||
-    s === 'pending_cancel'
+    s === 'pending_cancel' ||
+    s === 'accepted' ||
+    s === 'new' ||
+    s === 'held'
   ) {
     return 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
   }
