@@ -10,6 +10,8 @@ export interface ExperimentProgressPayload {
   progress_pct: number
 }
 
+export type RealtimeEventTone = 'profit' | 'caution' | 'loss'
+
 export interface RealtimeEvent {
   topic: string
   action: string
@@ -17,6 +19,17 @@ export interface RealtimeEvent {
   summary?: string
   data?: unknown
   timestamp: string
+}
+
+export function classifyRealtimeEventTone(evt: RealtimeEvent): RealtimeEventTone {
+  const haystack = `${evt.action} ${evt.summary ?? ''}`.toLowerCase()
+  if (haystack.includes('error') || haystack.includes('failed') || haystack.includes('rejected')) {
+    return 'loss'
+  }
+  if (haystack.includes('warning') || haystack.includes('drift')) {
+    return 'caution'
+  }
+  return 'profit'
 }
 
 function isExperimentProgressPayload(v: unknown): v is ExperimentProgressPayload {
@@ -121,7 +134,7 @@ export function useRealtimeSync() {
               queryKey: queryKeys.accountReconciliation(evt.resource_id),
             })
           } else {
-            queryClient.invalidateQueries({ queryKey: ['account-reconciliation'] })
+            queryClient.invalidateQueries({ queryKey: queryKeys.accountReconciliationAll })
           }
           break
         case 'signals':
@@ -133,14 +146,14 @@ export function useRealtimeSync() {
           queryClient.invalidateQueries({ queryKey: queryKeys.ordersAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.brokerAccountOrdersAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-          queryClient.invalidateQueries({ queryKey: ['account-portfolio'] })
-          queryClient.invalidateQueries({ queryKey: ['account-reconciliation'] })
+          queryClient.invalidateQueries({ queryKey: queryKeys.accountPortfolioAll })
+          queryClient.invalidateQueries({ queryKey: queryKeys.accountReconciliationAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
           break
         case 'trade_groups':
           queryClient.invalidateQueries({ queryKey: queryKeys.tradeGroupsAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.strategyPerformance })
-          queryClient.invalidateQueries({ queryKey: ['account-reconciliation'] })
+          queryClient.invalidateQueries({ queryKey: queryKeys.accountReconciliationAll })
           queryClient.invalidateQueries({ queryKey: queryKeys.reconciliationSummary })
           break
         case 'broker_accounts':
@@ -202,19 +215,19 @@ export function useRealtimeSync() {
           } else {
             queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
             queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
-            queryClient.invalidateQueries({ queryKey: ['experiment'] })
+            queryClient.invalidateQueries({ queryKey: queryKeys.experimentAll })
             if (evt.action !== 'progress') {
-              queryClient.invalidateQueries({ queryKey: ['experiment-orders'] })
-              queryClient.invalidateQueries({ queryKey: ['experiment-signals'] })
-              queryClient.invalidateQueries({ queryKey: ['experiment-ledger'] })
-              queryClient.invalidateQueries({ queryKey: ['experiment-timeline'] })
+              queryClient.invalidateQueries({ queryKey: queryKeys.experimentOrdersAll })
+              queryClient.invalidateQueries({ queryKey: queryKeys.experimentSignalsAll })
+              queryClient.invalidateQueries({ queryKey: queryKeys.experimentLedgerAll })
+              queryClient.invalidateQueries({ queryKey: queryKeys.experimentTimelineAll })
             }
           }
           break
         case 'portfolios':
           queryClient.invalidateQueries({ queryKey: queryKeys.portfolios })
-          queryClient.invalidateQueries({ queryKey: ['portfolio'] })
-          queryClient.invalidateQueries({ queryKey: ['portfolios-compare'] })
+          queryClient.invalidateQueries({ queryKey: queryKeys.portfolioAll })
+          queryClient.invalidateQueries({ queryKey: queryKeys.portfoliosCompareAll })
           break
         case 'market_data':
           queryClient.invalidateQueries({ queryKey: queryKeys.marketDataStatus })
@@ -340,5 +353,9 @@ export function useRealtimeSync() {
     }
   }, [queryClient])
 
-  return { lastEvent, dismissEvent }
+  const lastEventTone: RealtimeEventTone = lastEvent
+    ? classifyRealtimeEventTone(lastEvent)
+    : 'profit'
+
+  return { lastEvent, lastEventTone, dismissEvent }
 }

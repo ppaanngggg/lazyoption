@@ -1,7 +1,14 @@
 import { Check, ChevronDown } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { INPUT_CLASS } from './Modal'
+import { INPUT_BASE_CLASS, INPUT_CLASS } from './formStyles'
+import {
+  computeSideTooltipPosition,
+  computeVerticalTooltipPosition,
+  TOOLTIP_MARGIN,
+  TOOLTIP_WIDTH,
+  useEscapeOverlay,
+} from './overlayStack'
 
 export interface SelectOption<T extends string = string> {
   value: T
@@ -9,7 +16,7 @@ export interface SelectOption<T extends string = string> {
   description?: string
 }
 
-interface SelectWithHintsProps<T extends string = string> {
+export interface SelectWithHintsProps<T extends string = string> {
   value: T
   options: readonly SelectOption<T>[]
   onChange: (value: T) => void
@@ -23,13 +30,10 @@ interface SelectWithHintsProps<T extends string = string> {
 interface TooltipState {
   title: string
   description: string
-  top: number
-  left: number
-  transform: string
+  mode: 'trigger' | 'option'
+  itemRect: DOMRect
+  containerRect: DOMRect
 }
-
-const TIP_WIDTH = 264
-const VIEWPORT_MARGIN = 12
 
 /**
  * Minimalist editorial select with hover-delayed floating explanations:
@@ -49,6 +53,7 @@ export function SelectWithHints<T extends string = string>({
 }: SelectWithHintsProps<T>) {
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
+  const tipRef = useRef<HTMLDivElement | null>(null)
   const hoverTimerRef = useRef<number | null>(null)
 
   const [open, setOpen] = useState(false)
@@ -65,6 +70,10 @@ export function SelectWithHints<T extends string = string>({
     openUp: false,
   })
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
+  const [tooltipCoords, setTooltipCoords] = useState<{ top: number; left: number }>({
+    top: 0,
+    left: 0,
+  })
 
   const selectedOption = options.find((o) => o.value === value)
 
@@ -84,15 +93,15 @@ export function SelectWithHints<T extends string = string>({
     const el = triggerRef.current
     if (!el) return
     const rect = el.getBoundingClientRect()
-    const estimatedMenuHeight = Math.min(options.length * 36 + 8, 256)
-    const spaceBelow = window.innerHeight - rect.bottom - VIEWPORT_MARGIN
-    const spaceAbove = rect.top - VIEWPORT_MARGIN
+    const estimatedMenuHeight = Math.min(Math.max(options.length, 1) * 36 + 8, 256)
+    const spaceBelow = window.innerHeight - rect.bottom - TOOLTIP_MARGIN
+    const spaceAbove = rect.top - TOOLTIP_MARGIN
     const openUp = spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow
 
     const width = Math.max(rect.width, 140)
     let left = rect.left
-    if (left + width > window.innerWidth - VIEWPORT_MARGIN) {
-      left = Math.max(VIEWPORT_MARGIN, window.innerWidth - VIEWPORT_MARGIN - width)
+    if (left + width > window.innerWidth - TOOLTIP_MARGIN) {
+      left = Math.max(TOOLTIP_MARGIN, window.innerWidth - TOOLTIP_MARGIN - width)
     }
 
     setMenuPos({
@@ -111,18 +120,12 @@ export function SelectWithHints<T extends string = string>({
       const el = triggerRef.current
       if (!el) return
       const rect = el.getBoundingClientRect()
-      const placeAbove = rect.top > 110
-      let left = rect.left + rect.width / 2 - TIP_WIDTH / 2
-      if (left < VIEWPORT_MARGIN) left = VIEWPORT_MARGIN
-      if (left + TIP_WIDTH > window.innerWidth - VIEWPORT_MARGIN) {
-        left = Math.max(VIEWPORT_MARGIN, window.innerWidth - VIEWPORT_MARGIN - TIP_WIDTH)
-      }
       setTooltip({
         title: selectedOption.label,
         description: selectedOption.description ?? '',
-        top: placeAbove ? rect.top - 8 : rect.bottom + 8,
-        left,
-        transform: placeAbove ? 'translateY(-100%)' : 'none',
+        mode: 'trigger',
+        itemRect: rect,
+        containerRect: rect,
       })
     }, hoverDelayMs)
   }, [clearHoverTimer, hoverDelayMs, open, selectedOption])
@@ -137,35 +140,12 @@ export function SelectWithHints<T extends string = string>({
       hoverTimerRef.current = window.setTimeout(() => {
         const optRect = optionEl.getBoundingClientRect()
         const menuRect = menuRef.current?.getBoundingClientRect() ?? optRect
-        const gap = 8
-
-        const spaceLeft = menuRect.left - VIEWPORT_MARGIN
-        const spaceRight = window.innerWidth - menuRect.right - VIEWPORT_MARGIN
-
-        let left: number
-        let top = Math.min(Math.max(optRect.top, VIEWPORT_MARGIN), window.innerHeight - 108)
-        let transform = 'none'
-
-        if (spaceLeft >= TIP_WIDTH + gap) {
-          left = menuRect.left - TIP_WIDTH - gap
-        } else if (spaceRight >= TIP_WIDTH + gap) {
-          left = menuRect.right + gap
-        } else {
-          left = Math.min(
-            Math.max(menuRect.left, VIEWPORT_MARGIN),
-            window.innerWidth - TIP_WIDTH - VIEWPORT_MARGIN,
-          )
-          const placeAbove = menuRect.top > 110
-          top = placeAbove ? menuRect.top - gap : menuRect.bottom + gap
-          transform = placeAbove ? 'translateY(-100%)' : 'none'
-        }
-
         setTooltip({
           title: opt.label,
           description: opt.description ?? '',
-          top,
-          left,
-          transform,
+          mode: 'option',
+          itemRect: optRect,
+          containerRect: menuRect,
         })
       }, hoverDelayMs)
     },
@@ -182,10 +162,44 @@ export function SelectWithHints<T extends string = string>({
     if (disabled) return
     hideTooltip()
     updateMenuPosition()
-    const idx = options.findIndex((o) => o.value === value)
-    setActiveIndex(Math.max(idx, 0))
+    if (options.length === 0) {
+      setActiveIndex(-1)
+    } else {
+      const idx = options.findIndex((o) => o.value === value)
+      setActiveIndex(Math.max(idx, 0))
+    }
     setOpen(true)
   }, [disabled, hideTooltip, options, updateMenuPosition, value])
+
+  useEscapeOverlay(open, () => {
+    closeMenu()
+    triggerRef.current?.focus()
+  })
+
+  useEscapeOverlay(!open && tooltip !== null, hideTooltip)
+
+  useLayoutEffect(() => {
+    if (!tooltip) return
+    const measuredHeight = tipRef.current?.getBoundingClientRect().height || 88
+    const pos =
+      tooltip.mode === 'trigger'
+        ? computeVerticalTooltipPosition(tooltip.containerRect, TOOLTIP_WIDTH, measuredHeight)
+        : computeSideTooltipPosition(
+            tooltip.itemRect,
+            tooltip.containerRect,
+            TOOLTIP_WIDTH,
+            measuredHeight,
+          )
+    setTooltipCoords({ top: pos.top, left: pos.left })
+  }, [tooltip])
+
+  useEffect(() => {
+    if (!open || activeIndex < 0) return
+    const optionEl = menuRef.current?.querySelector<HTMLElement>(
+      `[data-option-index="${activeIndex}"]`,
+    )
+    optionEl?.scrollIntoView({ block: 'nearest' })
+  }, [open, activeIndex])
 
   useEffect(() => {
     return () => {
@@ -210,16 +224,15 @@ export function SelectWithHints<T extends string = string>({
       hideTooltip()
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (options.length === 0) return
+      if (e.key === 'ArrowDown') {
         e.preventDefault()
-        closeMenu()
-        triggerRef.current?.focus()
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault()
-        setActiveIndex((prev) => (prev + 1) % options.length)
+        setActiveIndex((prev) => (prev < 0 ? 0 : (prev + 1) % options.length))
       } else if (e.key === 'ArrowUp') {
         e.preventDefault()
-        setActiveIndex((prev) => (prev - 1 + options.length) % options.length)
+        setActiveIndex((prev) =>
+          prev < 0 ? options.length - 1 : (prev - 1 + options.length) % options.length,
+        )
       } else if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
         if (activeIndex >= 0 && activeIndex < options.length) {
@@ -242,6 +255,8 @@ export function SelectWithHints<T extends string = string>({
     }
   }, [activeIndex, closeMenu, hideTooltip, onChange, open, options, updateMenuPosition])
 
+  const baseInputClass = className.trim() ? INPUT_BASE_CLASS : INPUT_CLASS
+
   return (
     <>
       <button
@@ -262,7 +277,7 @@ export function SelectWithHints<T extends string = string>({
         onBlur={() => {
           if (!open) hideTooltip()
         }}
-        className={`${INPUT_CLASS} flex items-center justify-between gap-2 text-left ${
+        className={`${baseInputClass} flex items-center justify-between gap-2 text-left ${
           disabled ? 'cursor-default opacity-75' : 'cursor-pointer'
         } ${className}`}
       >
@@ -286,37 +301,42 @@ export function SelectWithHints<T extends string = string>({
               transform: menuPos.openUp ? 'translateY(-100%)' : 'none',
             }}
             onMouseLeave={hideTooltip}
-            className="z-[90] max-h-64 overflow-y-auto rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) py-1"
+            className="z-90 max-h-64 overflow-y-auto rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) py-1"
           >
-            {options.map((opt, idx) => {
-              const isSelected = opt.value === value
-              const isActive = idx === activeIndex
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  onMouseEnter={(e) => {
-                    setActiveIndex(idx)
-                    scheduleOptionTooltip(opt, e.currentTarget)
-                  }}
-                  onMouseLeave={hideTooltip}
-                  onClick={() => {
-                    onChange(opt.value)
-                    closeMenu()
-                  }}
-                  className={`w-full px-3 py-1.5 text-left text-sm flex items-center justify-between gap-2 transition-colors ${
-                    isActive
-                      ? 'bg-(--e-row-active) text-(--e-ink)'
-                      : 'text-(--e-secondary) hover:bg-(--e-row-active) hover:text-(--e-ink)'
-                  } ${isSelected ? 'font-medium text-(--e-ink)' : ''}`}
-                >
-                  <span className="truncate">{opt.label}</span>
-                  {isSelected && <Check className="w-3.5 h-3.5 shrink-0 text-(--e-ink)" />}
-                </button>
-              )
-            })}
+            {options.length === 0 ? (
+              <div className="px-3 py-2 text-xs text-(--e-muted)">No options</div>
+            ) : (
+              options.map((opt, idx) => {
+                const isSelected = opt.value === value
+                const isActive = idx === activeIndex
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="option"
+                    data-option-index={idx}
+                    aria-selected={isSelected}
+                    onMouseEnter={(e) => {
+                      setActiveIndex(idx)
+                      scheduleOptionTooltip(opt, e.currentTarget)
+                    }}
+                    onMouseLeave={hideTooltip}
+                    onClick={() => {
+                      onChange(opt.value)
+                      closeMenu()
+                    }}
+                    className={`w-full px-3 py-1.5 text-left text-sm flex items-center justify-between gap-2 transition-colors ${
+                      isActive
+                        ? 'bg-(--e-row-active) text-(--e-ink)'
+                        : 'text-(--e-secondary) hover:bg-(--e-row-active) hover:text-(--e-ink)'
+                    } ${isSelected ? 'font-medium text-(--e-ink)' : ''}`}
+                  >
+                    <span className="truncate">{opt.label}</span>
+                    {isSelected && <Check className="w-3.5 h-3.5 shrink-0 text-(--e-ink)" />}
+                  </button>
+                )
+              })
+            )}
           </div>,
           document.body,
         )}
@@ -325,15 +345,15 @@ export function SelectWithHints<T extends string = string>({
         typeof document !== 'undefined' &&
         createPortal(
           <div
+            ref={tipRef}
             role="tooltip"
             style={{
               position: 'fixed',
-              top: tooltip.top,
-              left: tooltip.left,
-              width: TIP_WIDTH,
-              transform: tooltip.transform,
+              top: tooltipCoords.top,
+              left: tooltipCoords.left,
+              width: TOOLTIP_WIDTH,
             }}
-            className="z-[110] pointer-events-none rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) px-3 py-2.5 text-left"
+            className="z-110 pointer-events-none rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) px-3 py-2.5 text-left"
           >
             <div className="text-xs font-medium text-(--e-ink) leading-snug">{tooltip.title}</div>
             <div className="text-xs text-(--e-secondary) leading-relaxed mt-1">

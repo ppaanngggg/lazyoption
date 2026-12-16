@@ -21,10 +21,12 @@ import { PortfoliosView } from './components/portfolios/PortfoliosView'
 import { SettingsModal } from './components/settings/SettingsModal'
 import { StrategiesView } from './components/signals/StrategiesView'
 import { StrategyDetailView } from './components/signals/StrategyDetailView'
+import { BACKDROP_CLASS } from './components/ui/formStyles'
+import { useBodyScrollLock, useEscapeOverlay } from './components/ui/overlayStack'
 import { api } from './lib/api'
 import { queryKeys } from './lib/queryKeys'
 import { ThemeProvider } from './lib/theme'
-import { useRealtimeSync } from './lib/useRealtimeSync'
+import { type RealtimeEventTone, useRealtimeSync } from './lib/useRealtimeSync'
 
 interface NavItem {
   id: string
@@ -42,6 +44,12 @@ const NAV_ITEMS: NavItem[] = [
 ]
 
 const SIDEBAR_STORAGE_KEY = 'lazyoption-sidebar-open'
+
+const TOAST_DOT_CLASS: Record<RealtimeEventTone, string> = {
+  profit: 'bg-(--e-profit)',
+  caution: 'bg-(--e-caution)',
+  loss: 'bg-(--e-loss)',
+}
 
 export default function App() {
   return (
@@ -65,7 +73,10 @@ function AppShell() {
     }
   })
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false)
-  const { lastEvent, dismissEvent } = useRealtimeSync()
+  const { lastEvent, lastEventTone, dismissEvent } = useRealtimeSync()
+
+  useBodyScrollLock(mobileDrawerOpen)
+  useEscapeOverlay(mobileDrawerOpen, () => setMobileDrawerOpen(false))
 
   const healthQuery = useQuery({
     queryKey: queryKeys.health,
@@ -155,7 +166,7 @@ function AppShell() {
               className={({ isActive }) =>
                 `w-full flex items-center gap-2.5 px-2.5 py-2 rounded-(--r-sm) text-sm text-left transition-colors ${
                   isActive
-                    ? 'bg-(--e-row-active) text-(--e-ink) font-medium shadow-[inset_2px_0_0_var(--e-ink)]'
+                    ? 'bg-(--e-row-active) text-(--e-ink) font-medium border-l-2 border-(--e-ink)'
                     : 'text-(--e-secondary) hover:text-(--e-ink) hover:bg-(--e-row-active)'
                 }`
               }
@@ -217,8 +228,9 @@ function AppShell() {
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <button
             type="button"
+            tabIndex={-1}
             aria-label="Close navigation"
-            className="fixed inset-0 bg-black/55"
+            className={BACKDROP_CLASS}
             onClick={() => setMobileDrawerOpen(false)}
           />
           <aside className="relative z-10 w-64 max-w-[80vw] h-full bg-(--e-surface) border-r border-(--e-hairline) flex flex-col">
@@ -229,27 +241,63 @@ function AppShell() {
 
       {/* Right Content Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Minimal floating sidebar toggle when collapsed or on mobile */}
-        <button
-          type="button"
-          onClick={() => setMobileDrawerOpen(true)}
-          className="lg:hidden fixed top-4 left-4 z-30 p-2 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-          title="Open navigation"
+        {/* In-flow minimalist top bar on mobile and whenever the desktop sidebar is collapsed */}
+        <header
+          className={`sticky top-0 z-30 h-12 px-4 sm:px-6 border-b border-(--e-hairline) bg-(--e-surface) flex items-center justify-between gap-3 shrink-0 ${
+            sidebarOpen ? 'lg:hidden' : ''
+          }`}
         >
-          <PanelLeftOpen className="w-4 h-4" />
-        </button>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              className="lg:hidden p-1.5 rounded-(--r-sm) border border-(--e-hairline) text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+              title="Open navigation"
+              aria-label="Open navigation"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
 
-        {!sidebarOpen && (
+            {!sidebarOpen && (
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1 rounded-(--r-sm) border border-(--e-hairline) text-sm text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+                title="Expand sidebar"
+                aria-label="Expand sidebar"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
+            )}
+
+            <Link
+              to="/strategies"
+              className="flex items-center gap-2 select-none min-w-0 hover:opacity-85 transition-opacity"
+            >
+              <img
+                src="/favicon.png"
+                alt="LazyOption"
+                className="w-5 h-5 rounded-(--r-sm) border border-(--e-hairline) shrink-0"
+              />
+              <span className="font-serif-editorial text-lg tracking-tight text-(--e-ink) leading-none truncate">
+                LazyOption
+              </span>
+            </Link>
+
+            <span className="text-(--e-hairline-strong) select-none">/</span>
+            <span className="text-sm text-(--e-secondary) truncate">{activeNav.label}</span>
+          </div>
+
           <button
             type="button"
-            onClick={() => setSidebarOpen(true)}
-            className="hidden lg:inline-flex fixed top-4 left-4 z-30 items-center gap-1.5 px-2.5 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm text-(--e-secondary) hover:text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
-            title="Expand sidebar"
+            onClick={() => setSettingsOpen(true)}
+            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors shrink-0"
+            title="Settings"
+            aria-label="Settings"
           >
-            <PanelLeftOpen className="w-4 h-4" />
-            <span className="font-serif-editorial text-base text-(--e-ink)">LazyOption</span>
+            <Settings className="w-4 h-4" />
           </button>
-        )}
+        </header>
 
         {/* Main Workspace */}
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
@@ -286,7 +334,7 @@ function AppShell() {
           aria-live="polite"
           className="fixed bottom-4 right-4 z-50 max-w-sm rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) px-3.5 py-2.5 flex items-center gap-3 text-sm text-(--e-ink)"
         >
-          <span className="w-2 h-2 rounded-full bg-(--e-profit) shrink-0" />
+          <span className={`w-2 h-2 rounded-full shrink-0 ${TOAST_DOT_CLASS[lastEventTone]}`} />
           <span className="truncate">{lastEvent.summary}</span>
           <button
             type="button"

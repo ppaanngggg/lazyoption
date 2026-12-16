@@ -30,10 +30,10 @@ export const STRATEGY_META: Record<
   custom: { label: 'Custom Structure', shortLabel: 'Custom', badgeClass: BADGE_CLASS },
 }
 
-function humanizeStructure(raw: string): string {
+export function humanizeEnum(raw: string): string {
   const trimmed = raw.trim()
-  if (!trimmed) return 'Custom'
-  return trimmed.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
+  if (!trimmed) return '—'
+  return trimmed.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
 }
 
 export function getStrategyMeta(structure: string): {
@@ -43,7 +43,7 @@ export function getStrategyMeta(structure: string): {
 } {
   const hit = STRATEGY_META[structure]
   if (hit) return hit
-  const fallback = humanizeStructure(structure)
+  const fallback = structure.trim() ? humanizeEnum(structure) : 'Custom'
   return {
     label: fallback,
     shortLabel: fallback,
@@ -122,16 +122,229 @@ export function isSpreadStrategy(strategy: StrategyType): boolean {
   )
 }
 
+const ZERO_EPSILON = 1e-9
+
 export function formatCurrency(value: number, decimals = 2): string {
-  const sign = value < 0 ? '-' : ''
+  if (!Number.isFinite(value)) return '—'
+  const normalized = Math.abs(value) < ZERO_EPSILON ? 0 : value
+  const sign = normalized < 0 ? '-' : ''
+  return `${sign}$${Math.abs(normalized).toLocaleString(undefined, {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  })}`
+}
+
+/**
+ * Formats a signed USD amount, handling `-0` / `< 1e-9` cleanly as `$0.00`.
+ * Negatives always format as `-$150.00`, never `$-150.00`.
+ */
+export function formatSignedCurrency(value: number, decimals = 2): string {
+  if (!Number.isFinite(value)) return '—'
+  if (Math.abs(value) < ZERO_EPSILON) {
+    return `$${(0).toLocaleString(undefined, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    })}`
+  }
+  const sign = value > 0 ? '+' : '-'
   return `${sign}$${Math.abs(value).toLocaleString(undefined, {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   })}`
 }
 
+/**
+ * Formats a USD chart axis tick cleanly (e.g. `-$150`, `$0`, `$250`, `-$1.5k`).
+ * Never produces `$-150`.
+ */
+export function formatUsdAxisTick(value: number): string {
+  if (!Number.isFinite(value)) return ''
+  const normalized = Math.abs(value) < ZERO_EPSILON ? 0 : value
+  const sign = normalized < 0 ? '-' : ''
+  const abs = Math.abs(normalized)
+  if (abs >= 1_000_000) {
+    const scaled = abs / 1_000_000
+    return `${sign}$${Number.isInteger(scaled) ? scaled.toFixed(0) : scaled.toFixed(1)}M`
+  }
+  if (abs >= 10_000) {
+    const scaled = abs / 1_000
+    return `${sign}$${Number.isInteger(scaled) ? scaled.toFixed(0) : scaled.toFixed(1)}k`
+  }
+  const formatted = Number.isInteger(abs)
+    ? abs.toLocaleString(undefined, { maximumFractionDigits: 0 })
+    : abs.toLocaleString(undefined, { maximumFractionDigits: 2 })
+  return `${sign}$${formatted}`
+}
+
 export function formatPct(decimal: number, decimals = 1): string {
-  return `${(decimal * 100).toFixed(decimals)}%`
+  if (!Number.isFinite(decimal)) return '—'
+  const normalized = Math.abs(decimal) < ZERO_EPSILON ? 0 : decimal
+  return `${(normalized * 100).toFixed(decimals)}%`
+}
+
+/**
+ * Formats a decimal ratio as a signed percentage (e.g. `0.125` -> `+12.5%`, `-0.032` -> `-3.2%`).
+ */
+export function formatSignedPct(decimal: number, decimals = 1): string {
+  if (!Number.isFinite(decimal)) return '—'
+  if (Math.abs(decimal) < ZERO_EPSILON) {
+    return `${(0).toFixed(decimals)}%`
+  }
+  const sign = decimal > 0 ? '+' : '-'
+  return `${sign}${(Math.abs(decimal) * 100).toFixed(decimals)}%`
+}
+
+export function formatOptNum(value: number | null | undefined, decimals = 2, suffix = ''): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  const normalized = Math.abs(value) < ZERO_EPSILON ? 0 : value
+  return `${normalized.toFixed(decimals)}${suffix}`
+}
+
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '—'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  const mins = Math.floor(ms / 60_000)
+  const remSec = Math.round((ms % 60_000) / 1000)
+  return remSec > 0 ? `${mins}m ${remSec}s` : `${mins}m`
+}
+
+// ---------------------------------------------------------------------------
+// US Eastern (America/New_York) timestamp formatters
+// ---------------------------------------------------------------------------
+
+const etFullFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+const etShortTimeFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+const etAxisDateTimeFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
+const etDateKeyFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
+function parseTimestamp(raw: string | null | undefined): Date | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  // SQLite DATETIME without timezone is UTC ("YYYY-MM-DD HH:MM:SS")
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed
+  const d = new Date(normalized)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+/**
+ * Formats an ISO or SQLite UTC timestamp as `YYYY-MM-DD HH:MM ET`.
+ */
+export function formatETDateTime(iso: string | null | undefined): string {
+  const d = parseTimestamp(iso)
+  if (!d) return iso || '—'
+  const parts = etFullFmt.formatToParts(d)
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')} ET`
+}
+
+/**
+ * Formats an ISO or SQLite UTC timestamp as `HH:MM ET`.
+ * NOTE: Already includes the trailing `ET` suffix — callers MUST NOT append `ET` again.
+ */
+export function formatETTimeOnly(iso: string | null | undefined): string {
+  const d = parseTimestamp(iso)
+  if (!d) return iso || '—'
+  return `${etShortTimeFmt.format(d)} ET`
+}
+
+/**
+ * Formats an ISO timestamp for chart axes in US Eastern time (`MM/DD HH:MM` when multiDay, `HH:MM` otherwise).
+ */
+export function formatETAxis(iso: string, multiDay: boolean): string {
+  const d = parseTimestamp(iso)
+  if (!d) return iso
+  return multiDay ? etAxisDateTimeFmt.format(d) : etShortTimeFmt.format(d)
+}
+
+/**
+ * Returns the US Eastern calendar date (`YYYY-MM-DD`) for an ISO timestamp,
+ * suitable for accurate ET multi-day span detection.
+ */
+export function getETDateKey(iso: string): string {
+  const d = parseTimestamp(iso)
+  if (!d) return ''
+  const parts = etDateKeyFmt.formatToParts(d)
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
+  return `${get('year')}-${get('month')}-${get('day')}`
+}
+
+// ---------------------------------------------------------------------------
+// Semantic tones, OCC option symbols, and order status helpers
+// ---------------------------------------------------------------------------
+
+export function pnlToneClass(value: number | null | undefined, zeroAsMuted = true): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return 'text-(--e-muted)'
+  }
+  if (Math.abs(value) < ZERO_EPSILON) {
+    return zeroAsMuted ? 'text-(--e-muted)' : 'text-(--e-ink)'
+  }
+  return value > 0 ? 'text-(--e-profit)' : 'text-(--e-loss)'
+}
+
+export const OCC_OPTION_RE = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/
+
+export interface ParsedOCC {
+  underlying: string
+  expiration: string
+  optionType: 'put' | 'call'
+  strike: number
+}
+
+export function parseOCCSymbol(sym: string): ParsedOCC | null {
+  const m = /^([A-Z]{1,6})(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(sym.trim().toUpperCase())
+  if (!m) return null
+  return {
+    underlying: m[1],
+    expiration: `20${m[2]}-${m[3]}-${m[4]}`,
+    optionType: m[5] === 'P' ? 'put' : 'call',
+    strike: Number(m[6]) / 1000,
+  }
+}
+
+export function isCancelableOrderStatus(status: string): boolean {
+  const s = status.trim().toLowerCase()
+  return (
+    s === 'open' ||
+    s === 'new' ||
+    s === 'accepted' ||
+    s === 'pending' ||
+    s === 'pending_new' ||
+    s === 'partially_filled' ||
+    s === 'held'
+  )
 }
 
 export function formatLegsSummary(legs: SignalLeg[]): string {
@@ -153,6 +366,7 @@ export function statusBadgeClass(status: string): string {
   }
   if (
     s === 'running' ||
+    s === 'queued' ||
     s === 'open' ||
     s === 'pending' ||
     s === 'pending_new' ||

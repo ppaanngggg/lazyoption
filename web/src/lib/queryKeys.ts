@@ -3,7 +3,9 @@ export const queryKeys = {
   settings: ['settings'] as const,
   brokerAccounts: ['broker-accounts'] as const,
   accountPortfolio: (accountId: number) => ['account-portfolio', accountId] as const,
+  accountPortfolioAll: ['account-portfolio'] as const,
   accountReconciliation: (accountId: number) => ['account-reconciliation', accountId] as const,
+  accountReconciliationAll: ['account-reconciliation'] as const,
   reconciliationSummary: ['reconciliation-summary'] as const,
   accountEquitySnapshots: (accountId: number) => ['account-equity-snapshots', accountId] as const,
   brokerAccountOrders: (accountId: number) => ['broker-account-orders', accountId] as const,
@@ -44,31 +46,38 @@ export const queryKeys = {
   experimentsList: (params?: Record<string, unknown>) => ['experiments', params ?? {}] as const,
   experimentTags: ['experiment-tags'] as const,
   experiment: (id: number) => ['experiment', id] as const,
+  experimentAll: ['experiment'] as const,
   experimentOrders: (
     id: number | undefined,
     status: string | undefined,
     params?: Record<string, unknown>,
   ) => ['experiment-orders', id, status, params ?? {}] as const,
+  experimentOrdersAll: ['experiment-orders'] as const,
   experimentSignals: (
     id: number | undefined,
     status: string | undefined,
     params?: Record<string, unknown>,
   ) => ['experiment-signals', id, status, params ?? {}] as const,
+  experimentSignalsAll: ['experiment-signals'] as const,
   experimentLedger: (
     id: number | undefined,
     status: string | undefined,
     params?: Record<string, unknown>,
   ) => ['experiment-ledger', id, status, params ?? {}] as const,
+  experimentLedgerAll: ['experiment-ledger'] as const,
   experimentTimeline: (
     id: number | undefined,
     status: string | undefined,
     params?: Record<string, unknown>,
   ) => ['experiment-timeline', id, status, params ?? {}] as const,
+  experimentTimelineAll: ['experiment-timeline'] as const,
   experimentTradeTrack: (expId: number, groupId: number) =>
     ['experiment-trade-track', expId, groupId] as const,
   portfolios: ['portfolios'] as const,
   portfoliosList: (params?: Record<string, unknown>) => ['portfolios', params ?? {}] as const,
   portfolio: (id: number, benchmark?: string) => ['portfolio', id, benchmark ?? ''] as const,
+  portfolioAll: ['portfolio'] as const,
   portfoliosCompare: (ids: number[], alignment: string, benchmark: string) =>
     ['portfolios-compare', ids, alignment, benchmark] as const,
+  portfoliosCompareAll: ['portfolios-compare'] as const,
 }

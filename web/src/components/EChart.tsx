@@ -2,17 +2,25 @@ import type { EChartsOption } from 'echarts'
 import * as echarts from 'echarts'
 import { useEffect, useRef } from 'react'
 
-interface EChartProps {
+export interface EChartProps {
   option: EChartsOption
   className?: string
+  /**
+   * Explicit height (px number or CSS string). When omitted:
+   * - If `className` already contains a Tailwind height utility (`h-*`), inline height is omitted
+   *   so `className="h-full"` or `className="h-96"` works as expected.
+   * - Otherwise defaults to `320px`.
+   */
   height?: number | string
   onClick?: (params: { dataIndex?: number; name?: string }) => void
 }
 
+const HAS_HEIGHT_UTILITY_RE = /(?:^|\s)(?:[a-z0-9-]+:)*h-[^\s]+/
+
 /**
  * Lightweight React wrapper around Apache ECharts with ResizeObserver support.
  */
-export function EChart({ option, className = '', height = 320, onClick }: EChartProps) {
+export function EChart({ option, className = '', height, onClick }: EChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
   const onClickRef = useRef(onClick)
@@ -47,11 +55,23 @@ export function EChart({ option, className = '', height = 320, onClick }: EChart
     chartRef.current?.setOption(option, { notMerge: true })
   }, [option])
 
+  const resolvedHeight =
+    height !== undefined
+      ? typeof height === 'number'
+        ? `${height}px`
+        : height
+      : HAS_HEIGHT_UTILITY_RE.test(className)
+        ? undefined
+        : '320px'
+
   return (
     <div
       ref={containerRef}
       className={className}
-      style={{ width: '100%', height: typeof height === 'number' ? `${height}px` : height }}
+      style={{
+        width: '100%',
+        ...(resolvedHeight !== undefined ? { height: resolvedHeight } : {}),
+      }}
     />
   )
 }
