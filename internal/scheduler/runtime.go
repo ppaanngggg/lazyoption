@@ -20,6 +20,7 @@ type RuntimeConfig struct {
 	OnStrategyScan          func(ctx context.Context, strategyID int64)
 	OnMonitorTradeGroup     func(ctx context.Context, groupID int64) (stillOpen bool)
 	OnEODSnapshot           func(ctx context.Context)
+	OnEODSettlement         func(ctx context.Context)
 	OnReconcileDrift        func(ctx context.Context)
 	Clock                   func() time.Time
 	StrategyTickInterval    time.Duration
@@ -50,8 +51,9 @@ type Runtime struct {
 	coordDone       chan struct{}
 	strategyWorkers map[int64]*workerHandle
 	positionWorkers map[int64]*workerHandle
-	lastEODDay      string
-	lastDriftCheck  time.Time
+	lastEODDay          string
+	lastSettlementCheck time.Time
+	lastDriftCheck      time.Time
 	wg              sync.WaitGroup
 }
 
@@ -115,6 +117,7 @@ func (r *Runtime) Start(ctx context.Context) {
 				}
 			}()
 			r.Reconcile()
+			r.maybeRunEODSettlement(runCtx)
 			r.maybeRunEODSnapshot(runCtx)
 			r.maybeRunDriftCheck(runCtx)
 		}
@@ -124,6 +127,7 @@ func (r *Runtime) Start(ctx context.Context) {
 					log.Printf("runtime: panic in initial reconcile tick: %v\n%s", rec, debug.Stack())
 				}
 			}()
+			r.maybeRunEODSettlement(runCtx)
 			r.maybeRunEODSnapshot(runCtx)
 			r.maybeRunDriftCheck(runCtx)
 		}()
@@ -138,6 +142,81 @@ func (r *Runtime) Start(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+func (r *Runtime) maybeRunEODSettlement(ctx context.Context) {
+	if r.cfg.OnEODSettlement == nil || r.cfg.Store == nil {
+		return
+	}
+	now := r.cfg.Clock()
+	r.mu.Lock()
+	if !r.lastSettlementCheck.IsZero() && now.Sub(r.lastSettlementCheck) < time.Minute {
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
+
+	openGroups, err := r.cfg.Store.ListTradeGroups(store.TradeGroupFilter{
+		Status: "open",
+		Limit:  500,
+	})
+	if err != nil || len(openGroups) == 0 {
+		return
+	}
+
+	loc := NYLocation()
+	hasDueExpired := false
+	for _, tg := range openGroups {
+		if tg.RemainingQuantity <= 0 || len(tg.Legs) == 0 {
+			continue
+		}
+		maxExp := ""
+		for _, leg := range tg.Legs {
+			exp := strings.TrimSpace(leg.Expiration)
+			if exp > maxExp {
+				maxExp = exp
+			}
+		}
+		if maxExp == "" {
+			maxExp = strings.TrimSpace(tg.Expiration)
+		}
+		if maxExp == "" {
+			continue
+		}
+		d, pErr := time.ParseInLocation("2006-01-02", maxExp, loc)
+		if pErr != nil {
+			continue
+		}
+		var expClose time.Time
+		if _, closeT, isTrading := SessionBounds(d); isTrading {
+			expClose = closeT
+		} else {
+			expClose = time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc)
+		}
+		settleAt := expClose.Add(time.Minute)
+		if r.cfg.DisableMarketHoursCheck {
+			settleAt = expClose
+		}
+		if !now.Before(settleAt) {
+			hasDueExpired = true
+			break
+		}
+	}
+	if !hasDueExpired {
+		return
+	}
+
+	r.mu.Lock()
+	if !r.lastSettlementCheck.IsZero() && now.Sub(r.lastSettlementCheck) < time.Minute {
+		r.mu.Unlock()
+		return
+	}
+	r.lastSettlementCheck = now
+	r.mu.Unlock()
+
+	settleCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	r.cfg.OnEODSettlement(settleCtx)
 }
 
 func (r *Runtime) maybeRunEODSnapshot(ctx context.Context) {

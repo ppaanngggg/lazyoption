@@ -50,6 +50,7 @@ var (
 	_ broker.TradingBroker              = (*Client)(nil)
 	_ broker.Broker                     = (*Client)(nil)
 	_ broker.UnderlyingSnapshotProvider = (*Client)(nil)
+	_ broker.IntradayBarProvider        = (*Client)(nil)
 	_ broker.ORBProvider                = (*Client)(nil)
 	_ broker.OptionContractLookup       = (*Client)(nil)
 	_ broker.PennyProgramProvider       = (*Client)(nil)
@@ -427,20 +428,22 @@ func (c *Client) GetUnderlyingSnapshots(ctx context.Context, symbols []string) (
 		for sym, snap := range snapshots {
 			normSym := strings.ToUpper(strings.TrimSpace(sym))
 			px := extractStockPrice(snap)
-			var sessOpen, priorClose, vwap float64
+			var sessOpen, sessClose, priorClose, vwap float64
 			if snap.DailyBar != nil {
 				sessOpen = snap.DailyBar.O
+				sessClose = snap.DailyBar.C
 				vwap = snap.DailyBar.VW
 			}
 			if snap.PrevDailyBar != nil {
 				priorClose = snap.PrevDailyBar.C
 			}
-			if px > 0 || sessOpen > 0 || priorClose > 0 || vwap > 0 {
+			if px > 0 || sessOpen > 0 || sessClose > 0 || priorClose > 0 || vwap > 0 {
 				fetched[normSym] = broker.UnderlyingSnapshot{
-					Price:       px,
-					SessionOpen: sessOpen,
-					PriorClose:  priorClose,
-					VWAP:        vwap,
+					Price:        px,
+					SessionOpen:  sessOpen,
+					SessionClose: sessClose,
+					PriorClose:   priorClose,
+					VWAP:         vwap,
 				}
 			}
 		}
@@ -1022,6 +1025,55 @@ func (c *Client) GetORBRange(ctx context.Context, symbol string, sessionOpen tim
 		return broker.ORBRange{}, err
 	}
 	return val.(broker.ORBRange), nil
+}
+
+// GetIntradayBars fetches 1-minute underlying bars in the half-open interval [from, to)
+// via GET /v2/stocks/{symbol}/bars?timeframe=1Min with automatic pagination and IEX 403 fallback.
+func (c *Client) GetIntradayBars(ctx context.Context, symbol string, from, to time.Time) ([]broker.UnderlyingBar, error) {
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" || !from.Before(to) {
+		return nil, nil
+	}
+	var (
+		rawBars []stockBarItem
+		err     error
+	)
+	if c.useIEXFallback.Load() {
+		rawBars, err = c.fetchStockBars(ctx, sym, from, to, "iex")
+	} else {
+		rawBars, err = c.fetchStockBars(ctx, sym, from, to, "")
+		if err != nil {
+			if aErr, ok := err.(*apiError); ok && aErr.Status == http.StatusForbidden {
+				c.useIEXFallback.Store(true)
+				rawBars, err = c.fetchStockBars(ctx, sym, from, to, "iex")
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]broker.UnderlyingBar, 0, len(rawBars))
+	for _, b := range rawBars {
+		ts, pErr := time.Parse(time.RFC3339, b.T)
+		if pErr != nil {
+			ts, pErr = time.Parse(time.RFC3339Nano, b.T)
+		}
+		if pErr != nil {
+			continue
+		}
+		if ts.Before(from) || !ts.Before(to) {
+			continue
+		}
+		out = append(out, broker.UnderlyingBar{
+			Timestamp: ts,
+			Open:      b.O,
+			High:      b.H,
+			Low:       b.L,
+			Close:     b.C,
+			Volume:    b.V,
+		})
+	}
+	return out, nil
 }
 
 func (c *Client) fetchStockBars(ctx context.Context, symbol string, start, end time.Time, feed string) ([]stockBarItem, error) {

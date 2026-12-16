@@ -121,6 +121,7 @@ func TestClassifyReconciliationStatus_AndReconcileAccount(t *testing.T) {
 	}
 
 	exec, st, _ := setupExecutorUnitTest(t)
+	exec.SetClock(func() time.Time { return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC) })
 	ctx := context.Background()
 
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
@@ -190,6 +191,7 @@ func TestClassifyReconciliationStatus_AndReconcileAccount(t *testing.T) {
 
 func TestTradeGroups_ClaimMarkClose_AndGuardrails(t *testing.T) {
 	exec, st, _ := setupExecutorUnitTest(t)
+	exec.SetClock(func() time.Time { return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC) })
 	ctx := context.Background()
 
 	acc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
@@ -293,6 +295,7 @@ func TestTradeGroups_ClaimMarkClose_AndGuardrails(t *testing.T) {
 
 func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 	exec, st, _ := setupExecutorUnitTest(t)
+	exec.SetClock(func() time.Time { return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC) })
 	ctx := context.Background()
 
 	loc := nyLocation()
@@ -385,6 +388,7 @@ func TestSuperviseTradeGroup_TakeProfit_StopLoss_AndTimeExit(t *testing.T) {
 
 func TestExecuteAutoAndCancelOrder_Guardrails(t *testing.T) {
 	exec, st, _ := setupExecutorUnitTest(t)
+	exec.SetClock(func() time.Time { return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC) })
 	ctx := context.Background()
 
 	prodAcc, err := st.CreateBrokerAccount(store.BrokerAccountRecord{

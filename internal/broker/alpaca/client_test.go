@@ -740,3 +740,57 @@ func TestAlpacaClient_PlaceOrder_ValidationSafety(t *testing.T) {
 		t.Fatalf("unexpected valid captured orders: %+v", captured)
 	}
 }
+
+func TestAlpacaClient_GetIntradayBars_PaginationIEXFallbackAndSessionClose(t *testing.T) {
+	var barCalls int
+	var iexCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/stocks/snapshots":
+			_, _ = w.Write([]byte(`{"SPY":{"latestTrade":{"p":508.25},"dailyBar":{"o":501.00,"c":505.50,"vw":503.20},"prevDailyBar":{"c":499.75}}}`))
+		case "/v2/stocks/SPY/bars":
+			barCalls++
+			feed := r.URL.Query().Get("feed")
+			if feed == "" {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"subscription does not permit querying recent SIP data"}`))
+				return
+			}
+			iexCalls++
+			if r.URL.Query().Get("page_token") == "" {
+				_, _ = w.Write([]byte(`{"bars":[{"t":"2026-05-01T13:29:00Z","o":499,"h":500,"l":499,"c":499.5,"v":100},{"t":"2026-05-01T13:30:00Z","o":500,"h":501,"l":499.8,"c":500.5,"v":200}],"next_page_token":"p2"}`))
+			} else {
+				_, _ = w.Write([]byte(`{"bars":[{"t":"2026-05-01T19:59:00Z","o":504.8,"h":505.6,"l":504.7,"c":505.5,"v":350},{"t":"2026-05-01T20:00:00Z","o":505.5,"h":509.0,"l":505.5,"c":508.9,"v":50}],"next_page_token":null}`))
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	ctx := context.Background()
+
+	snaps, err := c.GetUnderlyingSnapshots(ctx, []string{"SPY"})
+	if err != nil {
+		t.Fatalf("GetUnderlyingSnapshots: %v", err)
+	}
+	if snaps["SPY"].SessionClose != 505.50 || snaps["SPY"].Price != 508.25 || snaps["SPY"].PriorClose != 499.75 {
+		t.Fatalf("expected SessionClose=505.50 Price=508.25 PriorClose=499.75, got %+v", snaps["SPY"])
+	}
+
+	// Regular session [09:30, 16:00) EDT = [13:30, 20:00) UTC: must exclude 13:29Z pre-market and 20:00Z after-hours!
+	from := time.Date(2026, 5, 1, 13, 30, 0, 0, time.UTC)
+	to := time.Date(2026, 5, 1, 20, 0, 0, 0, time.UTC)
+	bars, err := c.GetIntradayBars(ctx, "SPY", from, to)
+	if err != nil {
+		t.Fatalf("GetIntradayBars: %v", err)
+	}
+	if barCalls != 3 || iexCalls != 2 {
+		t.Fatalf("expected 1 SIP 403 + 2 paginated IEX bar calls, got barCalls=%d iexCalls=%d", barCalls, iexCalls)
+	}
+	if len(bars) != 2 || bars[0].Close != 500.5 || bars[1].Close != 505.5 {
+		t.Fatalf("expected strictly [from, to) bars [500.5, 505.5], got %+v", bars)
+	}
+}

@@ -119,6 +119,9 @@ func New(st store.Store, cfg *settings.Manager) *Service {
 		OnEODSnapshot: func(ctx context.Context) {
 			svc.captureEODEquitySnapshots(ctx)
 		},
+		OnEODSettlement: func(ctx context.Context) {
+			svc.SettleExpiredPositions(ctx)
+		},
 		OnReconcileDrift: func(ctx context.Context) {
 			svc.ReconcileActiveAccounts(ctx)
 		},

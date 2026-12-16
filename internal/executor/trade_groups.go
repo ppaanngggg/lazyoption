@@ -95,23 +95,290 @@ type settlementInfoProvider interface {
 	SettlementInfo(contractSymbol string) (spot float64, assigned bool, settledAt time.Time, ok bool)
 }
 
-func isTradeGroupExpired(expiration string, now time.Time) bool {
+func parseOCCExpirationDate(sym string) (string, bool) {
+	norm := normalizeOCCContract(sym)
+	if !occOptionSymbolRe.MatchString(norm) || len(norm) < 16 {
+		return "", false
+	}
+	yymmdd := norm[len(norm)-15 : len(norm)-9]
+	expDate := "20" + yymmdd[0:2] + "-" + yymmdd[2:4] + "-" + yymmdd[4:6]
+	if _, err := time.ParseInLocation("2006-01-02", expDate, scheduler.NYLocation()); err != nil {
+		return "", false
+	}
+	return expDate, true
+}
+
+func expirationSessionBounds(expiration string) (openT, closeT time.Time, ok bool) {
 	exp := strings.TrimSpace(expiration)
 	if exp == "" {
-		return false
+		return time.Time{}, time.Time{}, false
 	}
 	loc := scheduler.NYLocation()
 	d, err := time.ParseInLocation("2006-01-02", exp, loc)
 	if err != nil {
+		return time.Time{}, time.Time{}, false
+	}
+	if sOpen, sClose, isTrading := scheduler.SessionBounds(d); isTrading {
+		return sOpen, sClose, true
+	}
+	return time.Date(d.Year(), d.Month(), d.Day(), 9, 30, 0, 0, loc),
+		time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc),
+		true
+}
+
+func legExpirationDate(leg store.SignalLegRecord, groupExpiration string) string {
+	if exp := strings.TrimSpace(leg.Expiration); exp != "" {
+		return exp
+	}
+	if occExp, ok := parseOCCExpirationDate(leg.ContractSymbol); ok {
+		return occExp
+	}
+	return strings.TrimSpace(groupExpiration)
+}
+
+func tradeGroupMaxExpiration(tg store.TradeGroupRecord) string {
+	maxExp := ""
+	for _, leg := range tg.Legs {
+		exp := legExpirationDate(leg, tg.Expiration)
+		if exp > maxExp {
+			maxExp = exp
+		}
+	}
+	if maxExp != "" {
+		return maxExp
+	}
+	return strings.TrimSpace(tg.Expiration)
+}
+
+func isOCCContractExpired(contractSymbol string, now time.Time) bool {
+	expDate, ok := parseOCCExpirationDate(contractSymbol)
+	if !ok {
 		return false
 	}
-	var expClose time.Time
-	if _, closeT, ok := scheduler.SessionBounds(d); ok {
-		expClose = closeT
-	} else {
-		expClose = time.Date(d.Year(), d.Month(), d.Day(), 16, 0, 0, 0, loc)
+	return isTradeGroupExpired(expDate, now)
+}
+
+func isTradeGroupExpired(expiration string, now time.Time) bool {
+	_, expClose, ok := expirationSessionBounds(expiration)
+	if !ok {
+		return false
 	}
 	return !now.Before(expClose)
+}
+
+func sessionsOpenedAfter(afterTime, now time.Time) int {
+	loc := scheduler.NYLocation()
+	curET := afterTime.In(loc)
+	endET := now.In(loc)
+	d := time.Date(curET.Year(), curET.Month(), curET.Day(), 12, 0, 0, 0, loc).AddDate(0, 0, 1)
+	endDay := time.Date(endET.Year(), endET.Month(), endET.Day(), 12, 0, 0, 0, loc)
+	count := 0
+	for !d.After(endDay) {
+		if openT, _, isTrading := scheduler.SessionBounds(d); isTrading {
+			if !now.Before(openT) {
+				count++
+			}
+		}
+		d = d.AddDate(0, 0, 1)
+		if count > 5 {
+			break
+		}
+	}
+	return count
+}
+
+func resolveExpirationCloseSpot(ctx context.Context, mdClient broker.MarketDataProvider, symbol, expDate string, now time.Time) float64 {
+	if mdClient == nil {
+		return 0
+	}
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" {
+		return 0
+	}
+	expOpen, expClose, hasBounds := expirationSessionBounds(expDate)
+	usp, hasSnap := mdClient.(broker.UnderlyingSnapshotProvider)
+	ibp, hasBars := mdClient.(broker.IntradayBarProvider)
+
+	lastRegularBarClose := func() float64 {
+		if !hasBars || !hasBounds {
+			return 0
+		}
+		bars, err := ibp.GetIntradayBars(ctx, sym, expOpen, expClose)
+		if err != nil || len(bars) == 0 {
+			return 0
+		}
+		for i := len(bars) - 1; i >= 0; i-- {
+			b := bars[i]
+			if !b.Timestamp.IsZero() && (b.Timestamp.Before(expOpen) || !b.Timestamp.Before(expClose)) {
+				continue
+			}
+			if b.Close > 0 {
+				return b.Close
+			}
+		}
+		return 0
+	}
+
+	// Case 1: Settling on expiration day within 30 minutes after regular session close.
+	if hasBounds && !now.Before(expClose) && !now.After(expClose.Add(30*time.Minute)) {
+		var snapPrice float64
+		if hasSnap {
+			if snaps, err := usp.GetUnderlyingSnapshots(ctx, []string{sym}); err == nil {
+				if snap, ok := snaps[sym]; ok {
+					if snap.SessionClose > 0 {
+						return snap.SessionClose
+					}
+					snapPrice = snap.Price
+				}
+			}
+		}
+		if barClose := lastRegularBarClose(); barClose > 0 {
+			return barClose
+		}
+		if snapPrice > 0 {
+			return snapPrice
+		}
+		if quotes, err := mdClient.GetQuotes(ctx, []string{sym}); err == nil {
+			if px := quotes[sym]; px > 0 {
+				return px
+			}
+		}
+		return 0
+	}
+
+	// Case 2: Catching up later (late night, weekend, or subsequent trading day such as Monday morning).
+	if barClose := lastRegularBarClose(); barClose > 0 {
+		return barClose
+	}
+	if hasSnap && hasBounds {
+		if snaps, err := usp.GetUnderlyingSnapshots(ctx, []string{sym}); err == nil {
+			if snap, ok := snaps[sym]; ok {
+				sessionsSince := sessionsOpenedAfter(expClose, now)
+				if sessionsSince == 0 && snap.SessionClose > 0 {
+					return snap.SessionClose
+				}
+				if sessionsSince == 1 && snap.PriorClose > 0 {
+					return snap.PriorClose
+				}
+			}
+		}
+	}
+	if quotes, err := mdClient.GetQuotes(ctx, []string{sym}); err == nil {
+		if px := quotes[sym]; px > 0 {
+			return px
+		}
+	}
+	return 0
+}
+
+// hasUnpairedITMShortLeg mirrors sim.Broker's settlement pairing rules: paired vertical/condor wings
+// and all long option legs settle as "expired" (assigned=false); only net-unpaired ITM short legs
+// settle as "assigned" (assigned=true).
+func hasUnpairedITMShortLeg(legs []store.SignalLegRecord, groupExpiration, symbol string, spotBySymExp map[string]float64) bool {
+	type bucketKey struct {
+		exp     string
+		optType string
+	}
+	type legUnit struct {
+		strike float64
+		symbol string
+		rem    int
+	}
+	shortsByBucket := make(map[bucketKey][]*legUnit)
+	longsByBucket := make(map[bucketKey][]*legUnit)
+	var keys []bucketKey
+	seenKey := make(map[bucketKey]bool)
+
+	for _, leg := range legs {
+		optType := strings.ToLower(strings.TrimSpace(leg.OptionType))
+		if optType != "put" && optType != "call" {
+			continue
+		}
+		exp := legExpirationDate(leg, groupExpiration)
+		bk := bucketKey{exp: exp, optType: optType}
+		if !seenKey[bk] {
+			seenKey[bk] = true
+			keys = append(keys, bk)
+		}
+		qty := leg.Quantity
+		if qty < 1 {
+			qty = 1
+		}
+		u := &legUnit{
+			strike: leg.Strike,
+			symbol: normalizeOCCContract(leg.ContractSymbol),
+			rem:    qty,
+		}
+		if isShortOpeningLegAction(leg.Action) {
+			shortsByBucket[bk] = append(shortsByBucket[bk], u)
+		} else {
+			longsByBucket[bk] = append(longsByBucket[bk], u)
+		}
+	}
+
+	sortUnits := func(units []*legUnit, optType string) {
+		sort.Slice(units, func(i, j int) bool {
+			if units[i].strike != units[j].strike {
+				if optType == "put" {
+					return units[i].strike > units[j].strike
+				}
+				return units[i].strike < units[j].strike
+			}
+			return units[i].symbol < units[j].symbol
+		})
+	}
+
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	for _, bk := range keys {
+		shorts := shortsByBucket[bk]
+		if len(shorts) == 0 {
+			continue
+		}
+		longs := longsByBucket[bk]
+		sortUnits(shorts, bk.optType)
+		sortUnits(longs, bk.optType)
+
+		pairFn := func(sh, lg *legUnit) {
+			paired := sh.rem
+			if lg.rem < paired {
+				paired = lg.rem
+			}
+			if paired > 0 {
+				sh.rem -= paired
+				lg.rem -= paired
+			}
+		}
+		// 1) Credit-spread pairs first, matching sim.Broker.
+		for _, sh := range shorts {
+			for _, lg := range longs {
+				if sh.rem == 0 || lg.rem == 0 {
+					continue
+				}
+				isCredit := (bk.optType == "put" && sh.strike > lg.strike) ||
+					(bk.optType == "call" && lg.strike > sh.strike)
+				if isCredit {
+					pairFn(sh, lg)
+				}
+			}
+		}
+		// 2) Debit-spread (or equal-strike) pairs next.
+		for _, sh := range shorts {
+			for _, lg := range longs {
+				if sh.rem == 0 || lg.rem == 0 {
+					continue
+				}
+				pairFn(sh, lg)
+			}
+		}
+
+		spot := spotBySymExp[sym+"|"+bk.exp]
+		for _, sh := range shorts {
+			if sh.rem > 0 && optionIntrinsicPrice(bk.optType, sh.strike, spot) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func optionIntrinsicPrice(optionType string, strike, spot float64) float64 {
@@ -158,7 +425,7 @@ func (e *Executor) reconcileExpiredTradeGroups(
 		if tg.RemainingQuantity <= 0 || len(tg.Legs) == 0 {
 			continue
 		}
-		if isTradeGroupExpired(tg.Expiration, now) {
+		if isTradeGroupExpired(tradeGroupMaxExpiration(tg), now) {
 			candidates = append(candidates, tg)
 		}
 	}
@@ -166,49 +433,35 @@ func (e *Executor) reconcileExpiredTradeGroups(
 		return 0, nil
 	}
 
-	positions, err := client.GetPositions(ctx, accountID)
-	if err != nil {
-		return 0, err
-	}
-	heldOpts := make(map[string]bool, len(positions))
-	for _, p := range positions {
-		if math.Abs(p.Quantity) > 1e-9 {
-			heldOpts[normalizeOCCContract(p.Symbol)] = true
-		}
-	}
-
 	// For live/paper brokers without SettlementInfo, resolve a MarketDataProvider once
-	// to look up underlying prices for cleared expired positions.
-	var liveQuotes map[string]float64
+	// and fetch the exact regular-session closing spot on each expired leg's expiration date
+	// without waiting for overnight OCC/broker position purging.
+	spotBySymExp := make(map[string]float64)
 	if !hasSettlement {
-		var syms []string
-		seenSym := make(map[string]bool)
-		for _, tg := range candidates {
-			stillHeld := false
-			for _, leg := range tg.Legs {
-				if heldOpts[normalizeOCCContract(leg.ContractSymbol)] {
-					stillHeld = true
-					break
-				}
-			}
-			if !stillHeld && strings.TrimSpace(tg.Symbol) != "" {
-				sym := strings.ToUpper(strings.TrimSpace(tg.Symbol))
-				if !seenSym[sym] {
-					seenSym[sym] = true
-					syms = append(syms, sym)
-				}
-			}
+		var mdClient broker.MarketDataProvider
+		if _, creds, aErr := e.resolveAccount(brokerAccountID); aErr == nil {
+			mdClient, _ = e.ResolveMarketData(e.resolveMarketDataCredentials(creds))
 		}
-		if len(syms) > 0 {
-			var mdClient broker.MarketDataProvider
+		if mdClient == nil {
 			if mdp, ok := client.(broker.MarketDataProvider); ok {
 				mdClient = mdp
-			} else if _, creds, aErr := e.resolveAccount(brokerAccountID); aErr == nil {
-				mdClient, _ = e.ResolveMarketData(e.resolveMarketDataCredentials(creds))
 			}
-			if mdClient != nil {
-				if q, qErr := mdClient.GetQuotes(ctx, syms); qErr == nil {
-					liveQuotes = q
+		}
+		if mdClient != nil {
+			for _, tg := range candidates {
+				sym := strings.ToUpper(strings.TrimSpace(tg.Symbol))
+				if sym == "" {
+					continue
+				}
+				for _, leg := range tg.Legs {
+					exp := legExpirationDate(leg, tg.Expiration)
+					if exp == "" {
+						continue
+					}
+					key := sym + "|" + exp
+					if _, seen := spotBySymExp[key]; !seen {
+						spotBySymExp[key] = resolveExpirationCloseSpot(ctx, mdClient, sym, exp, now)
+					}
 				}
 			}
 		}
@@ -216,31 +469,23 @@ func (e *Executor) reconcileExpiredTradeGroups(
 
 	updated := 0
 	for _, tg := range candidates {
-		stillHeld := false
-		for _, leg := range tg.Legs {
-			if heldOpts[normalizeOCCContract(leg.ContractSymbol)] {
-				stillHeld = true
-				break
-			}
-		}
-		if stillHeld {
-			continue
-		}
-
-		var spot float64
+		sym := strings.ToUpper(strings.TrimSpace(tg.Symbol))
 		var assigned bool
 		var settledAt time.Time
+		legSpots := make(map[string]float64, len(tg.Legs))
+
 		if hasSettlement {
 			anySettled := false
+			allHaveSpot := true
 			for _, leg := range tg.Legs {
 				s, asgn, sat, ok := sp.SettlementInfo(leg.ContractSymbol)
-				if !ok {
+				if !ok || s <= 0 {
+					allHaveSpot = false
 					continue
 				}
 				anySettled = true
-				if s > 0 {
-					spot = s
-				}
+				exp := legExpirationDate(leg, tg.Expiration)
+				legSpots[sym+"|"+exp] = s
 				if asgn {
 					assigned = true
 				}
@@ -248,26 +493,27 @@ func (e *Executor) reconcileExpiredTradeGroups(
 					settledAt = sat
 				}
 			}
-			if !anySettled {
+			if !anySettled || !allHaveSpot {
 				continue
 			}
 		} else {
-			sym := strings.ToUpper(strings.TrimSpace(tg.Symbol))
-			if liveQuotes != nil {
-				spot = liveQuotes[sym]
-				if spot <= 0 {
-					spot = liveQuotes[tg.Symbol]
-				}
-			}
-			if spot <= 0 {
+			if sym == "" {
 				continue
 			}
+			allHaveSpot := true
 			for _, leg := range tg.Legs {
-				if optionIntrinsicPrice(leg.OptionType, leg.Strike, spot) > 0 {
-					assigned = true
+				exp := legExpirationDate(leg, tg.Expiration)
+				key := sym + "|" + exp
+				if spotBySymExp[key] <= 0 {
+					allHaveSpot = false
 					break
 				}
+				legSpots[key] = spotBySymExp[key]
 			}
+			if !allHaveSpot {
+				continue
+			}
+			assigned = hasUnpairedITMShortLeg(tg.Legs, tg.Expiration, sym, legSpots)
 		}
 
 		settleCloseCost := 0.0
@@ -276,6 +522,8 @@ func (e *Executor) reconcileExpiredTradeGroups(
 			if legQty < 1 {
 				legQty = 1
 			}
+			exp := legExpirationDate(leg, tg.Expiration)
+			spot := legSpots[sym+"|"+exp]
 			intr := optionIntrinsicPrice(leg.OptionType, leg.Strike, spot)
 			act := strings.ToLower(strings.TrimSpace(leg.Action))
 			if act == "sell" || act == "sell_to_open" {
@@ -306,6 +554,91 @@ func (e *Executor) reconcileExpiredTradeGroups(
 		updated++
 	}
 	return updated, nil
+}
+
+// SettleExpiredPositions runs a forced broker order sync (absorbing any last-second fills)
+// followed by immediate expiration/assignment settlement for every account holding expired open TradeGroups.
+func (e *Executor) SettleExpiredPositions(ctx context.Context) (int, error) {
+	now := e.now()
+	openGroups, err := e.store.ListTradeGroups(store.TradeGroupFilter{
+		Status: "open",
+		Limit:  500,
+	})
+	if err != nil || len(openGroups) == 0 {
+		return 0, err
+	}
+
+	accountIDs := make(map[int64]bool)
+	hasNilAccount := false
+	for _, tg := range openGroups {
+		if tg.RemainingQuantity <= 0 || len(tg.Legs) == 0 {
+			continue
+		}
+		if !isTradeGroupExpired(tradeGroupMaxExpiration(tg), now) {
+			continue
+		}
+		if tg.BrokerAccountID != nil {
+			accountIDs[*tg.BrokerAccountID] = true
+		} else {
+			hasNilAccount = true
+		}
+	}
+	if len(accountIDs) == 0 && !hasNilAccount {
+		return 0, nil
+	}
+
+	totalUpdated := 0
+	var lastErr error
+	nowTS := now.UTC().Format(time.RFC3339)
+
+	if hasNilAccount {
+		func() {
+			unlock := e.lockAccount(nil)
+			defer unlock()
+			_, creds, rErr := e.resolveAccount(nil)
+			if rErr != nil {
+				lastErr = rErr
+				return
+			}
+			client, _, bErr := e.ResolveTradingBroker(creds)
+			if bErr != nil {
+				lastErr = bErr
+				return
+			}
+			n, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, nil, nowTS)
+			totalUpdated += n
+			if sErr != nil {
+				lastErr = sErr
+			}
+		}()
+	}
+
+	for accID := range accountIDs {
+		if ctx.Err() != nil {
+			return totalUpdated, ctx.Err()
+		}
+		idCopy := accID
+		func() {
+			unlock := e.lockAccount(&idCopy)
+			defer unlock()
+			_, creds, rErr := e.resolveAccount(&idCopy)
+			if rErr != nil {
+				lastErr = rErr
+				return
+			}
+			client, _, bErr := e.ResolveTradingBroker(creds)
+			if bErr != nil {
+				lastErr = bErr
+				return
+			}
+			n, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, &idCopy, nowTS)
+			totalUpdated += n
+			if sErr != nil {
+				lastErr = sErr
+			}
+		}()
+	}
+	return totalUpdated, lastErr
 }
 
 func contractsPerPackage(legs []store.SignalLegRecord) int {
@@ -1065,13 +1398,23 @@ func (e *Executor) ReconcileAccount(ctx context.Context, brokerAccountID int64) 
 		}
 	}
 
+	now := e.now()
 	brokerByContract := make(map[string]int)
 	for _, pos := range portfolio.Positions {
 		if !isOCCOptionSymbol(pos.Symbol) {
 			continue
 		}
 		contract := normalizeOCCContract(pos.Symbol)
-		brokerByContract[contract] += int(math.Round(pos.Quantity))
+		qty := int(math.Round(pos.Quantity))
+		if qty == 0 {
+			continue
+		}
+		// Skip already-expired OCC option remnants still lingering in broker /v2/positions
+		// overnight after LazyOption has settled the local TradeGroup (localQty == 0).
+		if localByContract[contract] == nil && isOCCContractExpired(contract, now) {
+			continue
+		}
+		brokerByContract[contract] += qty
 	}
 
 	allContractsMap := make(map[string]struct{}, len(localByContract)+len(brokerByContract))

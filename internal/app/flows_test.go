@@ -2,10 +2,12 @@ package app_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"lazyoption/internal/app"
 	"lazyoption/internal/broker"
@@ -206,7 +208,9 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 		t.Fatalf("expected clean reconciliation, got %+v", recClean)
 	}
 
-	untrackedSym := "AAPL260619P00190000"
+	expFuture := time.Now().AddDate(0, 0, 21).Format("2006-01-02")
+	expShortFuture := time.Now().AddDate(0, 0, 21).Format("060102")
+	untrackedSym := fmt.Sprintf("AAPL%sP00190000", expShortFuture)
 	fb.setPositions([]broker.Position{
 		{Symbol: shortLegSym, Quantity: -1, CostBasis: -330},
 		{Symbol: untrackedSym, Quantity: -2, CostBasis: -400},
@@ -222,11 +226,11 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 	claimed, err := svc.ClaimBrokerPosition(acc.ID, executor.ClaimPositionInput{
 		Symbol:      "AAPL",
 		Structure:   "csp",
-		Expiration:  "2026-06-19",
+		Expiration:  expFuture,
 		Quantity:    2,
 		EntryCredit: 2.00,
 		Legs: []store.SignalLegRecord{
-			{Action: "sell", OptionType: "put", Strike: 190, Expiration: "2026-06-19", ContractSymbol: untrackedSym},
+			{Action: "sell", OptionType: "put", Strike: 190, Expiration: expFuture, ContractSymbol: untrackedSym},
 		},
 		Notes: "claimed in app flow test",
 	})

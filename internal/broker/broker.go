@@ -148,10 +148,11 @@ type IntradayBarProvider interface {
 // UnderlyingSnapshot holds point-in-time underlying quote and session summary metrics
 // (e.g., from Alpaca /v2/stocks/snapshots) used by gap and VWAP filters without extra bar requests.
 type UnderlyingSnapshot struct {
-	Price       float64 `json:"price"`
-	SessionOpen float64 `json:"session_open"`
-	PriorClose  float64 `json:"prior_close"`
-	VWAP        float64 `json:"vwap"`
+	Price        float64 `json:"price"`
+	SessionOpen  float64 `json:"session_open"`
+	SessionClose float64 `json:"session_close,omitempty"`
+	PriorClose   float64 `json:"prior_close"`
+	VWAP         float64 `json:"vwap"`
 }
 
 // UnderlyingSnapshotProvider is an optional MarketDataProvider extension that supplies

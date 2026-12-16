@@ -133,3 +133,22 @@ func (s *Service) ClaimBrokerPosition(accountID int64, input executor.ClaimPosit
 	s.refreshAccountDriftBestEffort(accountID)
 	return created, nil
 }
+
+// SettleExpiredPositions runs a forced broker order sync followed by immediate expiration/assignment
+// settlement for any open TradeGroups whose option legs have expired, then updates EOD snapshots,
+// reconciliation cache, and SSE subscribers.
+func (s *Service) SettleExpiredPositions(ctx context.Context) {
+	updated, err := s.executor.SettleExpiredPositions(ctx)
+	if err != nil {
+		// Log best-effort; Runtime will automatically retry on subsequent ticks while groups remain open.
+		return
+	}
+	if updated <= 0 {
+		return
+	}
+	s.ReconcileRuntime()
+	s.publish(TopicOrders, "synced", 0, "Synced EOD orders before expiration settlement")
+	s.publish(TopicTradeGroups, "settled", 0, fmt.Sprintf("Auto-settled expired option position(s) (%d update(s))", updated))
+	s.captureEODEquitySnapshots(ctx)
+	s.ReconcileActiveAccounts(ctx)
+}

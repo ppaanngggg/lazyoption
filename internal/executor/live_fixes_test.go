@@ -764,3 +764,151 @@ func TestDebitMarkTradeGroup_LateFillReopenClearsCloseReason_AndPositionZeroJSON
 		}
 	}
 }
+
+type settlementSpotMockBroker struct {
+	supervisorMockBroker
+	snapshots map[string]broker.UnderlyingSnapshot
+	bars      map[string][]broker.UnderlyingBar
+}
+
+func (b *settlementSpotMockBroker) GetUnderlyingSnapshots(_ context.Context, symbols []string) (map[string]broker.UnderlyingSnapshot, error) {
+	out := make(map[string]broker.UnderlyingSnapshot, len(symbols))
+	for _, s := range symbols {
+		if snap, ok := b.snapshots[s]; ok {
+			out[s] = snap
+		}
+	}
+	return out, nil
+}
+
+func (b *settlementSpotMockBroker) GetIntradayBars(_ context.Context, symbol string, from, to time.Time) ([]broker.UnderlyingBar, error) {
+	var out []broker.UnderlyingBar
+	for _, bar := range b.bars[symbol] {
+		if !bar.Timestamp.Before(from) && bar.Timestamp.Before(to) {
+			out = append(out, bar)
+		}
+	}
+	return out, nil
+}
+
+func TestImmediateEODSettlement_MondayGapImmunity_AssignedVsExpiredParity_AndReconFilter(t *testing.T) {
+	ctx := context.Background()
+	st, exec, _, nowPtr := setupSupervisorTest(t, false)
+	loc := time.FixedZone("EDT", -4*3600)
+
+	sb := &settlementSpotMockBroker{
+		supervisorMockBroker: *newSupervisorMockBroker(false),
+		snapshots:            make(map[string]broker.UnderlyingSnapshot),
+		bars:                 make(map[string][]broker.UnderlyingBar),
+	}
+	exec.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return sb, "sandbox", nil
+	})
+
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+
+	// --- Scenario A: Friday 16:01 ET immediate settlement while Alpaca STILL holds positions ---
+	// Also tests that a 15:59:59 ET closing order fill is synced FIRST before settling!
+	*nowPtr = time.Date(2026, 5, 1, 16, 1, 0, 0, loc)
+
+	tgFilledAtBell, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "SPY", Structure: "csp", Expiration: "2026-05-01",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 2.00, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY260501P00510000", Strike: 510, Expiration: "2026-05-01", Quantity: 1}},
+	})
+	bellCloseOrd, _ := st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accID, TradeGroupID: &tgFilledAtBell.ID, BrokerOrderID: "BELL-CLOSE-1",
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-05-01", Quantity: 1, OrderType: "limit", LimitPrice: 4.50,
+		Status: "open", OrderIntent: "close", TriggerSource: "auto_time",
+	})
+	negCost := -4.50
+	sb.orders["BELL-CLOSE-1"] = broker.BrokerOrder{
+		ID: "BELL-CLOSE-1", Status: "filled", ExecQuantity: 1, AvgFillPrice: 4.50, NetFillCredit: &negCost,
+	}
+
+	// ITM Bull Put Spread (sell 510P / buy 500P) expiring at regular close $505.00 (even though 16:01 after-hours LatestTrade gapped to $490.00!).
+	// Because wings are paired 1:1, status MUST be "expired" (NOT "assigned") and close cost = $5.00 (505 vs 510/500), NOT $10.00!
+	tgSpread, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2026-05-01",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 2.00, Collateral: 800, Status: "open",
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", ContractSymbol: "SPY260501P00510000", Strike: 510, Expiration: "2026-05-01", Quantity: 1},
+			{Action: "buy", OptionType: "put", ContractSymbol: "SPY260501P00500000", Strike: 500, Expiration: "2026-05-01", Quantity: 1},
+		},
+	})
+	// ITM Long Call (buy 500C) expiring at $505.00: status MUST be "expired" (NOT "assigned"), RealizedPL = (-2.00 - (-5.00))*100 = +$300!
+	tgLongCall, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "SPY", Structure: "long_call", Expiration: "2026-05-01",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: -2.00, Collateral: 200, Status: "open",
+		Legs: []store.SignalLegRecord{
+			{Action: "buy", OptionType: "call", ContractSymbol: "SPY260501C00500000", Strike: 500, Expiration: "2026-05-01", Quantity: 1},
+		},
+	})
+	// Alpaca /v2/positions STILL holds all these expired OCC contracts at 16:01 ET!
+	sb.positions = []broker.Position{
+		{Symbol: "SPY260501P00510000", Quantity: -1},
+		{Symbol: "SPY260501P00500000", Quantity: 1},
+		{Symbol: "SPY260501C00500000", Quantity: 1},
+	}
+	sb.snapshots["SPY"] = broker.UnderlyingSnapshot{
+		Price:        490.00, // after-hours spike that MUST NOT be used!
+		SessionClose: 505.00, // official 16:00 ET regular-session close!
+	}
+
+	nUpdated, err := exec.SettleExpiredPositions(ctx)
+	if err != nil || nUpdated < 3 {
+		t.Fatalf("SettleExpiredPositions at 16:01 ET = (%d, %v), want >=3", nUpdated, err)
+	}
+
+	gotBellOrd, _ := st.GetTradeOrder(bellCloseOrd.ID)
+	gotBellTG, _ := st.GetTradeGroup(tgFilledAtBell.ID)
+	if gotBellOrd.Status != "filled" || gotBellTG.Status != "closed" || gotBellTG.CloseReason != "time_exit" || math.Abs(gotBellTG.RealizedPL-(-250.0)) > 1e-6 {
+		t.Fatalf("expected 15:59:59 fill synced as closed/time_exit (-250), got ord=%+v tg=%+v", gotBellOrd, gotBellTG)
+	}
+	gotSpread, _ := st.GetTradeGroup(tgSpread.ID)
+	if gotSpread.Status != "expired" || gotSpread.CloseReason != "expired" || math.Abs(gotSpread.RealizedPL-(-300.0)) > 1e-6 {
+		t.Fatalf("expected paired ITM spread settled as 'expired' at 505.00 (-300), got %+v", gotSpread)
+	}
+	gotLong, _ := st.GetTradeGroup(tgLongCall.ID)
+	if gotLong.Status != "expired" || gotLong.CloseReason != "expired" || math.Abs(gotLong.RealizedPL-300.0) > 1e-6 {
+		t.Fatalf("expected ITM long_call settled as 'expired' (+300), got %+v", gotLong)
+	}
+
+	// Reconciliation at 16:05 ET while Alpaca still holds expired 260501 remnants + 1 non-expired 260515 untracked contract:
+	// Expired remnants (localQty == 0) MUST be ignored (zero false drift); non-expired 260515 MUST still flag broker_excess!
+	sb.positions = append(sb.positions, broker.Position{Symbol: "SPY260515P00490000", Quantity: -1})
+	recon, err := exec.ReconcileAccount(ctx, accID)
+	if err != nil {
+		t.Fatalf("ReconcileAccount: %v", err)
+	}
+	if recon.DriftCount != 1 || len(recon.Items) != 1 || recon.Items[0].ContractSymbol != "SPY260515P00490000" {
+		t.Fatalf("expected expired OCC remnants filtered from reconciliation leaving only 260515P490, got %+v", recon)
+	}
+
+	// --- Scenario B: Monday morning (09:35 ET) catchup for Friday-expired CSP when Monday gaps down to $480! ---
+	*nowPtr = time.Date(2026, 5, 4, 9, 35, 0, 0, loc) // Monday 09:35 EDT
+	tgFriCSP, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "QQQ", Structure: "csp", Expiration: "2026-05-01",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 1.80, Collateral: 50000, Status: "open",
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", ContractSymbol: "QQQ260501P00500000", Strike: 500, Expiration: "2026-05-01", Quantity: 1},
+		},
+	})
+	// Friday regular close on QQQ was $504.00 (OTM -> expired +$180!), after-hours Friday 16:05 was $495, and Monday live quote gapped down to $480!
+	sb.quotes["QQQ"] = 480.00
+	sb.snapshots["QQQ"] = broker.UnderlyingSnapshot{Price: 480.00, SessionOpen: 481.00, PriorClose: 504.00}
+	sb.bars["QQQ"] = []broker.UnderlyingBar{
+		{Timestamp: time.Date(2026, 5, 1, 15, 58, 0, 0, loc), Close: 503.50},
+		{Timestamp: time.Date(2026, 5, 1, 15, 59, 0, 0, loc), Close: 504.00}, // Friday regular close!
+		{Timestamp: time.Date(2026, 5, 1, 16, 2, 0, 0, loc), Close: 495.00},  // Friday after-hours (outside [09:30, 16:00))
+	}
+
+	if _, err := exec.SettleExpiredPositions(ctx); err != nil {
+		t.Fatalf("Monday catchup SettleExpiredPositions: %v", err)
+	}
+	gotFriCSP, _ := st.GetTradeGroup(tgFriCSP.ID)
+	if gotFriCSP.Status != "expired" || math.Abs(gotFriCSP.RealizedPL-180.0) > 1e-6 {
+		t.Fatalf("Monday catchup corrupted by Monday $480 gap! got %+v, want status=expired RealizedPL=+180 using Friday 15:59 close $504", gotFriCSP)
+	}
+}

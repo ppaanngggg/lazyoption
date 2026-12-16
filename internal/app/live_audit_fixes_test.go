@@ -3,7 +3,9 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,9 +56,11 @@ func TestReconcileDrift_SSEDedupAndCacheRefreshOnMarkClaimDeleteAndActiveAccount
 	ch, unsub := svc.SubscribeEvents()
 	defer unsub()
 
-	// 1. Seed 1 untracked broker position -> first reconcile emits exactly 1 "drift" SSE event.
-	occ1 := "SPY260619P00500000"
-	occ2 := "QQQ260619P00480000"
+	// 1. Seed 1 untracked non-expired broker position -> first reconcile emits exactly 1 "drift" SSE event.
+	expFuture := time.Now().AddDate(0, 0, 21).Format("2006-01-02")
+	expShortFuture := time.Now().AddDate(0, 0, 21).Format("060102")
+	occ1 := fmt.Sprintf("SPY%sP00500000", expShortFuture)
+	occ2 := fmt.Sprintf("QQQ%sP00480000", expShortFuture)
 	fb.setPositions([]broker.Position{{Symbol: occ1, Quantity: -1}})
 
 	rep1, err := svc.ReconcileBrokerAccount(ctx, acc.ID)
@@ -92,10 +96,10 @@ func TestReconcileDrift_SSEDedupAndCacheRefreshOnMarkClaimDeleteAndActiveAccount
 	claimed, err := svc.ClaimBrokerPosition(acc.ID, executor.ClaimPositionInput{
 		Symbol:      "SPY",
 		Structure:   "csp",
-		Expiration:  "2026-06-19",
+		Expiration:  expFuture,
 		Quantity:    1,
 		EntryCredit: 2.00,
-		Legs:        []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, Expiration: "2026-06-19", ContractSymbol: occ1, Quantity: 1}},
+		Legs:        []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, Expiration: expFuture, ContractSymbol: occ1, Quantity: 1}},
 	})
 	if err != nil {
 		t.Fatalf("ClaimBrokerPosition: %v", err)
@@ -218,6 +222,84 @@ func TestCancelBrokerAccountOrder_SyncsOnCancelFailure(t *testing.T) {
 	gotOrd, err := env.store.GetTradeOrder(ord.ID)
 	if err != nil || gotOrd == nil || gotOrd.Status != "filled" || gotOrd.FilledQuantity != 1 {
 		t.Fatalf("expected forced SyncOrders on CancelBrokerAccountOrder error to absorb fill, got %+v (err=%v)", gotOrd, err)
+	}
+}
+
+func TestRuntime_EODSettlementAtClosePlus1m_AndStartupCatchup(t *testing.T) {
+	env := setupTestService(t)
+	svc := env.svc
+	ctx := context.Background()
+
+	fb := newFakeBroker("alpaca")
+	fb.mu.Lock()
+	fb.balances = broker.Balance{TotalEquity: 100000, TotalCash: 100000, OptionBP: 100000}
+	// Alpaca still holds the expired option in /v2/positions overnight!
+	fb.positions = []broker.Position{{Symbol: "SPY260501P00500000", Quantity: -2}}
+	fb.quotes["SPY"] = 512.0
+	fb.mu.Unlock()
+	svc.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return fb, "sandbox", nil
+	})
+
+	acc, err := svc.CreateBrokerAccount(app.BrokerAccountInput{
+		Name: "EOD Settle", Provider: "alpaca", Env: "sandbox", AccountID: "PA-EOD", Token: "tok",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+	tg, err := env.store.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &acc.ID, BrokerAccountName: acc.Name, Symbol: "SPY", Structure: "csp",
+		Expiration: "2026-05-01", OpenQuantity: 2, RemainingQuantity: 2, EntryCredit: 1.50, Collateral: 100000, Status: "open",
+		Legs: []store.SignalLegRecord{{Action: "sell", OptionType: "put", Strike: 500, Expiration: "2026-05-01", ContractSymbol: "SPY260501P00500000", Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+
+	// Verify scheduler Runtime gates OnEODSettlement strictly to >= closeT + 1m (16:01 ET).
+	loc := scheduler.NYLocation()
+	var clockMu sync.Mutex
+	now := time.Date(2026, 5, 1, 16, 0, 30, 0, loc) // 16:00:30 ET (< 16:01 ET)
+	settledCh := make(chan struct{}, 2)
+
+	rt := scheduler.NewRuntime(scheduler.RuntimeConfig{
+		Store:             env.store,
+		Clock:             func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return now },
+		ReconcileInterval: 10 * time.Millisecond,
+		OnEODSettlement: func(sCtx context.Context) {
+			svc.SettleExpiredPositions(sCtx)
+			select {
+			case settledCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rt.Start(runCtx)
+	defer rt.Stop()
+
+	// At 16:00:30 ET (< closeT + 1m), settlement must NOT have fired yet.
+	time.Sleep(40 * time.Millisecond)
+	select {
+	case <-settledCh:
+		t.Fatalf("expected EOD settlement to wait until closeT + 1m (16:01 ET), fired prematurely at 16:00:30 ET")
+	default:
+	}
+
+	// Advance clock to 16:01:05 ET (>= closeT + 1m) -> fires and settles even though fb.positions still holds SPY260501P00500000!
+	clockMu.Lock()
+	now = time.Date(2026, 5, 1, 16, 1, 5, 0, loc)
+	clockMu.Unlock()
+	select {
+	case <-settledCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected EOD settlement to fire at 16:01:05 ET")
+	}
+
+	gotTG, err := env.store.GetTradeGroup(tg.ID)
+	if err != nil || gotTG == nil || gotTG.Status != "expired" || gotTG.RemainingQuantity != 0 || math.Abs(gotTG.RealizedPL-300.0) > 1e-6 {
+		t.Fatalf("expected TradeGroup settled as expired (+300) at 16:01 ET without waiting for Alpaca purge, got %+v (err=%v)", gotTG, err)
 	}
 }
 
