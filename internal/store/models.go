@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 )
 
@@ -290,7 +291,6 @@ type ExperimentRecord struct {
 	Commission          float64          `json:"commission"`
 	Slippage            float64          `json:"slippage"`
 	RiskFreeRate        float64          `json:"risk_free_rate"`
-	StrategyIDs         []int64                  `json:"strategy_ids"`
 	StrategiesSnapshot  []StrategyRecord         `json:"strategies_snapshot"`
 	RiskPolicy          engine.PortfolioRiskSpec `json:"risk_policy"`
 	ElapsedMs           int64            `json:"elapsed_ms"`
@@ -309,7 +309,6 @@ type ExperimentRecord struct {
 	RealizedPL          float64          `json:"realized_pl"`
 	UnrealizedPL        float64          `json:"unrealized_pl"`
 	TotalCommissions    float64          `json:"total_commissions"`
-	HasExtendedMetrics  bool             `json:"has_extended_metrics"`
 	SizingMode          string           `json:"sizing_mode,omitempty"` // "fixed", "risk_pct", "mixed"
 	PeakCollateral      float64          `json:"peak_collateral"`
 	MaxDrawdownUSD      float64          `json:"max_drawdown_usd"`
@@ -322,18 +321,19 @@ type ExperimentRecord struct {
 	ClosedTrades        int              `json:"closed_trades"`
 	Wins                int              `json:"wins"`
 	Losses              int              `json:"losses"`
-	WinRate             float64          `json:"win_rate"`
-	ProfitFactor        float64          `json:"profit_factor"`
-	Expectancy          float64          `json:"expectancy"`
-	AvgRoRPct           float64          `json:"avg_ror_pct"`
-	SharpeRatio         float64          `json:"sharpe_ratio"`
-	SortinoRatio        float64          `json:"sortino_ratio"`
-	CalmarRatio         float64          `json:"calmar_ratio"`
-	LongestDrawdownDays int              `json:"longest_drawdown_days"`
-	WorstDayPL          float64          `json:"worst_day_pl"`
-	CVaR95              float64          `json:"cvar_95"`
-	FinalPositionsJSON  string           `json:"-"`
-	PerformanceJSON     string           `json:"-"`
+	WinRate              float64               `json:"win_rate"`
+	ProfitFactor         *float64              `json:"profit_factor"`
+	ProfitFactorInfinite bool                  `json:"profit_factor_infinite,omitempty"`
+	Expectancy           float64               `json:"expectancy"`
+	AvgRoRPct            float64               `json:"avg_ror_pct"`
+	SharpeRatio          float64               `json:"sharpe_ratio"`
+	SortinoRatio         float64               `json:"sortino_ratio"`
+	CalmarRatio          float64               `json:"calmar_ratio"`
+	LongestDrawdownDays  int                   `json:"longest_drawdown_days"`
+	WorstDayPL           float64               `json:"worst_day_pl"`
+	CVaR95               float64               `json:"cvar_95"`
+	FinalPositions       []domain.Position     `json:"-"`
+	Performance          []StrategyPerformance `json:"-"`
 	CreatedAt           string           `json:"created_at"`
 	FinishedAt          *string          `json:"finished_at"`
 }
@@ -343,7 +343,7 @@ type ExperimentListQuery struct {
 	Status    string   // "", "all", "completed", "running", "queued", "failed"
 	Search    string   // Case-insensitive substring match across name, dates, strategies snapshot, and tags
 	Tags      []string // AND semantics: experiment must have every tag in this slice
-	MinTrades int      // > 0 filters closed_trades >= MinTrades (with has_extended_metrics = 1)
+	MinTrades int      // > 0 filters closed_trades >= MinTrades
 	SortBy    string   // "created_at" (default), "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"
 	SortDir   string   // "desc" (default) or "asc"
 	Limit     int

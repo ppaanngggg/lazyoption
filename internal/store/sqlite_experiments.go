@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"lazyoption/internal/domain"
 	"lazyoption/internal/engine"
 )
 
@@ -422,60 +423,55 @@ type experimentConfigPayload struct {
 	Commission         float64          `json:"commission"`
 	Slippage           float64          `json:"slippage"`
 	RiskFreeRate       float64                  `json:"risk_free_rate"`
-	StrategyIDs        []int64                  `json:"strategy_ids"`
 	StrategiesSnapshot []StrategyRecord         `json:"strategies_snapshot"`
 	RiskPolicy         engine.PortfolioRiskSpec `json:"risk_policy"`
 }
 
 type experimentSummaryPayload struct {
-	ElapsedMs           int64   `json:"elapsed_ms"`
-	ScanRuns            int     `json:"scan_runs"`
-	TotalSignals        int     `json:"total_signals"`
-	OrdersPlaced        int     `json:"orders_placed"`
-	OrdersFilled        int     `json:"orders_filled"`
-	OrdersExpired       int     `json:"orders_expired"`
-	Assignments         int     `json:"assignments"`
-	Expirations         int     `json:"expirations"`
-	InitialEquity       float64 `json:"initial_equity"`
-	FinalEquity         float64 `json:"final_equity"`
-	TotalReturnPct      float64 `json:"total_return_pct"`
-	AnnualizedReturnPct float64 `json:"annualized_return_pct"`
-	MaxDrawdownPct      float64 `json:"max_drawdown_pct"`
-	RealizedPL          float64 `json:"realized_pl"`
-	UnrealizedPL        float64 `json:"unrealized_pl"`
-	TotalCommissions    float64 `json:"total_commissions"`
-	HasExtendedMetrics  bool    `json:"has_extended_metrics,omitempty"`
-	SizingMode          string  `json:"sizing_mode,omitempty"`
-	PeakCollateral      float64 `json:"peak_collateral,omitempty"`
-	MaxDrawdownUSD      float64 `json:"max_drawdown_usd,omitempty"`
-	RequiredCapital     float64 `json:"required_capital,omitempty"`
-	RoMCPct             float64 `json:"romc_pct,omitempty"`
-	AnnRoMCPct          float64 `json:"ann_romc_pct,omitempty"`
-	RoRCPct             float64 `json:"rorc_pct,omitempty"`
-	MaxDDMarginPct      float64 `json:"max_dd_margin_pct,omitempty"`
-	RoMaD               float64 `json:"romad,omitempty"`
-	ClosedTrades        int     `json:"closed_trades,omitempty"`
-	Wins                int     `json:"wins,omitempty"`
-	Losses              int     `json:"losses,omitempty"`
-	WinRate             float64 `json:"win_rate,omitempty"`
-	ProfitFactor        float64 `json:"profit_factor,omitempty"`
-	Expectancy          float64 `json:"expectancy,omitempty"`
-	AvgRoRPct           float64 `json:"avg_ror_pct,omitempty"`
-	SharpeRatio         float64 `json:"sharpe_ratio,omitempty"`
-	SortinoRatio        float64 `json:"sortino_ratio,omitempty"`
-	CalmarRatio         float64 `json:"calmar_ratio,omitempty"`
-	LongestDrawdownDays int     `json:"longest_drawdown_days,omitempty"`
-	WorstDayPL          float64 `json:"worst_day_pl,omitempty"`
-	CVaR95              float64 `json:"cvar_95,omitempty"`
-	FinalPositionsJSON  string  `json:"final_positions_json"`
-	PerformanceJSON     string  `json:"performance_json"`
+	ElapsedMs            int64                 `json:"elapsed_ms"`
+	ScanRuns             int                   `json:"scan_runs"`
+	TotalSignals         int                   `json:"total_signals"`
+	OrdersPlaced         int                   `json:"orders_placed"`
+	OrdersFilled         int                   `json:"orders_filled"`
+	OrdersExpired        int                   `json:"orders_expired"`
+	Assignments          int                   `json:"assignments"`
+	Expirations          int                   `json:"expirations"`
+	InitialEquity        float64               `json:"initial_equity"`
+	FinalEquity          float64               `json:"final_equity"`
+	TotalReturnPct       float64               `json:"total_return_pct"`
+	AnnualizedReturnPct  float64               `json:"annualized_return_pct"`
+	MaxDrawdownPct       float64               `json:"max_drawdown_pct"`
+	RealizedPL           float64               `json:"realized_pl"`
+	UnrealizedPL         float64               `json:"unrealized_pl"`
+	TotalCommissions     float64               `json:"total_commissions"`
+	SizingMode           string                `json:"sizing_mode,omitempty"`
+	PeakCollateral       float64               `json:"peak_collateral,omitempty"`
+	MaxDrawdownUSD       float64               `json:"max_drawdown_usd,omitempty"`
+	RequiredCapital      float64               `json:"required_capital,omitempty"`
+	RoMCPct              float64               `json:"romc_pct,omitempty"`
+	AnnRoMCPct           float64               `json:"ann_romc_pct,omitempty"`
+	RoRCPct              float64               `json:"rorc_pct,omitempty"`
+	MaxDDMarginPct       float64               `json:"max_dd_margin_pct,omitempty"`
+	RoMaD                float64               `json:"romad,omitempty"`
+	ClosedTrades         int                   `json:"closed_trades,omitempty"`
+	Wins                 int                   `json:"wins,omitempty"`
+	Losses               int                   `json:"losses,omitempty"`
+	WinRate              float64               `json:"win_rate,omitempty"`
+	ProfitFactor         *float64              `json:"profit_factor"`
+	ProfitFactorInfinite bool                  `json:"profit_factor_infinite,omitempty"`
+	Expectancy           float64               `json:"expectancy,omitempty"`
+	AvgRoRPct            float64               `json:"avg_ror_pct,omitempty"`
+	SharpeRatio          float64               `json:"sharpe_ratio,omitempty"`
+	SortinoRatio         float64               `json:"sortino_ratio,omitempty"`
+	CalmarRatio          float64               `json:"calmar_ratio,omitempty"`
+	LongestDrawdownDays  int                   `json:"longest_drawdown_days,omitempty"`
+	WorstDayPL           float64               `json:"worst_day_pl,omitempty"`
+	CVaR95               float64               `json:"cvar_95,omitempty"`
+	FinalPositions       []domain.Position     `json:"final_positions"`
+	Performance          []StrategyPerformance `json:"performance"`
 }
 
 func marshalExperimentConfig(e ExperimentRecord) (string, error) {
-	ids := e.StrategyIDs
-	if ids == nil {
-		ids = []int64{}
-	}
 	snap := e.StrategiesSnapshot
 	if snap == nil {
 		snap = []StrategyRecord{}
@@ -487,7 +483,6 @@ func marshalExperimentConfig(e ExperimentRecord) (string, error) {
 		Commission:         e.Commission,
 		Slippage:           e.Slippage,
 		RiskFreeRate:       e.RiskFreeRate,
-		StrategyIDs:        ids,
 		StrategiesSnapshot: snap,
 		RiskPolicy:         e.RiskPolicy,
 	})
@@ -498,56 +493,56 @@ func marshalExperimentConfig(e ExperimentRecord) (string, error) {
 }
 
 func marshalExperimentSummary(e ExperimentRecord) (string, error) {
-	posJSON := e.FinalPositionsJSON
-	if posJSON == "" {
-		posJSON = "[]"
+	positions := e.FinalPositions
+	if positions == nil {
+		positions = []domain.Position{}
 	}
-	perfJSON := e.PerformanceJSON
-	if perfJSON == "" {
-		perfJSON = "[]"
+	perf := e.Performance
+	if perf == nil {
+		perf = []StrategyPerformance{}
 	}
 	b, err := json.Marshal(experimentSummaryPayload{
-		ElapsedMs:           e.ElapsedMs,
-		ScanRuns:            e.ScanRuns,
-		TotalSignals:        e.TotalSignals,
-		OrdersPlaced:        e.OrdersPlaced,
-		OrdersFilled:        e.OrdersFilled,
-		OrdersExpired:       e.OrdersExpired,
-		Assignments:         e.Assignments,
-		Expirations:         e.Expirations,
-		InitialEquity:       e.InitialEquity,
-		FinalEquity:         e.FinalEquity,
-		TotalReturnPct:      e.TotalReturnPct,
-		AnnualizedReturnPct: e.AnnualizedReturnPct,
-		MaxDrawdownPct:      e.MaxDrawdownPct,
-		RealizedPL:          e.RealizedPL,
-		UnrealizedPL:        e.UnrealizedPL,
-		TotalCommissions:    e.TotalCommissions,
-		HasExtendedMetrics:  e.HasExtendedMetrics,
-		SizingMode:          e.SizingMode,
-		PeakCollateral:      e.PeakCollateral,
-		MaxDrawdownUSD:      e.MaxDrawdownUSD,
-		RequiredCapital:     e.RequiredCapital,
-		RoMCPct:             e.RoMCPct,
-		AnnRoMCPct:          e.AnnRoMCPct,
-		RoRCPct:             e.RoRCPct,
-		MaxDDMarginPct:      e.MaxDDMarginPct,
-		RoMaD:               e.RoMaD,
-		ClosedTrades:        e.ClosedTrades,
-		Wins:                e.Wins,
-		Losses:              e.Losses,
-		WinRate:             e.WinRate,
-		ProfitFactor:        e.ProfitFactor,
-		Expectancy:          e.Expectancy,
-		AvgRoRPct:           e.AvgRoRPct,
-		SharpeRatio:         e.SharpeRatio,
-		SortinoRatio:        e.SortinoRatio,
-		CalmarRatio:         e.CalmarRatio,
-		LongestDrawdownDays: e.LongestDrawdownDays,
-		WorstDayPL:          e.WorstDayPL,
-		CVaR95:              e.CVaR95,
-		FinalPositionsJSON:  posJSON,
-		PerformanceJSON:     perfJSON,
+		ElapsedMs:            e.ElapsedMs,
+		ScanRuns:             e.ScanRuns,
+		TotalSignals:         e.TotalSignals,
+		OrdersPlaced:         e.OrdersPlaced,
+		OrdersFilled:         e.OrdersFilled,
+		OrdersExpired:        e.OrdersExpired,
+		Assignments:          e.Assignments,
+		Expirations:          e.Expirations,
+		InitialEquity:        e.InitialEquity,
+		FinalEquity:          e.FinalEquity,
+		TotalReturnPct:       e.TotalReturnPct,
+		AnnualizedReturnPct:  e.AnnualizedReturnPct,
+		MaxDrawdownPct:       e.MaxDrawdownPct,
+		RealizedPL:           e.RealizedPL,
+		UnrealizedPL:         e.UnrealizedPL,
+		TotalCommissions:     e.TotalCommissions,
+		SizingMode:           e.SizingMode,
+		PeakCollateral:       e.PeakCollateral,
+		MaxDrawdownUSD:       e.MaxDrawdownUSD,
+		RequiredCapital:      e.RequiredCapital,
+		RoMCPct:              e.RoMCPct,
+		AnnRoMCPct:           e.AnnRoMCPct,
+		RoRCPct:              e.RoRCPct,
+		MaxDDMarginPct:       e.MaxDDMarginPct,
+		RoMaD:                e.RoMaD,
+		ClosedTrades:         e.ClosedTrades,
+		Wins:                 e.Wins,
+		Losses:               e.Losses,
+		WinRate:              e.WinRate,
+		ProfitFactor:         e.ProfitFactor,
+		ProfitFactorInfinite: e.ProfitFactorInfinite,
+		Expectancy:           e.Expectancy,
+		AvgRoRPct:            e.AvgRoRPct,
+		SharpeRatio:          e.SharpeRatio,
+		SortinoRatio:         e.SortinoRatio,
+		CalmarRatio:          e.CalmarRatio,
+		LongestDrawdownDays:  e.LongestDrawdownDays,
+		WorstDayPL:           e.WorstDayPL,
+		CVaR95:               e.CVaR95,
+		FinalPositions:       positions,
+		Performance:          perf,
 	})
 	if err != nil {
 		return "", err
@@ -588,12 +583,8 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		rec.Commission = cfg.Commission
 		rec.Slippage = cfg.Slippage
 		rec.RiskFreeRate = cfg.RiskFreeRate
-		rec.StrategyIDs = cfg.StrategyIDs
 		rec.StrategiesSnapshot = cfg.StrategiesSnapshot
 		rec.RiskPolicy = cfg.RiskPolicy
-	}
-	if rec.StrategyIDs == nil {
-		rec.StrategyIDs = []int64{}
 	}
 	if rec.StrategiesSnapshot == nil {
 		rec.StrategiesSnapshot = []StrategyRecord{}
@@ -620,7 +611,6 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		rec.RealizedPL = sum.RealizedPL
 		rec.UnrealizedPL = sum.UnrealizedPL
 		rec.TotalCommissions = sum.TotalCommissions
-		rec.HasExtendedMetrics = sum.HasExtendedMetrics
 		rec.SizingMode = sum.SizingMode
 		rec.PeakCollateral = sum.PeakCollateral
 		rec.MaxDrawdownUSD = sum.MaxDrawdownUSD
@@ -635,6 +625,7 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		rec.Losses = sum.Losses
 		rec.WinRate = sum.WinRate
 		rec.ProfitFactor = sum.ProfitFactor
+		rec.ProfitFactorInfinite = sum.ProfitFactorInfinite
 		rec.Expectancy = sum.Expectancy
 		rec.AvgRoRPct = sum.AvgRoRPct
 		rec.SharpeRatio = sum.SharpeRatio
@@ -643,14 +634,14 @@ func scanExperiment(sc rowScanner) (ExperimentRecord, error) {
 		rec.LongestDrawdownDays = sum.LongestDrawdownDays
 		rec.WorstDayPL = sum.WorstDayPL
 		rec.CVaR95 = sum.CVaR95
-		rec.FinalPositionsJSON = sum.FinalPositionsJSON
-		rec.PerformanceJSON = sum.PerformanceJSON
+		rec.FinalPositions = sum.FinalPositions
+		rec.Performance = sum.Performance
 	}
-	if rec.FinalPositionsJSON == "" {
-		rec.FinalPositionsJSON = "[]"
+	if rec.FinalPositions == nil {
+		rec.FinalPositions = []domain.Position{}
 	}
-	if rec.PerformanceJSON == "" {
-		rec.PerformanceJSON = "[]"
+	if rec.Performance == nil {
+		rec.Performance = []StrategyPerformance{}
 	}
 	rec.Tags = []string{}
 	return rec, nil
@@ -1033,7 +1024,7 @@ func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecor
 		args = append(args, like, like, like)
 	}
 	if q.MinTrades > 0 {
-		where = append(where, "COALESCE(json_extract(summary_json, '$.has_extended_metrics'), 0) = 1 AND COALESCE(json_extract(summary_json, '$.closed_trades'), 0) >= ?")
+		where = append(where, "COALESCE(json_extract(summary_json, '$.closed_trades'), 0) >= ?")
 		args = append(args, q.MinTrades)
 	}
 	if len(q.Tags) > 0 {
@@ -1067,7 +1058,7 @@ func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecor
 		dir = "ASC"
 	}
 
-	const extSink = "CASE WHEN status = 'completed' AND COALESCE(json_extract(summary_json, '$.has_extended_metrics'), 0) = 1 AND COALESCE(json_extract(summary_json, '$.closed_trades'), 0) > 0 THEN 0 ELSE 1 END ASC"
+	const tradeSink = "CASE WHEN status = 'completed' AND COALESCE(json_extract(summary_json, '$.closed_trades'), 0) > 0 THEN 0 ELSE 1 END ASC"
 	const completedSink = "CASE WHEN status = 'completed' THEN 0 ELSE 1 END ASC"
 
 	var orderBy string
@@ -1075,23 +1066,23 @@ func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecor
 	case "", "created_at":
 		orderBy = "id " + dir
 	case "sharpe_ratio":
-		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.sharpe_ratio'), 0) " + dir + ", id DESC"
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.sharpe_ratio'), 0) " + dir + ", id DESC"
 	case "romc_pct":
-		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.romc_pct'), 0) " + dir + ", id DESC"
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.romc_pct'), 0) " + dir + ", id DESC"
 	case "romad":
-		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.romad'), 0) " + dir + ", id DESC"
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.romad'), 0) " + dir + ", id DESC"
 	case "profit_factor":
-		orderBy = extSink + ", CASE WHEN COALESCE(json_extract(summary_json, '$.losses'), 0) = 0 AND COALESCE(json_extract(summary_json, '$.wins'), 0) > 0 THEN 1e12 ELSE COALESCE(json_extract(summary_json, '$.profit_factor'), 0) END " + dir + ", id DESC"
+		orderBy = tradeSink + ", CASE WHEN COALESCE(json_extract(summary_json, '$.profit_factor_infinite'), 0) = 1 THEN 1 ELSE 0 END " + dir + ", COALESCE(json_extract(summary_json, '$.profit_factor'), -1) " + dir + ", id DESC"
 	case "expectancy":
-		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.expectancy'), 0) " + dir + ", id DESC"
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.expectancy'), 0) " + dir + ", id DESC"
 	case "avg_ror_pct":
-		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.avg_ror_pct'), 0) " + dir + ", id DESC"
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.avg_ror_pct'), 0) " + dir + ", id DESC"
 	case "max_drawdown_usd":
-		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.max_drawdown_usd'), 0) " + dir + ", id DESC"
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.max_drawdown_usd'), 0) " + dir + ", id DESC"
 	case "win_rate":
-		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.win_rate'), 0) " + dir + ", id DESC"
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.win_rate'), 0) " + dir + ", id DESC"
 	case "closed_trades":
-		orderBy = extSink + ", COALESCE(json_extract(summary_json, '$.closed_trades'), 0) " + dir + ", id DESC"
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.closed_trades'), 0) " + dir + ", id DESC"
 	case "realized_pl":
 		orderBy = completedSink + ", COALESCE(json_extract(summary_json, '$.realized_pl'), 0) " + dir + ", id DESC"
 	case "total_return_pct":

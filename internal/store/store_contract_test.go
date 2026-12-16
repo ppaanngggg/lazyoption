@@ -805,7 +805,6 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			Commission:   0.65,
 			Slippage:     0.5,
 			RiskFreeRate: 0.045,
-			StrategyIDs:  []int64{1},
 			StrategiesSnapshot: []StrategyRecord{
 				{ID: 1, Name: "SPY CSP", Structure: "csp", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}},
 			},
@@ -1228,27 +1227,28 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("QueryPortfolios(sharpe_ratio desc) = %+v (err=%v)", qPortSharpe, err)
 		}
 
-		// QueryExperiments contract: SQL-pushed sorting, min_trades, status, and sinking incomplete/legacy/zero-trade rows.
+		// QueryExperiments contract: SQL-pushed sorting, min_trades, status, and sinking incomplete/zero-trade rows.
+		pfLow := 1.5
 		eLow, err := st.CreateExperiment(ExperimentRecord{
 			Name: "ExpLowSharpe", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
-			HasExtendedMetrics: true, ClosedTrades: 20, Wins: 12, Losses: 8, WinRate: 0.6, ProfitFactor: 1.5, SharpeRatio: 1.2, RoMCPct: 80, MaxDrawdownUSD: 300,
+			ClosedTrades: 20, Wins: 12, Losses: 8, WinRate: 0.6, ProfitFactor: &pfLow, SharpeRatio: 1.2, RoMCPct: 80, MaxDrawdownUSD: 300,
 		})
 		if err != nil {
 			t.Fatalf("CreateExperiment eLow: %v", err)
 		}
 		eHigh, err := st.CreateExperiment(ExperimentRecord{
 			Name: "ExpHighSharpeInfPF", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
-			HasExtendedMetrics: true, ClosedTrades: 10, Wins: 10, Losses: 0, WinRate: 1.0, ProfitFactor: 0, SharpeRatio: 3.1, RoMCPct: 210, MaxDrawdownUSD: 120,
+			ClosedTrades: 10, Wins: 10, Losses: 0, WinRate: 1.0, ProfitFactor: nil, ProfitFactorInfinite: true, SharpeRatio: 3.1, RoMCPct: 210, MaxDrawdownUSD: 120,
 		})
 		if err != nil {
 			t.Fatalf("CreateExperiment eHigh: %v", err)
 		}
-		eLegacy, err := st.CreateExperiment(ExperimentRecord{
-			Name: "ExpLegacy", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
-			HasExtendedMetrics: false, TotalReturnPct: 50,
+		eZeroTrades, err := st.CreateExperiment(ExperimentRecord{
+			Name: "ExpZeroTrades", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
+			ClosedTrades: 0, TotalReturnPct: 50,
 		})
 		if err != nil {
-			t.Fatalf("CreateExperiment eLegacy: %v", err)
+			t.Fatalf("CreateExperiment eZeroTrades: %v", err)
 		}
 		qExps, qTotal, err := st.QueryExperiments(ExperimentListQuery{Status: "completed", MinTrades: 15, SortBy: "sharpe_ratio", SortDir: "desc", Limit: 10})
 		if err != nil || qTotal != 1 || len(qExps) != 1 || qExps[0].ID != eLow.ID {
@@ -1258,14 +1258,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(qExpsPF) < 3 || qExpsPF[0].ID != eHigh.ID {
 			t.Fatalf("QueryExperiments(profit_factor desc) expected inf-PF eHigh first, got %+v (err=%v)", qExpsPF, err)
 		}
-		// Legacy row (has_extended_metrics=false) must sink behind extended rows even on asc max_drawdown_usd.
+		// Zero-trade row must sink behind rows with trades even on asc max_drawdown_usd.
 		qExpsDD, _, err := st.QueryExperiments(ExperimentListQuery{Status: "completed", SortBy: "max_drawdown_usd", SortDir: "asc", Limit: 10})
-		if err != nil || len(qExpsDD) < 3 || qExpsDD[0].ID != eHigh.ID || qExpsDD[len(qExpsDD)-1].ID != eLegacy.ID {
-			t.Fatalf("QueryExperiments(max_drawdown_usd asc) expected eHigh first and eLegacy sunk, got %+v (err=%v)", qExpsDD, err)
+		if err != nil || len(qExpsDD) < 3 || qExpsDD[0].ID != eHigh.ID || qExpsDD[len(qExpsDD)-1].ID != eZeroTrades.ID {
+			t.Fatalf("QueryExperiments(max_drawdown_usd asc) expected eHigh first and eZeroTrades sunk, got %+v (err=%v)", qExpsDD, err)
 		}
 		_ = st.DeleteExperiment(eLow.ID)
 		_ = st.DeleteExperiment(eHigh.ID)
-		_ = st.DeleteExperiment(eLegacy.ID)
+		_ = st.DeleteExperiment(eZeroTrades.ID)
 
 		// Experiment tags, metadata immutability, AND filtering, batch tags & batch delete contract.
 		tExp1, err := st.CreateExperiment(ExperimentRecord{

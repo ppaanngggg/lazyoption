@@ -456,9 +456,10 @@ type tradeGroupScalarSummary struct {
 	closedTrades int
 	wins         int
 	losses       int
-	winRate      float64
-	profitFactor float64
-	expectancy   float64
+	winRate              float64
+	profitFactor         *float64
+	profitFactorInfinite bool
+	expectancy           float64
 	avgRoRPct    float64
 }
 
@@ -505,7 +506,10 @@ func computeTradeGroupScalarSummary(groups []store.TradeGroupRecord, orders []st
 		out.expectancy = math.Round((settledPLSum/float64(out.closedTrades))*100) / 100
 	}
 	if grossLoss > 0 {
-		out.profitFactor = math.Round((grossWin/grossLoss)*100) / 100
+		pf := math.Round((grossWin/grossLoss)*100) / 100
+		out.profitFactor = &pf
+	} else if grossWin > 0 {
+		out.profitFactorInfinite = true
 	}
 	if rorCount > 0 {
 		out.avgRoRPct = math.Round((rorPctSum/float64(rorCount))*100) / 100

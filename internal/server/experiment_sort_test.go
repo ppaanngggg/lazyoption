@@ -32,7 +32,7 @@ func TestListExperimentsSortAndMinTradesQuery(t *testing.T) {
 	mk := func(name string, sharpe float64, trades int) int64 {
 		rec, err := st.CreateExperiment(store.ExperimentRecord{
 			Name: name, Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
-			HasExtendedMetrics: true, SharpeRatio: sharpe, ClosedTrades: trades, Wins: trades, Losses: 0,
+			SharpeRatio: sharpe, ClosedTrades: trades, Wins: trades, Losses: 0, ProfitFactorInfinite: trades > 0,
 		})
 		if err != nil {
 			t.Fatalf("CreateExperiment: %v", err)

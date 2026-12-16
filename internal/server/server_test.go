@@ -712,7 +712,6 @@ func TestAccountStrategiesCRUDAndOrderFiltering(t *testing.T) {
 		FromDate:           "2025-01-01",
 		ToDate:             "2025-01-31",
 		InitialCash:        100000,
-		StrategyIDs:        []int64{strat.ID},
 		StrategiesSnapshot: []store.StrategyRecord{strat, ephem},
 		RiskPolicy:         engine.PortfolioRiskSpec{MaxOpenPositions: 2},
 	})

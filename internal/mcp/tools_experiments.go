@@ -41,8 +41,8 @@ type listExperimentsInput struct {
 	Search    string   `json:"search,omitempty" jsonschema:"Optional case-insensitive keyword search matching experiment name, date range, tag, or snapshotted strategy name/symbol"`
 	Status    string   `json:"status,omitempty" jsonschema:"Optional status filter: all (default), completed, running, queued, or failed"`
 	Tags      []string `json:"tags,omitempty" jsonschema:"Optional tag filter with AND semantics (only return experiments having ALL specified tags; normalized lowercase)"`
-	MinTrades int      `json:"min_trades,omitempty" jsonschema:"Only return experiments with at least this many closed trades (count; excludes legacy runs without extended metrics). Use to avoid small-sample rankings."`
-	SortBy    string   `json:"sort_by,omitempty" jsonschema:"Sort field: created_at (default, newest first), sharpe_ratio, romc_pct (return on peak margin, percent), romad (net P&L / max drawdown USD, ratio), profit_factor, expectancy (USD per closed trade), avg_ror_pct (avg return on trade risk, percent), realized_pl (total USD), max_drawdown_usd (USD), win_rate (0-1), closed_trades (count), or total_return_pct (account return, percent). Incomplete, legacy, and zero-trade experiments always sort last for performance metrics."`
+	MinTrades int      `json:"min_trades,omitempty" jsonschema:"Only return experiments with at least this many closed trades (count). Use to avoid small-sample rankings."`
+	SortBy    string   `json:"sort_by,omitempty" jsonschema:"Sort field: created_at (default, newest first), sharpe_ratio, romc_pct (return on peak margin, percent), romad (net P&L / max drawdown USD, ratio), profit_factor, expectancy (USD per closed trade), avg_ror_pct (avg return on trade risk, percent), realized_pl (total USD), max_drawdown_usd (USD), win_rate (0-1), closed_trades (count), or total_return_pct (account return, percent). Incomplete and zero-trade experiments always sort last for performance metrics."`
 	SortDir   string   `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
 }
 

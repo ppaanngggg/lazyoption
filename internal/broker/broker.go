@@ -20,19 +20,8 @@ type Balance struct {
 	UnrealizedPL  float64 `json:"unrealized_pl"`
 }
 
-// Position represents an open equity or option position.
-type Position struct {
-	Symbol          string  `json:"symbol"`
-	Side            string  `json:"side,omitempty"` // "long" or "short"
-	Quantity        float64 `json:"quantity"`
-	CostBasis       float64 `json:"cost_basis"`
-	AvgEntryPrice   float64 `json:"avg_entry_price"`
-	CurrentPrice    float64 `json:"current_price"`
-	MarketValue     float64 `json:"market_value"`
-	UnrealizedPL    float64 `json:"unrealized_pl"`
-	UnrealizedPLPct float64 `json:"unrealized_pl_pct"`
-	DateAcquired    string  `json:"date_acquired"`
-}
+// Position represents an open equity or option position (aliased from domain.Position).
+type Position = domain.Position
 
 // Greeks holds option sensitivities (aliased from domain.Greeks).
 type Greeks = domain.Greeks

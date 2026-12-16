@@ -38,7 +38,8 @@ type ExperimentTradeSummary struct {
 	Wins                 int                     `json:"wins"`
 	Losses               int                     `json:"losses"`
 	WinRate              float64                 `json:"win_rate"`
-	ProfitFactor         float64                 `json:"profit_factor"`
+	ProfitFactor         *float64                `json:"profit_factor"`
+	ProfitFactorInfinite bool                    `json:"profit_factor_infinite,omitempty"`
 	AvgWin               float64                 `json:"avg_win"`
 	AvgLoss              float64                 `json:"avg_loss"`
 	AvgHoldMinutes       float64                 `json:"avg_hold_minutes"`
@@ -115,9 +116,10 @@ type ExperimentTradeItem struct {
 	AssignmentRisk *AssignmentRiskInfo       `json:"assignment_risk,omitempty"`
 }
 
-// ExperimentLifecycleEntry represents one scan run and the full causal chain of signals, orders, and trades it produced.
+// ExperimentLifecycleEntry represents one scan run (or unlinked trade group) and the causal chain of signals, orders, and trades it produced.
 type ExperimentLifecycleEntry struct {
-	ScanRun           store.ScanRunRecord      `json:"scan_run"`
+	EntryKey          string                   `json:"entry_key"`
+	ScanRun           *store.ScanRunRecord     `json:"scan_run,omitempty"`
 	StrategyName      string                   `json:"strategy_name"`
 	Signals           []store.SignalRecord     `json:"signals"`
 	SelectedSignalIDs []int64                  `json:"selected_signal_ids"`
@@ -232,8 +234,31 @@ func formatChartLegsSummary(legs []store.SignalLegRecord) string {
 	return strings.Join(parts, " / ")
 }
 
+func timelineEntryTimestamp(entry ExperimentLifecycleEntry) string {
+	if entry.ScanRun != nil && strings.TrimSpace(entry.ScanRun.StartedAt) != "" {
+		return entry.ScanRun.StartedAt
+	}
+	if len(entry.TradeGroups) > 0 {
+		return entry.TradeGroups[0].TradeGroup.OpenedAt
+	}
+	return ""
+}
+
+func timelineEntryLessID(a, b ExperimentLifecycleEntry) bool {
+	if a.ScanRun != nil && b.ScanRun != nil {
+		return a.ScanRun.ID < b.ScanRun.ID
+	}
+	if a.ScanRun != nil {
+		return true
+	}
+	if b.ScanRun != nil {
+		return false
+	}
+	return a.EntryKey < b.EntryKey
+}
+
 func entryDateET(entry ExperimentLifecycleEntry, loc *time.Location) string {
-	if t, ok := parseFlexibleTimestamp(entry.ScanRun.StartedAt); ok {
+	if t, ok := parseFlexibleTimestamp(timelineEntryTimestamp(entry)); ok {
 		return t.In(loc).Format("2006-01-02")
 	}
 	if len(entry.TradeGroups) > 0 {
@@ -255,7 +280,7 @@ func matchesTimelineFilter(entry ExperimentLifecycleEntry, q ExperimentTimelineQ
 	}
 
 	if q.StrategyID != nil {
-		matched := entry.ScanRun.StrategyID != nil && *entry.ScanRun.StrategyID == *q.StrategyID
+		matched := entry.ScanRun != nil && entry.ScanRun.StrategyID != nil && *entry.ScanRun.StrategyID == *q.StrategyID
 		if !matched {
 			for _, t := range entry.TradeGroups {
 				if t.TradeGroup.StrategyID != nil && *t.TradeGroup.StrategyID == *q.StrategyID {
@@ -370,7 +395,10 @@ func timelineEntryMetric(entry ExperimentLifecycleEntry, sortBy string) float64 
 		}
 		return maxHold
 	default:
-		return float64(entry.ScanRun.ID)
+		if entry.ScanRun != nil {
+			return float64(entry.ScanRun.ID)
+		}
+		return 0
 	}
 }
 
@@ -396,7 +424,7 @@ func (s *Service) hydrateTimelineSignals(experimentID int64, items []ExperimentL
 	runIDs := make([]int64, 0, len(items))
 	runIDSet := make(map[int64]struct{}, len(items))
 	for _, entry := range items {
-		if entry.ScanRun.ID > 0 {
+		if entry.ScanRun != nil && entry.ScanRun.ID > 0 {
 			if _, ok := runIDSet[entry.ScanRun.ID]; !ok {
 				runIDSet[entry.ScanRun.ID] = struct{}{}
 				runIDs = append(runIDs, entry.ScanRun.ID)
@@ -419,7 +447,7 @@ func (s *Service) hydrateTimelineSignals(experimentID int64, items []ExperimentL
 		}
 	}
 	for i := range items {
-		if items[i].ScanRun.ID > 0 {
+		if items[i].ScanRun != nil && items[i].ScanRun.ID > 0 {
 			if sigs := sigsByRun[items[i].ScanRun.ID]; sigs != nil {
 				items[i].Signals = sigs
 			} else {
@@ -938,7 +966,10 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 		summary.AvgLoss = -math.Round((grossLoss/float64(losses))*100) / 100
 	}
 	if grossLoss > 0 {
-		summary.ProfitFactor = math.Round((grossWin/grossLoss)*100) / 100
+		pf := math.Round((grossWin/grossLoss)*100) / 100
+		summary.ProfitFactor = &pf
+	} else if grossWin > 0 {
+		summary.ProfitFactorInfinite = true
 	}
 	if holdCount > 0 {
 		summary.AvgHoldMinutes = math.Round((holdMinSum/float64(holdCount))*10) / 10
@@ -979,8 +1010,10 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			stratName = runOrders[0].StrategyName
 		}
 
+		runCopy := run
 		entries = append(entries, ExperimentLifecycleEntry{
-			ScanRun:           run,
+			EntryKey:          fmt.Sprintf("run:%d", run.ID),
+			ScanRun:           &runCopy,
 			StrategyName:      stratName,
 			Signals:           []store.SignalRecord{},
 			SelectedSignalIDs: selectedIDs,
@@ -994,12 +1027,8 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 			continue
 		}
 		entries = append(entries, ExperimentLifecycleEntry{
-			ScanRun: store.ScanRunRecord{
-				ID:         -item.TradeGroup.ID,
-				StrategyID: item.TradeGroup.StrategyID,
-				Status:     item.TradeGroup.Status,
-				StartedAt:  item.TradeGroup.OpenedAt,
-			},
+			EntryKey:          fmt.Sprintf("trade:%d", item.TradeGroup.ID),
+			ScanRun:           nil,
 			StrategyName:      item.TradeGroup.StrategyName,
 			Signals:           []store.SignalRecord{},
 			SelectedSignalIDs: []int64{},
@@ -1038,17 +1067,17 @@ func (s *Service) GetExperimentTimeline(id int64, q ExperimentTimelineQuery) (Ex
 	sort.Slice(filteredEntries, func(i, j int) bool {
 		if sortBy == "" || sortBy == "time" {
 			if sortDir == "desc" {
-				return filteredEntries[i].ScanRun.ID > filteredEntries[j].ScanRun.ID
+				return timelineEntryLessID(filteredEntries[j], filteredEntries[i])
 			}
-			return filteredEntries[i].ScanRun.ID < filteredEntries[j].ScanRun.ID
+			return timelineEntryLessID(filteredEntries[i], filteredEntries[j])
 		}
 		vi := timelineEntryMetric(filteredEntries[i], sortBy)
 		vj := timelineEntryMetric(filteredEntries[j], sortBy)
 		if vi == vj {
 			if sortDir == "desc" {
-				return filteredEntries[i].ScanRun.ID > filteredEntries[j].ScanRun.ID
+				return timelineEntryLessID(filteredEntries[j], filteredEntries[i])
 			}
-			return filteredEntries[i].ScanRun.ID < filteredEntries[j].ScanRun.ID
+			return timelineEntryLessID(filteredEntries[i], filteredEntries[j])
 		}
 		if sortDir == "desc" {
 			return vi > vj
@@ -1376,8 +1405,10 @@ func (s *Service) buildPageTimelineEntries(
 		if stratName == "" && len(runOrders) > 0 {
 			stratName = runOrders[0].StrategyName
 		}
+		runCopy := run
 		entries = append(entries, ExperimentLifecycleEntry{
-			ScanRun:           run,
+			EntryKey:          fmt.Sprintf("run:%d", run.ID),
+			ScanRun:           &runCopy,
 			StrategyName:      stratName,
 			Signals:           []store.SignalRecord{},
 			SelectedSignalIDs: selectedIDs,

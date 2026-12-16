@@ -70,8 +70,22 @@ function buildKpiCards(
   const closedTrades =
     basis === 'margin' ? (experiment.closed_trades ?? 0) : (summary?.closed_trades ?? 0)
   const profitFactor =
-    basis === 'margin' ? (experiment.profit_factor ?? 0) : (summary?.profit_factor ?? 0)
-  const allWins = losses === 0 && wins > 0
+    basis === 'margin' ? (experiment.profit_factor ?? null) : (summary?.profit_factor ?? null)
+  const profitFactorInfinite =
+    basis === 'margin'
+      ? Boolean(experiment.profit_factor_infinite)
+      : Boolean(summary?.profit_factor_infinite)
+  const profitFactorDisplay = profitFactorInfinite
+    ? '∞'
+    : profitFactor != null
+      ? profitFactor.toFixed(2)
+      : '—'
+  const profitFactorTone: KpiCardConfig['tone'] =
+    profitFactorInfinite || (profitFactor != null && profitFactor >= 1)
+      ? 'profit'
+      : profitFactor != null
+        ? 'loss'
+        : 'default'
 
   const primary: KpiCardConfig[] =
     basis === 'margin'
@@ -112,11 +126,11 @@ function buildKpiCards(
             key: 'profit_factor',
             label: 'Profit Factor',
             tipTerm: 'profit_factor',
-            value: allWins ? '∞' : profitFactor.toFixed(2),
+            value: profitFactorDisplay,
             subValue: summary
               ? `Avg +$${summary.avg_win.toFixed(0)} / -$${Math.abs(summary.avg_loss).toFixed(0)}`
               : '—',
-            tone: profitFactor >= 1 ? 'profit' : closedTrades > 0 ? 'loss' : 'default',
+            tone: profitFactorTone,
           },
           {
             key: 'expectancy',
@@ -171,17 +185,11 @@ function buildKpiCards(
             key: 'profit_factor',
             label: 'Profit Factor',
             tipTerm: 'profit_factor',
-            value: summary ? (allWins ? '∞' : profitFactor.toFixed(2)) : '—',
+            value: summary ? profitFactorDisplay : '—',
             subValue: summary
               ? `Avg +$${summary.avg_win.toFixed(0)} / -$${Math.abs(summary.avg_loss).toFixed(0)}`
               : '—',
-            tone: summary
-              ? profitFactor >= 1
-                ? 'profit'
-                : closedTrades > 0
-                  ? 'loss'
-                  : 'default'
-              : 'default',
+            tone: summary ? profitFactorTone : 'default',
           },
           {
             key: 'execution_hold',
@@ -401,8 +409,7 @@ function ExperimentDetailContent({ expId, parentTo }: { expId: number; parentTo:
   const overview = overviewQuery.data
   const summary = overview?.summary
 
-  const hasMargin =
-    Boolean(experiment?.has_extended_metrics) && (experiment?.peak_collateral ?? 0) > 0
+  const hasMargin = (experiment?.peak_collateral ?? 0) > 0
   const basis: 'margin' | 'account' =
     basisOverride === 'margin' && hasMargin
       ? 'margin'

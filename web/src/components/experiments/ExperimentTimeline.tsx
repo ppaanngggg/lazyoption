@@ -106,9 +106,9 @@ export function ExperimentTimeline({
   const [sortBy, setSortBy] = useState<TimelineSortBy>('time')
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc')
   const [offset, setOffset] = useState(0)
-  const [expandedRunId, setExpandedRunId] = useState<number | null>(null)
-  const [inspectedSignalByRun, setInspectedSignalByRun] = useState<Record<number, number>>({})
-  const rowRefs = useRef<Record<number, HTMLDivElement | null>>({})
+  const [expandedKey, setExpandedKey] = useState<string | null>(null)
+  const [inspectedSignalByKey, setInspectedSignalByKey] = useState<Record<string, number>>({})
+  const rowRefs = useRef<Record<string, HTMLDivElement | null>>({})
 
   const timelineParams = {
     filter: focusedTradeGroupId ? undefined : filter,
@@ -145,9 +145,9 @@ export function ExperimentTimeline({
       e.trade_groups.some((t) => t.trade_group.id === focusedTradeGroupId),
     )
     if (!targetEntry) return
-    setExpandedRunId(targetEntry.scan_run.id)
+    setExpandedKey(targetEntry.entry_key)
     window.requestAnimationFrame(() => {
-      const el = rowRefs.current[targetEntry.scan_run.id]
+      const el = rowRefs.current[targetEntry.entry_key]
       el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
   }, [focusedTradeGroupId, entries])
@@ -282,29 +282,29 @@ export function ExperimentTimeline({
             </div>
 
             {entries.map((entry) => {
-              const runId = entry.scan_run.id
-              const isExpanded = expandedRunId === runId
+              const entryKey = entry.entry_key
+              const isExpanded = expandedKey === entryKey
               const selectedSet = new Set(entry.selected_signal_ids)
               const chosenSig: Signal | undefined =
                 entry.signals.find((s) => selectedSet.has(s.id)) ?? entry.signals[0]
               const primaryOrder = entry.entry_orders[0]
               const primaryTrade = entry.trade_groups[0]
-              const activeSignalId = inspectedSignalByRun[runId] ?? chosenSig?.id
+              const activeSignalId = inspectedSignalByKey[entryKey] ?? chosenSig?.id
               const activeSignal =
                 entry.signals.find((s) => s.id === activeSignalId) ?? chosenSig ?? null
 
               return (
                 <div
-                  key={runId}
+                  key={entryKey}
                   ref={(el) => {
-                    rowRefs.current[runId] = el
+                    rowRefs.current[entryKey] = el
                   }}
                   className="bg-(--e-surface)"
                 >
                   {/* Collapsed Summary Row */}
                   <button
                     type="button"
-                    onClick={() => setExpandedRunId(isExpanded ? null : runId)}
+                    onClick={() => setExpandedKey(isExpanded ? null : entryKey)}
                     className={`w-full text-left px-4 py-3 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center transition-colors ${
                       isExpanded ? 'bg-(--e-row-active)' : 'hover:bg-(--e-row-active)'
                     }`}
@@ -318,7 +318,9 @@ export function ExperimentTimeline({
                       )}
                       <div className="min-w-0">
                         <div className="font-mono-num text-sm text-(--e-ink) whitespace-nowrap">
-                          {formatETDateTime(entry.scan_run.started_at)}
+                          {formatETDateTime(
+                            entry.scan_run?.started_at ?? primaryTrade?.trade_group.opened_at ?? '',
+                          )}
                         </div>
                         {entry.strategy_name && (
                           <div className="text-xs text-(--e-muted) truncate">
@@ -481,9 +483,9 @@ export function ExperimentTimeline({
                                         <tr
                                           key={sig.id}
                                           onClick={() =>
-                                            setInspectedSignalByRun((prev) => ({
+                                            setInspectedSignalByKey((prev) => ({
                                               ...prev,
-                                              [runId]: sig.id,
+                                              [entryKey]: sig.id,
                                             }))
                                           }
                                           className={`cursor-pointer transition-colors ${

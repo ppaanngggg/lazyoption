@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -317,12 +316,8 @@ func (s *Service) toExperimentDetail(rec store.ExperimentRecord, includeEquityCu
 		}
 	}
 
-	if strings.TrimSpace(rec.FinalPositionsJSON) != "" {
-		_ = json.Unmarshal([]byte(rec.FinalPositionsJSON), &dto.FinalPositions)
-	}
-	if strings.TrimSpace(rec.PerformanceJSON) != "" {
-		_ = json.Unmarshal([]byte(rec.PerformanceJSON), &dto.Performance)
-	}
+	dto.FinalPositions = rec.FinalPositions
+	dto.Performance = rec.Performance
 	if dto.EquityCurve == nil {
 		dto.EquityCurve = []domain.EquityPoint{}
 	}
@@ -571,10 +566,8 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		snapshots = append(snapshots, st)
 	}
 
-	resolvedIDs := make([]int64, len(snapshots))
 	for i := range snapshots {
 		snapshots[i].ID = int64(i + 1)
-		resolvedIDs[i] = snapshots[i].ID
 	}
 
 	if err := engine.ValidatePortfolioRisk(req.RiskPolicy); err != nil {
@@ -653,7 +646,6 @@ func (s *Service) CreateExperiment(req CreateExperimentInput) (ExperimentDetail,
 		Commission:         commission,
 		Slippage:           slippage,
 		RiskFreeRate:       req.RiskFreeRate,
-		StrategyIDs:        resolvedIDs,
 		StrategiesSnapshot: snapshots,
 		RiskPolicy:         req.RiskPolicy,
 	})
@@ -856,9 +848,6 @@ func (s *Service) executeExperimentAsync(
 		perf = []store.StrategyPerformance{}
 	}
 
-	posBytes, _ := json.Marshal(res.FinalPositions)
-	perfBytes, _ := json.Marshal(perf)
-
 	rec.Status = "completed"
 	rec.ElapsedMs = res.ElapsedMs
 	rec.ScanRuns = res.ScanRuns
@@ -876,8 +865,8 @@ func (s *Service) executeExperimentAsync(
 	rec.RealizedPL = res.RealizedPL
 	rec.UnrealizedPL = res.UnrealizedPL
 	rec.TotalCommissions = res.TotalCommissions
-	rec.FinalPositionsJSON = string(posBytes)
-	rec.PerformanceJSON = string(perfBytes)
+	rec.FinalPositions = res.FinalPositions
+	rec.Performance = perf
 
 	runData := memStore.Snapshot()
 	tradeSum := computeTradeGroupScalarSummary(runData.TradeGroups, runData.TradeOrders)
@@ -889,7 +878,6 @@ func (s *Service) executeExperimentAsync(
 	calDays := toEnd.Sub(fromDate).Hours() / 24.0
 	marginM := computeMarginNormalizedMetrics(netPL, res.PeakCollateral, res.MaxDrawdownUSD, len(eqRows), calDays)
 
-	rec.HasExtendedMetrics = true
 	rec.SizingMode = inferExperimentSizingMode(rec.StrategiesSnapshot)
 	rec.PeakCollateral = roundTo(res.PeakCollateral, 2)
 	rec.MaxDrawdownUSD = roundTo(res.MaxDrawdownUSD, 2)
@@ -904,6 +892,7 @@ func (s *Service) executeExperimentAsync(
 	rec.Losses = tradeSum.losses
 	rec.WinRate = tradeSum.winRate
 	rec.ProfitFactor = tradeSum.profitFactor
+	rec.ProfitFactorInfinite = tradeSum.profitFactorInfinite
 	rec.Expectancy = tradeSum.expectancy
 	rec.AvgRoRPct = tradeSum.avgRoRPct
 	rec.SharpeRatio = eqMetrics.sharpeRatio

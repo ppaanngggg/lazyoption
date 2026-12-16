@@ -869,10 +869,9 @@ export function ExperimentsView() {
                 {experiments.map((exp) => {
                   const stratSummary = summarizeStrategies(exp)
                   const done = exp.status === 'completed'
-                  const ext = Boolean(exp.has_extended_metrics)
-                  const hasMargin = ext && (exp.peak_collateral ?? 0) > 0
+                  const hasMargin = done && (exp.peak_collateral ?? 0) > 0
+                  const hasTrades = done && (exp.closed_trades ?? 0) > 0
                   const badge = sizingBadge(exp.sizing_mode)
-                  const allWins = (exp.losses ?? 0) === 0 && (exp.wins ?? 0) > 0
                   const expTags = exp.tags ?? []
                   const isDeletingRow =
                     deleteMutation.isPending && deleteMutation.variables === exp.id
@@ -1002,7 +1001,7 @@ export function ExperimentsView() {
                       )}
 
                       <td className={metricCell}>
-                        {done && ext ? (
+                        {done ? (
                           <span className="text-(--e-ink)">
                             {(exp.sharpe_ratio ?? 0).toFixed(2)}
                           </span>
@@ -1013,7 +1012,7 @@ export function ExperimentsView() {
 
                       {showAllColumns && (
                         <td className={metricCell}>
-                          {done && ext ? (
+                          {done ? (
                             <span className="text-(--e-ink)">{(exp.romad ?? 0).toFixed(1)}x</span>
                           ) : (
                             <span className="text-(--e-muted)">—</span>
@@ -1022,17 +1021,21 @@ export function ExperimentsView() {
                       )}
 
                       <td className={metricCell}>
-                        {done && ext ? (
-                          <span className="text-(--e-ink)">
-                            {allWins ? '∞' : (exp.profit_factor ?? 0).toFixed(2)}
-                          </span>
+                        {done ? (
+                          exp.profit_factor_infinite ? (
+                            <span className="text-(--e-ink)">∞</span>
+                          ) : exp.profit_factor != null ? (
+                            <span className="text-(--e-ink)">{exp.profit_factor.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-(--e-muted)">—</span>
+                          )
                         ) : (
                           <span className="text-(--e-muted)">—</span>
                         )}
                       </td>
 
                       <td className={metricCell}>
-                        {done && ext ? (
+                        {done ? (
                           <span className="text-(--e-loss)">
                             -{formatCurrency(exp.max_drawdown_usd ?? 0)}
                           </span>
@@ -1054,7 +1057,7 @@ export function ExperimentsView() {
                       )}
 
                       <td className={metricCell}>
-                        {done && ext ? (
+                        {hasTrades ? (
                           <span className="text-(--e-ink)">
                             {((exp.win_rate ?? 0) * 100).toFixed(1)}%
                           </span>
@@ -1064,12 +1067,10 @@ export function ExperimentsView() {
                       </td>
 
                       <td className={metricCell}>
-                        {done && ext ? (
+                        {done ? (
                           <span className="text-(--e-ink)">
                             {(exp.closed_trades ?? 0).toLocaleString('en-US')}
                           </span>
-                        ) : done ? (
-                          <span className="text-(--e-muted)">{exp.orders_filled} fills</span>
                         ) : (
                           <span className="text-(--e-muted)">—</span>
                         )}
@@ -1077,7 +1078,7 @@ export function ExperimentsView() {
 
                       {showAllColumns && (
                         <td className={metricCell}>
-                          {done && ext ? (
+                          {hasTrades ? (
                             <span className={pnlToneClass(exp.expectancy ?? 0)}>
                               {formatSignedCurrency(exp.expectancy ?? 0)}
                             </span>
@@ -1089,7 +1090,7 @@ export function ExperimentsView() {
 
                       {showAllColumns && (
                         <td className={metricCell}>
-                          {done && ext ? (
+                          {hasTrades ? (
                             <span className={pnlToneClass(exp.avg_ror_pct ?? 0)}>
                               {fmtSignedPct(exp.avg_ror_pct ?? 0, 1)}
                             </span>

@@ -1093,12 +1093,12 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 		nowTime = time.Now().UTC()
 	}
 
-	// Query all active orders first (ignoring historical filled/canceled rows) so high historical
+	// Query active orders scoped strictly to brokerAccountID (when provided) so high historical
 	// order volume can never push open/submitting/partially_filled orders out of the sync window.
-	// Filter by brokerAccountID in Go so legacy/unscoped orders (BrokerAccountID == nil) still sync.
 	activeOrders, err := st.ListTradeOrders(store.TradeOrderFilter{
-		Status: "active",
-		Limit:  500,
+		BrokerAccountID: brokerAccountID,
+		Status:          "active",
+		Limit:           500,
 	})
 	if err != nil {
 		return 0, err
@@ -1126,7 +1126,7 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 
 	updated := 0
 	for _, lo := range localOrders {
-		if brokerAccountID != nil && lo.BrokerAccountID != nil && *lo.BrokerAccountID != *brokerAccountID {
+		if brokerAccountID != nil && (lo.BrokerAccountID == nil || *lo.BrokerAccountID != *brokerAccountID) {
 			continue
 		}
 

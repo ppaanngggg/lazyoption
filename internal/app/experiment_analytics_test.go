@@ -564,7 +564,7 @@ func TestMatchesTimelineFilter_DateStrategyAndAssignmentRisk(t *testing.T) {
 	sid2 := int64(-2)
 
 	entryNearPin := ExperimentLifecycleEntry{
-		ScanRun: store.ScanRunRecord{ID: 1, StrategyID: &sid1, StartedAt: "2026-06-10T14:30:00Z"},
+		ScanRun: &store.ScanRunRecord{ID: 1, StrategyID: &sid1, StartedAt: "2026-06-10T14:30:00Z"},
 		TradeGroups: []ExperimentTradeItem{
 			{
 				TradeGroup:     store.TradeGroupRecord{ID: 10, StrategyID: &sid1, Expiration: "2026-06-10", Status: "expired"},
@@ -573,7 +573,7 @@ func TestMatchesTimelineFilter_DateStrategyAndAssignmentRisk(t *testing.T) {
 		},
 	}
 	entryPin := ExperimentLifecycleEntry{
-		ScanRun: store.ScanRunRecord{ID: 2, StrategyID: &sid2, StartedAt: "2026-07-02T14:30:00Z"},
+		ScanRun: &store.ScanRunRecord{ID: 2, StrategyID: &sid2, StartedAt: "2026-07-02T14:30:00Z"},
 		TradeGroups: []ExperimentTradeItem{
 			{
 				TradeGroup:     store.TradeGroupRecord{ID: 11, StrategyID: &sid2, Expiration: "2026-07-02", Status: "expired"},

@@ -13,7 +13,7 @@ func seedMarginExp(t *testing.T, st store.Store, name string, initial, peak floa
 	rec, err := st.CreateExperiment(store.ExperimentRecord{
 		Name: name, Status: "completed", FromDate: dates[0], ToDate: dates[len(dates)-1],
 		InitialCash: initial, InitialEquity: initial, FinalEquity: equities[len(equities)-1],
-		RealizedPL: equities[len(equities)-1] - initial, HasExtendedMetrics: true, SizingMode: "fixed", PeakCollateral: peak,
+		RealizedPL: equities[len(equities)-1] - initial, SizingMode: "fixed", PeakCollateral: peak,
 	})
 	if err != nil {
 		t.Fatalf("CreateExperiment(%s): %v", name, err)

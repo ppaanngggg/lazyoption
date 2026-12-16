@@ -168,8 +168,15 @@ func TestSuperviseExitRules_TakeProfitStopLossAndDTE(t *testing.T) {
 			t.Fatalf("CreateStrategy: %v", err)
 		}
 
+		accs, err := st.ListBrokerAccounts()
+		if err != nil || len(accs) == 0 {
+			t.Fatalf("ListBrokerAccounts: %v (len=%d)", err, len(accs))
+		}
+		accID := accs[0].ID
+
 		tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
-			StrategyID:   &strat.ID,
+			BrokerAccountID: &accID,
+			StrategyID:      &strat.ID,
 			StrategyName: strat.Name,
 			Symbol:       "SPY",
 			Structure:    "csp",

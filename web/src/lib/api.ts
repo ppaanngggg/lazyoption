@@ -777,7 +777,6 @@ export interface Experiment {
   slippage: number
   risk_free_rate: number
   risk_policy?: PortfolioRiskSpec
-  strategy_ids: number[]
   strategies_snapshot: Strategy[]
   elapsed_ms: number
   scan_runs: number
@@ -795,7 +794,6 @@ export interface Experiment {
   realized_pl: number
   unrealized_pl: number
   total_commissions: number
-  has_extended_metrics?: boolean
   sizing_mode?: string
   peak_collateral?: number
   max_drawdown_usd?: number
@@ -809,7 +807,8 @@ export interface Experiment {
   wins?: number
   losses?: number
   win_rate?: number
-  profit_factor?: number
+  profit_factor?: number | null
+  profit_factor_infinite?: boolean
   expectancy?: number
   avg_ror_pct?: number
   sharpe_ratio?: number
@@ -1011,7 +1010,8 @@ export interface ExperimentTradeSummary {
   wins: number
   losses: number
   win_rate: number
-  profit_factor: number
+  profit_factor: number | null
+  profit_factor_infinite?: boolean
   avg_win: number
   avg_loss: number
   avg_hold_minutes: number
@@ -1328,7 +1328,8 @@ export interface ExperimentTradeItem {
 }
 
 export interface ExperimentLifecycleEntry {
-  scan_run: ScanRun
+  entry_key: string
+  scan_run?: ScanRun | null
   strategy_name: string
   signals: Signal[]
   selected_signal_ids: number[]

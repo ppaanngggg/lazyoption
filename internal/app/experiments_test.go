@@ -330,9 +330,6 @@ func TestCreateExperiment_BacktestOnlyStrategiesSnapshot(t *testing.T) {
 		t.Fatalf("expected sequential positive experiment-local IDs 1 and 2, got %d and %d",
 			created.StrategiesSnapshot[0].ID, created.StrategiesSnapshot[1].ID)
 	}
-	if len(created.StrategyIDs) != 2 || created.StrategyIDs[0] != 1 || created.StrategyIDs[1] != 2 {
-		t.Fatalf("expected StrategyIDs=[1, 2], got %v", created.StrategyIDs)
-	}
 
 	// Non-positive strategy_id filters on experiment queries must be rejected.
 	negID := int64(-1)
