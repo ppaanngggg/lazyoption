@@ -75,7 +75,7 @@ func TestSimBroker_CSP_AssignmentAndCC_CalledAway(t *testing.T) {
 		CommissionPerContract: 0.65,
 	})
 
-	// 1. Place CSP limit order at 2.95 (mid=3.00 -> fills at 3.00!).
+	// 1. Place CSP limit order at 2.95 (bid=2.90, ask=3.10, mid=3.00 -> inside spread, fills at exact limit 2.95).
 	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
 		Symbol:    "SPY",
 		Class:     "option",
@@ -94,12 +94,12 @@ func TestSimBroker_CSP_AssignmentAndCC_CalledAway(t *testing.T) {
 	}
 
 	bal, _ := b.GetBalances(ctx, "sim")
-	// Cash: 100000 + 300 - 0.65 = 100299.35; Reserved collateral: 50000 -> OptionBP = 50299.35
-	if math.Abs(bal.TotalCash-100299.35) > 0.01 {
-		t.Fatalf("expected cash 100299.35, got %.2f", bal.TotalCash)
+	// Cash: 100000 + 295 - 0.65 = 100294.35; Reserved collateral: 50000 -> OptionBP = 50294.35
+	if math.Abs(bal.TotalCash-100294.35) > 0.01 {
+		t.Fatalf("expected cash 100294.35, got %.2f", bal.TotalCash)
 	}
-	if math.Abs(bal.OptionBP-50299.35) > 0.01 {
-		t.Fatalf("expected OptionBP 50299.35, got %.2f", bal.OptionBP)
+	if math.Abs(bal.OptionBP-50294.35) > 0.01 {
+		t.Fatalf("expected OptionBP 50294.35, got %.2f", bal.OptionBP)
 	}
 
 	orders, _ := b.GetOrders(ctx, "sim")
@@ -160,8 +160,8 @@ func TestSimBroker_CSP_AssignmentAndCC_CalledAway(t *testing.T) {
 	}
 
 	sum := b.Summary(ctx)
-	// Profit = +300 (put) - 0.65 + 500 (505-500*100) + 250 (call) - 0.65 = 1048.70
-	expectedPL := 300.0 - 0.65 + 500.0 + 250.0 - 0.65
+	// Profit = +295 (put) - 0.65 + 500 (505-500*100) + 240 (call) - 0.65 = 1033.70
+	expectedPL := 295.0 - 0.65 + 500.0 + 240.0 - 0.65
 	if math.Abs(sum.RealizedPL-expectedPL) > 0.02 {
 		t.Fatalf("expected realized PL %.2f, got %.2f", expectedPL, sum.RealizedPL)
 	}
@@ -842,7 +842,7 @@ func TestSimBroker_SameBarLimitFillsAreCentAlignedAndNeverWorseThanLimit(t *test
 	shortPut := "SPY   261103P00749000"
 	longPut := "SPY   261103P00744000"
 
-	// Net mid = 0.565 - 0.12 = 0.44499999999999995 (half-cent).
+	// Net mid = 0.565 - 0.12 = 0.445; Net natural = 0.55 - 0.13 = 0.42.
 	md := &mockMarketData{
 		quotes: map[string]float64{"SPY": 753.15},
 		chains: map[string][]broker.OptionContract{
@@ -855,8 +855,9 @@ func TestSimBroker_SameBarLimitFillsAreCentAlignedAndNeverWorseThanLimit(t *test
 
 	b := New(clock, md, Config{InitialCash: 100000})
 
-	// Limit $0.44 is marketable against 0.445 mid -> must fill in whole cents ($0.45), never $0.435 or worse than limit.
-	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+	// 1. Inside-spread credit limit ($0.44, between natural $0.42 and mid $0.445):
+	// must fill at exact limit ($0.44), never improving to mid ($0.445/$0.45).
+	resp1, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
 		Symbol:    "SPY",
 		Class:     "multileg",
 		OrderType: "credit",
@@ -868,18 +869,196 @@ func TestSimBroker_SameBarLimitFillsAreCentAlignedAndNeverWorseThanLimit(t *test
 		},
 	})
 	if err != nil {
-		t.Fatalf("PlaceOrder: %v", err)
+		t.Fatalf("PlaceOrder inside-spread credit: %v", err)
 	}
+
+	// 2. Truly marketable credit limit ($0.38 < natural $0.42):
+	// improves only to natural ($0.42), never to mid ($0.445/$0.45).
+	resp2, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     0.38,
+		Legs: []broker.OrderLeg{
+			{Action: "sell", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder marketable credit: %v", err)
+	}
+
 	changed, err := b.Step(ctx, t0)
 	if err != nil || !changed {
-		t.Fatalf("expected immediate marketable limit fill, changed=%v err=%v", changed, err)
+		t.Fatalf("expected immediate limit fills, changed=%v err=%v", changed, err)
 	}
 	orders, _ := b.GetOrders(ctx, "sim")
-	if len(orders) != 1 || orders[0].ID != resp.ID || orders[0].Status != "filled" {
-		t.Fatalf("unexpected order state: %+v", orders)
+	byID := make(map[string]broker.BrokerOrder, len(orders))
+	for _, o := range orders {
+		byID[o.ID] = o
 	}
-	if math.Abs(orders[0].AvgFillPrice-0.45) > 1e-6 {
-		t.Fatalf("expected cent-aligned fill 0.4500, got %.4f", orders[0].AvgFillPrice)
+	if got := byID[resp1.ID]; got.Status != "filled" || math.Abs(got.AvgFillPrice-0.44) > 1e-6 {
+		t.Fatalf("inside-spread credit limit: want filled @ 0.4400, got status=%s avg=%.4f", got.Status, got.AvgFillPrice)
+	}
+	if got := byID[resp2.ID]; got.Status != "filled" || math.Abs(got.AvgFillPrice-0.42) > 1e-6 {
+		t.Fatalf("marketable credit limit: want filled @ natural 0.4200, got status=%s avg=%.4f", got.Status, got.AvgFillPrice)
+	}
+}
+
+func TestSimBroker_SameBarLimitFills_NaturalCapAndConservativeRounding(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2026, 11, 30, 14, 30, 0, 0, loc)
+	clock := NewClock(t0)
+
+	// 1. Exact 4-leg XSP Iron Condor regression case (price_concession=0.5, slippage=0):
+	// Net Mid = (0.220 + 0.260) - (0.020 + 0.015) = 0.445
+	// Net Natural = (0.21 + 0.25) - (0.03 + 0.02) = 0.410
+	// Limit = $0.43 (between Natural $0.41 and Mid $0.445) -> must fill at exact $0.43, NOT $0.45.
+	sp := "XSP   261130P00733000"
+	lp := "XSP   261130P00728000"
+	sc := "XSP   261130C00737000"
+	lc := "XSP   261130C00742000"
+
+	// 2. Sub-penny natural credit (0.425) & debit close spread (Mid debit 0.32, Natural debit 0.36, sub-penny 0.365).
+	subShort := "SPY   261130P00750000"
+	subLong := "SPY   261130P00745000"
+	debShort := "SPY   261130P00740000"
+	debLong := "SPY   261130P00735000"
+	subDebShort := "SPY   261130P00730000"
+	subDebLong := "SPY   261130P00725000"
+
+	md := &mockMarketData{
+		quotes: map[string]float64{"XSP": 735.10, "SPY": 755.00},
+		chains: map[string][]broker.OptionContract{
+			"XSP|2026-11-30": {
+				{Symbol: sp, Underlying: "XSP", OptionType: "put", Strike: 733, ExpirationDate: "2026-11-30", Bid: 0.21, Ask: 0.23},
+				{Symbol: lp, Underlying: "XSP", OptionType: "put", Strike: 728, ExpirationDate: "2026-11-30", Bid: 0.01, Ask: 0.03},
+				{Symbol: sc, Underlying: "XSP", OptionType: "call", Strike: 737, ExpirationDate: "2026-11-30", Bid: 0.25, Ask: 0.27},
+				{Symbol: lc, Underlying: "XSP", OptionType: "call", Strike: 742, ExpirationDate: "2026-11-30", Bid: 0.01, Ask: 0.02},
+			},
+			"SPY|2026-11-30": {
+				// Natural credit = 0.555 - 0.13 = 0.425 (sub-penny)
+				{Symbol: subShort, Underlying: "SPY", OptionType: "put", Strike: 750, ExpirationDate: "2026-11-30", Bid: 0.555, Ask: 0.585},
+				{Symbol: subLong, Underlying: "SPY", OptionType: "put", Strike: 745, ExpirationDate: "2026-11-30", Bid: 0.11, Ask: 0.13},
+				// Debit close: Mid debit = 0.42 - 0.10 = 0.32, Natural debit = 0.44 - 0.08 = 0.36
+				{Symbol: debShort, Underlying: "SPY", OptionType: "put", Strike: 740, ExpirationDate: "2026-11-30", Bid: 0.40, Ask: 0.44},
+				{Symbol: debLong, Underlying: "SPY", OptionType: "put", Strike: 735, ExpirationDate: "2026-11-30", Bid: 0.08, Ask: 0.12},
+				// Sub-penny debit close: Natural debit = 0.445 - 0.08 = 0.365
+				{Symbol: subDebShort, Underlying: "SPY", OptionType: "put", Strike: 730, ExpirationDate: "2026-11-30", Bid: 0.405, Ask: 0.445},
+				{Symbol: subDebLong, Underlying: "SPY", OptionType: "put", Strike: 725, ExpirationDate: "2026-11-30", Bid: 0.08, Ask: 0.12},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{InitialCash: 100000, Slippage: 0})
+
+	icResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "XSP",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     0.43,
+		Legs: []broker.OrderLeg{
+			{Action: "sell", OptionSymbol: sp, Quantity: 1},
+			{Action: "buy", OptionSymbol: lp, Quantity: 1},
+			{Action: "sell", OptionSymbol: sc, Quantity: 1},
+			{Action: "buy", OptionSymbol: lc, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder XSP IC: %v", err)
+	}
+
+	subCreditResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "credit",
+		Duration:  "day",
+		Price:     0.40,
+		Legs: []broker.OrderLeg{
+			{Action: "sell", OptionSymbol: subShort, Quantity: 1},
+			{Action: "buy", OptionSymbol: subLong, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder sub-penny credit: %v", err)
+	}
+
+	// Inside-spread debit limit ($0.34, between Mid debit $0.32 and Natural debit $0.36) -> exact $0.34.
+	passiveDebitResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     0.34,
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: debShort, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: debLong, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder passive debit: %v", err)
+	}
+
+	// Marketable debit limit ($0.40 > Natural debit $0.36) -> improves only to Natural $0.36 (not Mid $0.32).
+	mktDebitResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     0.40,
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: debShort, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: debLong, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder marketable debit: %v", err)
+	}
+
+	// Marketable debit limit with sub-penny Natural debit $0.365 -> ceils conservatively to $0.37.
+	subDebitResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "SPY",
+		Class:     "multileg",
+		OrderType: "debit",
+		Duration:  "day",
+		Price:     0.40,
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: subDebShort, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: subDebLong, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder sub-penny debit: %v", err)
+	}
+
+	changed, err := b.Step(ctx, t0)
+	if err != nil || !changed {
+		t.Fatalf("Step: changed=%v err=%v", changed, err)
+	}
+
+	orders, _ := b.GetOrders(ctx, "sim")
+	byID := make(map[string]broker.BrokerOrder, len(orders))
+	for _, o := range orders {
+		byID[o.ID] = o
+	}
+
+	if got := byID[icResp.ID]; got.Status != "filled" || math.Abs(got.AvgFillPrice-0.43) > 1e-6 {
+		t.Fatalf("XSP IC inside-spread limit: want filled @ 0.4300, got status=%s avg=%.4f", got.Status, got.AvgFillPrice)
+	}
+	if got := byID[subCreditResp.ID]; got.Status != "filled" || math.Abs(got.AvgFillPrice-0.42) > 1e-6 {
+		t.Fatalf("sub-penny marketable credit: want floored natural 0.4200, got status=%s avg=%.4f", got.Status, got.AvgFillPrice)
+	}
+	if got := byID[passiveDebitResp.ID]; got.Status != "filled" || math.Abs(got.AvgFillPrice-0.34) > 1e-6 {
+		t.Fatalf("inside-spread debit limit: want filled @ 0.3400, got status=%s avg=%.4f", got.Status, got.AvgFillPrice)
+	}
+	if got := byID[mktDebitResp.ID]; got.Status != "filled" || math.Abs(got.AvgFillPrice-0.36) > 1e-6 {
+		t.Fatalf("marketable debit limit: want filled @ natural 0.3600, got status=%s avg=%.4f", got.Status, got.AvgFillPrice)
+	}
+	if got := byID[subDebitResp.ID]; got.Status != "filled" || math.Abs(got.AvgFillPrice-0.37) > 1e-6 {
+		t.Fatalf("sub-penny marketable debit: want ceiled natural 0.3700, got status=%s avg=%.4f", got.Status, got.AvgFillPrice)
 	}
 }
 

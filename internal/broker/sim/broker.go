@@ -1396,6 +1396,8 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		}
 
 		unitCredit := 0.0
+		naturalCredit := 0.0
+		hasNatural := true
 		totalContracts := 0
 		allFound := true
 
@@ -1404,6 +1406,11 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		isMarket := strings.EqualFold(o.req.OrderType, "market")
 		isMultiLeg := len(o.req.Legs) > 1
 		isCloseOrder := isClosingOrder(o.req.Legs)
+
+		var naturalResolved []legResolved
+		if !isMarket && isMultiLeg {
+			naturalResolved = make([]legResolved, 0, len(o.req.Legs))
+		}
 
 		// Pre-fetch only the order's legs when the provider supports direct contract lookup.
 		var directBySym map[string]broker.OptionContract
@@ -1501,6 +1508,22 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				unitLegQty: unitLegQty,
 				fillPrice:  px,
 			})
+
+			if !isMarket {
+				if natPx, natOK := legFillPrice(c, l.Action, true, isMultiLeg, 1.0); quoteFound && natOK {
+					naturalCredit += sign * natPx * float64(unitLegQty)
+					if isMultiLeg {
+						naturalResolved = append(naturalResolved, legResolved{
+							leg:        l,
+							occ:        occ,
+							unitLegQty: unitLegQty,
+							fillPrice:  natPx,
+						})
+					}
+				} else {
+					hasNatural = false
+				}
+			}
 		}
 
 		if !allFound {
@@ -1512,6 +1535,9 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 		// debit exceeding the spread's theoretical maximum width (e.g. $6.27 on a $5-wide IC).
 		if isMultiLeg {
 			unitCredit = clampVerticalSpreadCredit(resolved, unitCredit)
+			if !isMarket && hasNatural {
+				naturalCredit = clampVerticalSpreadCredit(naturalResolved, naturalCredit)
+			}
 		}
 
 		// Guard against impossible non-positive fills on any order (market or limit) opening a credit structure
@@ -1529,13 +1555,24 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 				}
 				// A resting passive limit order fills at its limit price when crossed on a
 				// later bar rather than capturing phantom price improvement from bar jumps.
-				// A same-bar marketable limit fills at the cent-rounded quote, never worse than limit.
-				if o.resting || t.After(o.createdAt) {
-					execCredit = -o.req.Price
-				} else {
-					execCredit = -math.Round(math.Abs(unitCredit)*100+1e-9) / 100
-					if execCredit < -o.req.Price {
-						execCredit = -o.req.Price
+				// On the placement bar, a limit order inside the bid/ask spread (limit <= natural
+				// debit) is passive and fills at its exact limit price; price improvement is only
+				// granted when the limit strictly crosses natural (marketable through the ask/bid),
+				// capped at the conservative cent-ceiled natural debit.
+				execCredit = -o.req.Price
+				if !o.resting && !t.After(o.createdAt) && hasNatural {
+					naturalDebit := -naturalCredit
+					if naturalDebit < 0 {
+						naturalDebit = 0
+					}
+					if naturalDebit < o.req.Price-1e-9 {
+						natAligned := math.Ceil(naturalDebit*100-1e-9) / 100
+						if natAligned < 0 {
+							natAligned = 0
+						}
+						if natAligned < o.req.Price {
+							execCredit = -natAligned
+						}
 					}
 				}
 			} else {
@@ -1543,12 +1580,15 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 					o.resting = true
 					continue
 				}
-				if o.resting || t.After(o.createdAt) {
-					execCredit = o.req.Price
-				} else {
-					execCredit = math.Round(unitCredit*100+1e-9) / 100
-					if execCredit < o.req.Price {
-						execCredit = o.req.Price
+				// Passive/inside-spread credit limit fills at its exact limit price; only a
+				// same-bar marketable limit strictly below natural improves up to the
+				// conservative cent-floored natural credit (never improving to mid or gifting
+				// an extra half-cent).
+				execCredit = o.req.Price
+				if !o.resting && !t.After(o.createdAt) && hasNatural && naturalCredit > o.req.Price+1e-9 {
+					natAligned := math.Floor(naturalCredit*100+1e-9) / 100
+					if natAligned > o.req.Price {
+						execCredit = natAligned
 					}
 				}
 			}
