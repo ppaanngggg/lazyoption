@@ -284,3 +284,39 @@ func TestSource_IndexUnavailableRangeCachesStart(t *testing.T) {
 		t.Fatalf("expected short-circuit with 0 additional HTTP hits, got %d total", hits.Load())
 	}
 }
+
+func TestSource_IndexBeforeAvailableStartUpgradesToSubscriptionStart(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		if n == 1 {
+			_, _ = w.Write([]byte(`{"case":"data_start_before_available_start","payload":{"available_start":"2025-12-07T00:00:00.000000000Z","dataset":"DBIX.CORE"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"case":"dataset_unavailable_range","payload":{"available_start":"2026-12-03T00:00:00.000000000Z","dataset":"DBIX.CORE"}}`))
+	}))
+	defer srv.Close()
+
+	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
+	ctx := context.Background()
+
+	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2025-01-02"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
+		t.Fatalf("FetchUnderlyingDay(2025-01-02) err = %v, want ErrUnderlyingUnavailable", err)
+	}
+	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2025-01-03"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
+		t.Fatalf("FetchUnderlyingDay(2025-01-03) err = %v, want ErrUnderlyingUnavailable", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 hit after caching 2025-12-07, got %d", hits.Load())
+	}
+	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2025-12-08"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
+		t.Fatalf("FetchUnderlyingDay(2025-12-08) err = %v, want ErrUnderlyingUnavailable", err)
+	}
+	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-20"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
+		t.Fatalf("FetchUnderlyingDay(2026-11-20) err = %v, want ErrUnderlyingUnavailable", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 total hits after upgrading available_start to 2026-12-03, got %d", hits.Load())
+	}
+}

@@ -144,7 +144,10 @@ func (s *Source) wrapIndexUnderlyingError(sym, dataset string, err error) error 
 	}
 	var httpErr *databentoHTTPError
 	if errors.As(err, &httpErr) {
-		if httpErr.StatusCode == http.StatusUnprocessableEntity && strings.Contains(httpErr.Detail, "dataset_unavailable_range") {
+		if httpErr.StatusCode == http.StatusUnprocessableEntity &&
+			(strings.Contains(httpErr.Detail, "dataset_unavailable_range") ||
+				strings.Contains(httpErr.Detail, "data_start_before_available_start") ||
+				strings.Contains(httpErr.Detail, "available_start")) {
 			if avail := parseDatabentoAvailableStart(httpErr.Detail); avail != "" {
 				s.setIndexAvailableStart(avail)
 			}
