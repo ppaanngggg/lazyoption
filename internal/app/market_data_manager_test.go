@@ -395,9 +395,6 @@ func TestMarketDataManager_SynthesizesHistoricalIndexBarsFromOPRA(t *testing.T) 
 		ds := r.Form.Get("dataset")
 		schema := r.Form.Get("schema")
 		switch {
-		case ds == "DBIX.CORE" && schema == "ohlcv-1m":
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = w.Write([]byte(`{"case":"dataset_unavailable_range","payload":{"available_start":"2026-12-03T00:00:00.000000000Z","dataset":"DBIX.CORE"}}`))
 		case ds == "OPRA.PILLAR" && schema == "definition":
 			_, _ = w.Write([]byte(
 				`{"hd":{"instrument_id":1},"raw_symbol":"XSP   261119C00600000","instrument_class":"C","strike_price":"600.0","unit_of_measure_qty":"100","min_price_increment":"0.01"}` + "\n" +
@@ -409,6 +406,7 @@ func TestMarketDataManager_SynthesizesHistoricalIndexBarsFromOPRA(t *testing.T) 
 					fmt.Sprintf(`{"ts_recv":"%d","symbol":"XSP   261119P00600000","levels":[{"bid_px":"0.90","ask_px":"1.00","bid_sz":10,"ask_sz":10}]}`, t0930) + "\n",
 			))
 		default:
+			t.Errorf("unexpected non-OPRA request for index symbol: %s/%s", ds, schema)
 			http.Error(w, "unexpected request: "+ds+"/"+schema, http.StatusBadRequest)
 		}
 	}))

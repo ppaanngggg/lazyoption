@@ -13,7 +13,7 @@ import (
 type downloadMarketDataInput struct {
 	Provider string   `json:"provider,omitempty" jsonschema:"Historical market data source provider (e.g. databento; defaults to the first configured source in Settings)"`
 	APIKey   string   `json:"api_key,omitempty" jsonschema:"Optional provider API key override (uses saved settings or provider env var if omitted)"`
-	Symbols  []string `json:"symbols" jsonschema:"Underlying ticker symbols to download (e.g. [\"SPY\", \"XSP\"]). Index symbols (XSP, SPX, SPXW) download 1m index bars from Databento DBIX.CORE and OPRA options from OPRA.PILLAR."`
+	Symbols  []string `json:"symbols" jsonschema:"Underlying ticker symbols to download (e.g. [\"SPY\", \"XSP\"]). Index symbols (XSP, SPX, SPXW) download OPRA options from OPRA.PILLAR and synthesize 1m index bars locally via Put-Call Parity."`
 	FromDate string   `json:"from_date" jsonschema:"Start date YYYY-MM-DD (US Eastern)"`
 	ToDate   string   `json:"to_date" jsonschema:"End date YYYY-MM-DD (US Eastern)"`
 	Force    bool     `json:"force,omitempty" jsonschema:"Re-download existing Parquet files if true"`
@@ -35,7 +35,7 @@ type marketDataJobListOutput struct {
 type marketDataJobCreateInput struct {
 	Provider    string   `json:"provider,omitempty" jsonschema:"Historical market data source provider (e.g. databento; defaults to the first configured source in Settings)"`
 	APIKey      string   `json:"api_key,omitempty" jsonschema:"Optional provider API key override"`
-	Symbols     []string `json:"symbols" jsonschema:"Underlying ticker symbols to download (e.g. [\"SPY\", \"XSP\"]). Index symbols (XSP, SPX, SPXW) download 1m index bars from Databento DBIX.CORE and OPRA options from OPRA.PILLAR."`
+	Symbols     []string `json:"symbols" jsonschema:"Underlying ticker symbols to download (e.g. [\"SPY\", \"XSP\"]). Index symbols (XSP, SPX, SPXW) download OPRA options from OPRA.PILLAR and synthesize 1m index bars locally via Put-Call Parity."`
 	FromDate    string   `json:"from_date" jsonschema:"Start date YYYY-MM-DD (US Eastern)"`
 	ToDate      string   `json:"to_date" jsonschema:"End date YYYY-MM-DD (US Eastern)"`
 	MinDTE      int      `json:"min_dte,omitempty" jsonschema:"Minimum DTE to download (default 0)"`

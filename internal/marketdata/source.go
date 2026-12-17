@@ -5,8 +5,8 @@ import (
 	"errors"
 )
 
-// ErrUnderlyingUnavailable indicates that the upstream vendor's underlying dataset
-// does not cover the requested symbol/date range (e.g. Databento DBIX.CORE before 2026-12-03).
+// ErrUnderlyingUnavailable indicates that upstream underlying bars are not fetched
+// for the requested symbol/date (e.g. index symbols whose bars are synthesized from OPRA quotes).
 var ErrUnderlyingUnavailable = errors.New("underlying data unavailable for requested range")
 
 // HistoricalSource abstracts an upstream historical market data vendor

@@ -184,9 +184,9 @@ export function DownloadJobModal({ sources, onClose, onCreated }: DownloadJobMod
               />
             </label>
             <p className="text-xs text-(--e-muted)">
-              Index symbols such as <span className="font-mono-num">XSP</span> download 1m index
-              bars from Databento <span className="font-mono-num">DBIX.CORE</span> and OPRA options
-              from <span className="font-mono-num">OPRA.PILLAR</span>.
+              Index symbols such as <span className="font-mono-num">XSP</span> download OPRA options
+              from <span className="font-mono-num">OPRA.PILLAR</span> and synthesize 1m index bars
+              locally via Put-Call Parity.
             </p>
           </div>
 

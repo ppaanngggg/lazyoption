@@ -439,9 +439,28 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 				downloadedAny := false
 
 				// 1. Underlying ohlcv-1m
+				// Index symbols (e.g. XSP, SPX, SPXW) never download underlying bars from Databento;
+				// their 1-minute bars are always synthesized locally from OPRA option quotes via Put-Call Parity.
 				hasUndData := false
 				needSynthesizeUnderlying := false
-				if !job.Force && cache.HasUnderlying(dt.sym, dt.date) {
+				if domain.IsIndexSymbol(dt.sym) {
+					dayMid, pErr := time.ParseInLocation("2006-01-02", dt.date, marketdata.NYLocation())
+					if pErr == nil {
+						if _, _, isTrading := marketclock.SessionBounds(dayMid.Add(12 * time.Hour)); !isTrading {
+							recordProgress(0, 1, 0, 0, 0, fmt.Sprintf("%s · %s · holiday", dt.sym, dt.date))
+							continue
+						}
+					}
+					if !job.Force && cache.HasUnderlying(dt.sym, dt.date) {
+						if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
+							hasUndData = true
+						}
+					}
+					if !hasUndData {
+						needSynthesizeUnderlying = true
+						hasUndData = true
+					}
+				} else if !job.Force && cache.HasUnderlying(dt.sym, dt.date) {
 					if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
 						hasUndData = true
 					}
@@ -465,33 +484,17 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 						return written, est, nil, nil
 					})
 					if fErr != nil {
-						if domain.IsIndexSymbol(dt.sym) && errors.Is(fErr, marketdata.ErrUnderlyingUnavailable) {
-							// Historical index dataset (e.g. DBIX.CORE) does not cover this date;
-							// skip US market holidays without calling OPRA, otherwise synthesize
-							// 1m index bars via Put-Call Parity from downloaded OPRA option quotes.
-							dayMid, pErr := time.ParseInLocation("2006-01-02", dt.date, marketdata.NYLocation())
-							if pErr == nil {
-								if _, _, isTrading := marketclock.SessionBounds(dayMid.Add(12 * time.Hour)); !isTrading {
-									recordProgress(0, 1, 0, 0, 0, fmt.Sprintf("%s · %s · holiday", dt.sym, dt.date))
-									continue
-								}
-							}
-							needSynthesizeUnderlying = true
-							hasUndData = true
-						} else {
-							if !errors.Is(fErr, context.Canceled) {
-								setErr(fErr)
-							}
-							recordProgress(0, 0, 1, 0, 0, "")
-							return
+						if !errors.Is(fErr, context.Canceled) {
+							setErr(fErr)
 						}
-					} else {
-						downloadedAny = true
-						if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
-							hasUndData = true
-						}
-						recordProgress(0, 0, 0, sz, cost, fmt.Sprintf("%s · %s · ohlcv-1m", dt.sym, dt.date))
+						recordProgress(0, 0, 1, 0, 0, "")
+						return
 					}
+					downloadedAny = true
+					if rows, rErr := cache.ReadUnderlyingBars(dt.sym, dt.date); rErr == nil && len(rows) > 0 {
+						hasUndData = true
+					}
+					recordProgress(0, 0, 0, sz, cost, fmt.Sprintf("%s · %s · ohlcv-1m", dt.sym, dt.date))
 				}
 
 				if ctx.Err() != nil {
@@ -642,8 +645,8 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 					return
 				}
 
-				// 5. Synthesize 1-minute index bars from downloaded OPRA option quotes when
-				// DBIX.CORE did not cover this historical date.
+				// 5. Synthesize 1-minute index bars locally from downloaded OPRA option quotes
+				// via Put-Call Parity (index symbols never download upstream index bar datasets).
 				if needSynthesizeUnderlying && len(targetExps) > 0 {
 					sort.Strings(targetExps)
 					synthExp := targetExps[0]

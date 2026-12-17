@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"lazyoption/internal/domain"
@@ -23,7 +21,6 @@ const (
 	defaultBaseURL       = "https://hist.databento.com"
 	defaultOptionDataset = "OPRA.PILLAR"
 	defaultEquityDataset = "EQUS.MINI"
-	defaultIndexDataset  = "DBIX.CORE"
 	databentoUndefPrice  = int64(9223372036854775807)
 )
 
@@ -33,15 +30,12 @@ type Config struct {
 	BaseURL       string
 	OptionDataset string
 	EquityDataset string
-	IndexDataset  string
 	HTTPClient    *http.Client
 }
 
 // Source implements marketdata.HistoricalSource using Databento's Historical HTTP API.
 type Source struct {
-	cfg                 Config
-	mu                  sync.RWMutex
-	indexAvailableStart string
+	cfg Config
 }
 
 var (
@@ -61,9 +55,6 @@ func New(cfg Config) *Source {
 	if strings.TrimSpace(cfg.EquityDataset) == "" {
 		cfg.EquityDataset = defaultEquityDataset
 	}
-	if strings.TrimSpace(cfg.IndexDataset) == "" {
-		cfg.IndexDataset = defaultIndexDataset
-	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Minute}
 	}
@@ -73,13 +64,6 @@ func New(cfg Config) *Source {
 // Name returns the historical data source identifier.
 func (s *Source) Name() string {
 	return "databento"
-}
-
-func (s *Source) underlyingDataset(sym string) string {
-	if domain.IsIndexSymbol(sym) {
-		return s.cfg.IndexDataset
-	}
-	return s.cfg.EquityDataset
 }
 
 type databentoHTTPError struct {
@@ -93,71 +77,6 @@ func (e *databentoHTTPError) Error() string {
 		return fmt.Sprintf("HTTP %d from Databento %s: %s", e.StatusCode, e.Endpoint, e.Detail)
 	}
 	return fmt.Sprintf("HTTP %d from Databento: %s", e.StatusCode, e.Detail)
-}
-
-func (s *Source) getIndexAvailableStart() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.indexAvailableStart
-}
-
-func (s *Source) setIndexAvailableStart(dateStr string) {
-	if len(dateStr) < 10 {
-		return
-	}
-	day := dateStr[:10]
-	if _, err := time.Parse("2006-01-02", day); err != nil {
-		return
-	}
-	s.mu.Lock()
-	if s.indexAvailableStart == "" || day > s.indexAvailableStart {
-		s.indexAvailableStart = day
-	}
-	s.mu.Unlock()
-}
-
-func parseDatabentoAvailableStart(detail string) string {
-	var env struct {
-		Payload struct {
-			AvailableStart string `json:"available_start"`
-		} `json:"payload"`
-		Detail struct {
-			Payload struct {
-				AvailableStart string `json:"available_start"`
-			} `json:"payload"`
-		} `json:"detail"`
-	}
-	if err := json.Unmarshal([]byte(detail), &env); err == nil {
-		if len(env.Payload.AvailableStart) >= 10 {
-			return env.Payload.AvailableStart[:10]
-		}
-		if len(env.Detail.Payload.AvailableStart) >= 10 {
-			return env.Detail.Payload.AvailableStart[:10]
-		}
-	}
-	return ""
-}
-
-func (s *Source) wrapIndexUnderlyingError(sym, dataset string, err error) error {
-	if err == nil || !domain.IsIndexSymbol(sym) {
-		return err
-	}
-	var httpErr *databentoHTTPError
-	if errors.As(err, &httpErr) {
-		if httpErr.StatusCode == http.StatusUnprocessableEntity &&
-			(strings.Contains(httpErr.Detail, "dataset_unavailable_range") ||
-				strings.Contains(httpErr.Detail, "data_start_before_available_start") ||
-				strings.Contains(httpErr.Detail, "available_start")) {
-			if avail := parseDatabentoAvailableStart(httpErr.Detail); avail != "" {
-				s.setIndexAvailableStart(avail)
-			}
-			return fmt.Errorf("%w: %v", marketdata.ErrUnderlyingUnavailable, err)
-		}
-		if httpErr.StatusCode == http.StatusPaymentRequired || httpErr.StatusCode == http.StatusForbidden {
-			return fmt.Errorf("%w: %v (hint: index symbol %s requires Databento %s dataset entitlement)", marketdata.ErrUnderlyingUnavailable, err, sym, dataset)
-		}
-	}
-	return err
 }
 
 func (s *Source) requireAPIKey() error {
@@ -291,24 +210,17 @@ func (s *Source) EstimateUnderlyingDayCost(ctx context.Context, sym, dateStr str
 		return 0, err
 	}
 	normSym := marketdata.NormalizeSymbol(sym)
-	dataset := s.underlyingDataset(normSym)
 	if domain.IsIndexSymbol(normSym) {
-		if avail := s.getIndexAvailableStart(); avail != "" && dateStr < avail {
-			return 0, fmt.Errorf("%w: %s %s precedes %s available_start %s", marketdata.ErrUnderlyingUnavailable, normSym, dateStr, dataset, avail)
-		}
+		return 0, fmt.Errorf("%w: index symbol %s underlying bars are synthesized from OPRA option quotes", marketdata.ErrUnderlyingUnavailable, normSym)
 	}
-	cost, err := s.postGetCost(ctx, url.Values{
-		"dataset":  {dataset},
+	return s.postGetCost(ctx, url.Values{
+		"dataset":  {s.cfg.EquityDataset},
 		"schema":   {"ohlcv-1m"},
 		"stype_in": {"raw_symbol"},
 		"symbols":  {normSym},
 		"start":    {startISO},
 		"end":      {endISO},
 	})
-	if err != nil {
-		return 0, s.wrapIndexUnderlyingError(normSym, dataset, err)
-	}
-	return cost, nil
 }
 
 // EstimateOptionDefinitionsDayCost returns the USD cost of fetching OPRA definitions for (sym, dateStr).
@@ -375,14 +287,11 @@ func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([
 		return nil, err
 	}
 	normSym := marketdata.NormalizeSymbol(sym)
-	dataset := s.underlyingDataset(normSym)
 	if domain.IsIndexSymbol(normSym) {
-		if avail := s.getIndexAvailableStart(); avail != "" && dateStr < avail {
-			return nil, fmt.Errorf("%w: %s %s precedes %s available_start %s", marketdata.ErrUnderlyingUnavailable, normSym, dateStr, dataset, avail)
-		}
+		return nil, fmt.Errorf("%w: index symbol %s underlying bars are synthesized from OPRA option quotes", marketdata.ErrUnderlyingUnavailable, normSym)
 	}
 	form := url.Values{
-		"dataset":     {dataset},
+		"dataset":     {s.cfg.EquityDataset},
 		"schema":      {"ohlcv-1m"},
 		"stype_in":    {"raw_symbol"},
 		"symbols":     {normSym},
@@ -419,7 +328,7 @@ func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([
 		return nil
 	})
 	if err != nil {
-		return nil, s.wrapIndexUnderlyingError(normSym, dataset, err)
+		return nil, err
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].TsNs < rows[j].TsNs })
 	return rows, nil

@@ -153,10 +153,7 @@ func TestSource_RetryOn429AndChunking(t *testing.T) {
 	}
 }
 
-func TestSource_IndexRoutingAndEntitlementHint(t *testing.T) {
-	loc := marketdata.NYLocation()
-	ts1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc).UnixNano()
-
+func TestSource_IndexUnderlyingSkippedAndOPRAOptionsFetched(t *testing.T) {
 	type reqRecord struct {
 		path    string
 		dataset string
@@ -176,38 +173,36 @@ func TestSource_IndexRoutingAndEntitlementHint(t *testing.T) {
 		recorded = append(recorded, rec)
 
 		if strings.HasSuffix(r.URL.Path, "/v0/metadata.get_cost") {
-			switch rec.schema {
-			case "ohlcv-1m":
-				_, _ = w.Write([]byte("0.0004"))
-			case "definition":
+			if rec.schema == "definition" {
 				_, _ = w.Write([]byte("0.0150"))
-			default:
-				http.Error(w, "unknown schema", http.StatusBadRequest)
+				return
 			}
+			http.Error(w, "unexpected cost schema", http.StatusBadRequest)
 			return
 		}
-		switch rec.schema {
-		case "ohlcv-1m":
-			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"695.10","high":"696.20","low":"694.80","close":"695.75","volume":"0"}`+"\n", ts1000)
-		case "definition":
+		if rec.schema == "definition" {
 			fmt.Fprintf(w, `{"hd":{"instrument_id":2001},"raw_symbol":"XSP   261102P00690000","instrument_class":"P","strike_price":"690.000000000","unit_of_measure_qty":"100.000000000","min_price_increment":"0.010000000"}`+"\n")
-		default:
-			http.Error(w, "unknown schema", http.StatusBadRequest)
+			return
 		}
+		http.Error(w, "unexpected schema", http.StatusBadRequest)
 	}))
 	defer srv.Close()
 
 	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
 	ctx := context.Background()
 
-	cost, err := src.EstimateUnderlyingDayCost(ctx, "xsp", "2026-11-02")
-	if err != nil || cost != 0.0004 {
-		t.Fatalf("EstimateUnderlyingDayCost(XSP) = (%v, %v)", cost, err)
+	// Index underlying bar queries must short-circuit with ErrUnderlyingUnavailable and 0 HTTP calls.
+	if _, err := src.EstimateUnderlyingDayCost(ctx, "xsp", "2026-11-02"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
+		t.Fatalf("EstimateUnderlyingDayCost(XSP) err = %v, want ErrUnderlyingUnavailable", err)
 	}
-	bars, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-02")
-	if err != nil || len(bars) != 1 || bars[0].Close != 695.75 || bars[0].Volume != 0 {
-		t.Fatalf("FetchUnderlyingDay(XSP) = (%+v, %v)", bars, err)
+	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-02"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
+		t.Fatalf("FetchUnderlyingDay(XSP) err = %v, want ErrUnderlyingUnavailable", err)
 	}
+	if len(recorded) != 0 {
+		t.Fatalf("expected 0 HTTP calls for index underlying bars, got %+v", recorded)
+	}
+
+	// OPRA option definitions for XSP.OPT still query OPRA.PILLAR normally.
 	defCost, err := src.EstimateOptionDefinitionsDayCost(ctx, "XSP", "2026-11-02")
 	if err != nil || defCost != 0.0150 {
 		t.Fatalf("EstimateOptionDefinitionsDayCost(XSP) = (%v, %v)", defCost, err)
@@ -218,8 +213,6 @@ func TestSource_IndexRoutingAndEntitlementHint(t *testing.T) {
 	}
 
 	want := []reqRecord{
-		{path: "/v0/metadata.get_cost", dataset: "DBIX.CORE", schema: "ohlcv-1m", symbols: "XSP"},
-		{path: "/v0/timeseries.get_range", dataset: "DBIX.CORE", schema: "ohlcv-1m", symbols: "XSP"},
 		{path: "/v0/metadata.get_cost", dataset: "OPRA.PILLAR", schema: "definition", symbols: "XSP.OPT"},
 		{path: "/v0/timeseries.get_range", dataset: "OPRA.PILLAR", schema: "definition", symbols: "XSP.OPT"},
 	}
@@ -230,93 +223,5 @@ func TestSource_IndexRoutingAndEntitlementHint(t *testing.T) {
 		if recorded[i] != want[i] {
 			t.Errorf("request[%d] = %+v, want %+v", i, recorded[i], want[i])
 		}
-	}
-
-	// Verify 402 and 403 for index symbols include DBIX.CORE entitlement hint, while SPY does not.
-	for _, code := range []int{http.StatusPaymentRequired, http.StatusForbidden} {
-		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(code)
-			_, _ = w.Write([]byte(`{"detail":"dataset not entitled"}`))
-		}))
-		errSrc := New(Config{APIKey: "db-test", BaseURL: errSrv.URL})
-
-		_, fetchErr := errSrc.FetchUnderlyingDay(ctx, "XSP", "2026-11-02")
-		if fetchErr == nil || !strings.Contains(fetchErr.Error(), "DBIX.CORE") {
-			t.Errorf("FetchUnderlyingDay(XSP) HTTP %d err = %v, want DBIX.CORE hint", code, fetchErr)
-		}
-		_, costErr := errSrc.EstimateUnderlyingDayCost(ctx, "XSP", "2026-11-02")
-		if costErr == nil || !strings.Contains(costErr.Error(), "DBIX.CORE") {
-			t.Errorf("EstimateUnderlyingDayCost(XSP) HTTP %d err = %v, want DBIX.CORE hint", code, costErr)
-		}
-		_, spyErr := errSrc.FetchUnderlyingDay(ctx, "SPY", "2026-11-02")
-		if spyErr == nil || strings.Contains(spyErr.Error(), "DBIX.CORE") {
-			t.Errorf("FetchUnderlyingDay(SPY) HTTP %d err = %v, should not mention DBIX.CORE", code, spyErr)
-		}
-		errSrv.Close()
-	}
-}
-
-func TestSource_IndexUnavailableRangeCachesStart(t *testing.T) {
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = w.Write([]byte(`{"detail":{"case":"dataset_unavailable_range","message":"unavailable","payload":{"available_start":"2026-12-03T00:00:00.000000000Z","dataset":"DBIX.CORE"}}}`))
-	}))
-	defer srv.Close()
-
-	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
-	ctx := context.Background()
-
-	// First call hits server, returns ErrUnderlyingUnavailable, and caches available_start = 2026-12-03.
-	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-20"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
-		t.Fatalf("FetchUnderlyingDay(2026-11-20) err = %v, want ErrUnderlyingUnavailable", err)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("expected 1 HTTP hit, got %d", hits.Load())
-	}
-
-	// Subsequent earlier date must short-circuit with 0 HTTP hits.
-	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-19"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
-		t.Fatalf("FetchUnderlyingDay(2026-11-19) err = %v, want ErrUnderlyingUnavailable", err)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("expected short-circuit with 0 additional HTTP hits, got %d total", hits.Load())
-	}
-}
-
-func TestSource_IndexBeforeAvailableStartUpgradesToSubscriptionStart(t *testing.T) {
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := hits.Add(1)
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		if n == 1 {
-			_, _ = w.Write([]byte(`{"case":"data_start_before_available_start","payload":{"available_start":"2025-12-07T00:00:00.000000000Z","dataset":"DBIX.CORE"}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"case":"dataset_unavailable_range","payload":{"available_start":"2026-12-03T00:00:00.000000000Z","dataset":"DBIX.CORE"}}`))
-	}))
-	defer srv.Close()
-
-	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
-	ctx := context.Background()
-
-	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2025-01-02"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
-		t.Fatalf("FetchUnderlyingDay(2025-01-02) err = %v, want ErrUnderlyingUnavailable", err)
-	}
-	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2025-01-03"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
-		t.Fatalf("FetchUnderlyingDay(2025-01-03) err = %v, want ErrUnderlyingUnavailable", err)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("expected 1 hit after caching 2025-12-07, got %d", hits.Load())
-	}
-	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2025-12-08"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
-		t.Fatalf("FetchUnderlyingDay(2025-12-08) err = %v, want ErrUnderlyingUnavailable", err)
-	}
-	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-20"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
-		t.Fatalf("FetchUnderlyingDay(2026-11-20) err = %v, want ErrUnderlyingUnavailable", err)
-	}
-	if hits.Load() != 2 {
-		t.Fatalf("expected 2 total hits after upgrading available_start to 2026-12-03, got %d", hits.Load())
 	}
 }
