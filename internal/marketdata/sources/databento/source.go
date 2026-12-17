@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lazyoption/internal/domain"
@@ -38,7 +39,9 @@ type Config struct {
 
 // Source implements marketdata.HistoricalSource using Databento's Historical HTTP API.
 type Source struct {
-	cfg Config
+	cfg                 Config
+	mu                  sync.RWMutex
+	indexAvailableStart string
 }
 
 var (
@@ -92,13 +95,64 @@ func (e *databentoHTTPError) Error() string {
 	return fmt.Sprintf("HTTP %d from Databento: %s", e.StatusCode, e.Detail)
 }
 
-func wrapIndexEntitlementError(sym, dataset string, err error) error {
+func (s *Source) getIndexAvailableStart() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.indexAvailableStart
+}
+
+func (s *Source) setIndexAvailableStart(dateStr string) {
+	if len(dateStr) < 10 {
+		return
+	}
+	day := dateStr[:10]
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		return
+	}
+	s.mu.Lock()
+	if s.indexAvailableStart == "" || day > s.indexAvailableStart {
+		s.indexAvailableStart = day
+	}
+	s.mu.Unlock()
+}
+
+func parseDatabentoAvailableStart(detail string) string {
+	var env struct {
+		Payload struct {
+			AvailableStart string `json:"available_start"`
+		} `json:"payload"`
+		Detail struct {
+			Payload struct {
+				AvailableStart string `json:"available_start"`
+			} `json:"payload"`
+		} `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(detail), &env); err == nil {
+		if len(env.Payload.AvailableStart) >= 10 {
+			return env.Payload.AvailableStart[:10]
+		}
+		if len(env.Detail.Payload.AvailableStart) >= 10 {
+			return env.Detail.Payload.AvailableStart[:10]
+		}
+	}
+	return ""
+}
+
+func (s *Source) wrapIndexUnderlyingError(sym, dataset string, err error) error {
 	if err == nil || !domain.IsIndexSymbol(sym) {
 		return err
 	}
 	var httpErr *databentoHTTPError
-	if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusPaymentRequired || httpErr.StatusCode == http.StatusForbidden) {
-		return fmt.Errorf("%w (hint: index symbol %s requires Databento %s dataset entitlement)", err, sym, dataset)
+	if errors.As(err, &httpErr) {
+		if httpErr.StatusCode == http.StatusUnprocessableEntity && strings.Contains(httpErr.Detail, "dataset_unavailable_range") {
+			if avail := parseDatabentoAvailableStart(httpErr.Detail); avail != "" {
+				s.setIndexAvailableStart(avail)
+			}
+			return fmt.Errorf("%w: %v", marketdata.ErrUnderlyingUnavailable, err)
+		}
+		if httpErr.StatusCode == http.StatusPaymentRequired || httpErr.StatusCode == http.StatusForbidden {
+			return fmt.Errorf("%w: %v (hint: index symbol %s requires Databento %s dataset entitlement)", marketdata.ErrUnderlyingUnavailable, err, sym, dataset)
+		}
 	}
 	return err
 }
@@ -235,6 +289,11 @@ func (s *Source) EstimateUnderlyingDayCost(ctx context.Context, sym, dateStr str
 	}
 	normSym := marketdata.NormalizeSymbol(sym)
 	dataset := s.underlyingDataset(normSym)
+	if domain.IsIndexSymbol(normSym) {
+		if avail := s.getIndexAvailableStart(); avail != "" && dateStr < avail {
+			return 0, fmt.Errorf("%w: %s %s precedes %s available_start %s", marketdata.ErrUnderlyingUnavailable, normSym, dateStr, dataset, avail)
+		}
+	}
 	cost, err := s.postGetCost(ctx, url.Values{
 		"dataset":  {dataset},
 		"schema":   {"ohlcv-1m"},
@@ -244,7 +303,7 @@ func (s *Source) EstimateUnderlyingDayCost(ctx context.Context, sym, dateStr str
 		"end":      {endISO},
 	})
 	if err != nil {
-		return 0, wrapIndexEntitlementError(normSym, dataset, err)
+		return 0, s.wrapIndexUnderlyingError(normSym, dataset, err)
 	}
 	return cost, nil
 }
@@ -314,6 +373,11 @@ func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([
 	}
 	normSym := marketdata.NormalizeSymbol(sym)
 	dataset := s.underlyingDataset(normSym)
+	if domain.IsIndexSymbol(normSym) {
+		if avail := s.getIndexAvailableStart(); avail != "" && dateStr < avail {
+			return nil, fmt.Errorf("%w: %s %s precedes %s available_start %s", marketdata.ErrUnderlyingUnavailable, normSym, dateStr, dataset, avail)
+		}
+	}
 	form := url.Values{
 		"dataset":     {dataset},
 		"schema":      {"ohlcv-1m"},
@@ -352,7 +416,7 @@ func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([
 		return nil
 	})
 	if err != nil {
-		return nil, wrapIndexEntitlementError(normSym, dataset, err)
+		return nil, s.wrapIndexUnderlyingError(normSym, dataset, err)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].TsNs < rows[j].TsNs })
 	return rows, nil

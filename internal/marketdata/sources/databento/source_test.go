@@ -2,6 +2,7 @@ package databento
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -252,5 +253,34 @@ func TestSource_IndexRoutingAndEntitlementHint(t *testing.T) {
 			t.Errorf("FetchUnderlyingDay(SPY) HTTP %d err = %v, should not mention DBIX.CORE", code, spyErr)
 		}
 		errSrv.Close()
+	}
+}
+
+func TestSource_IndexUnavailableRangeCachesStart(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"detail":{"case":"dataset_unavailable_range","message":"unavailable","payload":{"available_start":"2026-12-03T00:00:00.000000000Z","dataset":"DBIX.CORE"}}}`))
+	}))
+	defer srv.Close()
+
+	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
+	ctx := context.Background()
+
+	// First call hits server, returns ErrUnderlyingUnavailable, and caches available_start = 2026-12-03.
+	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-20"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
+		t.Fatalf("FetchUnderlyingDay(2026-11-20) err = %v, want ErrUnderlyingUnavailable", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 HTTP hit, got %d", hits.Load())
+	}
+
+	// Subsequent earlier date must short-circuit with 0 HTTP hits.
+	if _, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-19"); !errors.Is(err, marketdata.ErrUnderlyingUnavailable) {
+		t.Fatalf("FetchUnderlyingDay(2026-11-19) err = %v, want ErrUnderlyingUnavailable", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected short-circuit with 0 additional HTTP hits, got %d total", hits.Load())
 	}
 }

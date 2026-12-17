@@ -1,6 +1,13 @@
 package marketdata
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrUnderlyingUnavailable indicates that the upstream vendor's underlying dataset
+// does not cover the requested symbol/date range (e.g. Databento DBIX.CORE before 2026-12-03).
+var ErrUnderlyingUnavailable = errors.New("underlying data unavailable for requested range")
 
 // HistoricalSource abstracts an upstream historical market data vendor
 // (e.g. Databento, Polygon/Massive, ThetaData, ORATS, or local CSV importer).

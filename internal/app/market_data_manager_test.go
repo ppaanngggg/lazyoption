@@ -367,3 +367,86 @@ func TestMarketDataManager_RejectsUnconfiguredOrUnsupportedProvider(t *testing.T
 		t.Fatalf("expected ErrInvalidInput when databento is unconfigured, got %v", err)
 	}
 }
+
+func TestMarketDataManager_SynthesizesHistoricalIndexBarsFromOPRA(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("settings.NewManager: %v", err)
+	}
+
+	loc := marketdata.NYLocation()
+	t0930 := time.Date(2026, 11, 19, 9, 30, 5, 0, loc).UnixNano()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path == "/v0/metadata.get_cost" {
+			_, _ = w.Write([]byte("0.01"))
+			return
+		}
+		ds := r.Form.Get("dataset")
+		schema := r.Form.Get("schema")
+		switch {
+		case ds == "DBIX.CORE" && schema == "ohlcv-1m":
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"case":"dataset_unavailable_range","payload":{"available_start":"2026-12-03T00:00:00.000000000Z","dataset":"DBIX.CORE"}}`))
+		case ds == "OPRA.PILLAR" && schema == "definition":
+			_, _ = w.Write([]byte(
+				`{"hd":{"instrument_id":1},"raw_symbol":"XSP   261119C00600000","instrument_class":"C","strike_price":"600.0","unit_of_measure_qty":"100","min_price_increment":"0.01"}` + "\n" +
+					`{"hd":{"instrument_id":2},"raw_symbol":"XSP   261119P00600000","instrument_class":"P","strike_price":"600.0","unit_of_measure_qty":"100","min_price_increment":"0.01"}` + "\n",
+			))
+		case ds == "OPRA.PILLAR" && schema == "cbbo-1m":
+			_, _ = w.Write([]byte(
+				fmt.Sprintf(`{"ts_recv":"%d","symbol":"XSP   261119C00600000","levels":[{"bid_px":"1.40","ask_px":"1.50","bid_sz":10,"ask_sz":10}]}`, t0930) + "\n" +
+					fmt.Sprintf(`{"ts_recv":"%d","symbol":"XSP   261119P00600000","levels":[{"bid_px":"0.90","ask_px":"1.00","bid_sz":10,"ask_sz":10}]}`, t0930) + "\n",
+			))
+		default:
+			http.Error(w, "unexpected request: "+ds+"/"+schema, http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	svc := New(st, cfgMgr, defaultTestServiceOptions(t.TempDir()))
+	svc.SetDatabentoBaseURL(srv.URL)
+
+	job, err := svc.mdManager.EnsureRangeBlocking(context.Background(), CreateMarketDataJobInput{
+		Provider:    "databento",
+		APIKey:      "db-test",
+		Symbols:     []string{"XSP"},
+		FromDate:    "2026-11-19",
+		ToDate:      "2026-11-19",
+		MinDTE:      0,
+		MaxDTE:      0,
+		Concurrency: 1,
+		Source:      "test",
+	})
+	if err != nil {
+		t.Fatalf("EnsureRangeBlocking: %v", err)
+	}
+	if job.Status != "completed" {
+		t.Fatalf("job.Status = %q, err=%q, want completed", job.Status, job.ErrorMsg)
+	}
+
+	cache, err := svc.openCacheStore()
+	if err != nil {
+		t.Fatalf("openCacheStore: %v", err)
+	}
+	if !cache.HasUnderlying("XSP", "2026-11-19") {
+		t.Fatal("expected synthesized XSP underlying bars cached on disk")
+	}
+	bars, err := cache.ReadUnderlyingBars("XSP", "2026-11-19")
+	if err != nil || len(bars) != 390 {
+		t.Fatalf("ReadUnderlyingBars(XSP, 2026-11-19) = (%d bars, %v), want 390 bars", len(bars), err)
+	}
+	if bars[0].Close < 600.45 || bars[0].Close > 600.55 {
+		t.Fatalf("synthesized XSP spot = %.4f, want ~600.50", bars[0].Close)
+	}
+}
