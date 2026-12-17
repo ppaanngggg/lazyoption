@@ -1507,23 +1507,23 @@ func TestMarketOrder_SignedNetFillCredit_NegativeAndZero(t *testing.T) {
 		quotes: map[string]float64{"SPY": 505.0},
 		chains: map[string][]broker.OptionContract{
 			"SPY|2026-05-04": {
-				// Short leg has bid=0, long leg has ask=0.05 -> market sell spread fills at -0.05 (net debit!)
+				// Closing a credit spread: short leg ask=0.05, long leg bid=0.00 -> market close fills at -0.05 (net debit).
 				{Symbol: shortPut, Underlying: "SPY", OptionType: "put", Strike: 500, ExpirationDate: "2026-05-04", Bid: 0.00, Ask: 0.05},
-				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: "2026-05-04", Bid: 0.01, Ask: 0.05},
+				{Symbol: longPut, Underlying: "SPY", OptionType: "put", Strike: 495, ExpirationDate: "2026-05-04", Bid: 0.00, Ask: 0.05},
 			},
 		},
 	}
 	b := New(clock, md, Config{InitialCash: 100000})
 
-	// 1. Negative fill (-0.05 net debit on credit spread market order).
+	// 1. Negative fill (-0.05 net debit on credit spread market close).
 	negResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
 		Symbol:    "SPY",
 		Class:     "multileg",
 		OrderType: "market",
 		Duration:  "day",
 		Legs: []broker.OrderLeg{
-			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
-			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
 		},
 	})
 	if err != nil {
@@ -1533,16 +1533,16 @@ func TestMarketOrder_SignedNetFillCredit_NegativeAndZero(t *testing.T) {
 		t.Fatalf("Step(neg): %v", err)
 	}
 
-	// 2. Exact $0.00 fill (short Bid=0.05, long Ask=0.05 -> net credit = 0.00).
-	md.chains["SPY|2026-05-04"][0].Bid = 0.05
+	// 2. Exact $0.00 fill (short Ask=0.05, long Bid=0.05 -> net credit = 0.00).
+	md.chains["SPY|2026-05-04"][1].Bid = 0.05
 	zeroResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
 		Symbol:    "SPY",
 		Class:     "multileg",
 		OrderType: "market",
 		Duration:  "day",
 		Legs: []broker.OrderLeg{
-			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
-			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
 		},
 	})
 	if err != nil {
@@ -2317,4 +2317,135 @@ func TestSimBroker_CashSettledIndexShortExpiration(t *testing.T) {
 			t.Fatalf("expected spread_settle ledger event for %s, ledger=%+v", callSym, b.Ledger())
 		}
 	})
+}
+
+func TestSimBroker_MarketOpeningCreditStructureRejectsNonPositiveCredit(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2025, 4, 7, 10, 30, 0, 0, loc)
+	clock := NewClock(t0)
+
+	shortPut := "XSP   250407P00500000"
+	longPut := "XSP   250407P00495000"
+	shortCall := "XSP   250407C00520000"
+	longCall := "XSP   250407C00525000"
+
+	md := &mockMarketData{
+		quotes: map[string]float64{"XSP": 510.0},
+		chains: map[string][]broker.OptionContract{
+			"XSP|2025-04-07": {
+				// Wide/one-sided quotes: short legs have low/zero bid, long wing has stale $6.00 ask -> raw credit < 0 (would clamp to -$5.00).
+				{Symbol: shortPut, Underlying: "XSP", OptionType: "put", Strike: 500, ExpirationDate: "2025-04-07", Bid: 0.00, Ask: 0.10},
+				{Symbol: longPut, Underlying: "XSP", OptionType: "put", Strike: 495, ExpirationDate: "2025-04-07", Bid: 0.05, Ask: 6.00},
+				{Symbol: shortCall, Underlying: "XSP", OptionType: "call", Strike: 520, ExpirationDate: "2025-04-07", Bid: 0.10, Ask: 0.20},
+				{Symbol: longCall, Underlying: "XSP", OptionType: "call", Strike: 525, ExpirationDate: "2025-04-07", Bid: 0.05, Ask: 0.15},
+			},
+		},
+	}
+
+	b := New(clock, md, Config{InitialCash: 100000, CommissionPerContract: 0.35})
+	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "XSP",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+			{Action: "sell_to_open", OptionSymbol: shortCall, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longCall, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder IC: %v", err)
+	}
+
+	// 1. Negative credit (-$5.00 clamped) must NOT fill.
+	if changed, err := b.Step(ctx, t0); err != nil || changed {
+		t.Fatalf("expected no fill on negative-credit IC market order, changed=%v err=%v", changed, err)
+	}
+	ord, _ := b.GetOrder(ctx, "sim", resp.ID)
+	if ord.Status != "open" {
+		t.Fatalf("expected IC order to remain open on negative credit, got status=%s avgFill=%.2f", ord.Status, ord.AvgFillPrice)
+	}
+
+	// 2. Zero credit ($0.00) must NOT fill.
+	t1 := t0.Add(time.Minute)
+	clock.Set(t1)
+	md.chains["XSP|2025-04-07"] = []broker.OptionContract{
+		{Symbol: shortPut, Underlying: "XSP", OptionType: "put", Strike: 500, ExpirationDate: "2025-04-07", Bid: 0.15, Ask: 0.20},
+		{Symbol: longPut, Underlying: "XSP", OptionType: "put", Strike: 495, ExpirationDate: "2025-04-07", Bid: 0.05, Ask: 0.15},
+		{Symbol: shortCall, Underlying: "XSP", OptionType: "call", Strike: 520, ExpirationDate: "2025-04-07", Bid: 0.15, Ask: 0.20},
+		{Symbol: longCall, Underlying: "XSP", OptionType: "call", Strike: 525, ExpirationDate: "2025-04-07", Bid: 0.05, Ask: 0.15},
+	}
+	if changed, err := b.Step(ctx, t1); err != nil || changed {
+		t.Fatalf("expected no fill on $0.00-credit IC market order, changed=%v err=%v", changed, err)
+	}
+
+	// 3. Positive credit (+$0.40) fills cleanly.
+	t2 := t1.Add(time.Minute)
+	clock.Set(t2)
+	md.chains["XSP|2025-04-07"] = []broker.OptionContract{
+		{Symbol: shortPut, Underlying: "XSP", OptionType: "put", Strike: 500, ExpirationDate: "2025-04-07", Bid: 0.35, Ask: 0.40},
+		{Symbol: longPut, Underlying: "XSP", OptionType: "put", Strike: 495, ExpirationDate: "2025-04-07", Bid: 0.10, Ask: 0.15},
+		{Symbol: shortCall, Underlying: "XSP", OptionType: "call", Strike: 520, ExpirationDate: "2025-04-07", Bid: 0.35, Ask: 0.40},
+		{Symbol: longCall, Underlying: "XSP", OptionType: "call", Strike: 525, ExpirationDate: "2025-04-07", Bid: 0.10, Ask: 0.15},
+	}
+	if changed, err := b.Step(ctx, t2); err != nil || !changed {
+		t.Fatalf("expected fill on positive-credit IC market order, changed=%v err=%v", changed, err)
+	}
+	ord, _ = b.GetOrder(ctx, "sim", resp.ID)
+	if ord.Status != "filled" || ord.NetFillCredit == nil || math.Abs(*ord.NetFillCredit-0.40) > 1e-6 {
+		t.Fatalf("expected filled at +0.40 credit, got status=%s netCredit=%v", ord.Status, ord.NetFillCredit)
+	}
+
+	// 4. Closing the IC at market debit (-$0.60) must still fill cleanly.
+	t3 := t2.Add(time.Minute)
+	clock.Set(t3)
+	closeResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "XSP",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_close", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longPut, Quantity: 1},
+			{Action: "buy_to_close", OptionSymbol: shortCall, Quantity: 1},
+			{Action: "sell_to_close", OptionSymbol: longCall, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder close IC: %v", err)
+	}
+	if changed, err := b.Step(ctx, t3); err != nil || !changed {
+		t.Fatalf("expected close IC market order to fill, changed=%v err=%v", changed, err)
+	}
+	closeOrd, _ := b.GetOrder(ctx, "sim", closeResp.ID)
+	if closeOrd.Status != "filled" || closeOrd.NetFillCredit == nil || *closeOrd.NetFillCredit >= 0 {
+		t.Fatalf("expected close IC filled at debit, got status=%s netCredit=%v", closeOrd.Status, closeOrd.NetFillCredit)
+	}
+
+	// 5. Opening a debit vertical spread at market debit must still fill cleanly.
+	t4 := t3.Add(time.Minute)
+	clock.Set(t4)
+	debitResp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "XSP",
+		Class:     "multileg",
+		OrderType: "market",
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "buy_to_open", OptionSymbol: shortCall, Quantity: 1}, // buy lower strike 520 call
+			{Action: "sell_to_open", OptionSymbol: longCall, Quantity: 1}, // sell higher strike 525 call
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder debit spread: %v", err)
+	}
+	if changed, err := b.Step(ctx, t4); err != nil || !changed {
+		t.Fatalf("expected debit spread market order to fill, changed=%v err=%v", changed, err)
+	}
+	debitOrd, _ := b.GetOrder(ctx, "sim", debitResp.ID)
+	if debitOrd.Status != "filled" || debitOrd.NetFillCredit == nil || *debitOrd.NetFillCredit >= 0 {
+		t.Fatalf("expected debit spread filled at debit, got status=%s netCredit=%v", debitOrd.Status, debitOrd.NetFillCredit)
+	}
 }

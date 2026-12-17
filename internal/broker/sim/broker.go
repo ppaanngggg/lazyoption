@@ -1514,6 +1514,12 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			unitCredit = clampVerticalSpreadCredit(resolved, unitCredit)
 		}
 
+		// Guard against impossible non-positive fills on market orders opening a credit structure
+		// (e.g. wide/one-sided quotes on XSP credit spreads or Iron Condors producing <= $0.00 credit).
+		if isMarket && !isCloseOrder && isOpeningCreditStructure(resolved) && unitCredit <= 1e-9 {
+			continue
+		}
+
 		execCredit := unitCredit
 		if !isMarket {
 			if isDebitOrder(o.req) {
@@ -2113,4 +2119,71 @@ func clampVerticalSpreadCredit(resolved []legResolved, rawCredit float64) float6
 	}
 
 	return roundSimMoney(total)
+}
+
+// isOpeningCreditStructure reports whether an opening option order is economically a credit
+// structure (all-sell short option/strangle/straddle, or single-expiration credit vertical /
+// Iron Condor / Iron Butterfly) that must never fill at <= $0.00 net credit on a market order.
+func isOpeningCreditStructure(resolved []legResolved) bool {
+	if len(resolved) == 0 {
+		return false
+	}
+	allSell := true
+	allBuy := true
+	for _, r := range resolved {
+		if isSellAction(r.leg.Action) {
+			allBuy = false
+		} else if isBuyAction(r.leg.Action) {
+			allSell = false
+		} else {
+			return false
+		}
+	}
+	if allSell {
+		return true
+	}
+	if allBuy {
+		return false
+	}
+	if len(resolved) != 2 && len(resolved) != 4 {
+		return false
+	}
+	baseUnd := resolved[0].occ.Underlying
+	baseExp := resolved[0].occ.Expiration
+	byType := make(map[string][]legResolved, 2)
+	for _, r := range resolved {
+		if r.occ.Underlying != baseUnd || r.occ.Expiration != baseExp {
+			return false
+		}
+		byType[r.occ.OptionType] = append(byType[r.occ.OptionType], r)
+	}
+	for optType, group := range byType {
+		if len(group) != 2 {
+			return false
+		}
+		var buyLeg, sellLeg legResolved
+		var hasBuy, hasSell bool
+		for _, r := range group {
+			if isBuyAction(r.leg.Action) {
+				buyLeg = r
+				hasBuy = true
+			} else if isSellAction(r.leg.Action) {
+				sellLeg = r
+				hasSell = true
+			}
+		}
+		if !hasBuy || !hasSell || buyLeg.unitLegQty != sellLeg.unitLegQty {
+			return false
+		}
+		if optType == "put" {
+			if sellLeg.occ.Strike <= buyLeg.occ.Strike {
+				return false
+			}
+		} else {
+			if sellLeg.occ.Strike >= buyLeg.occ.Strike {
+				return false
+			}
+		}
+	}
+	return len(byType) > 0
 }
