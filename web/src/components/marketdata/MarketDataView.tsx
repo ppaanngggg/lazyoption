@@ -1,5 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, Loader2, RotateCcw, Square, Trash2, X } from 'lucide-react'
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Loader2,
+  RotateCcw,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { api, type DTEBucket, type MarketDataJob, type MonthInventory } from '../../lib/api'
@@ -203,11 +212,32 @@ export function MarketDataView() {
     },
   })
 
+  const [expandedSymbols, setExpandedSymbols] = useState<Record<string, boolean>>({})
+
   const inv = inventoryQuery.data
   const jobs = jobsQuery.data ?? []
   const activeJobs = jobs.filter((j) => j.status === 'running' || j.status === 'queued')
   const recentJobs = jobs.filter((j) => j.status !== 'running' && j.status !== 'queued')
   const marketDataSources = settingsQuery.data?.market_data?.sources ?? []
+
+  const allExpanded = Boolean(
+    inv && inv.symbols.length > 0 && inv.symbols.every((s) => expandedSymbols[s.symbol]),
+  )
+  const toggleSymbol = (symbol: string) => {
+    setExpandedSymbols((prev) => ({ ...prev, [symbol]: !prev[symbol] }))
+  }
+  const toggleAllSymbols = () => {
+    if (!inv || inv.symbols.length === 0) return
+    if (allExpanded) {
+      setExpandedSymbols({})
+    } else {
+      const next: Record<string, boolean> = {}
+      for (const s of inv.symbols) {
+        next[s.symbol] = true
+      }
+      setExpandedSymbols(next)
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -408,11 +438,22 @@ export function MarketDataView() {
 
       {/* Section 2: Cached Inventory */}
       <section className="space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <h3 className="text-base font-medium text-(--e-ink)">Cached Inventory</h3>
-          <span className="text-xs text-(--e-muted) font-mono-num">
-            {inv?.root_dir || 'data/market'}
-          </span>
+          <div className="flex items-center gap-3">
+            {inv && inv.symbols.length > 0 && (
+              <button
+                type="button"
+                onClick={toggleAllSymbols}
+                className="text-xs font-medium text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+              >
+                {allExpanded ? 'Collapse All' : 'Expand All'}
+              </button>
+            )}
+            <span className="text-xs text-(--e-muted) font-mono-num">
+              {inv?.root_dir || 'data/market'}
+            </span>
+          </div>
         </div>
 
         {inventoryQuery.isError ? (
@@ -435,31 +476,57 @@ export function MarketDataView() {
         ) : (
           inv.symbols.map((sym) => {
             const symDeleting = deletingKey === sym.symbol
+            const isExpanded = Boolean(expandedSymbols[sym.symbol])
+            const minDate = sym.months.reduce(
+              (acc, m) => (!acc || (m.min_date && m.min_date < acc) ? m.min_date : acc),
+              '',
+            )
+            const maxDate = sym.months.reduce(
+              (acc, m) => (!acc || (m.max_date && m.max_date > acc) ? m.max_date : acc),
+              '',
+            )
             return (
               <div
                 key={sym.symbol}
                 className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) overflow-hidden"
               >
-                <div className="px-5 py-4 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span className="font-serif-editorial text-xl text-(--e-ink)">
-                        {sym.symbol}
-                      </span>
-                      <span className="text-xs font-mono-num text-(--e-muted)">
-                        {sym.complete_days} complete days · {sym.option_exp_files} exp files ·{' '}
-                        {formatBytes(sym.total_bytes)}
-                        {sym.min_dte !== undefined && sym.max_dte !== undefined
-                          ? ` · ${sym.min_dte === sym.max_dte ? `${sym.min_dte}D` : `${sym.min_dte}–${sym.max_dte}D`}`
-                          : ''}
-                      </span>
+                <div
+                  className={`px-5 py-4 flex flex-wrap items-center justify-between gap-3 ${
+                    isExpanded ? 'border-b border-(--e-hairline)' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSymbol(sym.symbol)}
+                    aria-expanded={isExpanded}
+                    className="flex-1 min-w-0 text-left flex items-start gap-2.5 group"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="w-4 h-4 mt-1.5 text-(--e-muted) group-hover:text-(--e-ink) shrink-0 transition-colors" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 mt-1.5 text-(--e-muted) group-hover:text-(--e-ink) shrink-0 transition-colors" />
+                    )}
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="font-serif-editorial text-xl text-(--e-ink)">
+                          {sym.symbol}
+                        </span>
+                        <span className="text-xs font-mono-num text-(--e-muted)">
+                          {minDate && maxDate ? `${minDate} → ${maxDate} · ` : ''}
+                          {sym.complete_days} complete days ({sym.months.length} mo) ·{' '}
+                          {sym.option_exp_files} exp files · {formatBytes(sym.total_bytes)}
+                          {sym.min_dte !== undefined && sym.max_dte !== undefined
+                            ? ` · ${sym.min_dte === sym.max_dte ? `${sym.min_dte}D` : `${sym.min_dte}–${sym.max_dte}D`}`
+                            : ''}
+                        </span>
+                      </div>
+                      <DteBucketPills
+                        buckets={sym.dte_buckets}
+                        completeDays={sym.complete_days}
+                        mode="symbol"
+                      />
                     </div>
-                    <DteBucketPills
-                      buckets={sym.dte_buckets}
-                      completeDays={sym.complete_days}
-                      mode="symbol"
-                    />
-                  </div>
+                  </button>
 
                   <button
                     type="button"
@@ -474,7 +541,7 @@ export function MarketDataView() {
                         bytes: sym.total_bytes,
                       })
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-loss) hover:border-(--e-loss)/50 disabled:opacity-50 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-loss) hover:border-(--e-loss)/50 disabled:opacity-50 transition-colors shrink-0"
                   >
                     {symDeleting ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -485,96 +552,98 @@ export function MarketDataView() {
                   </button>
                 </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted) uppercase tracking-wider">
-                        <th className="text-left px-5 py-2.5 font-medium">Month</th>
-                        <th className="text-left px-4 py-2.5 font-medium">Date Span</th>
-                        <th className="text-right px-4 py-2.5 font-medium">Complete Days</th>
-                        <th className="text-left px-4 py-2.5 font-medium">
-                          <span className="inline-flex items-center gap-1">
-                            DTE Coverage <InfoTip term="dte_coverage" />
-                          </span>
-                        </th>
-                        <th className="text-right px-4 py-2.5 font-medium">Exp Files</th>
-                        <th className="text-right px-4 py-2.5 font-medium">Disk Size</th>
-                        <th className="text-right px-5 py-2.5 font-medium">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-(--e-hairline)">
-                      {sym.months.map((m: MonthInventory) => {
-                        const rowKey = `${sym.symbol}:${m.month}`
-                        const rowDeleting = deletingKey === rowKey || symDeleting
-                        return (
-                          <tr key={m.month} className="hover:bg-(--e-subtle)/40">
-                            <td className="px-5 py-2.5 font-mono-num font-medium text-(--e-ink)">
-                              {m.month}
-                            </td>
-                            <td className="px-4 py-2.5 font-mono-num text-(--e-secondary)">
-                              {m.min_date} → {m.max_date}
-                            </td>
-                            <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
-                              {m.complete_days} / {m.total_days}
-                            </td>
-                            <td className="px-4 py-2.5">
-                              <DteBucketPills
-                                buckets={m.dte_buckets}
-                                completeDays={m.complete_days}
-                                mode="month"
-                                monthSpan={
+                {isExpanded && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-(--e-hairline) bg-(--e-canvas) text-xs text-(--e-muted) uppercase tracking-wider">
+                          <th className="text-left px-5 py-2.5 font-medium">Month</th>
+                          <th className="text-left px-4 py-2.5 font-medium">Date Span</th>
+                          <th className="text-right px-4 py-2.5 font-medium">Complete Days</th>
+                          <th className="text-left px-4 py-2.5 font-medium">
+                            <span className="inline-flex items-center gap-1">
+                              DTE Coverage <InfoTip term="dte_coverage" />
+                            </span>
+                          </th>
+                          <th className="text-right px-4 py-2.5 font-medium">Exp Files</th>
+                          <th className="text-right px-4 py-2.5 font-medium">Disk Size</th>
+                          <th className="text-right px-5 py-2.5 font-medium">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-(--e-hairline)">
+                        {sym.months.map((m: MonthInventory) => {
+                          const rowKey = `${sym.symbol}:${m.month}`
+                          const rowDeleting = deletingKey === rowKey || symDeleting
+                          return (
+                            <tr key={m.month} className="hover:bg-(--e-subtle)/40">
+                              <td className="px-5 py-2.5 font-mono-num font-medium text-(--e-ink)">
+                                {m.month}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono-num text-(--e-secondary)">
+                                {m.min_date} → {m.max_date}
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
+                                {m.complete_days} / {m.total_days}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <DteBucketPills
+                                  buckets={m.dte_buckets}
+                                  completeDays={m.complete_days}
+                                  mode="month"
+                                  monthSpan={
+                                    m.min_dte !== undefined && m.max_dte !== undefined
+                                      ? { minDte: m.min_dte, maxDte: m.max_dte }
+                                      : undefined
+                                  }
+                                />
+                              </td>
+                              <td
+                                className="px-4 py-2.5 text-right font-mono-num text-(--e-secondary)"
+                                title={
                                   m.min_dte !== undefined && m.max_dte !== undefined
-                                    ? { minDte: m.min_dte, maxDte: m.max_dte }
+                                    ? `DTE range: ${m.min_dte}–${m.max_dte} DTE`
                                     : undefined
                                 }
-                              />
-                            </td>
-                            <td
-                              className="px-4 py-2.5 text-right font-mono-num text-(--e-secondary)"
-                              title={
-                                m.min_dte !== undefined && m.max_dte !== undefined
-                                  ? `DTE range: ${m.min_dte}–${m.max_dte} DTE`
-                                  : undefined
-                              }
-                            >
-                              {m.option_exp_files}
-                            </td>
-                            <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
-                              {formatBytes(m.bytes)}
-                            </td>
-                            <td className="px-5 py-2.5 text-right">
-                              <button
-                                type="button"
-                                disabled={rowDeleting}
-                                onClick={() => {
-                                  const bounds = monthDateBounds(m.month)
-                                  deleteMutation.reset()
-                                  setConfirmDeleteTarget({
-                                    kind: 'month',
-                                    key: rowKey,
-                                    symbol: sym.symbol,
-                                    month: m.month,
-                                    fromDate: bounds.from_date,
-                                    toDate: bounds.to_date,
-                                    bytes: m.bytes,
-                                  })
-                                }}
-                                className="inline-flex items-center gap-1 text-xs text-(--e-loss) hover:underline disabled:opacity-50"
                               >
-                                {rowDeleting ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                )}
-                                <span>Delete</span>
-                              </button>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                                {m.option_exp_files}
+                              </td>
+                              <td className="px-4 py-2.5 text-right font-mono-num text-(--e-ink)">
+                                {formatBytes(m.bytes)}
+                              </td>
+                              <td className="px-5 py-2.5 text-right">
+                                <button
+                                  type="button"
+                                  disabled={rowDeleting}
+                                  onClick={() => {
+                                    const bounds = monthDateBounds(m.month)
+                                    deleteMutation.reset()
+                                    setConfirmDeleteTarget({
+                                      kind: 'month',
+                                      key: rowKey,
+                                      symbol: sym.symbol,
+                                      month: m.month,
+                                      fromDate: bounds.from_date,
+                                      toDate: bounds.to_date,
+                                      bytes: m.bytes,
+                                    })
+                                  }}
+                                  className="inline-flex items-center gap-1 text-xs text-(--e-loss) hover:underline disabled:opacity-50"
+                                >
+                                  {rowDeleting ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Delete</span>
+                                </button>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )
           })
