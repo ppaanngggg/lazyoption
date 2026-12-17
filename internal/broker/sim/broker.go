@@ -1514,9 +1514,9 @@ func (b *Broker) matchOpenOrdersLocked(ctx context.Context, t time.Time) (bool, 
 			unitCredit = clampVerticalSpreadCredit(resolved, unitCredit)
 		}
 
-		// Guard against impossible non-positive fills on market orders opening a credit structure
-		// (e.g. wide/one-sided quotes on XSP credit spreads or Iron Condors producing <= $0.00 credit).
-		if isMarket && !isCloseOrder && isOpeningCreditStructure(resolved) && unitCredit <= 1e-9 {
+		// Guard against impossible non-positive fills on any order (market or limit) opening a credit structure
+		// (e.g. wide/one-sided quotes on XSP credit spreads, Iron Condors, or Iron Butterflies producing <= $0.00 credit).
+		if !isCloseOrder && isOpeningCreditStructure(resolved) && unitCredit <= 1e-9 {
 			continue
 		}
 

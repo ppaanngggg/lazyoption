@@ -3,6 +3,9 @@ package engine
 import (
 	"math"
 	"testing"
+	"time"
+
+	"lazyoption/internal/domain"
 )
 
 func TestSortCandidates_TieBreakers(t *testing.T) {
@@ -226,5 +229,41 @@ func TestEvaluateExitRules_UrgencyPriorityAndChainedTimeBeforeClose(t *testing.T
 	})
 	if !decSL.Triggered || decSL.CloseReason != "auto_sl" || decSL.OrderType != "market" {
 		t.Fatalf("Trail+SL simultaneous: got %+v, want auto_sl/market", decSL)
+	}
+}
+
+func TestAssembler_RejectsNegativeConcededCreditOnCreditStructures(t *testing.T) {
+	now := time.Date(2025, 4, 9, 13, 30, 0, 0, time.FixedZone("EDT", -4*3600))
+	exp := "2025-04-09"
+	// Wide/one-sided quotes where mid is positive credit, but 0.75 concession toward natural flips netCredit negative.
+	chain := []domain.OptionContract{
+		{Symbol: "XSP250409P00500000", OptionType: "put", Strike: 500, ExpirationDate: exp, Bid: 0.10, Ask: 2.00},
+		{Symbol: "XSP250409P00495000", OptionType: "put", Strike: 495, ExpirationDate: exp, Bid: 0.05, Ask: 1.50},
+		{Symbol: "XSP250409C00500000", OptionType: "call", Strike: 500, ExpirationDate: exp, Bid: 0.10, Ask: 2.00},
+		{Symbol: "XSP250409C00505000", OptionType: "call", Strike: 505, ExpirationDate: exp, Bid: 0.05, Ask: 1.50},
+	}
+	spec := StrategySpec{
+		Symbols:  []string{"XSP"},
+		Schedule: ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"13:30"}},
+		Legs: []LegSpec{
+			{ID: "short_put", Side: "sell", Right: "put", QtyRatio: 1, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "atm"}},
+			{ID: "long_put", Side: "buy", Right: "put", QtyRatio: 1, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "offset_from", AnchorLegID: "short_put", StrikeOffset: -5}},
+			{ID: "short_call", Side: "sell", Right: "call", QtyRatio: 1, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "atm"}},
+			{ID: "long_call", Side: "buy", Right: "call", QtyRatio: 1, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "offset_from", AnchorLegID: "short_call", StrikeOffset: 5}},
+		},
+		Constraints: CandidatePolicy{RankBy: RankRiskAdjusted},
+		Sizing:      SizingSpec{Mode: "fixed", Quantity: 1},
+		Entry:       EntrySpec{OrderType: "limit", PricingMode: PricingMid, PriceConcession: 0.75, CancelAfterMin: 5, FallbackToMarket: true},
+	}
+	cands, err := EvaluateStrategySpec(spec, "XSP", MarketContext{
+		UnderlyingPrice: 500,
+		RiskFreeRate:    0.045,
+		Now:             now,
+	}, map[string][]domain.OptionContract{exp: chain})
+	if err != nil {
+		t.Fatalf("EvaluateStrategySpec: %v", err)
+	}
+	if len(cands) != 0 {
+		t.Fatalf("expected 0 candidates when conceded credit is negative for iron_butterfly, got %+v", cands)
 	}
 }

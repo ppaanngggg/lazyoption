@@ -509,11 +509,25 @@ func buildCandidateFromLegs(
 		}
 	}
 
+	// Reject impossible sign inversions caused by wide/one-sided quotes or aggressive price_concession
+	// (e.g. an iron_butterfly or bull_put_spread flipping into a net debit on entry).
+	switch string(strategy) {
+	case "csp", "cc", "strangle", "straddle", "bull_put_spread", "bear_call_spread", "iron_condor", "iron_butterfly":
+		if netCredit <= 1e-6 || round2(netCredit) <= 0 {
+			return SignalCandidate{}, false
+		}
+	case "bull_call_spread", "bear_put_spread", "long_call", "long_put", "long_strangle", "long_straddle":
+		if netCredit >= -1e-6 || round2(-netCredit) <= 0 {
+			return SignalCandidate{}, false
+		}
+	default:
+		if math.Abs(netCredit) <= 1e-6 {
+			return SignalCandidate{}, false
+		}
+	}
+
 	// Determine if this is a credit or debit structure based on netCredit sign.
 	isCredit := netCredit > 0
-	if math.Abs(netCredit) <= 1e-6 {
-		return SignalCandidate{}, false
-	}
 
 	// Constraints on net credit / debit.
 	if spec.Constraints.MinNetCredit > 0 && netCredit < spec.Constraints.MinNetCredit-1e-9 {

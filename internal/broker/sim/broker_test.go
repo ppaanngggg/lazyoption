@@ -2449,3 +2449,45 @@ func TestSimBroker_MarketOpeningCreditStructureRejectsNonPositiveCredit(t *testi
 		t.Fatalf("expected debit spread filled at debit, got status=%s netCredit=%v", debitOrd.Status, debitOrd.NetFillCredit)
 	}
 }
+
+func TestSimBroker_LimitOpeningCreditStructureRejectsNonPositiveCredit(t *testing.T) {
+	ctx := context.Background()
+	loc := nyLocation()
+	t0 := time.Date(2025, 4, 9, 13, 30, 0, 0, loc)
+	clock := NewClock(t0)
+
+	shortPut := "XSP   250409P00500000"
+	longPut := "XSP   250409P00495000"
+	md := &mockMarketData{
+		quotes: map[string]float64{"XSP": 500},
+		chains: map[string][]broker.OptionContract{
+			"XSP|2025-04-09": {
+				{Symbol: shortPut, Underlying: "XSP", OptionType: "put", Strike: 500, ExpirationDate: "2025-04-09", Bid: 0.10, Ask: 2.00},
+				{Symbol: longPut, Underlying: "XSP", OptionType: "put", Strike: 495, ExpirationDate: "2025-04-09", Bid: 0.05, Ask: 3.00},
+			},
+		},
+	}
+	b := New(clock, md, Config{InitialCash: 100000, CommissionPerContract: 0.60, Slippage: 0.50})
+
+	resp, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol:    "XSP",
+		Class:     "multileg",
+		OrderType: "debit",
+		Price:     5.00,
+		Duration:  "day",
+		Legs: []broker.OrderLeg{
+			{Action: "sell_to_open", OptionSymbol: shortPut, Quantity: 1},
+			{Action: "buy_to_open", OptionSymbol: longPut, Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PlaceOrder: %v", err)
+	}
+	if changed, err := b.Step(ctx, t0); err != nil || changed {
+		t.Fatalf("expected debit limit order opening credit spread not to fill, changed=%v err=%v", changed, err)
+	}
+	ord, _ := b.GetOrder(ctx, "sim", resp.ID)
+	if ord.Status == "filled" {
+		t.Fatalf("debit limit order opening credit spread must not fill, got %+v", ord)
+	}
+}
