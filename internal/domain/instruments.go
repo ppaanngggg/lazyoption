@@ -1,25 +1,32 @@
 package domain
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // InstrumentMeta describes static contract and settlement properties of a known underlying instrument.
 type InstrumentMeta struct {
-	Symbol          string
-	IsIndex         bool
-	CashSettled     bool
-	European        bool
-	SettlementStyle string  // "PM" or "AM"
-	StrikeStep      float64 // 1.0 for XSP, 5.0 for SPX/SPXW
+	Symbol                string
+	IsIndex               bool
+	CashSettled           bool
+	European              bool
+	SettlementStyle       string  // "PM" or "AM"
+	StrikeStep            float64 // 1.0 for XSP, 5.0 for SPX/SPXW
+	SettlementCloseSeries string  // Canonical daily close series ID (e.g. "SP500"), empty if none or AM-settled
+	SettlementCloseScale  float64 // Multiplier applied to series close (0.1 for XSP, 1.0 for SPXW)
 }
 
 var knownInstruments = map[string]InstrumentMeta{
 	"XSP": {
-		Symbol:          "XSP",
-		IsIndex:         true,
-		CashSettled:     true,
-		European:        true,
-		SettlementStyle: "PM",
-		StrikeStep:      1.0,
+		Symbol:                "XSP",
+		IsIndex:               true,
+		CashSettled:           true,
+		European:              true,
+		SettlementStyle:       "PM",
+		StrikeStep:            1.0,
+		SettlementCloseSeries: "SP500",
+		SettlementCloseScale:  0.1,
 	},
 	"SPX": {
 		Symbol:          "SPX",
@@ -30,12 +37,14 @@ var knownInstruments = map[string]InstrumentMeta{
 		StrikeStep:      5.0,
 	},
 	"SPXW": {
-		Symbol:          "SPXW",
-		IsIndex:         true,
-		CashSettled:     true,
-		European:        true,
-		SettlementStyle: "PM",
-		StrikeStep:      5.0,
+		Symbol:                "SPXW",
+		IsIndex:               true,
+		CashSettled:           true,
+		European:              true,
+		SettlementStyle:       "PM",
+		StrikeStep:            5.0,
+		SettlementCloseSeries: "SP500",
+		SettlementCloseScale:  1.0,
 	},
 }
 
@@ -56,4 +65,36 @@ func IsIndexSymbol(symbol string) bool {
 func IsCashSettledIndex(symbol string) bool {
 	meta, ok := LookupInstrument(symbol)
 	return ok && meta.IsIndex && meta.CashSettled
+}
+
+// SettlementCloseMapping returns the canonical official daily close series ID and scale factor
+// for a PM-settled index symbol (e.g. XSP -> ("SP500", 0.1), SPXW -> ("SP500", 1.0)).
+// Returns ("", 0, false) for equities/ETFs and AM-settled indices (e.g. SPX).
+func SettlementCloseMapping(symbol string) (series string, scale float64, ok bool) {
+	meta, found := LookupInstrument(symbol)
+	if !found || !meta.IsIndex || meta.SettlementStyle != "PM" || meta.SettlementCloseSeries == "" || meta.SettlementCloseScale <= 0 {
+		return "", 0, false
+	}
+	return meta.SettlementCloseSeries, meta.SettlementCloseScale, true
+}
+
+// KnownIndexCloseSeries returns all canonical official index daily close series IDs in deterministic order.
+func KnownIndexCloseSeries() []string {
+	return []string{"SP500"}
+}
+
+// PMIndexSymbolsForSeries returns all PM-settled index symbols calibrated from series in sorted order.
+func PMIndexSymbolsForSeries(series string) []string {
+	norm := strings.ToUpper(strings.TrimSpace(series))
+	if norm == "" {
+		return []string{}
+	}
+	var out []string
+	for _, meta := range knownInstruments {
+		if meta.IsIndex && meta.SettlementStyle == "PM" && meta.SettlementCloseSeries == norm && meta.SettlementCloseScale > 0 {
+			out = append(out, meta.Symbol)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Square,
   Trash2,
@@ -11,7 +12,13 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { api, type DTEBucket, type MarketDataJob, type MonthInventory } from '../../lib/api'
+import {
+  api,
+  type DTEBucket,
+  type IndexCloseInventory,
+  type MarketDataJob,
+  type MonthInventory,
+} from '../../lib/api'
 import { formatCurrency, statusBadgeClass } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { ConfirmModal } from '../ui/ConfirmModal'
@@ -36,6 +43,28 @@ function formatBytes(bytes: number): string {
 function formatCostUSD(cost: number): string {
   if (!cost || cost <= 0) return formatCurrency(0, 2)
   return cost < 1 ? formatCurrency(cost, 4) : formatCurrency(cost, 2)
+}
+
+function formatIndexCloseSource(source: string): string {
+  switch (source.toLowerCase()) {
+    case 'fred':
+      return 'FRED'
+    case 'yahoo':
+      return 'Yahoo'
+    default:
+      return source.toUpperCase()
+  }
+}
+
+function formatIndexTargetLabel(symbol: string): string {
+  switch (symbol.toUpperCase()) {
+    case 'XSP':
+      return 'XSP ÷10'
+    case 'SPXW':
+      return 'SPXW ×1'
+    default:
+      return symbol
+  }
 }
 
 function formatDteScope(minDte: number, maxDte: number): string {
@@ -135,6 +164,7 @@ export function MarketDataView() {
   const [actionError, setActionError] = useState<string | null>(null)
   const [cancelingJobId, setCancelingJobId] = useState<number | null>(null)
   const [retryingJobId, setRetryingJobId] = useState<number | null>(null)
+  const [syncingSeries, setSyncingSeries] = useState<string | null>(null)
   const [deletingKey, setDeletingKey] = useState<string | null>(null)
   const [confirmDeleteTarget, setConfirmDeleteTarget] = useState<DeleteTarget | null>(null)
 
@@ -209,6 +239,22 @@ export function MarketDataView() {
     },
     onSettled: () => {
       setDeletingKey(null)
+    },
+  })
+
+  const syncIndexClosesMutation = useMutation({
+    mutationFn: (series: string) => api.syncIndexCloses({ series }),
+    onMutate: (series) => {
+      setSyncingSeries(series)
+    },
+    onSuccess: () => {
+      setActionError(null)
+      queryClient.invalidateQueries({ queryKey: queryKeys.marketDataInventory })
+      queryClient.invalidateQueries({ queryKey: queryKeys.marketDataStatus })
+    },
+    onError: (err: Error) => setActionError(err.message),
+    onSettled: () => {
+      setSyncingSeries(null)
     },
   })
 
@@ -435,6 +481,92 @@ export function MarketDataView() {
           </div>
         )}
       </section>
+
+      {/* Section 1.5: Official Index Settlement Closes */}
+      {inv?.index_closes && inv.index_closes.length > 0 && (
+        <section className="rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface)">
+          <div className="px-5 py-3.5 border-b border-(--e-hairline) flex items-center justify-between gap-3">
+            <h3 className="text-base font-medium text-(--e-ink) inline-flex items-center gap-1.5">
+              <span>Index Settlement Closes</span>
+              <InfoTip term="index_settlement_closes" />
+            </h3>
+            <span className="text-xs text-(--e-muted) font-mono-num">indices/daily-close</span>
+          </div>
+
+          <div className="divide-y divide-(--e-hairline)">
+            {inv.index_closes.map((ic: IndexCloseInventory) => {
+              const isSyncing = syncingSeries === ic.series
+              const totalApplicable = ic.covered_days + ic.missing_days
+              const sourceLabels = (ic.sources ?? []).map(formatIndexCloseSource).join(' + ')
+              return (
+                <div
+                  key={ic.series}
+                  className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-(--e-ink)">{ic.label}</span>
+                      <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-mono-num text-(--e-secondary)">
+                        {ic.series}
+                      </span>
+                      {ic.applies_to.map((sym) => (
+                        <span
+                          key={sym}
+                          className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-mono-num text-(--e-muted)"
+                        >
+                          {formatIndexTargetLabel(sym)}
+                        </span>
+                      ))}
+                      {totalApplicable > 0 && ic.missing_days === 0 && (
+                        <span className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-profit)/40 bg-(--e-profit-fill) text-xs font-mono-num text-(--e-profit)">
+                          Calibrated ({ic.covered_days}d)
+                        </span>
+                      )}
+                      {totalApplicable > 0 && ic.missing_days > 0 && (
+                        <span
+                          title={
+                            ic.missing_dates && ic.missing_dates.length > 0
+                              ? `Missing official closes for: ${ic.missing_dates.join(', ')}`
+                              : undefined
+                          }
+                          className="px-1.5 py-0.5 rounded-(--r-sm) border border-(--e-caution)/45 bg-(--e-caution-fill) text-xs font-mono-num text-(--e-caution)"
+                        >
+                          Missing {ic.missing_days}d
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs font-mono-num text-(--e-muted)">
+                      {ic.synced ? (
+                        <>
+                          {ic.min_date} → {ic.max_date} · {ic.trading_days} trading days ·{' '}
+                          {formatBytes(ic.bytes)}
+                          {sourceLabels ? ` · ${sourceLabels}` : ''}
+                        </>
+                      ) : (
+                        'Not synced · 0DTE H2E settlement falls back to 15:59 Put-Call Parity'
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={() => syncIndexClosesMutation.mutate(ic.series)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) text-xs font-medium text-(--e-ink) hover:border-(--e-hairline-strong) disabled:opacity-50 transition-colors shrink-0"
+                  >
+                    {isSyncing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isSyncing ? 'Syncing…' : 'Sync'}</span>
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Section 2: Cached Inventory */}
       <section className="space-y-4">

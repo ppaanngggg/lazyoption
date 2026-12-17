@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"lazyoption/internal/domain"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/store"
 )
@@ -266,6 +267,18 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64, opts ...Tra
 		}
 	}
 
+	var officialCloseByDate map[string]float64
+	if series, scale, ok := domain.SettlementCloseMapping(tg.Symbol); ok {
+		if rows, rErr := cache.ReadIndexDailyCloses(series); rErr == nil && len(rows) > 0 {
+			officialCloseByDate = make(map[string]float64, len(rows))
+			for _, r := range rows {
+				if r.Date != "" && r.Close > 0 {
+					officialCloseByDate[r.Date] = marketdata.ScaleIndexClose(r.Close, scale)
+				}
+			}
+		}
+	}
+
 	for day := startDay; !day.After(endDay); day = day.AddDate(0, 0, 1) {
 		dateStr := day.Format("2006-01-02")
 		bars, err := cache.ReadUnderlyingBars(tg.Symbol, dateStr)
@@ -276,6 +289,9 @@ func (s *Service) GetExperimentTradeGroupTrack(expID, groupID int64, opts ...Tra
 			continue
 		}
 		sort.Slice(bars, func(i, j int) bool { return bars[i].TsNs < bars[j].TsNs })
+		if officialClose := officialCloseByDate[dateStr]; officialClose > 0 {
+			bars = marketdata.CalibrateIndexClosingBar(dateStr, bars, officialClose)
+		}
 
 		rawQuotes, err := cache.ReadOptionExpirationQuotes(tg.Symbol, dateStr, tg.Expiration)
 		if err != nil {

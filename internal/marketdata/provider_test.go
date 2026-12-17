@@ -9,9 +9,10 @@ import (
 )
 
 type memCacheStore struct {
-	bars   map[string][]UnderlyingBar
-	quotes map[string][]OptionQuote
-	defs   map[string][]OptionDefinition
+	bars        map[string][]UnderlyingBar
+	quotes      map[string][]OptionQuote
+	defs        map[string][]OptionDefinition
+	indexCloses map[string][]IndexDailyClose
 }
 
 func (m *memCacheStore) Name() string { return "mem" }
@@ -47,6 +48,27 @@ func (m *memCacheStore) ReadOptionExpirationQuotes(symbol, date, exp string) ([]
 	return append([]OptionQuote(nil), m.quotes[symbol+"|"+date+"|"+exp]...), nil
 }
 func (m *memCacheStore) ListOptionExpirations(string, string) ([]string, error) { return nil, nil }
+func (m *memCacheStore) WriteIndexDailyCloses(series string, rows []IndexDailyClose) (int64, error) {
+	if m.indexCloses == nil {
+		m.indexCloses = make(map[string][]IndexDailyClose)
+	}
+	cp := make([]IndexDailyClose, len(rows))
+	copy(cp, rows)
+	m.indexCloses[NormalizeSymbol(series)] = cp
+	return int64(len(cp)), nil
+}
+func (m *memCacheStore) ReadIndexDailyCloses(series string) ([]IndexDailyClose, error) {
+	if m.indexCloses == nil {
+		return nil, nil
+	}
+	rows, ok := m.indexCloses[NormalizeSymbol(series)]
+	if !ok {
+		return nil, nil
+	}
+	cp := make([]IndexDailyClose, len(rows))
+	copy(cp, rows)
+	return cp, nil
+}
 func (m *memCacheStore) ListTimestamps(time.Time, time.Time) ([]time.Time, error) {
 	return nil, nil
 }
@@ -421,5 +443,103 @@ func TestReplayProvider_OptionDefinitionsMinPriceIncrement_And_UnderlyingSnapsho
 	chain, err := prov.GetOptionChain(ctx, "MELI", "2026-12-18")
 	if err != nil || len(chain) != 1 || chain[0].MinPriceIncrement != 0.05 || chain[0].PennyProgram {
 		t.Fatalf("expected MinPriceIncrement=0.05 and PennyProgram=false on chain, got %+v err=%v", chain, err)
+	}
+}
+
+func TestReplayProvider_OfficialIndexCloseCalibration_ZeroLookahead(t *testing.T) {
+	loc := NYLocation()
+	// Regular session: 2026-11-02 (Monday), 15:59 bar covers [15:59, 16:00).
+	t1558 := time.Date(2026, 11, 2, 15, 58, 0, 0, loc)
+	t1559 := time.Date(2026, 11, 2, 15, 59, 0, 0, loc)
+	t1600 := time.Date(2026, 11, 2, 16, 0, 0, 0, loc)
+
+	// Half-day early close: 2026-11-27 (Friday after Thanksgiving), closes 13:00 ET -> 12:59 bar.
+	tHalf1259 := time.Date(2026, 11, 27, 12, 59, 0, 0, loc)
+	tHalf1300 := time.Date(2026, 11, 27, 13, 0, 0, 0, loc)
+
+	cache := &memCacheStore{
+		bars: map[string][]UnderlyingBar{
+			"XSP|2026-11-02": {
+				{TsNs: t1558.UnixNano(), Open: 600.10, High: 600.10, Low: 600.10, Close: 600.10},
+				{TsNs: t1559.UnixNano(), Open: 600.15, High: 600.15, Low: 600.15, Close: 600.15},
+			},
+			// SPXW missing 15:59 bar -> must synthesize 15:59 bar with Open=prevClose, Close=official.
+			"SPXW|2026-11-02": {
+				{TsNs: t1558.UnixNano(), Open: 6001.00, High: 6001.00, Low: 6001.00, Close: 6001.00},
+			},
+			// AM-settled SPX must NOT be calibrated with PM close.
+			"SPX|2026-11-02": {
+				{TsNs: t1559.UnixNano(), Open: 6001.50, High: 6001.50, Low: 6001.50, Close: 6001.50},
+			},
+			"XSP|2026-11-27": {
+				{TsNs: tHalf1259.UnixNano(), Open: 605.20, High: 605.20, Low: 605.20, Close: 605.20},
+			},
+		},
+		indexCloses: map[string][]IndexDailyClose{
+			"SP500": {
+				{Date: "2026-10-30", Close: 5980.25, Source: "fred"},
+				{Date: "2026-11-02", Close: 5996.50, Source: "fred"},
+				{Date: "2026-11-27", Close: 6048.80, Source: "fred"},
+			},
+		},
+	}
+
+	ctx := context.Background()
+	clock := domain.NewClock(t1559)
+	prov := NewReplayProvider(cache, clock)
+
+	// At 15:59:00 ET (before close): zero lookahead -> must return causal parity Open (600.15), NOT 599.65!
+	q1559, err := prov.GetQuotes(ctx, []string{"XSP", "SPXW", "SPX"})
+	if err != nil {
+		t.Fatalf("GetQuotes at 15:59: %v", err)
+	}
+	if q1559["XSP"] != 600.15 {
+		t.Fatalf("XSP at 15:59 = %v, want causal parity 600.15 (no lookahead)", q1559["XSP"])
+	}
+	if q1559["SPXW"] != 6001.00 {
+		t.Fatalf("SPXW at 15:59 = %v, want causal prior bar 6001.00 (no lookahead)", q1559["SPXW"])
+	}
+	if q1559["SPX"] != 6001.50 {
+		t.Fatalf("SPX at 15:59 = %v, want 6001.50", q1559["SPX"])
+	}
+
+	// PriorClose for 2026-11-02 must resolve from SP500 (2026-10-30 = 5980.25) even though 2026-10-30 has no 1m bars.
+	snaps, err := prov.GetUnderlyingSnapshots(ctx, []string{"XSP", "SPXW"})
+	if err != nil {
+		t.Fatalf("GetUnderlyingSnapshots at 15:59: %v", err)
+	}
+	if snaps["XSP"].PriorClose != 598.025 {
+		t.Fatalf("XSP PriorClose = %v, want 598.025", snaps["XSP"].PriorClose)
+	}
+	if snaps["SPXW"].PriorClose != 5980.25 {
+		t.Fatalf("SPXW PriorClose = %v, want 5980.25", snaps["SPXW"].PriorClose)
+	}
+
+	// At 16:00:00 ET (settlement): XSP = 599.65, SPXW = 5996.50, SPX untouched = 6001.50.
+	clock.Set(t1600)
+	q1600, err := prov.GetQuotes(ctx, []string{"XSP", "SPXW", "SPX"})
+	if err != nil {
+		t.Fatalf("GetQuotes at 16:00: %v", err)
+	}
+	if q1600["XSP"] != 599.65 {
+		t.Fatalf("XSP at 16:00 = %v, want official 599.65", q1600["XSP"])
+	}
+	if q1600["SPXW"] != 5996.50 {
+		t.Fatalf("SPXW at 16:00 = %v, want official 5996.50", q1600["SPXW"])
+	}
+	if q1600["SPX"] != 6001.50 {
+		t.Fatalf("SPX (AM-settled) at 16:00 = %v, want untouched 6001.50", q1600["SPX"])
+	}
+
+	// Early close day (2026-11-27, 13:00 ET): 12:59 stays causal 605.20, 13:00 settles at 604.88.
+	clock.Set(tHalf1259)
+	qHalfBefore, err := prov.GetQuotes(ctx, []string{"XSP"})
+	if err != nil || qHalfBefore["XSP"] != 605.20 {
+		t.Fatalf("XSP half-day 12:59 = (%v, %v), want 605.20", qHalfBefore["XSP"], err)
+	}
+	clock.Set(tHalf1300)
+	qHalfClose, err := prov.GetQuotes(ctx, []string{"XSP"})
+	if err != nil || qHalfClose["XSP"] != 604.88 {
+		t.Fatalf("XSP half-day 13:00 = (%v, %v), want 604.88", qHalfClose["XSP"], err)
 	}
 }

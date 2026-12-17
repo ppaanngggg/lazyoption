@@ -51,6 +51,9 @@ func setupTestServer(t *testing.T) (*server.Server, store.Store) {
 				return nil, fmt.Errorf("%w: unsupported historical market data source %q", app.ErrInvalidInput, cfg.Provider)
 			}
 		},
+		IndexCloseFetcher: &fakeHTTPIndexCloseFetcher{
+			rows: []marketdata.IndexDailyClose{{Date: "2026-11-02", Close: 6001.50, Source: "fred"}},
+		},
 	})
 	srv, err := server.New(svc)
 	if err != nil {

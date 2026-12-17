@@ -89,6 +89,7 @@ type Service struct {
 	cacheStore          marketdata.CacheStore
 	cacheStoreFactory   CacheStoreFactory
 	sourceFactory       marketdata.SourceFactory
+	indexCloseFetcher   marketdata.IndexCloseFetcher
 	customSourceFactory bool
 	databentoBaseURL    string
 	dataDir             string
@@ -111,6 +112,7 @@ type Options struct {
 	TradingBrokerFactory    broker.TradingBrokerFactory
 	CacheStoreFactory       CacheStoreFactory
 	HistoricalSourceFactory marketdata.SourceFactory
+	IndexCloseFetcher       marketdata.IndexCloseFetcher
 }
 
 // New constructs a configured Service.
@@ -154,6 +156,7 @@ func New(st store.Store, cfg *settings.Manager, opts ...Options) *Service {
 		events:            NewEventBus(),
 		cacheStoreFactory: opt.CacheStoreFactory,
 		sourceFactory:     opt.HistoricalSourceFactory,
+		indexCloseFetcher: opt.IndexCloseFetcher,
 		dataDir:           dataDir,
 		expSem:            make(chan struct{}, DefaultMaxConcurrentExperiments),
 		expCancels:        make(map[int64]context.CancelFunc),
@@ -341,6 +344,11 @@ func (s *Service) SetCacheStoreFactory(fn CacheStoreFactory) {
 func (s *Service) SetHistoricalSourceFactory(fn marketdata.SourceFactory) {
 	s.sourceFactory = fn
 	s.customSourceFactory = fn != nil
+}
+
+// SetIndexCloseFetcher overrides the official index daily close fetcher (intended for tests).
+func (s *Service) SetIndexCloseFetcher(f marketdata.IndexCloseFetcher) {
+	s.indexCloseFetcher = f
 }
 
 func (s *Service) openCacheStore() (marketdata.CacheStore, error) {

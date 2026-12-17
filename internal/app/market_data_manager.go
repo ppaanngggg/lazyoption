@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"sync"
@@ -683,5 +684,58 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 		return
 	}
 
+	// Best-effort free sync of official PM-settlement index closes (e.g. SP500 for XSP/SPXW)
+	// whenever any cached trading day in this download range is not yet covered.
+	m.maybeAutoSyncIndexCloses(ctx, cache, job.Symbols, dates, job.FromDate)
+
 	finish("completed", "", fmt.Sprintf("Download #%d completed (%d days downloaded, %d cached)", job.ID, job.CompletedUnits, job.SkippedUnits))
+}
+
+func (m *MarketDataManager) maybeAutoSyncIndexCloses(ctx context.Context, cache marketdata.CacheStore, symbols, dates []string, jobFromDate string) {
+	if m.svc == nil || m.svc.indexCloseFetcher == nil || len(symbols) == 0 || len(dates) == 0 {
+		return
+	}
+	seriesToSyms := make(map[string][]string)
+	for _, sym := range symbols {
+		if series, _, ok := domain.SettlementCloseMapping(sym); ok {
+			seriesToSyms[series] = append(seriesToSyms[series], sym)
+		}
+	}
+	if len(seriesToSyms) == 0 {
+		return
+	}
+	nineYearsAgo := time.Now().In(nyLocation()).AddDate(-9, 0, 0).Format("2006-01-02")
+	for series, syms := range seriesToSyms {
+		existing, _ := cache.ReadIndexDailyCloses(series)
+		closeMap := make(map[string]float64, len(existing))
+		for _, r := range existing {
+			if r.Date != "" && r.Close > 0 {
+				closeMap[r.Date] = r.Close
+			}
+		}
+		needsSync := len(closeMap) == 0
+		if !needsSync {
+			for _, sym := range syms {
+				for _, d := range dates {
+					if cache.HasUnderlying(sym, d) && closeMap[d] <= 0 {
+						needsSync = true
+						break
+					}
+				}
+				if needsSync {
+					break
+				}
+			}
+		}
+		if !needsSync {
+			continue
+		}
+		req := SyncIndexClosesInput{Series: series}
+		if jobFromDate != "" && jobFromDate < nineYearsAgo {
+			req.FromDate = jobFromDate
+		}
+		if _, err := m.svc.SyncIndexCloses(ctx, req); err != nil {
+			log.Printf("market data manager: auto-sync %s official closes failed (non-fatal): %v", series, err)
+		}
+	}
 }

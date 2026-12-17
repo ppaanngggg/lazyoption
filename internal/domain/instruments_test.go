@@ -14,12 +14,14 @@ func TestLookupInstrument(t *testing.T) {
 			input:  "XSP",
 			wantOK: true,
 			wantMeta: InstrumentMeta{
-				Symbol:          "XSP",
-				IsIndex:         true,
-				CashSettled:     true,
-				European:        true,
-				SettlementStyle: "PM",
-				StrikeStep:      1.0,
+				Symbol:                "XSP",
+				IsIndex:               true,
+				CashSettled:           true,
+				European:              true,
+				SettlementStyle:       "PM",
+				StrikeStep:            1.0,
+				SettlementCloseSeries: "SP500",
+				SettlementCloseScale:  0.1,
 			},
 			wantIndex: true,
 			wantCash:  true,
@@ -28,12 +30,14 @@ func TestLookupInstrument(t *testing.T) {
 			input:  "  xsp \t",
 			wantOK: true,
 			wantMeta: InstrumentMeta{
-				Symbol:          "XSP",
-				IsIndex:         true,
-				CashSettled:     true,
-				European:        true,
-				SettlementStyle: "PM",
-				StrikeStep:      1.0,
+				Symbol:                "XSP",
+				IsIndex:               true,
+				CashSettled:           true,
+				European:              true,
+				SettlementStyle:       "PM",
+				StrikeStep:            1.0,
+				SettlementCloseSeries: "SP500",
+				SettlementCloseScale:  0.1,
 			},
 			wantIndex: true,
 			wantCash:  true,
@@ -56,12 +60,14 @@ func TestLookupInstrument(t *testing.T) {
 			input:  "spxw",
 			wantOK: true,
 			wantMeta: InstrumentMeta{
-				Symbol:          "SPXW",
-				IsIndex:         true,
-				CashSettled:     true,
-				European:        true,
-				SettlementStyle: "PM",
-				StrikeStep:      5.0,
+				Symbol:                "SPXW",
+				IsIndex:               true,
+				CashSettled:           true,
+				European:              true,
+				SettlementStyle:       "PM",
+				StrikeStep:            5.0,
+				SettlementCloseSeries: "SP500",
+				SettlementCloseScale:  1.0,
 			},
 			wantIndex: true,
 			wantCash:  true,
@@ -94,5 +100,38 @@ func TestLookupInstrument(t *testing.T) {
 		if cash := IsCashSettledIndex(tc.input); cash != tc.wantCash {
 			t.Errorf("IsCashSettledIndex(%q) = %v, want %v", tc.input, cash, tc.wantCash)
 		}
+	}
+}
+
+func TestSettlementCloseMapping(t *testing.T) {
+	tests := []struct {
+		sym        string
+		wantSeries string
+		wantScale  float64
+		wantOK     bool
+	}{
+		{"XSP", "SP500", 0.1, true},
+		{"  xsp ", "SP500", 0.1, true},
+		{"SPXW", "SP500", 1.0, true},
+		{"spxw", "SP500", 1.0, true},
+		{"SPX", "", 0, false},
+		{"SPY", "", 0, false},
+		{"", "", 0, false},
+	}
+	for _, tc := range tests {
+		ser, scale, ok := SettlementCloseMapping(tc.sym)
+		if ser != tc.wantSeries || scale != tc.wantScale || ok != tc.wantOK {
+			t.Errorf("SettlementCloseMapping(%q) = (%q, %v, %v), want (%q, %v, %v)",
+				tc.sym, ser, scale, ok, tc.wantSeries, tc.wantScale, tc.wantOK)
+		}
+	}
+
+	known := KnownIndexCloseSeries()
+	if len(known) != 1 || known[0] != "SP500" {
+		t.Fatalf("KnownIndexCloseSeries() = %v, want [SP500]", known)
+	}
+	syms := PMIndexSymbolsForSeries("sp500")
+	if len(syms) != 2 || syms[0] != "SPXW" || syms[1] != "XSP" {
+		t.Fatalf("PMIndexSymbolsForSeries(sp500) = %v, want [SPXW XSP]", syms)
 	}
 }

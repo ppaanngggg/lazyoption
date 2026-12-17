@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 
+	"lazyoption/internal/domain"
 	"lazyoption/internal/marketdata"
 )
 
@@ -72,6 +73,18 @@ func (s *Service) loadBenchmarkSeries(symbol string, dates []string) benchmarkSe
 		return res
 	}
 
+	var officialCloseByDate map[string]float64
+	if series, scale, ok := domain.SettlementCloseMapping(sym); ok {
+		if rows, rErr := cs.ReadIndexDailyCloses(series); rErr == nil && len(rows) > 0 {
+			officialCloseByDate = make(map[string]float64, len(rows))
+			for _, r := range rows {
+				if r.Date != "" && r.Close > 0 {
+					officialCloseByDate[r.Date] = marketdata.ScaleIndexClose(r.Close, scale)
+				}
+			}
+		}
+	}
+
 	var basePrice float64
 	var prevClose float64
 	for _, d := range dates {
@@ -81,6 +94,9 @@ func (s *Service) loadBenchmarkSeries(symbol string, dates []string) benchmarkSe
 		bars, err := cs.ReadUnderlyingBars(sym, d)
 		if err != nil || len(bars) == 0 {
 			continue
+		}
+		if officialClose := officialCloseByDate[d]; officialClose > 0 {
+			bars = marketdata.CalibrateIndexClosingBar(d, bars, officialClose)
 		}
 		openPx, closePx := extractSessionOpenClose(bars)
 		if closePx <= 0 {

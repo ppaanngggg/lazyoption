@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -316,4 +317,30 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	if badSync.Code != http.StatusBadRequest {
 		t.Fatalf("POST /api/market-data/index-closes/sync invalid series = %d, want 400", badSync.Code)
 	}
+
+	// Happy-path index close sync + inventory reflection.
+	okSync := doJSON(t, h, http.MethodPost, "/api/market-data/index-closes/sync", map[string]any{})
+	if okSync.Code != http.StatusOK {
+		t.Fatalf("POST /api/market-data/index-closes/sync = %d %s, want 200", okSync.Code, okSync.Body.String())
+	}
+	var syncRes app.SyncIndexClosesResult
+	if err := json.Unmarshal(okSync.Body.Bytes(), &syncRes); err != nil || syncRes.Series != "SP500" || syncRes.TotalDays != 1 {
+		t.Fatalf("unexpected syncRes: %+v err=%v", syncRes, err)
+	}
+	invRec := doJSON(t, h, http.MethodGet, "/api/market-data/inventory", nil)
+	if invRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/market-data/inventory = %d", invRec.Code)
+	}
+	var inv marketdata.Inventory
+	if err := json.Unmarshal(invRec.Body.Bytes(), &inv); err != nil || len(inv.IndexCloses) == 0 || !inv.IndexCloses[0].Synced {
+		t.Fatalf("expected synced SP500 in inventory, got %+v err=%v", inv.IndexCloses, err)
+	}
+}
+
+type fakeHTTPIndexCloseFetcher struct {
+	rows []marketdata.IndexDailyClose
+}
+
+func (f *fakeHTTPIndexCloseFetcher) FetchIndexDailyCloses(_ context.Context, _, _, _ string) ([]marketdata.IndexDailyClose, error) {
+	return f.rows, nil
 }

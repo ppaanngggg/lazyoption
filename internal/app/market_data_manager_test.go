@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"lazyoption/internal/broker"
+	"lazyoption/internal/broker/sim"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/settings"
 	"lazyoption/internal/store"
@@ -446,5 +449,256 @@ func TestMarketDataManager_SynthesizesHistoricalIndexBarsFromOPRA(t *testing.T) 
 	}
 	if bars[0].Close < 600.45 || bars[0].Close > 600.55 {
 		t.Fatalf("synthesized XSP spot = %.4f, want ~600.50", bars[0].Close)
+	}
+}
+
+type fakeIndexCloseFetcher struct {
+	rows []marketdata.IndexDailyClose
+	err  error
+}
+
+func (f *fakeIndexCloseFetcher) FetchIndexDailyCloses(_ context.Context, _, _, _ string) ([]marketdata.IndexDailyClose, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	cp := make([]marketdata.IndexDailyClose, len(f.rows))
+	copy(cp, f.rows)
+	return cp, nil
+}
+
+func TestSyncIndexCloses_MergePriorityAndInventory(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	cfgMgr, err := settings.NewManager(st)
+	if err != nil {
+		t.Fatalf("settings.NewManager: %v", err)
+	}
+	svc := New(st, cfgMgr, defaultTestServiceOptions(t.TempDir()))
+	evCh, unsub := svc.events.Subscribe(16)
+	defer unsub()
+
+	// Seed an authoritative FRED close for 2026-10-30.
+	svc.SetIndexCloseFetcher(&fakeIndexCloseFetcher{
+		rows: []marketdata.IndexDailyClose{
+			{Date: "2026-10-30", Close: 5980.25, Source: "fred"},
+			{Date: "2026-11-02", Close: 6001.10, Source: "yahoo"},
+		},
+	})
+	res1, err := svc.SyncIndexCloses(context.Background(), SyncIndexClosesInput{})
+	if err != nil {
+		t.Fatalf("SyncIndexCloses 1: %v", err)
+	}
+	if res1.Series != "SP500" || res1.TotalDays != 2 || res1.MinDate != "2026-10-30" || res1.MaxDate != "2026-11-02" {
+		t.Fatalf("unexpected res1: %+v", res1)
+	}
+
+	// Verify SSE event published.
+	select {
+	case ev := <-evCh:
+		if ev.Topic != TopicMarketData || ev.Action != "index_closes_synced" {
+			t.Fatalf("unexpected SSE event: %+v", ev)
+		}
+	default:
+		t.Fatal("expected TopicMarketData index_closes_synced SSE event")
+	}
+
+	// Second sync: Yahoo tries to overwrite Oct 30 (must NOT downgrade FRED), FRED upgrades Nov 2.
+	svc.SetIndexCloseFetcher(&fakeIndexCloseFetcher{
+		rows: []marketdata.IndexDailyClose{
+			{Date: "2026-10-30", Close: 5999.99, Source: "yahoo"},
+			{Date: "2026-11-02", Close: 6001.50, Source: "fred"},
+		},
+	})
+	res2, err := svc.SyncIndexCloses(context.Background(), SyncIndexClosesInput{Series: "sp500"})
+	if err != nil {
+		t.Fatalf("SyncIndexCloses 2: %v", err)
+	}
+	if res2.TotalDays != 2 {
+		t.Fatalf("res2.TotalDays = %d, want 2", res2.TotalDays)
+	}
+
+	cache, _ := svc.openCacheStore()
+	got, err := cache.ReadIndexDailyCloses("SP500")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("ReadIndexDailyCloses = (%+v, %v)", got, err)
+	}
+	if got[0].Close != 5980.25 || got[0].Source != "fred" {
+		t.Fatalf("Oct 30 FRED row was downgraded: %+v", got[0])
+	}
+	if got[1].Close != 6001.50 || got[1].Source != "fred" {
+		t.Fatalf("Nov 2 was not upgraded to FRED: %+v", got[1])
+	}
+
+	// Filtered inventory for XSP includes SP500; for SPY excludes SP500.
+	invXSP, err := svc.GetMarketDataInventory("XSP")
+	if err != nil || len(invXSP.IndexCloses) != 1 || !invXSP.IndexCloses[0].Synced {
+		t.Fatalf("GetMarketDataInventory(XSP) index_closes = %+v, err=%v", invXSP.IndexCloses, err)
+	}
+	invSPY, err := svc.GetMarketDataInventory("SPY")
+	if err != nil || len(invSPY.IndexCloses) != 0 {
+		t.Fatalf("GetMarketDataInventory(SPY) index_closes = %+v, want empty", invSPY.IndexCloses)
+	}
+}
+
+func TestMarketDataManager_AutoSyncIndexClosesOnXSPDownload(t *testing.T) {
+	loc := marketdata.NYLocation()
+	t0930 := time.Date(2026, 11, 19, 9, 30, 0, 0, loc).UnixNano()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path == "/v0/metadata.get_cost" {
+			_, _ = w.Write([]byte("0.00"))
+			return
+		}
+		ds := r.Form.Get("dataset")
+		schema := r.Form.Get("schema")
+		switch {
+		case ds == "OPRA.PILLAR" && schema == "definition":
+			_, _ = w.Write([]byte(
+				`{"hd":{"instrument_id":1},"raw_symbol":"XSP   261119C00600000","instrument_class":"C","strike_price":"600.0","unit_of_measure_qty":"100","min_price_increment":"0.01"}` + "\n" +
+					`{"hd":{"instrument_id":2},"raw_symbol":"XSP   261119P00600000","instrument_class":"P","strike_price":"600.0","unit_of_measure_qty":"100","min_price_increment":"0.01"}` + "\n",
+			))
+		case ds == "OPRA.PILLAR" && schema == "cbbo-1m":
+			_, _ = w.Write([]byte(
+				fmt.Sprintf(`{"ts_recv":"%d","symbol":"XSP   261119C00600000","levels":[{"bid_px":"1.40","ask_px":"1.50","bid_sz":10,"ask_sz":10}]}`, t0930) + "\n" +
+					fmt.Sprintf(`{"ts_recv":"%d","symbol":"XSP   261119P00600000","levels":[{"bid_px":"0.90","ask_px":"1.00","bid_sz":10,"ask_sz":10}]}`, t0930) + "\n",
+			))
+		default:
+			http.Error(w, "unexpected", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Success path: downloading XSP automatically syncs SP500.parquet.
+	st1, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st1.Close()
+	cfg1, _ := settings.NewManager(st1)
+	svc1 := New(st1, cfg1, defaultTestServiceOptions(t.TempDir()))
+	svc1.SetDatabentoBaseURL(srv.URL)
+	svc1.SetIndexCloseFetcher(&fakeIndexCloseFetcher{
+		rows: []marketdata.IndexDailyClose{{Date: "2026-11-19", Close: 6005.50, Source: "fred"}},
+	})
+	job1, err := svc1.mdManager.EnsureRangeBlocking(context.Background(), CreateMarketDataJobInput{
+		Provider: "databento", APIKey: "db-test", Symbols: []string{"XSP"},
+		FromDate: "2026-11-19", ToDate: "2026-11-19", MinDTE: 0, MaxDTE: 0, Concurrency: 1, Source: "test",
+	})
+	if err != nil || job1.Status != "completed" {
+		t.Fatalf("job1 = (%+v, %v), want completed", job1, err)
+	}
+	cache1, _ := svc1.openCacheStore()
+	closes1, err := cache1.ReadIndexDailyCloses("SP500")
+	if err != nil || len(closes1) != 1 || closes1[0].Close != 6005.50 {
+		t.Fatalf("expected auto-synced SP500 close 6005.50, got (%+v, %v)", closes1, err)
+	}
+
+	// 2. Non-fatal error path: index close fetcher failure must NOT fail the Databento download job.
+	st2, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st2.Close()
+	cfg2, _ := settings.NewManager(st2)
+	svc2 := New(st2, cfg2, defaultTestServiceOptions(t.TempDir()))
+	svc2.SetDatabentoBaseURL(srv.URL)
+	svc2.SetIndexCloseFetcher(&fakeIndexCloseFetcher{err: fmt.Errorf("fred unreachable")})
+	job2, err := svc2.mdManager.EnsureRangeBlocking(context.Background(), CreateMarketDataJobInput{
+		Provider: "databento", APIKey: "db-test", Symbols: []string{"XSP"},
+		FromDate: "2026-11-19", ToDate: "2026-11-19", MinDTE: 0, MaxDTE: 0, Concurrency: 1, Source: "test",
+	})
+	if err != nil || job2.Status != "completed" {
+		t.Fatalf("expected non-fatal auto-sync failure, got job2 = (%+v, %v)", job2, err)
+	}
+}
+
+func TestReplayProvider_0DTE_H2E_PinRiskCashSettlement(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	cfg, _ := settings.NewManager(st)
+	svc := New(st, cfg, defaultTestServiceOptions(t.TempDir()))
+	cache, err := svc.openCacheStore()
+	if err != nil {
+		t.Fatalf("openCacheStore: %v", err)
+	}
+
+	loc := marketdata.NYLocation()
+	t1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc)
+	t1559 := time.Date(2026, 11, 2, 15, 59, 0, 0, loc)
+	t1600 := time.Date(2026, 11, 2, 16, 0, 0, 0, loc)
+
+	// 15:59 parity bar is 600.15 (OTM for 600P), while official SP500 close is 5996.50 (XSP = 599.65, ITM by $0.35).
+	if _, err := cache.WriteUnderlyingBars("XSP", "2026-11-02", []marketdata.UnderlyingBar{
+		{TsNs: t1000.UnixNano(), Open: 601.00, High: 601.00, Low: 601.00, Close: 601.00},
+		{TsNs: t1559.UnixNano(), Open: 600.15, High: 600.15, Low: 600.15, Close: 600.15},
+	}); err != nil {
+		t.Fatalf("WriteUnderlyingBars: %v", err)
+	}
+	putSym := "XSP   261102P00600000"
+	if _, err := cache.WriteOptionExpirationQuotes("XSP", "2026-11-02", "2026-11-02", []marketdata.OptionQuote{
+		{TsRecvNs: t1000.UnixNano(), RawSymbol: putSym, OptionType: "put", Strike: 600, Bid: 1.00, Ask: 1.10},
+	}); err != nil {
+		t.Fatalf("WriteOptionExpirationQuotes: %v", err)
+	}
+	if _, err := cache.WriteIndexDailyCloses("SP500", []marketdata.IndexDailyClose{
+		{Date: "2026-11-02", Close: 5996.50, Source: "fred"},
+	}); err != nil {
+		t.Fatalf("WriteIndexDailyCloses: %v", err)
+	}
+
+	ctx := context.Background()
+	clock := domain.NewClock(t1000)
+	prov := marketdata.NewReplayProvider(cache, clock)
+	simBroker := sim.New(clock, prov, sim.Config{InitialCash: 100000, CommissionPerContract: 0})
+
+	// Sell 1x XSP 0DTE 600P @ market (fills at $1.00 bid = +$100 cash).
+	if _, err := simBroker.PlaceOrder(ctx, "sim", broker.OrderRequest{
+		Symbol: "XSP", Class: "option", OrderType: "market", Duration: "day",
+		Legs: []broker.OrderLeg{{OptionSymbol: putSym, Action: "sell_to_open", Quantity: 1}},
+	}); err != nil {
+		t.Fatalf("PlaceOrder: %v", err)
+	}
+	if _, err := simBroker.Step(ctx, t1000); err != nil {
+		t.Fatalf("Step 10:00: %v", err)
+	}
+
+	// At 15:59 ET: zero lookahead — quote must still be parity 600.15, and position must NOT be settled yet.
+	clock.Set(t1559)
+	q1559, err := prov.GetQuotes(ctx, []string{"XSP"})
+	if err != nil || q1559["XSP"] != 600.15 {
+		t.Fatalf("GetQuotes(15:59) = (%v, %v), want 600.15", q1559["XSP"], err)
+	}
+	if _, err := simBroker.Step(ctx, t1559); err != nil {
+		t.Fatalf("Step 15:59: %v", err)
+	}
+	if !simBroker.HasOpenPositions() {
+		t.Fatal("expected position still open at 15:59 ET")
+	}
+
+	// At 16:00 ET: cash-settles at exact official XSP close 599.65 -> $0.35 intrinsic ($35 debit), net realized P&L = +$65.
+	clock.Set(t1600)
+	if _, err := simBroker.Step(ctx, t1600); err != nil {
+		t.Fatalf("Step 16:00: %v", err)
+	}
+	if simBroker.HasOpenPositions() {
+		t.Fatal("expected 0DTE position settled at 16:00 ET")
+	}
+	spot, _, _, ok := simBroker.SettlementInfo(putSym)
+	if !ok || spot != 599.65 {
+		t.Fatalf("SettlementInfo = (spot=%v, ok=%v), want (599.65, true)", spot, ok)
+	}
+	sum := simBroker.Summary(ctx)
+	if sum.RealizedPL != 65.0 {
+		t.Fatalf("RealizedPL = %.2f, want 65.00 (+$100 credit - $35 intrinsic)", sum.RealizedPL)
 	}
 }

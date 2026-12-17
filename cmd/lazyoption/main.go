@@ -20,6 +20,7 @@ import (
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/marketdata/parquet"
 	databentosrc "lazyoption/internal/marketdata/sources/databento"
+	indexclosesrc "lazyoption/internal/marketdata/sources/indexclose"
 	mcpserver "lazyoption/internal/mcp"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/server"
@@ -72,6 +73,7 @@ func main() {
 				return nil, fmt.Errorf("%w: unsupported historical market data source %q", app.ErrInvalidInput, cfg.Provider)
 			}
 		},
+		IndexCloseFetcher: indexclosesrc.New(indexclosesrc.Config{}),
 	})
 	srv, err := server.New(svc)
 	if err != nil {

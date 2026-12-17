@@ -264,6 +264,11 @@ export const GLOSSARY = {
     description:
       'Read-only broker account credentials used to fetch live option quotes for scanning and exit monitoring. Never used to place orders.',
   },
+  index_settlement_closes: {
+    title: 'Official Index Settlement Closes',
+    description:
+      'Free official S&P 500 daily closing prices (FRED SP500 primary, Yahoo Finance ^GSPC fallback) stored in data/market/indices/daily-close/SP500.parquet. Calibrates the 16:00 ET (13:00 ET early close) settlement price for PM-settled index backtests (XSP ÷ 10, SPXW × 1) with zero intraday lookahead.',
+  },
   auto_execute: {
     title: 'Auto Execution',
     description:

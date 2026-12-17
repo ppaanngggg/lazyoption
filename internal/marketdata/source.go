@@ -35,3 +35,8 @@ type SourceConfig struct {
 
 // SourceFactory resolves a HistoricalSource from SourceConfig.
 type SourceFactory func(cfg SourceConfig) (HistoricalSource, error)
+
+// IndexCloseFetcher retrieves official daily closing prices for a canonical index series (e.g. "SP500").
+type IndexCloseFetcher interface {
+	FetchIndexDailyCloses(ctx context.Context, series, fromDate, toDate string) ([]IndexDailyClose, error)
+}

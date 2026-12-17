@@ -51,6 +51,12 @@ func (f *fakeBenchmarkCacheStore) ReadOptionExpirationQuotes(symbol, date, expir
 func (f *fakeBenchmarkCacheStore) ListOptionExpirations(symbol, date string) ([]string, error) {
 	return nil, nil
 }
+func (f *fakeBenchmarkCacheStore) WriteIndexDailyCloses(series string, rows []marketdata.IndexDailyClose) (int64, error) {
+	return 0, nil
+}
+func (f *fakeBenchmarkCacheStore) ReadIndexDailyCloses(series string) ([]marketdata.IndexDailyClose, error) {
+	return nil, nil
+}
 func (f *fakeBenchmarkCacheStore) ListSymbols() ([]string, error) { return nil, nil }
 func (f *fakeBenchmarkCacheStore) ListTimestamps(from, to time.Time) ([]time.Time, error) {
 	return nil, nil

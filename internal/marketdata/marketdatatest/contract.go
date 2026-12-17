@@ -147,4 +147,68 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) market
 			t.Fatalf("Stats after Clear = (%+v, %v), want Exists=false", stAfter, err)
 		}
 	})
+
+	t.Run("IndexDailyCloses", func(t *testing.T) {
+		cs := newStore(t)
+		loc := marketdata.NYLocation()
+
+		// Missing series returns nil, nil and appears as unsynced in Inventory.
+		if rows, err := cs.ReadIndexDailyCloses("SP500"); err != nil || rows != nil {
+			t.Fatalf("ReadIndexDailyCloses(missing) = (%+v, %v), want (nil, nil)", rows, err)
+		}
+		inv0, err := cs.Inventory()
+		if err != nil || len(inv0.IndexCloses) == 0 || inv0.IndexCloses[0].Series != "SP500" || inv0.IndexCloses[0].Synced {
+			t.Fatalf("Inventory before sync = (%+v, %v)", inv0.IndexCloses, err)
+		}
+
+		// Seed two XSP complete days: one covered by SP500, one missing.
+		t1 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc).UnixNano()
+		t2 := time.Date(2026, 11, 3, 10, 0, 0, 0, loc).UnixNano()
+		for _, tc := range []struct {
+			date string
+			ts   int64
+		}{{"2026-11-02", t1}, {"2026-11-03", t2}} {
+			_, _ = cs.WriteUnderlyingBars("XSP", tc.date, []marketdata.UnderlyingBar{{TsNs: tc.ts, Close: 600}})
+			_, _ = cs.WriteOptionExpirationQuotes("XSP", tc.date, tc.date, []marketdata.OptionQuote{{TsRecvNs: tc.ts, RawSymbol: "XSP   261102P00600000", OptionType: "put", Strike: 600, Bid: 1, Ask: 1.1}})
+		}
+
+		// Write unsorted + duplicate rows; store must deduplicate and sort ascending.
+		sz, err := cs.WriteIndexDailyCloses("sp500", []marketdata.IndexDailyClose{
+			{Date: "2026-11-02", Close: 6001.25, Source: "yahoo"},
+			{Date: "2026-10-30", Close: 5980.50, Source: "fred"},
+			{Date: "2026-11-02", Close: 6001.50, Source: "fred"},
+		})
+		if err != nil || sz <= 0 {
+			t.Fatalf("WriteIndexDailyCloses = (%d, %v)", sz, err)
+		}
+		got, err := cs.ReadIndexDailyCloses("SP500")
+		if err != nil || len(got) != 2 || got[0].Date != "2026-10-30" || got[1].Date != "2026-11-02" || got[1].Close != 6001.50 || got[1].Source != "fred" {
+			t.Fatalf("ReadIndexDailyCloses = (%+v, %v)", got, err)
+		}
+
+		inv1, err := cs.Inventory()
+		if err != nil || len(inv1.IndexCloses) == 0 {
+			t.Fatalf("Inventory after sync = (%+v, %v)", inv1, err)
+		}
+		ic := inv1.IndexCloses[0]
+		if !ic.Synced || ic.MinDate != "2026-10-30" || ic.MaxDate != "2026-11-02" || ic.TradingDays != 2 || ic.CoveredDays != 1 || ic.MissingDays != 1 || len(ic.MissingDates) != 1 || ic.MissingDates[0] != "2026-11-03" {
+			t.Fatalf("unexpected IndexCloseInventory: %+v", ic)
+		}
+
+		// DeletePartitions for XSP must preserve shared SP500 index closes.
+		if _, err := cs.DeletePartitions("XSP", "", ""); err != nil {
+			t.Fatalf("DeletePartitions(XSP): %v", err)
+		}
+		if still, err := cs.ReadIndexDailyCloses("SP500"); err != nil || len(still) != 2 {
+			t.Fatalf("expected SP500 preserved after DeletePartitions(XSP), got (%+v, %v)", still, err)
+		}
+
+		// Clear removes everything including SP500.
+		if err := cs.Clear(); err != nil {
+			t.Fatalf("Clear: %v", err)
+		}
+		if after, err := cs.ReadIndexDailyCloses("SP500"); err != nil || after != nil {
+			t.Fatalf("expected nil SP500 after Clear, got (%+v, %v)", after, err)
+		}
+	})
 }

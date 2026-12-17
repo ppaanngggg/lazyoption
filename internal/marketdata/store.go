@@ -23,6 +23,10 @@ type CacheStore interface {
 	ReadOptionExpirationQuotes(symbol, date, expiration string) ([]OptionQuote, error)
 	ListOptionExpirations(symbol, date string) ([]string, error)
 
+	// Official index daily closing prices (e.g. series="SP500").
+	WriteIndexDailyCloses(series string, rows []IndexDailyClose) (int64, error)
+	ReadIndexDailyCloses(series string) ([]IndexDailyClose, error)
+
 	// Discovery, inventory, and cleanup.
 	ListSymbols() ([]string, error)
 	ListTimestamps(from, to time.Time) ([]time.Time, error)

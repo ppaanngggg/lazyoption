@@ -165,14 +165,40 @@ type SymbolInventory struct {
 	Months          []MonthInventory `json:"months"`
 }
 
+// IndexDailyClose represents a single official daily closing value for a reference index series
+// (e.g. "SP500" from FRED or Yahoo Finance ^GSPC) stored in data/market/indices/daily-close/<SERIES>.parquet.
+type IndexDailyClose struct {
+	Date   string  `parquet:"date" json:"date"`
+	Close  float64 `parquet:"close" json:"close"`
+	Source string  `parquet:"source" json:"source"` // "fred" or "yahoo"
+}
+
+// IndexCloseInventory summarizes cached official daily closing prices for one index reference series.
+type IndexCloseInventory struct {
+	Series       string   `json:"series"`
+	Label        string   `json:"label"`
+	AppliesTo    []string `json:"applies_to"`
+	Synced       bool     `json:"synced"`
+	MinDate      string   `json:"min_date,omitempty"`
+	MaxDate      string   `json:"max_date,omitempty"`
+	TradingDays  int      `json:"trading_days"`
+	Bytes        int64    `json:"bytes"`
+	Sources      []string `json:"sources,omitempty"`
+	UpdatedAt    string   `json:"updated_at,omitempty"`
+	CoveredDays  int      `json:"covered_days"`
+	MissingDays  int      `json:"missing_days"`
+	MissingDates []string `json:"missing_dates,omitempty"`
+}
+
 // Inventory provides a detailed, gap-aware inventory across all cached symbols and months.
 type Inventory struct {
-	RootDir           string            `json:"root_dir"`
-	TotalBytes        int64             `json:"total_bytes"`
-	TotalSymbols      int               `json:"total_symbols"`
-	TotalCompleteDays int               `json:"total_complete_days"`
-	TotalOptionFiles  int               `json:"total_option_files"`
-	Symbols           []SymbolInventory `json:"symbols"`
+	RootDir           string                `json:"root_dir"`
+	TotalBytes        int64                 `json:"total_bytes"`
+	TotalSymbols      int                   `json:"total_symbols"`
+	TotalCompleteDays int                   `json:"total_complete_days"`
+	TotalOptionFiles  int                   `json:"total_option_files"`
+	Symbols           []SymbolInventory     `json:"symbols"`
+	IndexCloses       []IndexCloseInventory `json:"index_closes"`
 }
 
 // DeleteResult summarizes targeted partition deletion.

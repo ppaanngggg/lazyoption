@@ -54,6 +54,12 @@ type marketDataDeleteInput struct {
 	ToDate   string `json:"to_date,omitempty" jsonschema:"Optional inclusive end date YYYY-MM-DD"`
 }
 
+type marketDataIndexClosesSyncInput struct {
+	Series   string `json:"series,omitempty" jsonschema:"Official index daily close series to sync (default SP500; used for XSP ÷10 and SPXW ×1 PM-settlement calibration)"`
+	FromDate string `json:"from_date,omitempty" jsonschema:"Optional start date YYYY-MM-DD (omit to fetch full available 10-year FRED history plus latest completed session)"`
+	ToDate   string `json:"to_date,omitempty" jsonschema:"Optional end date YYYY-MM-DD"`
+}
+
 func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "market_data_status",
@@ -69,7 +75,7 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "market_data_inventory",
-		Description: "Inspect the gap-aware local Parquet cache inventory grouped by symbol, contiguous coverage ranges, monthly breakdown, DTE coverage (min_dte/max_dte and dte_buckets: 0DTE, 1-7D, 8-45D, 46D+), and exact disk usage. Pass symbol to filter to one underlying.",
+		Description: "Inspect the gap-aware local Parquet cache inventory grouped by symbol, contiguous coverage ranges, monthly breakdown, DTE coverage (min_dte/max_dte and dte_buckets: 0DTE, 1-7D, 8-45D, 46D+), official index settlement closes coverage (index_closes for SP500 -> XSP/SPXW, including missing settlement days), and exact disk usage. Pass symbol to filter to one underlying.",
 		Annotations: readOnlyAnn("Market Data Inventory", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in marketDataInventoryInput) (*mcp.CallToolResult, marketdata.Inventory, error) {
 		inv, err := svc.GetMarketDataInventory(in.Symbol)
@@ -171,6 +177,25 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 		})
 		if err != nil {
 			return nil, app.DownloadMarketDataResult{}, wrapToolError("market_data_download", err)
+		}
+		return nil, res, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "market_data_index_closes_sync",
+		Description: "Sync free, keyless official index daily closing prices (FRED SP500 primary with Yahoo Finance ^GSPC fallback) into data/market/indices/daily-close/SP500.parquet to calibrate exact 16:00 ET PM-settlement prices for XSP (÷10) and SPXW (×1) 0DTE H2E backtests without re-downloading OPRA options.",
+		InputSchema: schemaWithEnums[marketDataIndexClosesSyncInput](map[string][]any{
+			"series": {"SP500"},
+		}),
+		Annotations: writeAnn("Sync Official Index Daily Closes", true, true),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in marketDataIndexClosesSyncInput) (*mcp.CallToolResult, app.SyncIndexClosesResult, error) {
+		res, err := svc.SyncIndexCloses(ctx, app.SyncIndexClosesInput{
+			Series:   in.Series,
+			FromDate: in.FromDate,
+			ToDate:   in.ToDate,
+		})
+		if err != nil {
+			return nil, app.SyncIndexClosesResult{}, wrapToolError("market_data_index_closes_sync", err)
 		}
 		return nil, res, nil
 	})

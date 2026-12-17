@@ -48,6 +48,8 @@ type ReplayProvider struct {
 	pennyBySym        map[string]bool
 	priorCloseByDay   map[string]float64
 	lastSpot          map[string]float64
+	indexClosesLoaded map[string]bool
+	indexClosesBySer  map[string]map[string]float64
 }
 
 var (
@@ -76,6 +78,8 @@ func NewReplayProvider(cache CacheStore, clock *domain.Clock) *ReplayProvider {
 		pennyBySym:        make(map[string]bool),
 		priorCloseByDay:   make(map[string]float64),
 		lastSpot:          make(map[string]float64),
+		indexClosesLoaded: make(map[string]bool),
+		indexClosesBySer:  make(map[string]map[string]float64),
 	}
 }
 
@@ -165,6 +169,30 @@ func (p *ReplayProvider) IsPennyProgram(symbol string) (bool, bool) {
 	return v, ok
 }
 
+func (p *ReplayProvider) lookupOfficialIndexClose(sym, dateStr string) (float64, bool) {
+	series, scale, ok := domain.SettlementCloseMapping(sym)
+	if !ok || p.cache == nil {
+		return 0, false
+	}
+	if !p.indexClosesLoaded[series] {
+		p.indexClosesLoaded[series] = true
+		if rows, err := p.cache.ReadIndexDailyCloses(series); err == nil && len(rows) > 0 {
+			m := make(map[string]float64, len(rows))
+			for _, r := range rows {
+				if r.Date != "" && r.Close > 0 {
+					m[r.Date] = r.Close
+				}
+			}
+			p.indexClosesBySer[series] = m
+		}
+	}
+	raw, found := p.indexClosesBySer[series][dateStr]
+	if !found || raw <= 0 {
+		return 0, false
+	}
+	return ScaleIndexClose(raw, scale), true
+}
+
 func (p *ReplayProvider) loadUnderlyingBars(sym, dateStr string) ([]UnderlyingBar, error) {
 	if err := p.ensureDate(dateStr); err != nil {
 		return nil, err
@@ -178,6 +206,9 @@ func (p *ReplayProvider) loadUnderlyingBars(sym, dateStr string) ([]UnderlyingBa
 	}
 	if len(bars) > 1 {
 		sort.Slice(bars, func(i, j int) bool { return bars[i].TsNs < bars[j].TsNs })
+	}
+	if officialClose, ok := p.lookupOfficialIndexClose(sym, dateStr); ok {
+		bars = CalibrateIndexClosingBar(dateStr, bars, officialClose)
 	}
 	p.underlyingBars[sym] = bars
 	p.loadedUnderlying[sym] = true
@@ -370,6 +401,10 @@ func (p *ReplayProvider) resolvePriorRegularClose(sym string, nowET time.Time, d
 			continue
 		}
 		prevDateStr := prevDay.Format("2006-01-02")
+		if officialClose, ok := p.lookupOfficialIndexClose(sym, prevDateStr); ok {
+			priorClose = officialClose
+			break
+		}
 		if !p.cache.HasUnderlying(sym, prevDateStr) {
 			continue
 		}
@@ -434,6 +469,11 @@ func (p *ReplayProvider) GetIntradayBars(_ context.Context, symbol string, from,
 		bars, err = p.cache.ReadUnderlyingBars(sym, dateStr)
 		if err == nil && len(bars) > 1 {
 			sort.Slice(bars, func(i, j int) bool { return bars[i].TsNs < bars[j].TsNs })
+		}
+		if err == nil {
+			if officialClose, ok := p.lookupOfficialIndexClose(sym, dateStr); ok {
+				bars = CalibrateIndexClosingBar(dateStr, bars, officialClose)
+			}
 		}
 	}
 	if err != nil {

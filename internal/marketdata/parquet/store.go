@@ -11,13 +11,15 @@ import (
 
 	pq "github.com/parquet-go/parquet-go"
 
+	"lazyoption/internal/domain"
 	"lazyoption/internal/marketdata"
 )
 
 const (
-	subdirEquitiesOHLCV = "equities/ohlcv-1m"
-	subdirOpraCBBO      = "opra/cbbo-1m"
-	subdirOpraDefs      = "opra/definitions"
+	subdirEquitiesOHLCV     = "equities/ohlcv-1m"
+	subdirOpraCBBO          = "opra/cbbo-1m"
+	subdirOpraDefs          = "opra/definitions"
+	subdirIndicesDailyClose = "indices/daily-close"
 )
 
 type partitionFile struct {
@@ -76,6 +78,19 @@ func (s *Store) optionDefinitionsPath(symbol, date string) string {
 func (s *Store) optionExpirationPath(symbol, date, expiration string) string {
 	fname := fmt.Sprintf("exp=%s.parquet", expiration)
 	return filepath.Join(s.RootDir, subdirOpraCBBO, "symbol="+marketdata.NormalizeSymbol(symbol), monthOfDate(date), date, fname)
+}
+
+func (s *Store) indexDailyClosePath(series string) (string, error) {
+	norm := marketdata.NormalizeSymbol(series)
+	if norm == "" {
+		return "", fmt.Errorf("index close series is required")
+	}
+	for _, r := range norm {
+		if !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return "", fmt.Errorf("invalid index close series %q", series)
+		}
+	}
+	return filepath.Join(s.RootDir, subdirIndicesDailyClose, norm+".parquet"), nil
 }
 
 func hasRegularFile(path string) bool {
@@ -202,6 +217,45 @@ func (s *Store) ReadOptionExpirationQuotes(symbol, date, expiration string) ([]m
 		return nil, nil
 	}
 	return readFile[marketdata.OptionQuote](p)
+}
+
+func (s *Store) WriteIndexDailyCloses(series string, rows []marketdata.IndexDailyClose) (int64, error) {
+	p, err := s.indexDailyClosePath(series)
+	if err != nil {
+		return 0, err
+	}
+	byDate := make(map[string]marketdata.IndexDailyClose, len(rows))
+	for _, r := range rows {
+		date := strings.TrimSpace(r.Date)
+		if date == "" || r.Close <= 0 {
+			continue
+		}
+		if _, pErr := time.Parse("2006-01-02", date); pErr != nil {
+			continue
+		}
+		byDate[date] = marketdata.IndexDailyClose{
+			Date:   date,
+			Close:  r.Close,
+			Source: strings.ToLower(strings.TrimSpace(r.Source)),
+		}
+	}
+	clean := make([]marketdata.IndexDailyClose, 0, len(byDate))
+	for _, r := range byDate {
+		clean = append(clean, r)
+	}
+	sort.Slice(clean, func(i, j int) bool { return clean[i].Date < clean[j].Date })
+	return writeAtomicZstd(p, clean)
+}
+
+func (s *Store) ReadIndexDailyCloses(series string) ([]marketdata.IndexDailyClose, error) {
+	p, err := s.indexDailyClosePath(series)
+	if err != nil {
+		return nil, err
+	}
+	if !hasRegularFile(p) {
+		return nil, nil
+	}
+	return readFile[marketdata.IndexDailyClose](p)
 }
 
 func (s *Store) ListOptionExpirations(symbol, date string) ([]string, error) {
@@ -496,6 +550,13 @@ func (s *Store) Stats() (marketdata.Stats, error) {
 	for _, f := range defFiles {
 		st.TotalBytes += f.Size
 	}
+	for _, series := range domain.KnownIndexCloseSeries() {
+		if p, pErr := s.indexDailyClosePath(series); pErr == nil {
+			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+				st.TotalBytes += info.Size()
+			}
+		}
+	}
 
 	for sym := range symSet {
 		st.Symbols = append(st.Symbols, sym)
@@ -508,8 +569,9 @@ func (s *Store) Stats() (marketdata.Stats, error) {
 
 func (s *Store) Inventory() (marketdata.Inventory, error) {
 	inv := marketdata.Inventory{
-		RootDir: s.RootDir,
-		Symbols: []marketdata.SymbolInventory{},
+		RootDir:     s.RootDir,
+		Symbols:     []marketdata.SymbolInventory{},
+		IndexCloses: []marketdata.IndexCloseInventory{},
 	}
 
 	undFiles, err := s.listFilesInRange(subdirEquitiesOHLCV, "", "")
@@ -701,6 +763,90 @@ func (s *Store) Inventory() (marketdata.Inventory, error) {
 		inv.Symbols = append(inv.Symbols, si)
 	}
 	inv.TotalSymbols = len(inv.Symbols)
+
+	// Build official index daily close inventory (e.g. SP500 for XSP/SPXW PM settlement).
+	completeDatesBySym := make(map[string]map[string]struct{}, len(bySym))
+	for sym, daysMap := range bySym {
+		for dt, agg := range daysMap {
+			if agg.hasUnd && agg.optCount > 0 {
+				if completeDatesBySym[sym] == nil {
+					completeDatesBySym[sym] = make(map[string]struct{})
+				}
+				completeDatesBySym[sym][dt] = struct{}{}
+			}
+		}
+	}
+	for _, series := range domain.KnownIndexCloseSeries() {
+		appliesTo := domain.PMIndexSymbolsForSeries(series)
+		entry := marketdata.IndexCloseInventory{
+			Series:    series,
+			Label:     marketdata.IndexCloseSeriesLabel(series),
+			AppliesTo: appliesTo,
+		}
+		closeByDate := make(map[string]float64)
+		if p, pErr := s.indexDailyClosePath(series); pErr == nil {
+			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+				entry.Bytes = info.Size()
+				entry.UpdatedAt = info.ModTime().UTC().Format(time.RFC3339)
+				inv.TotalBytes += info.Size()
+				if rows, rErr := readFile[marketdata.IndexDailyClose](p); rErr == nil && len(rows) > 0 {
+					sort.Slice(rows, func(i, j int) bool { return rows[i].Date < rows[j].Date })
+					entry.Synced = true
+					entry.TradingDays = len(rows)
+					entry.MinDate = rows[0].Date
+					entry.MaxDate = rows[len(rows)-1].Date
+					srcSet := make(map[string]struct{})
+					for _, r := range rows {
+						if r.Date != "" && r.Close > 0 {
+							closeByDate[r.Date] = r.Close
+						}
+						if r.Source != "" {
+							srcSet[r.Source] = struct{}{}
+						}
+					}
+					if len(srcSet) > 0 {
+						sources := make([]string, 0, len(srcSet))
+						for src := range srcSet {
+							sources = append(sources, src)
+						}
+						sort.Strings(sources)
+						entry.Sources = sources
+					}
+				}
+			}
+		}
+
+		applicableDatesSet := make(map[string]struct{})
+		for _, sym := range appliesTo {
+			for dt := range completeDatesBySym[sym] {
+				applicableDatesSet[dt] = struct{}{}
+			}
+		}
+		if len(applicableDatesSet) > 0 {
+			appDates := make([]string, 0, len(applicableDatesSet))
+			for dt := range applicableDatesSet {
+				appDates = append(appDates, dt)
+			}
+			sort.Strings(appDates)
+			var missing []string
+			for _, dt := range appDates {
+				if closeByDate[dt] > 0 {
+					entry.CoveredDays++
+				} else {
+					entry.MissingDays++
+					missing = append(missing, dt)
+				}
+			}
+			if len(missing) > 5 {
+				missing = missing[len(missing)-5:]
+			}
+			if len(missing) > 0 {
+				entry.MissingDates = missing
+			}
+		}
+		inv.IndexCloses = append(inv.IndexCloses, entry)
+	}
+
 	return inv, nil
 }
 
