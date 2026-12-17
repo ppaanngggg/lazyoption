@@ -1,0 +1,491 @@
+package alpaca
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestAlpacaClient_IndexSpotParity_ColdHotAndFallback(t *testing.T) {
+	loc := alpacaNYLocation()
+	// 2026-12-17 10:00:00 ET -> 6 hours until 16:00 ET close on 2026-12-17.
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	expDate := "2026-12-17"
+	expClose := time.Date(2026, 12, 17, 16, 0, 0, 0, loc)
+
+	var (
+		mu                  sync.Mutex
+		stockSnapshotCalls  int
+		contractsCalls      int
+		fullChainCalls      int
+		specificSnapCalls   int
+		lastSpecificSymbols []string
+		// Simulated true spot & quote generator state.
+		simSpot          = 696.40
+		hotOneSidedEmpty = false
+	)
+
+	// Helper to synthesize option bid/ask around true spot S such that:
+	// cMid - pMid = (S - K) / exp(r*T)
+	// => K + exp(r*T)*(cMid - pMid) == S exactly.
+	makeQuote := func(optType string, strike, spot, tYears float64) (float64, float64) {
+		expRT := math.Exp(indexParityRiskFreeRate * tYears)
+		diff := (spot - strike) / expRT
+		// Add a realistic time value floor so both call and put have positive bids.
+		tv := 1.20
+		var mid float64
+		if optType == "call" {
+			if diff < 0 {
+				mid = tv
+			} else {
+				mid = tv + diff
+			}
+		} else {
+			if diff > 0 {
+				mid = tv
+			} else {
+				mid = tv - diff
+			}
+		}
+		return math.Round((mid-0.05)*10000) / 10000, math.Round((mid+0.05)*10000) / 10000
+	}
+
+	tradingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v2/options/contracts" {
+			t.Fatalf("unexpected trading request: %s %s", r.Method, r.URL.String())
+		}
+		mu.Lock()
+		contractsCalls++
+		curSpot := simSpot
+		mu.Unlock()
+
+		// Expiration discovery call (no exact expiration_date)
+		if r.URL.Query().Get("expiration_date") == "" {
+			_, _ = w.Write([]byte(`{
+				"option_contracts": [
+					{"expiration_date":"2026-12-16"},
+					{"expiration_date":"2026-12-18"},
+					{"expiration_date":"2026-12-17"}
+				],
+				"next_page_token": null
+			}`))
+			return
+		}
+
+		// Chain contract list for 2026-12-17 around curSpot (plus one-sided & far strikes)
+		base := math.Floor(curSpot)
+		strikes := []float64{base - 5, base - 1, base, base + 1, base + 2, base + 5}
+		type item struct {
+			Symbol           string `json:"symbol"`
+			UnderlyingSymbol string `json:"underlying_symbol"`
+			Type             string `json:"type"`
+			StrikePrice      string `json:"strike_price"`
+			ExpirationDate   string `json:"expiration_date"`
+		}
+		var list []item
+		expDay, _ := time.ParseInLocation("2006-01-02", expDate, loc)
+		for _, k := range strikes {
+			list = append(list,
+				item{
+					Symbol:           formatCompactOCC("XSP", expDay, "C", k),
+					UnderlyingSymbol: "XSP",
+					Type:             "call",
+					StrikePrice:      fmt.Sprintf("%.2f", k),
+					ExpirationDate:   expDate,
+				},
+				item{
+					Symbol:           formatCompactOCC("XSP", expDay, "P", k),
+					UnderlyingSymbol: "XSP",
+					Type:             "put",
+					StrikePrice:      fmt.Sprintf("%.2f", k),
+					ExpirationDate:   expDate,
+				},
+			)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"option_contracts": list,
+			"next_page_token":  nil,
+		})
+	}))
+	defer tradingSrv.Close()
+
+	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v2/stocks/snapshots":
+			mu.Lock()
+			stockSnapshotCalls++
+			mu.Unlock()
+			t.Errorf("MUST NOT call /v2/stocks/snapshots for XSP, got query=%s", r.URL.RawQuery)
+			w.WriteHeader(http.StatusNotFound)
+			return
+
+		case r.URL.Path == "/v1beta1/options/snapshots/XSP":
+			mu.Lock()
+			fullChainCalls++
+			curSpot := simSpot
+			curNow := now
+			mu.Unlock()
+
+			tYears := math.Max(0, expClose.Sub(curNow).Seconds()) / (365.0 * 86400.0)
+			base := math.Floor(curSpot)
+			expDay, _ := time.ParseInLocation("2006-01-02", expDate, loc)
+
+			snaps := make(map[string]any)
+			// Closest 2 strikes: base and base+1 -> exact parity at curSpot
+			for _, k := range []float64{base, base + 1} {
+				cb, ca := makeQuote("call", k, curSpot, tYears)
+				pb, pa := makeQuote("put", k, curSpot, tYears)
+				snaps[formatCompactOCC("XSP", expDay, "C", k)] = map[string]any{"latestQuote": map[string]any{"bp": cb, "ap": ca}}
+				snaps[formatCompactOCC("XSP", expDay, "P", k)] = map[string]any{"latestQuote": map[string]any{"bp": pb, "ap": pa}}
+			}
+			// One-sided strike at base-1 (bid=0 on call -> must be ignored even though near ATM)
+			snaps[formatCompactOCC("XSP", expDay, "C", base-1)] = map[string]any{"latestQuote": map[string]any{"bp": 0.0, "ap": 2.50}}
+			snaps[formatCompactOCC("XSP", expDay, "P", base-1)] = map[string]any{"latestQuote": map[string]any{"bp": 0.50, "ap": 0.60}}
+			// Missing put quote at base+2 (only call present -> must be ignored)
+			snaps[formatCompactOCC("XSP", expDay, "C", base+2)] = map[string]any{"latestQuote": map[string]any{"bp": 0.40, "ap": 0.50}}
+			// Far strikes (base-5, base+5) with skewed parity (+3.0 error) to prove only top 2 ATM pairs are averaged!
+			for _, k := range []float64{base - 5, base + 5} {
+				cb, ca := makeQuote("call", k, curSpot+3.0, tYears)
+				pb, pa := makeQuote("put", k, curSpot+3.0, tYears)
+				snaps[formatCompactOCC("XSP", expDay, "C", k)] = map[string]any{"latestQuote": map[string]any{"bp": cb, "ap": ca}}
+				snaps[formatCompactOCC("XSP", expDay, "P", k)] = map[string]any{"latestQuote": map[string]any{"bp": pb, "ap": pa}}
+			}
+
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"snapshots":       snaps,
+				"next_page_token": nil,
+			})
+
+		case r.URL.Path == "/v1beta1/options/snapshots":
+			symsParam := r.URL.Query().Get("symbols")
+			syms := strings.Split(symsParam, ",")
+			sort.Strings(syms)
+
+			mu.Lock()
+			specificSnapCalls++
+			lastSpecificSymbols = syms
+			curSpot := simSpot
+			curNow := now
+			emptyMode := hotOneSidedEmpty
+			mu.Unlock()
+
+			tYears := math.Max(0, expClose.Sub(curNow).Seconds()) / (365.0 * 86400.0)
+			snaps := make(map[string]any)
+			for _, occ := range syms {
+				_, _, optType, strike, err := parseOCCSymbol(occ)
+				if err != nil {
+					t.Fatalf("bad OCC symbol %q: %v", occ, err)
+				}
+				if emptyMode {
+					snaps[occ] = map[string]any{"latestQuote": map[string]any{"bp": 0.0, "ap": 1.00}}
+					continue
+				}
+				b, a := makeQuote(optType, strike, curSpot, tYears)
+				snaps[occ] = map[string]any{"latestQuote": map[string]any{"bp": b, "ap": a}}
+			}
+
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"snapshots":       snaps,
+				"next_page_token": nil,
+			})
+
+		default:
+			t.Fatalf("unexpected data request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	defer dataSrv.Close()
+
+	c := NewClientWithBaseURLs(tradingSrv.URL, dataSrv.URL, "PK", "SEC", nil)
+	c.nowFunc = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	ctx := context.Background()
+
+	// --- 1. Cold start: uses full chain, picks top 2 ATM pairs, 0 stock snapshot calls ---
+	snaps, err := c.GetUnderlyingSnapshots(ctx, []string{"XSP"})
+	if err != nil {
+		t.Fatalf("cold-start GetUnderlyingSnapshots(XSP): %v", err)
+	}
+	if math.Abs(snaps["XSP"].Price-696.40) > 1e-3 {
+		t.Fatalf("cold-start XSP price = %.6f, want ~696.40", snaps["XSP"].Price)
+	}
+	mu.Lock()
+	if stockSnapshotCalls != 0 || contractsCalls != 2 || fullChainCalls != 1 || specificSnapCalls != 0 {
+		t.Fatalf("cold-start calls mismatch: stock=%d contracts=%d fullChain=%d specific=%d", stockSnapshotCalls, contractsCalls, fullChainCalls, specificSnapCalls)
+	}
+	mu.Unlock()
+
+	// --- 1b. Within snapshotTTL (5s): returns cached value with 0 extra calls ---
+	mu.Lock()
+	now = now.Add(2 * time.Second)
+	mu.Unlock()
+	snapsCached, err := c.GetUnderlyingSnapshots(ctx, []string{"XSP"})
+	if err != nil {
+		t.Fatalf("cached GetUnderlyingSnapshots(XSP): %v", err)
+	}
+	if math.Abs(snapsCached["XSP"].Price-696.40) > 1e-3 {
+		t.Fatalf("cached XSP price = %.6f, want ~696.40", snapsCached["XSP"].Price)
+	}
+	mu.Lock()
+	if fullChainCalls != 1 || specificSnapCalls != 0 {
+		t.Fatalf("expected 0 extra calls while within snapshotTTL, got fullChain=%d specific=%d", fullChainCalls, specificSnapCalls)
+	}
+	mu.Unlock()
+
+	// --- 2. Hot path after snapshotTTL (5s) expires: requests ONLY 4 OCC contracts ---
+	mu.Lock()
+	now = now.Add(4 * time.Second) // total +6s (> 5s snapshotTTL & contractsTTL, < 20s chainTTL)
+	simSpot = 696.85
+	mu.Unlock()
+
+	snapsHot, err := c.GetUnderlyingSnapshots(ctx, []string{"XSP"})
+	if err != nil {
+		t.Fatalf("hot-path GetUnderlyingSnapshots(XSP): %v", err)
+	}
+	if math.Abs(snapsHot["XSP"].Price-696.85) > 1e-3 {
+		t.Fatalf("hot-path XSP price = %.6f, want ~696.85", snapsHot["XSP"].Price)
+	}
+	mu.Lock()
+	if stockSnapshotCalls != 0 || contractsCalls != 2 || fullChainCalls != 1 || specificSnapCalls != 1 {
+		t.Fatalf("hot-path calls mismatch: stock=%d contracts=%d fullChain=%d specific=%d", stockSnapshotCalls, contractsCalls, fullChainCalls, specificSnapCalls)
+	}
+	wantFour := []string{
+		"XSP261217C00696000",
+		"XSP261217C00697000",
+		"XSP261217P00696000",
+		"XSP261217P00697000",
+	}
+	if len(lastSpecificSymbols) != 4 {
+		t.Fatalf("hot-path requested %d symbols (%v), want 4", len(lastSpecificSymbols), lastSpecificSymbols)
+	}
+	for i := range wantFour {
+		if lastSpecificSymbols[i] != wantFour[i] {
+			t.Fatalf("hot-path symbols = %v, want %v", lastSpecificSymbols, wantFour)
+		}
+	}
+	mu.Unlock()
+
+	// --- 3. Fallback when spot jumps > 2.5 steps (from 696.85 -> 702.25, delta = 5.4 > 2.5) ---
+	// Still within the initial 20s chainTTL (total +12s), proving stale chain cache is evicted!
+	mu.Lock()
+	now = now.Add(6 * time.Second)
+	simSpot = 702.25
+	mu.Unlock()
+
+	snapsJump, err := c.GetUnderlyingSnapshots(ctx, []string{"XSP"})
+	if err != nil {
+		t.Fatalf("jump-fallback GetUnderlyingSnapshots(XSP): %v", err)
+	}
+	if math.Abs(snapsJump["XSP"].Price-702.25) > 1e-3 {
+		t.Fatalf("jump-fallback XSP price = %.6f, want ~702.25", snapsJump["XSP"].Price)
+	}
+	mu.Lock()
+	if stockSnapshotCalls != 0 || specificSnapCalls != 2 || fullChainCalls != 2 {
+		t.Fatalf("jump-fallback calls mismatch: stock=%d specific=%d fullChain=%d", stockSnapshotCalls, specificSnapCalls, fullChainCalls)
+	}
+	mu.Unlock()
+
+	// --- 3b. Next hot-path call after jump uses new lastIndexSpot (~702.25 -> strikes 702 & 703) ---
+	mu.Lock()
+	now = now.Add(6 * time.Second)
+	simSpot = 702.60
+	mu.Unlock()
+
+	snapsHot2, err := c.GetUnderlyingSnapshots(ctx, []string{"XSP"})
+	if err != nil {
+		t.Fatalf("post-jump hot-path GetUnderlyingSnapshots(XSP): %v", err)
+	}
+	if math.Abs(snapsHot2["XSP"].Price-702.60) > 1e-3 {
+		t.Fatalf("post-jump hot-path XSP price = %.6f, want ~702.60", snapsHot2["XSP"].Price)
+	}
+	mu.Lock()
+	if fullChainCalls != 2 || specificSnapCalls != 3 {
+		t.Fatalf("post-jump hot-path calls mismatch: fullChain=%d specific=%d", fullChainCalls, specificSnapCalls)
+	}
+	wantNewFour := []string{
+		"XSP261217C00702000",
+		"XSP261217C00703000",
+		"XSP261217P00702000",
+		"XSP261217P00703000",
+	}
+	for i := range wantNewFour {
+		if lastSpecificSymbols[i] != wantNewFour[i] {
+			t.Fatalf("post-jump hot-path symbols = %v, want %v", lastSpecificSymbols, wantNewFour)
+		}
+	}
+	mu.Unlock()
+
+	// --- 3c. Fallback when hot-path 4 contracts have one-sided quotes ---
+	mu.Lock()
+	now = now.Add(6 * time.Second)
+	hotOneSidedEmpty = true
+	simSpot = 702.90
+	mu.Unlock()
+
+	snapsFallbackEmpty, err := c.GetUnderlyingSnapshots(ctx, []string{"XSP"})
+	if err != nil {
+		t.Fatalf("one-sided hot fallback GetUnderlyingSnapshots(XSP): %v", err)
+	}
+	if math.Abs(snapsFallbackEmpty["XSP"].Price-702.90) > 1e-3 {
+		t.Fatalf("one-sided hot fallback price = %.6f, want ~702.90", snapsFallbackEmpty["XSP"].Price)
+	}
+	mu.Lock()
+	if fullChainCalls != 3 || specificSnapCalls != 4 {
+		t.Fatalf("one-sided hot fallback calls mismatch: fullChain=%d specific=%d", fullChainCalls, specificSnapCalls)
+	}
+	mu.Unlock()
+}
+
+func TestAlpacaClient_GetUnderlyingSnapshots_MixedStockAndIndex(t *testing.T) {
+	loc := alpacaNYLocation()
+	now := time.Date(2026, 12, 17, 15, 0, 0, 0, loc) // 1 hour to close
+
+	var stockQuery string
+	tradingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v2/options/contracts" {
+			t.Fatalf("unexpected trading path: %s", r.URL.Path)
+		}
+		if r.URL.Query().Get("expiration_date") == "" {
+			_, _ = w.Write([]byte(`{"option_contracts":[{"expiration_date":"2026-12-18"}],"next_page_token":null}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"option_contracts": [
+				{"symbol":"XSP261218C00600000","underlying_symbol":"XSP","type":"call","strike_price":"600.00","expiration_date":"2026-12-18"},
+				{"symbol":"XSP261218P00600000","underlying_symbol":"XSP","type":"put","strike_price":"600.00","expiration_date":"2026-12-18"}
+			],
+			"next_page_token": null
+		}`))
+	}))
+	defer tradingSrv.Close()
+
+	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v2/stocks/snapshots":
+			stockQuery = r.URL.Query().Get("symbols")
+			if strings.Contains(stockQuery, "XSP") {
+				t.Errorf("stock snapshots must NEVER include XSP, got symbols=%s", stockQuery)
+			}
+			_, _ = w.Write([]byte(`{"SPY":{"latestTrade":{"p":601.50},"dailyBar":{"o":600.00,"c":601.50,"vw":600.75},"prevDailyBar":{"c":599.25}}}`))
+		case "/v1beta1/options/snapshots/XSP":
+			// 600 strike: cMid=2.50, pMid=1.50 => diff=1.00 => S = 600 + exp(0.045*T)*1.00
+			_, _ = w.Write([]byte(`{
+				"snapshots": {
+					"XSP261218C00600000": {"latestQuote": {"bp": 2.40, "ap": 2.60}},
+					"XSP261218P00600000": {"latestQuote": {"bp": 1.40, "ap": 1.60}}
+				},
+				"next_page_token": null
+			}`))
+		default:
+			t.Fatalf("unexpected data path: %s", r.URL.Path)
+		}
+	}))
+	defer dataSrv.Close()
+
+	c := NewClientWithBaseURLs(tradingSrv.URL, dataSrv.URL, "PK", "SEC", nil)
+	c.nowFunc = func() time.Time { return now }
+
+	snaps, err := c.GetUnderlyingSnapshots(context.Background(), []string{"SPY", "XSP"})
+	if err != nil {
+		t.Fatalf("GetUnderlyingSnapshots([SPY, XSP]): %v", err)
+	}
+	if stockQuery != "SPY" {
+		t.Fatalf("stock snapshots symbols = %q, want %q", stockQuery, "SPY")
+	}
+	if snaps["SPY"].Price != 601.50 || snaps["SPY"].VWAP != 600.75 {
+		t.Fatalf("unexpected SPY snapshot: %+v", snaps["SPY"])
+	}
+	expClose := time.Date(2026, 12, 18, 16, 0, 0, 0, loc)
+	tYears := expClose.Sub(now).Seconds() / (365.0 * 86400.0)
+	wantXSP := 600.0 + math.Exp(indexParityRiskFreeRate*tYears)*(2.50-1.50)
+	if math.Abs(snaps["XSP"].Price-wantXSP) > 1e-6 {
+		t.Fatalf("XSP price = %.6f, want %.6f", snaps["XSP"].Price, wantXSP)
+	}
+}
+
+func TestAlpacaClient_IndexIntradayBarsAndORB_ZeroHTTPCalls(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		t.Errorf("index symbol must NOT hit Alpaca stock bars API: %s %s", r.Method, r.URL.String())
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	loc := alpacaNYLocation()
+	sessionOpen := time.Date(2026, 12, 17, 9, 30, 0, 0, loc)
+	c.nowFunc = func() time.Time { return sessionOpen.Add(45 * time.Minute) }
+
+	ctx := context.Background()
+	for _, sym := range []string{"XSP", "xsp", "SPX", "SPXW"} {
+		bars, err := c.GetIntradayBars(ctx, sym, sessionOpen, sessionOpen.Add(30*time.Minute))
+		if err != nil || bars != nil {
+			t.Fatalf("GetIntradayBars(%q) = (%v, %v), want (nil, nil)", sym, bars, err)
+		}
+		orb, err := c.GetORBRange(ctx, sym, sessionOpen, 30)
+		if err != nil || orb.Ready {
+			t.Fatalf("GetORBRange(%q) = (%+v, %v), want ({Ready:false}, nil)", sym, orb, err)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected 0 HTTP calls for index bars/ORB, got %d", hits.Load())
+	}
+}
+
+func TestAlpacaClient_GetOptionChain_SkipsUntradableContracts(t *testing.T) {
+	tradingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"option_contracts": [
+				{"symbol":"XSP261218P00600000","underlying_symbol":"XSP","type":"put","strike_price":"600.00","expiration_date":"2026-12-18","tradable":true},
+				{"symbol":"XSP261218P00595000","underlying_symbol":"XSP","type":"put","strike_price":"595.00","expiration_date":"2026-12-18","tradable":false},
+				{"symbol":"XSP261218C00605000","underlying_symbol":"XSP","type":"call","strike_price":"605.00","expiration_date":"2026-12-18"}
+			],
+			"next_page_token": null
+		}`))
+	}))
+	defer tradingSrv.Close()
+
+	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"snapshots": {
+				"XSP261218P00600000": {"latestQuote": {"bp": 2.00, "ap": 2.10}},
+				"XSP261218P00595000": {"latestQuote": {"bp": 1.00, "ap": 1.10}},
+				"XSP261218C00605000": {"latestQuote": {"bp": 1.50, "ap": 1.60}}
+			},
+			"next_page_token": null
+		}`))
+	}))
+	defer dataSrv.Close()
+
+	c := NewClientWithBaseURLs(tradingSrv.URL, dataSrv.URL, "PK", "SEC", nil)
+	chain, err := c.GetOptionChain(context.Background(), "XSP", "2026-12-18")
+	if err != nil {
+		t.Fatalf("GetOptionChain: %v", err)
+	}
+	if len(chain) != 2 {
+		t.Fatalf("expected 2 tradable contracts (skipping tradable:false), got %d: %+v", len(chain), chain)
+	}
+	for _, ct := range chain {
+		if ct.Symbol == "XSP261218P00595000" {
+			t.Fatalf("untradable contract XSP261218P00595000 must be skipped")
+		}
+	}
+}

@@ -172,16 +172,23 @@ export function DownloadJobModal({ sources, onClose, onCreated }: DownloadJobMod
             )}
           </div>
 
-          <label className="block text-sm">
-            <span className="text-(--e-secondary) font-medium">Symbols (comma-separated)</span>
-            <input
-              type="text"
-              value={symbolsText}
-              onChange={(e) => setSymbolsText(e.target.value)}
-              placeholder="SPY, QQQ"
-              className={`${INPUT_CLASS} font-mono-num`}
-            />
-          </label>
+          <div className="space-y-1.5">
+            <label className="block text-sm">
+              <span className="text-(--e-secondary) font-medium">Symbols (comma-separated)</span>
+              <input
+                type="text"
+                value={symbolsText}
+                onChange={(e) => setSymbolsText(e.target.value)}
+                placeholder="SPY, XSP, QQQ"
+                className={`${INPUT_CLASS} font-mono-num`}
+              />
+            </label>
+            <p className="text-xs text-(--e-muted)">
+              Index symbols such as <span className="font-mono-num">XSP</span> download 1m index
+              bars from Databento <span className="font-mono-num">DBIX.CORE</span> and OPRA options
+              from <span className="font-mono-num">OPRA.PILLAR</span>.
+            </p>
+          </div>
 
           <div className="grid grid-cols-2 gap-3">
             <label className="block text-sm">

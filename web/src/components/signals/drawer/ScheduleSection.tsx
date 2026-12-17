@@ -81,7 +81,7 @@ export function ScheduleSection({
             value={symbolsText}
             disabled={readOnly}
             onChange={(e) => onSymbolsTextChange(e.target.value)}
-            placeholder="SPY, QQQ, IWM"
+            placeholder="SPY, XSP, QQQ, IWM"
             className={`${INPUT_CLASS} font-mono-num`}
           />
         </div>

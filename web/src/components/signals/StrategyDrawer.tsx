@@ -19,6 +19,7 @@ import { useBodyScrollLock, useEscapeOverlay } from '../ui/overlayStack'
 import { ConstraintsSection } from './drawer/ConstraintsSection'
 import {
   cloneSpec,
+  findIndexSymbol,
   fromDraft,
   nextUid,
   normalizeAndValidateJsonSpec,
@@ -607,6 +608,7 @@ export function StrategyDrawer({
 
                 <FiltersSection
                   filters={draft.filters}
+                  hasIndexSymbol={Boolean(findIndexSymbol(parseSymbols(symbolsText)))}
                   readOnly={readOnly}
                   onAddFilter={addFilter}
                   onUpdateFilter={updateFilter}

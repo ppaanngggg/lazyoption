@@ -110,6 +110,9 @@ func (s *MarketSnapshot) ORB(windowMin int) ORBLevels {
 
 // VWAP returns the snapshot's direct VWAP when supplied, otherwise computes cumulative intraday VWAP over CompletedBars.
 func (s *MarketSnapshot) VWAP() (float64, bool) {
+	if domain.IsIndexSymbol(s.Symbol) {
+		return 0, false
+	}
 	if s.SnapshotVWAP > 0 {
 		return s.SnapshotVWAP, true
 	}

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"lazyoption/internal/domain"
 )
 
 // StrategySpec is the declarative specification for an option strategy.
@@ -331,6 +333,11 @@ func ValidateSpec(spec StrategySpec) error {
 		case "trend":
 			switch f.Indicator {
 			case "vwap":
+				for _, sym := range spec.Symbols {
+					if domain.IsIndexSymbol(sym) {
+						return fmt.Errorf("filters[%d]: trend indicator vwap is not supported for index symbol %s (indices have no trading volume)", i, sym)
+					}
+				}
 			default:
 				return fmt.Errorf("filters[%d]: invalid trend indicator %q (expected vwap)", i, f.Indicator)
 			}

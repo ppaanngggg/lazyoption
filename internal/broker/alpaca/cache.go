@@ -189,6 +189,7 @@ type marketDataCache struct {
 	optionContracts map[string]cachedOptionQuote
 	orb             map[string]broker.ORBRange
 	pennyBySym      map[string]bool
+	lastIndexSpot   map[string]float64
 	flights         flightGroup
 }
 
@@ -204,6 +205,7 @@ func newMarketDataCache() *marketDataCache {
 		optionContracts: make(map[string]cachedOptionQuote),
 		orb:             make(map[string]broker.ORBRange),
 		pennyBySym:      make(map[string]bool),
+		lastIndexSpot:   make(map[string]float64),
 	}
 }
 

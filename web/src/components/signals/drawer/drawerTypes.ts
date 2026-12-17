@@ -285,6 +285,22 @@ export function normalizeAndValidateJsonSpec(
   }
 }
 
+const INDEX_SYMBOLS = new Set(['XSP', 'SPX', 'SPXW'])
+
+export function isIndexSymbol(symbol: string): boolean {
+  return INDEX_SYMBOLS.has(symbol.trim().toUpperCase())
+}
+
+export function findIndexSymbol(symbols: readonly string[]): string | undefined {
+  for (const sym of symbols) {
+    const normalized = sym.trim().toUpperCase()
+    if (INDEX_SYMBOLS.has(normalized)) {
+      return normalized
+    }
+  }
+  return undefined
+}
+
 const HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
 
 export function validateStrategyForm(name: string, spec: StrategySpec): string | null {
@@ -378,11 +394,19 @@ export function validateStrategyForm(name: string, spec: StrategySpec): string |
     }
   }
 
+  const idxSym = findIndexSymbol(spec.symbols)
   for (let i = 0; i < (spec.filters ?? []).length; i += 1) {
     const f = spec.filters?.[i]
     if (!f) continue
     if (f.type === 'orb' && (f.window_min ?? 0) < 1) {
       return `Filter #${i + 1} (ORB): Window must be at least 1 minute.`
+    }
+    if (
+      idxSym &&
+      f.type === 'trend' &&
+      (!f.indicator || f.indicator.trim().toLowerCase() === 'vwap')
+    ) {
+      return `VWAP trend filter is not supported for index symbol ${idxSym} (indices have no trading volume).`
     }
     if ((f.type === 'gap' || f.type === 'vol_regime') && f.has_min && f.has_max) {
       if ((f.min ?? 0) > (f.max ?? 0)) {

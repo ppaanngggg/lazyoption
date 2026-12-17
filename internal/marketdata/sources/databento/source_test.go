@@ -151,3 +151,106 @@ func TestSource_RetryOn429AndChunking(t *testing.T) {
 		t.Fatalf("chunking failed: quotes=%d chunks=%d err=%v", len(quotes), cbboChunks.Load(), err)
 	}
 }
+
+func TestSource_IndexRoutingAndEntitlementHint(t *testing.T) {
+	loc := marketdata.NYLocation()
+	ts1000 := time.Date(2026, 11, 2, 10, 0, 0, 0, loc).UnixNano()
+
+	type reqRecord struct {
+		path    string
+		dataset string
+		schema  string
+		symbols string
+	}
+	var recorded []reqRecord
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		rec := reqRecord{
+			path:    r.URL.Path,
+			dataset: r.FormValue("dataset"),
+			schema:  r.FormValue("schema"),
+			symbols: r.FormValue("symbols"),
+		}
+		recorded = append(recorded, rec)
+
+		if strings.HasSuffix(r.URL.Path, "/v0/metadata.get_cost") {
+			switch rec.schema {
+			case "ohlcv-1m":
+				_, _ = w.Write([]byte("0.0004"))
+			case "definition":
+				_, _ = w.Write([]byte("0.0150"))
+			default:
+				http.Error(w, "unknown schema", http.StatusBadRequest)
+			}
+			return
+		}
+		switch rec.schema {
+		case "ohlcv-1m":
+			fmt.Fprintf(w, `{"hd":{"ts_event":"%d"},"open":"695.10","high":"696.20","low":"694.80","close":"695.75","volume":"0"}`+"\n", ts1000)
+		case "definition":
+			fmt.Fprintf(w, `{"hd":{"instrument_id":2001},"raw_symbol":"XSP   261102P00690000","instrument_class":"P","strike_price":"690.000000000","unit_of_measure_qty":"100.000000000","min_price_increment":"0.010000000"}`+"\n")
+		default:
+			http.Error(w, "unknown schema", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	src := New(Config{APIKey: "db-test", BaseURL: srv.URL})
+	ctx := context.Background()
+
+	cost, err := src.EstimateUnderlyingDayCost(ctx, "xsp", "2026-11-02")
+	if err != nil || cost != 0.0004 {
+		t.Fatalf("EstimateUnderlyingDayCost(XSP) = (%v, %v)", cost, err)
+	}
+	bars, err := src.FetchUnderlyingDay(ctx, "XSP", "2026-11-02")
+	if err != nil || len(bars) != 1 || bars[0].Close != 695.75 || bars[0].Volume != 0 {
+		t.Fatalf("FetchUnderlyingDay(XSP) = (%+v, %v)", bars, err)
+	}
+	defCost, err := src.EstimateOptionDefinitionsDayCost(ctx, "XSP", "2026-11-02")
+	if err != nil || defCost != 0.0150 {
+		t.Fatalf("EstimateOptionDefinitionsDayCost(XSP) = (%v, %v)", defCost, err)
+	}
+	defs, err := src.FetchOptionDefinitionsDay(ctx, "XSP", "2026-11-02")
+	if err != nil || len(defs) != 1 || defs[0].Strike != 690 {
+		t.Fatalf("FetchOptionDefinitionsDay(XSP) = (%+v, %v)", defs, err)
+	}
+
+	want := []reqRecord{
+		{path: "/v0/metadata.get_cost", dataset: "DBIX.CORE", schema: "ohlcv-1m", symbols: "XSP"},
+		{path: "/v0/timeseries.get_range", dataset: "DBIX.CORE", schema: "ohlcv-1m", symbols: "XSP"},
+		{path: "/v0/metadata.get_cost", dataset: "OPRA.PILLAR", schema: "definition", symbols: "XSP.OPT"},
+		{path: "/v0/timeseries.get_range", dataset: "OPRA.PILLAR", schema: "definition", symbols: "XSP.OPT"},
+	}
+	if len(recorded) != len(want) {
+		t.Fatalf("recorded %d requests (%+v), want %d", len(recorded), recorded, len(want))
+	}
+	for i := range want {
+		if recorded[i] != want[i] {
+			t.Errorf("request[%d] = %+v, want %+v", i, recorded[i], want[i])
+		}
+	}
+
+	// Verify 402 and 403 for index symbols include DBIX.CORE entitlement hint, while SPY does not.
+	for _, code := range []int{http.StatusPaymentRequired, http.StatusForbidden} {
+		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"detail":"dataset not entitled"}`))
+		}))
+		errSrc := New(Config{APIKey: "db-test", BaseURL: errSrv.URL})
+
+		_, fetchErr := errSrc.FetchUnderlyingDay(ctx, "XSP", "2026-11-02")
+		if fetchErr == nil || !strings.Contains(fetchErr.Error(), "DBIX.CORE") {
+			t.Errorf("FetchUnderlyingDay(XSP) HTTP %d err = %v, want DBIX.CORE hint", code, fetchErr)
+		}
+		_, costErr := errSrc.EstimateUnderlyingDayCost(ctx, "XSP", "2026-11-02")
+		if costErr == nil || !strings.Contains(costErr.Error(), "DBIX.CORE") {
+			t.Errorf("EstimateUnderlyingDayCost(XSP) HTTP %d err = %v, want DBIX.CORE hint", code, costErr)
+		}
+		_, spyErr := errSrc.FetchUnderlyingDay(ctx, "SPY", "2026-11-02")
+		if spyErr == nil || strings.Contains(spyErr.Error(), "DBIX.CORE") {
+			t.Errorf("FetchUnderlyingDay(SPY) HTTP %d err = %v, should not mention DBIX.CORE", code, spyErr)
+		}
+		errSrv.Close()
+	}
+}

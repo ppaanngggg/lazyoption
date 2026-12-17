@@ -65,6 +65,7 @@ const VOL_METRIC_OPTIONS: readonly SelectOption<'atm_iv' | 'expected_move_pct'>[
 
 interface FiltersSectionProps {
   filters: DraftFilter[]
+  hasIndexSymbol?: boolean
   readOnly: boolean
   onAddFilter: () => void
   onUpdateFilter: (uid: string, next: FilterSpec) => void
@@ -73,6 +74,7 @@ interface FiltersSectionProps {
 
 export function FiltersSection({
   filters,
+  hasIndexSymbol = false,
   readOnly,
   onAddFilter,
   onUpdateFilter,
@@ -194,21 +196,30 @@ export function FiltersSection({
               )}
 
               {f.type === 'trend' && (
-                <div className="max-w-xs">
-                  <span className="block text-xs text-(--e-muted) mb-1">Condition</span>
-                  <SelectWithHints
-                    value={(f.relation as 'above' | 'below') ?? 'above'}
-                    options={VWAP_RELATION_OPTIONS}
-                    disabled={readOnly}
-                    ariaLabel="VWAP Condition"
-                    onChange={(nextRel) =>
-                      onUpdateFilter(uid, {
-                        ...f,
-                        indicator: 'vwap',
-                        relation: nextRel,
-                      })
-                    }
-                  />
+                <div className="space-y-1.5">
+                  <div className="max-w-xs">
+                    <span className="block text-xs text-(--e-muted) mb-1">Condition</span>
+                    <SelectWithHints
+                      value={(f.relation as 'above' | 'below') ?? 'above'}
+                      options={VWAP_RELATION_OPTIONS}
+                      disabled={readOnly}
+                      ariaLabel="VWAP Condition"
+                      onChange={(nextRel) =>
+                        onUpdateFilter(uid, {
+                          ...f,
+                          indicator: 'vwap',
+                          relation: nextRel,
+                        })
+                      }
+                    />
+                  </div>
+                  {hasIndexSymbol &&
+                    (!f.indicator || f.indicator.trim().toLowerCase() === 'vwap') && (
+                      <p className="text-xs text-(--e-caution)">
+                        Index symbols (XSP, SPX, SPXW) have no trading volume and do not support
+                        VWAP trend filters.
+                      </p>
+                    )}
                 </div>
               )}
 

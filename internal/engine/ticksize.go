@@ -17,6 +17,16 @@ func OptionTickSize(symbol string, price float64, isPenny bool, isMultiLeg bool,
 	case "SPY", "QQQ", "IWM":
 		// Broad-based ETF penny exceptions trade in $0.01 increments across all price tiers.
 		tick = 0.01
+	case "XSP":
+		// Mini-SPX (XSP) options trade in $0.01 increments below $3.00 and $0.05 at or above $3.00
+		// ($0.01 for multi-leg complex orders).
+		if isMultiLeg {
+			tick = 0.01
+		} else if absPx < 3.0 {
+			tick = 0.01
+		} else {
+			tick = 0.05
+		}
 	case "SPX", "SPXW":
 		// Index options: $0.05 below $3.00, $0.10 at or above $3.00.
 		if absPx < 3.0 {

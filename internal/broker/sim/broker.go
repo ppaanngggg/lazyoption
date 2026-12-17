@@ -1196,7 +1196,30 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 			basisSlice := sh.costBasis * (float64(rem) / float64(-sh.quantity))
 			b.expirations++
 
-			if k.optionType == "put" && spot > 0 && spot < sh.strike {
+			isPutITM := k.optionType == "put" && spot > 0 && spot < sh.strike
+			isCallITM := k.optionType == "call" && spot > 0 && spot > sh.strike
+
+			if domain.IsCashSettledIndex(k.underlying) && (isPutITM || isCallITM) {
+				// Cash-settled European index options settle strictly in cash with no share assignment.
+				intr := optionIntrinsic(k.optionType, sh.strike, spot)
+				cashOut := intr * 100.0 * float64(rem)
+				b.cash -= cashOut
+				plDelta := roundSimMoney((-cashOut) - basisSlice)
+				b.realizedPL = roundSimMoney(b.realizedPL + plDelta)
+				b.recordSettlementLocked(sh.symbol, spot, false, t)
+				b.ledger = append(b.ledger, LedgerEvent{
+					Timestamp:       t,
+					EventType:       "spread_settle",
+					Symbol:          sh.underlying,
+					ContractSymbol:  sh.symbol,
+					UnderlyingPrice: spot,
+					Quantity:        -float64(rem),
+					CashDelta:       -cashOut,
+					RealizedPLDelta: plDelta,
+					CashAfter:       b.cash,
+					Note:            fmt.Sprintf("Cash-settled index short %s @ strike $%.2f (spot $%.2f, intrinsic $%.2f)", k.optionType, sh.strike, spot, intr),
+				})
+			} else if isPutITM {
 				// Short Put assigned -> buy 100 * rem shares at strike.
 				shares := float64(100 * rem)
 				assignCost := sh.strike * shares
@@ -1216,7 +1239,7 @@ func (b *Broker) settleExpirationsLocked(ctx context.Context, t time.Time) (bool
 					CashAfter:       b.cash,
 					Note:            fmt.Sprintf("Assigned %.0f shares @ $%.2f (spot $%.2f)", shares, sh.strike, spot),
 				})
-			} else if k.optionType == "call" && spot > 0 && spot > sh.strike {
+			} else if isCallITM {
 				// Short Call assigned -> sell shares at strike if held, else cash-settle intrinsic.
 				shares := float64(100 * rem)
 				eq := b.equities[sh.underlying]

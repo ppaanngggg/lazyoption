@@ -184,7 +184,7 @@ export const GLOSSARY = {
   market_filters: {
     title: 'Market Regime Filters',
     description:
-      'Composable pre-scan gates evaluated on the underlying before option evaluation: Opening Range Breakout (ORB), VWAP Trend, Overnight Gap %, and Volatility Regime (ATM IV / Expected Move %).',
+      'Composable pre-scan gates evaluated on the underlying before option evaluation: Opening Range Breakout (ORB), VWAP Trend, Overnight Gap %, and Volatility Regime (ATM IV / Expected Move %). Index symbols (e.g., XSP) have no trading volume and do not support volume-based VWAP filters.',
   },
   exit_rules: {
     title: 'Exit Rules',
@@ -347,7 +347,7 @@ export const GLOSSARY = {
   pin_risk: {
     title: 'Assignment & Pin Risk',
     description:
-      'Expiration assignment exposure on physically settled ETF options (e.g., SPY). Pin Risk: spot settles between short (ITM) and long (OTM) strikes. Near Pin: OTM within $1 of short strike (after-hours exercise risk). Full ITM: both legs ITM (auto-offsetting). Assigned: single short leg assigned.',
+      'Expiration assignment exposure on physically settled ETF options (e.g., SPY). Pin Risk: spot settles between short (ITM) and long (OTM) strikes. Near Pin: OTM within $1 of short strike (after-hours exercise risk). Full ITM: both legs ITM (auto-offsetting). Assigned: single short leg assigned. Cash-settled European index options (e.g., XSP) settle strictly in cash with no physical share assignment or pin risk.',
   },
   exit_order_type: {
     title: 'Exit Order Type',

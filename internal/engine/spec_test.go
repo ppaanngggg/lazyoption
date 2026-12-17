@@ -78,6 +78,30 @@ func TestValidateSpec_RulesAndDecisions(t *testing.T) {
 			t.Errorf("preset %q InferStructure() = %q, want %q", p.Name, got, p.Name)
 		}
 	}
+
+	// Index symbols reject VWAP trend filter (indices have no trading volume).
+	xspVWAP := validBPS
+	xspVWAP.Symbols = []string{"XSP"}
+	xspVWAP.Filters = []FilterSpec{{Type: "trend", Indicator: "vwap", Relation: "above"}}
+	if err := ValidateSpec(xspVWAP); err == nil {
+		t.Fatal("expected error for XSP with vwap trend filter")
+	}
+
+	// XSP without VWAP passes ValidateSpec.
+	xspNoVWAP := validBPS
+	xspNoVWAP.Symbols = []string{"XSP"}
+	xspNoVWAP.Filters = []FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_up"}}
+	if err := ValidateSpec(xspNoVWAP); err != nil {
+		t.Fatalf("expected XSP without vwap to pass ValidateSpec, got %v", err)
+	}
+
+	// SPY with VWAP passes ValidateSpec.
+	spyVWAP := validBPS
+	spyVWAP.Symbols = []string{"SPY"}
+	spyVWAP.Filters = []FilterSpec{{Type: "trend", Indicator: "vwap", Relation: "above"}}
+	if err := ValidateSpec(spyVWAP); err != nil {
+		t.Fatalf("expected SPY with vwap to pass ValidateSpec, got %v", err)
+	}
 }
 
 func buildSyntheticBSChain(t *testing.T, symbol, exp string, spot float64, now time.Time, strikes []float64, iv float64, spread float64) []domain.OptionContract {
@@ -275,6 +299,16 @@ func TestMarketSnapshot_AndEvaluateFilters(t *testing.T) {
 	// Failing filter returns clear reason.
 	if ok, _ := EvaluateFilters([]FilterSpec{{Type: "orb", WindowMin: 30, Mode: "breakout_down"}}, snap); ok {
 		t.Fatal("expected orb breakout_down to fail when spot is above ORB high")
+	}
+
+	// Index symbols return (0, false) for VWAP even if bars or SnapshotVWAP are populated.
+	xspSnap := NewMarketSnapshot("XSP", now, 604.0, 598.0, openT, bars, map[string][]domain.OptionContract{"2026-06-10": chain}, 0.045)
+	xspSnap.SnapshotVWAP = 601.5
+	if v, ok := xspSnap.VWAP(); ok || v != 0 {
+		t.Fatalf("XSP VWAP() = (%v, %v), want (0, false)", v, ok)
+	}
+	if ok, _ := EvaluateFilters([]FilterSpec{{Type: "trend", Indicator: "vwap", Relation: "above"}}, xspSnap); ok {
+		t.Fatal("expected XSP vwap trend filter to fail")
 	}
 }
 

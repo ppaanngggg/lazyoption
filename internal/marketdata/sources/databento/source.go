@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ const (
 	defaultBaseURL       = "https://hist.databento.com"
 	defaultOptionDataset = "OPRA.PILLAR"
 	defaultEquityDataset = "EQUS.MINI"
+	defaultIndexDataset  = "DBIX.CORE"
 	databentoUndefPrice  = int64(9223372036854775807)
 )
 
@@ -30,6 +32,7 @@ type Config struct {
 	BaseURL       string
 	OptionDataset string
 	EquityDataset string
+	IndexDataset  string
 	HTTPClient    *http.Client
 }
 
@@ -55,6 +58,9 @@ func New(cfg Config) *Source {
 	if strings.TrimSpace(cfg.EquityDataset) == "" {
 		cfg.EquityDataset = defaultEquityDataset
 	}
+	if strings.TrimSpace(cfg.IndexDataset) == "" {
+		cfg.IndexDataset = defaultIndexDataset
+	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 5 * time.Minute}
 	}
@@ -64,6 +70,37 @@ func New(cfg Config) *Source {
 // Name returns the historical data source identifier.
 func (s *Source) Name() string {
 	return "databento"
+}
+
+func (s *Source) underlyingDataset(sym string) string {
+	if domain.IsIndexSymbol(sym) {
+		return s.cfg.IndexDataset
+	}
+	return s.cfg.EquityDataset
+}
+
+type databentoHTTPError struct {
+	StatusCode int
+	Endpoint   string
+	Detail     string
+}
+
+func (e *databentoHTTPError) Error() string {
+	if e.Endpoint != "" {
+		return fmt.Sprintf("HTTP %d from Databento %s: %s", e.StatusCode, e.Endpoint, e.Detail)
+	}
+	return fmt.Sprintf("HTTP %d from Databento: %s", e.StatusCode, e.Detail)
+}
+
+func wrapIndexEntitlementError(sym, dataset string, err error) error {
+	if err == nil || !domain.IsIndexSymbol(sym) {
+		return err
+	}
+	var httpErr *databentoHTTPError
+	if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusPaymentRequired || httpErr.StatusCode == http.StatusForbidden) {
+		return fmt.Errorf("%w (hint: index symbol %s requires Databento %s dataset entitlement)", err, sym, dataset)
+	}
+	return err
 }
 
 func (s *Source) requireAPIKey() error {
@@ -113,7 +150,10 @@ func (s *Source) postGetRange(ctx context.Context, form url.Values, parseLine fu
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
-			return fmt.Errorf("HTTP %d from Databento: %s", resp.StatusCode, extractDatabentoError(bodyBytes))
+			return &databentoHTTPError{
+				StatusCode: resp.StatusCode,
+				Detail:     extractDatabentoError(bodyBytes),
+			}
 		}
 
 		scanner := bufio.NewScanner(resp.Body)
@@ -164,7 +204,11 @@ func (s *Source) postGetCost(ctx context.Context, form url.Values) (float64, err
 		return 0, fmt.Errorf("read cost response: %w", readErr)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, fmt.Errorf("HTTP %d from Databento get_cost: %s", resp.StatusCode, extractDatabentoError(bodyBytes))
+		return 0, &databentoHTTPError{
+			StatusCode: resp.StatusCode,
+			Endpoint:   "get_cost",
+			Detail:     extractDatabentoError(bodyBytes),
+		}
 	}
 	var cost float64
 	if err := json.Unmarshal(bytesTrimSpace(bodyBytes), &cost); err != nil {
@@ -180,7 +224,7 @@ func bytesTrimSpace(b []byte) []byte {
 	return []byte(strings.TrimSpace(string(b)))
 }
 
-// EstimateUnderlyingDayCost returns the USD cost of fetching 1-minute equity OHLCV bars for (sym, dateStr).
+// EstimateUnderlyingDayCost returns the USD cost of fetching 1-minute underlying OHLCV bars for (sym, dateStr).
 func (s *Source) EstimateUnderlyingDayCost(ctx context.Context, sym, dateStr string) (float64, error) {
 	if err := s.requireAPIKey(); err != nil {
 		return 0, err
@@ -189,14 +233,20 @@ func (s *Source) EstimateUnderlyingDayCost(ctx context.Context, sym, dateStr str
 	if err != nil {
 		return 0, err
 	}
-	return s.postGetCost(ctx, url.Values{
-		"dataset":  {s.cfg.EquityDataset},
+	normSym := marketdata.NormalizeSymbol(sym)
+	dataset := s.underlyingDataset(normSym)
+	cost, err := s.postGetCost(ctx, url.Values{
+		"dataset":  {dataset},
 		"schema":   {"ohlcv-1m"},
 		"stype_in": {"raw_symbol"},
-		"symbols":  {marketdata.NormalizeSymbol(sym)},
+		"symbols":  {normSym},
 		"start":    {startISO},
 		"end":      {endISO},
 	})
+	if err != nil {
+		return 0, wrapIndexEntitlementError(normSym, dataset, err)
+	}
+	return cost, nil
 }
 
 // EstimateOptionDefinitionsDayCost returns the USD cost of fetching OPRA definitions for (sym, dateStr).
@@ -253,7 +303,7 @@ func (s *Source) EstimateOptionQuotesCost(ctx context.Context, sym, dateStr stri
 	return total, nil
 }
 
-// FetchUnderlyingDay downloads 1-minute equity OHLCV bars for (sym, dateStr).
+// FetchUnderlyingDay downloads 1-minute underlying OHLCV bars for (sym, dateStr).
 func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([]marketdata.UnderlyingBar, error) {
 	if err := s.requireAPIKey(); err != nil {
 		return nil, err
@@ -263,8 +313,9 @@ func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([
 		return nil, err
 	}
 	normSym := marketdata.NormalizeSymbol(sym)
+	dataset := s.underlyingDataset(normSym)
 	form := url.Values{
-		"dataset":     {s.cfg.EquityDataset},
+		"dataset":     {dataset},
 		"schema":      {"ohlcv-1m"},
 		"stype_in":    {"raw_symbol"},
 		"symbols":     {normSym},
@@ -301,7 +352,7 @@ func (s *Source) FetchUnderlyingDay(ctx context.Context, sym, dateStr string) ([
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, wrapIndexEntitlementError(normSym, dataset, err)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].TsNs < rows[j].TsNs })
 	return rows, nil

@@ -2151,3 +2151,170 @@ func TestSimBroker_ShortStrangleMaxSideCollateralAndPositionMark(t *testing.T) {
 		t.Fatalf("sum(position.UnrealizedPL)=%.2f != Summary.UnrealizedPL=%.2f", sumUPL, bal.UnrealizedPL)
 	}
 }
+
+func TestSimBroker_CashSettledIndexShortExpiration(t *testing.T) {
+	ctx := context.Background()
+	loc, _ := time.LoadLocation("America/New_York")
+	t0 := time.Date(2026, 5, 11, 10, 0, 0, 0, loc)
+	tExp := time.Date(2026, 5, 11, 16, 0, 0, 0, loc)
+
+	t.Run("ITM short XSP put cash-settles without equity assignment", func(t *testing.T) {
+		clock := NewClock(t0)
+		putSym := "XSP260511P00695000"
+		md := &mockMarketData{
+			quotes: map[string]float64{"XSP": 696.0},
+			chains: map[string][]broker.OptionContract{
+				"XSP|2026-05-11": {
+					{Symbol: putSym, Underlying: "XSP", OptionType: "put", Strike: 695, ExpirationDate: "2026-05-11", Bid: 2.00, Ask: 2.10},
+				},
+			},
+		}
+		b := New(clock, md, Config{InitialCash: 200000, CommissionPerContract: 0})
+		if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+			Symbol:    "XSP",
+			Class:     "option",
+			OrderType: "market",
+			Duration:  "day",
+			Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: putSym, Quantity: 2}},
+		}); err != nil {
+			t.Fatalf("PlaceOrder: %v", err)
+		}
+		if _, err := b.Step(ctx, t0); err != nil {
+			t.Fatalf("Step t0: %v", err)
+		}
+
+		// Settle ITM: XSP closes at 692.00 (intrinsic = $3.00/sh, 2 contracts => $600 cash out).
+		// Entry fill on market sell_to_open is bid $2.00 => +$400 credit => net realized P&L = -$200.
+		clock.Set(tExp)
+		md.quotes["XSP"] = 692.0
+		if _, err := b.Step(ctx, tExp); err != nil {
+			t.Fatalf("Step tExp: %v", err)
+		}
+
+		positions, err := b.GetPositions(ctx, "sim")
+		if err != nil {
+			t.Fatalf("GetPositions: %v", err)
+		}
+		if len(positions) != 0 {
+			t.Fatalf("expected 0 positions (no equity shares created), got %+v", positions)
+		}
+
+		bal, err := b.GetBalances(ctx, "sim")
+		if err != nil {
+			t.Fatalf("GetBalances: %v", err)
+		}
+		if math.Abs(bal.TotalCash-199800.0) > 1e-6 {
+			t.Fatalf("TotalCash = %.2f, want 199800.00", bal.TotalCash)
+		}
+
+		sum := b.Summary(ctx)
+		if sum.Assignments != 0 {
+			t.Fatalf("expected Assignments == 0, got %d", sum.Assignments)
+		}
+		if math.Abs(sum.FinalEquity-199800.0) > 1e-6 {
+			t.Fatalf("FinalEquity = %.2f, want 199800.00", sum.FinalEquity)
+		}
+		if math.Abs(sum.RealizedPL-(-200.0)) > 1e-6 {
+			t.Fatalf("RealizedPL = %.2f, want -200.00", sum.RealizedPL)
+		}
+
+		var foundSettle bool
+		for _, ev := range b.Ledger() {
+			if ev.EventType == "assign_put" || ev.EventType == "assign_call" {
+				t.Fatalf("unexpected assignment ledger event for cash-settled index: %+v", ev)
+			}
+			if ev.EventType == "spread_settle" && ev.ContractSymbol == putSym {
+				foundSettle = true
+				if math.Abs(ev.CashDelta-(-600.0)) > 1e-6 {
+					t.Fatalf("spread_settle CashDelta = %.2f, want -600.00", ev.CashDelta)
+				}
+				if math.Abs(ev.RealizedPLDelta-(-200.0)) > 1e-6 {
+					t.Fatalf("spread_settle RealizedPLDelta = %.2f, want -200.00", ev.RealizedPLDelta)
+				}
+			}
+		}
+		if !foundSettle {
+			t.Fatalf("expected spread_settle ledger event for %s, ledger=%+v", putSym, b.Ledger())
+		}
+	})
+
+	t.Run("ITM short XSP call cash-settles without equity assignment", func(t *testing.T) {
+		clock := NewClock(t0)
+		callSym := "XSP260511C00700000"
+		md := &mockMarketData{
+			quotes: map[string]float64{"XSP": 698.0},
+			chains: map[string][]broker.OptionContract{
+				"XSP|2026-05-11": {
+					{Symbol: callSym, Underlying: "XSP", OptionType: "call", Strike: 700, ExpirationDate: "2026-05-11", Bid: 1.50, Ask: 1.60},
+				},
+			},
+		}
+		b := New(clock, md, Config{InitialCash: 100000, CommissionPerContract: 0})
+		if _, err := b.PlaceOrder(ctx, "sim", broker.OrderRequest{
+			Symbol:    "XSP",
+			Class:     "option",
+			OrderType: "market",
+			Duration:  "day",
+			Legs:      []broker.OrderLeg{{Action: "sell_to_open", OptionSymbol: callSym, Quantity: 1}},
+		}); err != nil {
+			t.Fatalf("PlaceOrder: %v", err)
+		}
+		if _, err := b.Step(ctx, t0); err != nil {
+			t.Fatalf("Step t0: %v", err)
+		}
+
+		// Settle ITM: XSP closes at 702.50 (intrinsic = $2.50/sh, 1 contract => $250 cash out).
+		// Entry fill on market sell_to_open is bid $1.50 => +$150 credit => net realized P&L = -$100.
+		clock.Set(tExp)
+		md.quotes["XSP"] = 702.5
+		if _, err := b.Step(ctx, tExp); err != nil {
+			t.Fatalf("Step tExp: %v", err)
+		}
+
+		positions, err := b.GetPositions(ctx, "sim")
+		if err != nil {
+			t.Fatalf("GetPositions: %v", err)
+		}
+		if len(positions) != 0 {
+			t.Fatalf("expected 0 positions (no equity shares created), got %+v", positions)
+		}
+
+		bal, err := b.GetBalances(ctx, "sim")
+		if err != nil {
+			t.Fatalf("GetBalances: %v", err)
+		}
+		if math.Abs(bal.TotalCash-99900.0) > 1e-6 {
+			t.Fatalf("TotalCash = %.2f, want 99900.00", bal.TotalCash)
+		}
+
+		sum := b.Summary(ctx)
+		if sum.Assignments != 0 {
+			t.Fatalf("expected Assignments == 0, got %d", sum.Assignments)
+		}
+		if math.Abs(sum.FinalEquity-99900.0) > 1e-6 {
+			t.Fatalf("FinalEquity = %.2f, want 99900.00", sum.FinalEquity)
+		}
+		if math.Abs(sum.RealizedPL-(-100.0)) > 1e-6 {
+			t.Fatalf("RealizedPL = %.2f, want -100.00", sum.RealizedPL)
+		}
+
+		var foundSettle bool
+		for _, ev := range b.Ledger() {
+			if ev.EventType == "assign_put" || ev.EventType == "assign_call" {
+				t.Fatalf("unexpected assignment ledger event for cash-settled index: %+v", ev)
+			}
+			if ev.EventType == "spread_settle" && ev.ContractSymbol == callSym {
+				foundSettle = true
+				if math.Abs(ev.CashDelta-(-250.0)) > 1e-6 {
+					t.Fatalf("spread_settle CashDelta = %.2f, want -250.00", ev.CashDelta)
+				}
+				if math.Abs(ev.RealizedPLDelta-(-100.0)) > 1e-6 {
+					t.Fatalf("spread_settle RealizedPLDelta = %.2f, want -100.00", ev.RealizedPLDelta)
+				}
+			}
+		}
+		if !foundSettle {
+			t.Fatalf("expected spread_settle ledger event for %s, ledger=%+v", callSym, b.Ledger())
+		}
+	})
+}

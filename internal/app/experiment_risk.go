@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"lazyoption/internal/domain"
 	"lazyoption/internal/store"
 )
 
@@ -37,6 +38,9 @@ func assessAssignmentRiskWithSpot(
 	ledgerEvents []store.LedgerEventRecord,
 	fallbackSpot float64,
 ) *AssignmentRiskInfo {
+	if domain.IsCashSettledIndex(tg.Symbol) {
+		return nil
+	}
 	status := strings.ToLower(strings.TrimSpace(tg.Status))
 	if status != "expired" && status != "assigned" {
 		return nil
