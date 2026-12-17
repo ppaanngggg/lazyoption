@@ -106,9 +106,9 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 		// Market Data (8)
 		"market_data_status", "market_data_inventory", "market_data_job_list",
 		"market_data_job_create", "market_data_job_cancel", "market_data_delete",
-		"market_data_download", "market_data_clear",
-		// Experiments (15)
-		"experiment_list", "experiment_tag_list", "experiment_create", "experiment_get", "experiment_update",
+		"market_data_download", "market_data_index_closes_sync", "market_data_clear",
+		// Experiments (16)
+		"experiment_list", "experiment_tag_list", "experiment_symbol_list", "experiment_create", "experiment_get", "experiment_update",
 		"experiment_deploy", "experiment_orders", "experiment_signals", "experiment_ledger",
 		"experiment_timeline", "experiment_trade_group_track", "experiment_compare",
 		"experiment_batch_tags", "experiment_delete", "experiment_batch_delete",
@@ -158,8 +158,8 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools read-only: %v", err)
 	}
-	if len(roTools.Tools) != 31 {
-		t.Fatalf("expected 31 read-only tools, got %d", len(roTools.Tools))
+	if len(roTools.Tools) != 32 {
+		t.Fatalf("expected 32 read-only tools, got %d", len(roTools.Tools))
 	}
 	for _, tool := range roTools.Tools {
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
@@ -601,6 +601,25 @@ func TestExperimentMetadataTagsAndBatchViaMCP(t *testing.T) {
 	})
 	if listed.Total != 1 || len(listed.Experiments) != 1 || listed.Experiments[0].ID != e1.ID {
 		t.Fatalf("unexpected experiment_list(tags=spy,winner): %+v", listed)
+	}
+
+	// List distinct symbols via experiment_symbol_list and filter experiment_list by symbol.
+	symList := callToolJSON[struct {
+		Symbols []store.ExperimentSymbolCount `json:"symbols"`
+	}](t, session, "experiment_symbol_list", map[string]any{})
+	if symList.Symbols == nil {
+		t.Fatalf("expected non-nil symbols slice from experiment_symbol_list")
+	}
+	byMissingSym := callToolJSON[struct {
+		Experiments []struct {
+			ID int64 `json:"id"`
+		} `json:"experiments"`
+		Total int `json:"total"`
+	}](t, session, "experiment_list", map[string]any{
+		"symbol": "NONEXISTENT",
+	})
+	if byMissingSym.Total != 0 || len(byMissingSym.Experiments) != 0 {
+		t.Fatalf("expected 0 experiments for NONEXISTENT symbol, got %+v", byMissingSym)
 	}
 
 	// Batch tag add & remove.

@@ -234,6 +234,7 @@ export function NewExperimentModal({
     onSuccess: (exp) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
       queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentSymbols })
       onCreated(exp)
       onClose()
     },

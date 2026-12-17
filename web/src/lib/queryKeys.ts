@@ -49,6 +49,7 @@ export const queryKeys = {
   experiments: ['experiments'] as const,
   experimentsList: (params?: Record<string, unknown>) => ['experiments', params ?? {}] as const,
   experimentTags: ['experiment-tags'] as const,
+  experimentSymbols: ['experiment-symbols'] as const,
   experiment: (id: number) => ['experiment', id] as const,
   experimentAll: ['experiment'] as const,
   experimentOrders: (

@@ -93,6 +93,7 @@ func New(svc *app.Service) (*Server, error) {
 
 		r.Get("/market-data/status", s.handleGetMarketDataStatus)
 		r.Get("/market-data/inventory", s.handleGetMarketDataInventory)
+		r.Post("/market-data/index-closes/sync", s.handleSyncIndexCloses)
 		r.Get("/market-data/jobs", s.handleListMarketDataJobs)
 		r.Post("/market-data/jobs", s.handleCreateMarketDataJob)
 		r.Post("/market-data/jobs/{id}/cancel", s.handleCancelMarketDataJob)
@@ -102,6 +103,7 @@ func New(svc *app.Service) (*Server, error) {
 
 		r.Get("/experiments", s.handleListExperiments)
 		r.Get("/experiment-tags", s.handleListExperimentTags)
+		r.Get("/experiment-symbols", s.handleListExperimentSymbols)
 		r.Post("/experiments", s.handleCreateExperiment)
 		r.Post("/experiments/compare", s.handleCompareExperiments)
 		r.Post("/experiments/batch-delete", s.handleBatchDeleteExperiments)

@@ -342,6 +342,7 @@ type ExperimentRecord struct {
 type ExperimentListQuery struct {
 	Status    string   // "", "all", "completed", "running", "queued", "failed"
 	Search    string   // Case-insensitive substring match across name, dates, strategies snapshot, and tags
+	Symbol    string   // Optional case-insensitive underlying symbol filter (e.g. "SPY", "XSP")
 	Tags      []string // AND semantics: experiment must have every tag in this slice
 	MinTrades int      // > 0 filters closed_trades >= MinTrades
 	SortBy    string   // "created_at" (default), "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"
@@ -354,6 +355,12 @@ type ExperimentListQuery struct {
 type ExperimentTagCount struct {
 	Tag   string `json:"tag"`
 	Count int    `json:"count"`
+}
+
+// ExperimentSymbolCount pairs an uppercase underlying symbol with the number of experiments trading it.
+type ExperimentSymbolCount struct {
+	Symbol string `json:"symbol"`
+	Count  int    `json:"count"`
 }
 
 const (

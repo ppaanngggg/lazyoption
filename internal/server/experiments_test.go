@@ -281,6 +281,8 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 		want   int
 	}{
 		{http.MethodGet, "/api/experiments/notanid", http.StatusBadRequest},
+		{http.MethodGet, "/api/experiments?symbol=XSP", http.StatusOK},
+		{http.MethodGet, "/api/experiment-symbols", http.StatusOK},
 		{http.MethodGet, "/api/experiments/999/orders", http.StatusNotFound},
 		{http.MethodGet, "/api/experiments/999/signals", http.StatusNotFound},
 		{http.MethodGet, "/api/experiments/999/ledger", http.StatusNotFound},
@@ -305,5 +307,13 @@ func TestMarketDataAndExperimentsAPI(t *testing.T) {
 	})
 	if badJob.Code != http.StatusBadRequest {
 		t.Fatalf("POST /api/market-data/jobs empty symbols = %d, want 400", badJob.Code)
+	}
+
+	// Invalid index close series returns 400.
+	badSync := doJSON(t, h, http.MethodPost, "/api/market-data/index-closes/sync", map[string]any{
+		"series": "UNKNOWN",
+	})
+	if badSync.Code != http.StatusBadRequest {
+		t.Fatalf("POST /api/market-data/index-closes/sync invalid series = %d, want 400", badSync.Code)
 	}
 }

@@ -673,6 +673,39 @@ export interface SymbolInventory {
   months: MonthInventory[]
 }
 
+export interface IndexCloseInventory {
+  series: string
+  label: string
+  applies_to: string[]
+  synced: boolean
+  min_date?: string
+  max_date?: string
+  trading_days: number
+  bytes: number
+  sources?: string[]
+  updated_at?: string
+  covered_days: number
+  missing_days: number
+  missing_dates?: string[]
+}
+
+export interface SyncIndexClosesPayload {
+  series?: string
+  from_date?: string
+  to_date?: string
+}
+
+export interface SyncIndexClosesResponse {
+  series: string
+  fetched_rows: number
+  total_days: number
+  min_date?: string
+  max_date?: string
+  bytes_written: number
+  sources: string[]
+  inventory: IndexCloseInventory
+}
+
 export interface MarketDataInventory {
   root_dir: string
   total_bytes: number
@@ -680,6 +713,7 @@ export interface MarketDataInventory {
   total_complete_days: number
   total_option_files: number
   symbols: SymbolInventory[]
+  index_closes?: IndexCloseInventory[]
 }
 
 export interface MarketDataJob {
@@ -872,6 +906,11 @@ export interface ExperimentTagCount {
   count: number
 }
 
+export interface ExperimentSymbolCount {
+  symbol: string
+  count: number
+}
+
 export interface UpdateExperimentPayload {
   name?: string
   tags?: string[]
@@ -897,6 +936,7 @@ export interface BatchUpdateExperimentTagsResult {
 
 export interface ExperimentListQuery {
   q?: string
+  symbol?: string
   status?: string
   tags?: string[]
   min_trades?: number
@@ -1655,6 +1695,11 @@ export const api = {
   // Offline Market Data & Experiments
   getMarketDataStatus: () => request<MarketDataStatus>('/api/market-data/status'),
   getMarketDataInventory: () => request<MarketDataInventory>('/api/market-data/inventory'),
+  syncIndexCloses: (payload: SyncIndexClosesPayload = {}) =>
+    request<SyncIndexClosesResponse>('/api/market-data/index-closes/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getMarketDataJobs: () => request<MarketDataJob[]>('/api/market-data/jobs'),
   createMarketDataJob: (payload: CreateMarketDataJobPayload) =>
     request<MarketDataJob>('/api/market-data/jobs', {
@@ -1729,6 +1774,7 @@ export const api = {
     return { items, total }
   },
   getExperimentTags: () => request<ExperimentTagCount[]>('/api/experiment-tags'),
+  getExperimentSymbols: () => request<ExperimentSymbolCount[]>('/api/experiment-symbols'),
   createExperiment: (payload: CreateExperimentPayload) =>
     request<Experiment>('/api/experiments', {
       method: 'POST',

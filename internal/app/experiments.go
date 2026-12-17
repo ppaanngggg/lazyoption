@@ -1108,6 +1108,18 @@ func (s *Service) ListExperimentTags() ([]store.ExperimentTagCount, error) {
 	return tags, nil
 }
 
+// ListExperimentSymbols returns all distinct underlying symbols across experiments with usage counts.
+func (s *Service) ListExperimentSymbols() ([]store.ExperimentSymbolCount, error) {
+	symbols, err := s.store.ListExperimentSymbols()
+	if err != nil {
+		return nil, err
+	}
+	if symbols == nil {
+		symbols = []store.ExperimentSymbolCount{}
+	}
+	return symbols, nil
+}
+
 func validateBatchExperimentIDs(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
 		return nil, invalidInput("at least one experiment id is required")

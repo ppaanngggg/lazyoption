@@ -215,6 +215,7 @@ export function useRealtimeSync() {
           } else {
             queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
             queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
+            queryClient.invalidateQueries({ queryKey: queryKeys.experimentSymbols })
             queryClient.invalidateQueries({ queryKey: queryKeys.experimentAll })
             if (evt.action !== 'progress') {
               queryClient.invalidateQueries({ queryKey: queryKeys.experimentOrdersAll })

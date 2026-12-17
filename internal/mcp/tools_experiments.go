@@ -39,6 +39,7 @@ type listExperimentsInput struct {
 	Limit     int      `json:"limit,omitempty" jsonschema:"Maximum experiments to return (default 20, max 100)"`
 	Offset    int      `json:"offset,omitempty" jsonschema:"Pagination offset"`
 	Search    string   `json:"search,omitempty" jsonschema:"Optional case-insensitive keyword search matching experiment name, date range, tag, or snapshotted strategy name/symbol"`
+	Symbol    string   `json:"symbol,omitempty" jsonschema:"Optional underlying ticker symbol filter (e.g. SPY, XSP; case-insensitive exact match against snapshotted strategy symbols)"`
 	Status    string   `json:"status,omitempty" jsonschema:"Optional status filter: all (default), completed, running, queued, or failed"`
 	Tags      []string `json:"tags,omitempty" jsonschema:"Optional tag filter with AND semantics (only return experiments having ALL specified tags; normalized lowercase)"`
 	MinTrades int      `json:"min_trades,omitempty" jsonschema:"Only return experiments with at least this many closed trades (count). Use to avoid small-sample rankings."`
@@ -145,6 +146,10 @@ type experimentTagsOutput struct {
 	Tags []store.ExperimentTagCount `json:"tags"`
 }
 
+type experimentSymbolsOutput struct {
+	Symbols []store.ExperimentSymbolCount `json:"symbols"`
+}
+
 type updateExperimentInput struct {
 	ID   int64     `json:"id" jsonschema:"Experiment ID"`
 	Name *string   `json:"name,omitempty" jsonschema:"New display name (non-empty; immutable config and results are never modified)"`
@@ -196,6 +201,7 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 		list, total, err := svc.QueryExperimentsPage(store.ExperimentListQuery{
 			Search:    in.Search,
+			Symbol:    in.Symbol,
 			Status:    in.Status,
 			Tags:      in.Tags,
 			MinTrades: in.MinTrades,
@@ -373,6 +379,18 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 			return nil, experimentTagsOutput{}, wrapToolError("experiment_tag_list", err)
 		}
 		return nil, experimentTagsOutput{Tags: tags}, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "experiment_symbol_list",
+		Description: "List all distinct underlying ticker symbols across backtest experiments with experiment counts, ordered by count then symbol.",
+		Annotations: readOnlyAnn("List Experiment Symbols", false),
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, experimentSymbolsOutput, error) {
+		symbols, err := svc.ListExperimentSymbols()
+		if err != nil {
+			return nil, experimentSymbolsOutput{}, wrapToolError("experiment_symbol_list", err)
+		}
+		return nil, experimentSymbolsOutput{Symbols: symbols}, nil
 	})
 
 	if opts.ReadOnly {

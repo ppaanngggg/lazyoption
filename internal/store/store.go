@@ -128,6 +128,7 @@ type Store interface {
 	UpdateExperimentMetadata(id int64, name *string, tags *[]string) (*ExperimentRecord, error)
 	BatchUpdateExperimentTags(ids []int64, addTags []string, removeTags []string) ([]int64, error)
 	ListExperimentTags() ([]ExperimentTagCount, error)
+	ListExperimentSymbols() ([]ExperimentSymbolCount, error)
 	GetExperiment(id int64) (*ExperimentRecord, error)
 	ListExperiments(limit int) ([]ExperimentRecord, error)
 	ListExperimentsPage(limit, offset int) ([]ExperimentRecord, error)

@@ -191,6 +191,7 @@ export function ExperimentsView() {
   const [deleteTarget, setDeleteTarget] = useState<Experiment | null>(null)
 
   const search = searchParams.get('q') ?? ''
+  const symbolFilter = (searchParams.get('symbol') ?? '').trim().toUpperCase()
   const statusFilter = parseEnumParam<StatusFilter>(
     searchParams.get('status'),
     STATUS_FILTERS,
@@ -246,6 +247,14 @@ export function ExperimentsView() {
     updateSearchParams({ q: value.trim() === '' ? null : value, page: null })
   }
 
+  const setSymbolFilter = (value: string) => {
+    const normalized = value.trim().toUpperCase()
+    updateSearchParams({
+      symbol: normalized === '' || normalized === 'ALL' ? null : normalized,
+      page: null,
+    })
+  }
+
   const setStatusFilter = (value: StatusFilter) => {
     updateSearchParams({ status: value === 'all' ? null : value, page: null })
   }
@@ -273,6 +282,7 @@ export function ExperimentsView() {
   const resetFilters = () => {
     updateSearchParams({
       q: null,
+      symbol: null,
       status: null,
       tags: null,
       page: null,
@@ -281,6 +291,7 @@ export function ExperimentsView() {
 
   const listParams = {
     q: search.trim() || undefined,
+    symbol: symbolFilter || undefined,
     status: statusFilter !== 'all' ? statusFilter : undefined,
     sort_by: sortBy,
     sort_dir: sortDir,
@@ -296,6 +307,10 @@ export function ExperimentsView() {
   const tagsQuery = useQuery({
     queryKey: queryKeys.experimentTags,
     queryFn: api.getExperimentTags,
+  })
+  const symbolsQuery = useQuery({
+    queryKey: queryKeys.experimentSymbols,
+    queryFn: api.getExperimentSymbols,
   })
 
   const handleSort = (field: ExperimentListSortBy) => {
@@ -321,6 +336,7 @@ export function ExperimentsView() {
       setDeleteTarget(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
       queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentSymbols })
     },
   })
 
@@ -331,6 +347,7 @@ export function ExperimentsView() {
       setBatchModal(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.experiments })
       queryClient.invalidateQueries({ queryKey: queryKeys.experimentTags })
+      queryClient.invalidateQueries({ queryKey: queryKeys.experimentSymbols })
     },
   })
 
@@ -347,6 +364,7 @@ export function ExperimentsView() {
   const experiments = experimentsQuery.data?.items ?? []
   const totalExperiments = experimentsQuery.data?.total ?? experiments.length
   const allTags = tagsQuery.data ?? []
+  const allSymbols = symbolsQuery.data ?? []
   const runningCount = experiments.filter((e) => e.status === 'running').length
   const queuedCount = experiments.filter((e) => e.status === 'queued').length
 
@@ -407,9 +425,14 @@ export function ExperimentsView() {
     }
   }
 
-  const hasActiveFilters = search.trim() !== '' || statusFilter !== 'all' || selectedTags.length > 0
+  const hasActiveFilters =
+    search.trim() !== '' || symbolFilter !== '' || statusFilter !== 'all' || selectedTags.length > 0
   const showControls =
-    totalExperiments > 0 || experiments.length > 0 || hasActiveFilters || allTags.length > 0
+    totalExperiments > 0 ||
+    experiments.length > 0 ||
+    hasActiveFilters ||
+    allTags.length > 0 ||
+    allSymbols.length > 0
 
   return (
     <div className="space-y-6">
@@ -475,6 +498,29 @@ export function ExperimentsView() {
             />
 
             <div className="flex flex-wrap items-center gap-3">
+              {(allSymbols.length > 0 || symbolFilter !== '') && (
+                <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
+                  <span>Symbol</span>
+                  <select
+                    value={symbolFilter}
+                    onChange={(e) => setSymbolFilter(e.target.value)}
+                    aria-label="Filter experiments by symbol"
+                    className="px-2 py-1.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-sm font-mono-num text-(--e-ink) focus:outline-none focus:border-(--e-ink)"
+                  >
+                    <option value="">All symbols</option>
+                    {allSymbols.map((item) => (
+                      <option key={item.symbol} value={item.symbol}>
+                        {item.symbol} ({item.count})
+                      </option>
+                    ))}
+                    {symbolFilter !== '' &&
+                      !allSymbols.some((item) => item.symbol === symbolFilter) && (
+                        <option value={symbolFilter}>{symbolFilter}</option>
+                      )}
+                  </select>
+                </label>
+              )}
+
               <label className="inline-flex items-center gap-2 text-sm text-(--e-secondary)">
                 <span>Sort</span>
                 <select

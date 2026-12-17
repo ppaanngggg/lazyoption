@@ -1361,6 +1361,44 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("ListExperimentTags after batch delete = (%+v, %v), want empty", tagsAfterDel, err)
 		}
 
+		// ListExperimentSymbols & QueryExperiments(Symbol) pushdown.
+		sExp1, err := st.CreateExperiment(ExperimentRecord{
+			Name: "Sym SPY", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-03",
+			StrategiesSnapshot: []StrategyRecord{{ID: 1, Name: "S1", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}}},
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment sExp1: %v", err)
+		}
+		sExp2, err := st.CreateExperiment(ExperimentRecord{
+			Name: "Sym XSP", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-03",
+			StrategiesSnapshot: []StrategyRecord{{ID: 1, Name: "S2", Spec: engine.StrategySpec{Symbols: []string{"xsp"}}}},
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment sExp2: %v", err)
+		}
+		sExp3, err := st.CreateExperiment(ExperimentRecord{
+			Name: "Sym SPY 2", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-03",
+			StrategiesSnapshot: []StrategyRecord{{ID: 1, Name: "S3", Spec: engine.StrategySpec{Symbols: []string{"SPY"}}}},
+		})
+		if err != nil {
+			t.Fatalf("CreateExperiment sExp3: %v", err)
+		}
+		symCounts, err := st.ListExperimentSymbols()
+		if err != nil || len(symCounts) < 2 || symCounts[0].Symbol != "SPY" || symCounts[0].Count < 2 {
+			t.Fatalf("ListExperimentSymbols = (%+v, %v), want SPY first with count >= 2", symCounts, err)
+		}
+		xspList, xspTotal, err := st.QueryExperiments(ExperimentListQuery{Symbol: "xsp", Limit: 10})
+		if err != nil || xspTotal != 1 || len(xspList) != 1 || xspList[0].ID != sExp2.ID {
+			t.Fatalf("QueryExperiments(Symbol=xsp) = (%+v, total=%d, err=%v), want sExp2", xspList, xspTotal, err)
+		}
+		noneList, noneTotal, err := st.QueryExperiments(ExperimentListQuery{Symbol: "QQQ", Limit: 10})
+		if err != nil || noneTotal != 0 || len(noneList) != 0 {
+			t.Fatalf("QueryExperiments(Symbol=QQQ) = (%+v, total=%d, err=%v), want 0", noneList, noneTotal, err)
+		}
+		if _, err := st.BatchDeleteExperiments([]int64{sExp1.ID, sExp2.ID, sExp3.ID}); err != nil {
+			t.Fatalf("BatchDeleteExperiments symbol test cleanup: %v", err)
+		}
+
 		pts, err := st.ListPortfolioEquityPoints(p1.ID)
 		if err != nil || len(pts) != 2 || pts[0].TradingDate != "2026-01-02" || pts[1].BenchmarkCumReturnPct == nil || *pts[1].BenchmarkCumReturnPct != -0.25 {
 			t.Fatalf("ListPortfolioEquityPoints = %+v (err=%v)", pts, err)

@@ -28,6 +28,22 @@ func (s *Server) handleGetMarketDataInventory(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, inv)
 }
 
+func (s *Server) handleSyncIndexCloses(w http.ResponseWriter, r *http.Request) {
+	var req app.SyncIndexClosesInput
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+	}
+	res, err := s.svc.SyncIndexCloses(r.Context(), req)
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleListMarketDataJobs(w http.ResponseWriter, r *http.Request) {
 	jobs, err := s.svc.ListMarketDataJobs(50)
 	if err != nil {
@@ -141,6 +157,7 @@ func (s *Server) handleListExperiments(w http.ResponseWriter, r *http.Request) {
 	offset := parseQueryInt(r, "offset")
 	list, total, err := s.svc.QueryExperimentsPage(store.ExperimentListQuery{
 		Search:    r.URL.Query().Get("q"),
+		Symbol:    r.URL.Query().Get("symbol"),
 		Status:    r.URL.Query().Get("status"),
 		Tags:      parseQueryTags(r),
 		MinTrades: parseQueryInt(r, "min_trades"),
@@ -164,6 +181,15 @@ func (s *Server) handleListExperimentTags(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, tags)
+}
+
+func (s *Server) handleListExperimentSymbols(w http.ResponseWriter, r *http.Request) {
+	symbols, err := s.svc.ListExperimentSymbols()
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, symbols)
 }
 
 func (s *Server) handleUpdateExperiment(w http.ResponseWriter, r *http.Request) {

@@ -906,6 +906,37 @@ func (s *SQLiteStore) ListExperimentTags() ([]ExperimentTagCount, error) {
 	return out, rows.Err()
 }
 
+// ListExperimentSymbols returns all distinct underlying symbols across snapshotted experiment strategies,
+// ordered by experiment count descending then symbol ascending.
+func (s *SQLiteStore) ListExperimentSymbols() ([]ExperimentSymbolCount, error) {
+	rows, err := s.db.Query(`
+		SELECT UPPER(TRIM(sym.value)) AS symbol, COUNT(DISTINCT e.id) AS cnt
+		FROM experiments e,
+		     json_each(e.config_json, '$.strategies_snapshot') s,
+		     json_each(s.value, '$.spec.symbols') sym
+		WHERE json_valid(e.config_json)
+		  AND json_type(e.config_json, '$.strategies_snapshot') = 'array'
+		  AND json_type(s.value, '$.spec.symbols') = 'array'
+		  AND TRIM(COALESCE(sym.value, '')) <> ''
+		GROUP BY UPPER(TRIM(sym.value))
+		ORDER BY cnt DESC, symbol ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []ExperimentSymbolCount{}
+	for rows.Next() {
+		var item ExperimentSymbolCount
+		if err := rows.Scan(&item.Symbol, &item.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func queryExistingExperimentIDs(tx *sql.Tx, ids []int64) ([]int64, error) {
 	args := make([]any, len(ids))
 	for i, id := range ids {
@@ -1018,6 +1049,18 @@ func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecor
 		like := "%" + search + "%"
 		where = append(where, `(LOWER(name) LIKE ? OR LOWER(config_json) LIKE ? OR EXISTS (SELECT 1 FROM experiment_tags et WHERE et.experiment_id = experiments.id AND et.tag LIKE ?))`)
 		args = append(args, like, like, like)
+	}
+	if sym := strings.ToUpper(strings.TrimSpace(q.Symbol)); sym != "" && sym != "ALL" {
+		where = append(where, `EXISTS (
+			SELECT 1
+			FROM json_each(experiments.config_json, '$.strategies_snapshot') s,
+			     json_each(s.value, '$.spec.symbols') sym
+			WHERE json_valid(experiments.config_json)
+			  AND json_type(experiments.config_json, '$.strategies_snapshot') = 'array'
+			  AND json_type(s.value, '$.spec.symbols') = 'array'
+			  AND UPPER(TRIM(COALESCE(sym.value, ''))) = ?
+		)`)
+		args = append(args, sym)
 	}
 	if q.MinTrades > 0 {
 		where = append(where, "COALESCE(json_extract(summary_json, '$.closed_trades'), 0) >= ?")
