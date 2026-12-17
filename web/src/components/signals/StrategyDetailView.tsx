@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FlaskConical, Link2, Pencil, Plus, Trash2 } from 'lucide-react'
+import { FlaskConical, Link2, Pause, Pencil, Play, Plus, Trash2, Zap, ZapOff } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
@@ -108,6 +108,10 @@ export function StrategyDetailView() {
     binding: AccountStrategy
     accountName: string
   } | null>(null)
+  const [confirmLiveAuto, setConfirmLiveAuto] = useState<{
+    binding: AccountStrategy
+    accountName: string
+  } | null>(null)
   const [mutatingBindingKey, setMutatingBindingKey] = useState<string | null>(null)
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
@@ -190,19 +194,36 @@ export function StrategyDetailView() {
       setMutatingBindingKey(bindingKey(binding))
     },
     onSuccess: () => {
+      setConfirmLiveAuto(null)
       queryClient.invalidateQueries({ queryKey: queryKeys.accountStrategiesAll })
       queryClient.invalidateQueries({ queryKey: queryKeys.strategies })
     },
     onError: (err) => {
-      setBanner({
-        type: 'err',
-        text: (err as Error).message || 'Failed to update attached account.',
-      })
+      if (!confirmLiveAuto) {
+        setBanner({
+          type: 'err',
+          text: (err as Error).message || 'Failed to update attached account.',
+        })
+      }
     },
     onSettled: () => {
       setMutatingBindingKey(null)
     },
   })
+
+  const handleToggleBindingMode = (
+    binding: AccountStrategy,
+    nextMode: AccountStrategyMode,
+    accName: string,
+    accEnv: string,
+  ) => {
+    if (accEnv === 'production' && nextMode === 'auto') {
+      updateBindingMutation.reset()
+      setConfirmLiveAuto({ binding, accountName: accName })
+      return
+    }
+    updateBindingMutation.mutate({ binding, mode: nextMode })
+  }
 
   const detachMutation = useMutation({
     mutationFn: (binding: AccountStrategy) =>
@@ -740,53 +761,86 @@ export function StrategyDetailView() {
                         </span>
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isRowMutating}
-                          onClick={() => updateBindingMutation.mutate({ binding, mode: nextMode })}
-                          title={`Switch to ${nextMode === 'auto' ? 'Auto' : 'Signal Only'} mode`}
-                          className={`inline-flex px-2.5 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border transition-colors disabled:opacity-50 ${
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border ${
                             binding.mode === 'auto'
                               ? 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
-                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary) hover:text-(--e-ink)'
+                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)'
                           }`}
                         >
                           {binding.mode === 'auto' ? 'Auto' : 'Signal Only'}
-                        </button>
+                        </span>
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isRowMutating}
-                          onClick={() =>
-                            updateBindingMutation.mutate({ binding, enabled: !binding.enabled })
-                          }
-                          className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors disabled:opacity-50 ${
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${
                             binding.enabled
                               ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
                               : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
                           }`}
                         >
                           {binding.enabled ? 'Running' : 'Paused'}
-                        </button>
+                        </span>
                       </td>
                       <td className="px-3 py-2.5 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
                         {formatShortDateTime(binding.created_at)}
                       </td>
                       <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isRowMutating}
-                          onClick={() => {
-                            detachMutation.reset()
-                            setConfirmDetach({ binding, accountName: accName })
-                          }}
-                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-50 transition-colors"
-                          title="Detach from account"
-                          aria-label={`Detach from ${accName}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            disabled={isRowMutating}
+                            onClick={() =>
+                              handleToggleBindingMode(binding, nextMode, accName, accEnv)
+                            }
+                            title={`Switch to ${nextMode === 'auto' ? 'Auto' : 'Signal Only'} mode`}
+                            aria-label={`Switch ${accName} to ${nextMode === 'auto' ? 'Auto' : 'Signal Only'} mode`}
+                            className={`p-1.5 rounded-(--r-sm) text-(--e-muted) disabled:opacity-50 transition-colors ${
+                              nextMode === 'auto'
+                                ? 'hover:text-(--e-caution) hover:bg-(--e-caution-fill)'
+                                : 'hover:text-(--e-ink) hover:bg-(--e-subtle)'
+                            }`}
+                          >
+                            {nextMode === 'auto' ? (
+                              <Zap className="w-4 h-4" />
+                            ) : (
+                              <ZapOff className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRowMutating}
+                            onClick={() =>
+                              updateBindingMutation.mutate({ binding, enabled: !binding.enabled })
+                            }
+                            title={binding.enabled ? 'Pause strategy' : 'Resume strategy'}
+                            aria-label={`${binding.enabled ? 'Pause' : 'Resume'} ${strategy.name} on ${accName}`}
+                            className={`p-1.5 rounded-(--r-sm) text-(--e-muted) disabled:opacity-50 transition-colors ${
+                              binding.enabled
+                                ? 'hover:text-(--e-ink) hover:bg-(--e-subtle)'
+                                : 'hover:text-(--e-profit) hover:bg-(--e-profit-fill)'
+                            }`}
+                          >
+                            {binding.enabled ? (
+                              <Pause className="w-4 h-4" />
+                            ) : (
+                              <Play className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRowMutating}
+                            onClick={() => {
+                              detachMutation.reset()
+                              setConfirmDetach({ binding, accountName: accName })
+                            }}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-50 transition-colors"
+                            title="Detach from account"
+                            aria-label={`Detach from ${accName}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )
@@ -849,6 +903,35 @@ export function StrategyDetailView() {
           onClose={() => {
             deleteStrategyMutation.reset()
             setConfirmDeleteOpen(false)
+          }}
+        />
+      )}
+
+      {confirmLiveAuto && (
+        <ConfirmModal
+          title="Enable Live Auto Execution?"
+          description={
+            <>
+              Switch <span className="font-medium text-(--e-ink)">{strategy.name}</span> on live
+              account{' '}
+              <span className="font-medium text-(--e-ink)">{confirmLiveAuto.accountName}</span> from{' '}
+              <span className="font-mono-num">Signal Only</span> to{' '}
+              <span className="font-mono-num text-(--e-caution)">Auto</span>? Qualifying signals
+              will automatically submit real broker orders.
+            </>
+          }
+          confirmLabel="Enable Auto"
+          tone="caution"
+          isPending={updateBindingMutation.isPending}
+          error={
+            updateBindingMutation.isError ? (updateBindingMutation.error as Error).message : null
+          }
+          onConfirm={() =>
+            updateBindingMutation.mutate({ binding: confirmLiveAuto.binding, mode: 'auto' })
+          }
+          onClose={() => {
+            updateBindingMutation.reset()
+            setConfirmLiveAuto(null)
           }}
         />
       )}

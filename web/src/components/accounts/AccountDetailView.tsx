@@ -1,4 +1,4 @@
-import { AlertTriangle, Loader2, Plus, Trash2 } from 'lucide-react'
+import { AlertTriangle, Loader2, Pause, Play, Plus, Trash2, Zap, ZapOff } from 'lucide-react'
 import { Link } from 'react-router'
 import type {
   AccountEquitySnapshot,
@@ -488,39 +488,26 @@ export function AccountDetailView({
                         {strat ? formatSpecSchedule(strat.spec) : '—'}
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isRowMutating}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onToggleBindingMode(binding, nextMode, stratName)
-                          }}
-                          title={`Switch to ${nextMode === 'auto' ? 'Auto' : 'Signal Only'} mode`}
-                          className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border transition-colors disabled:opacity-50 ${
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border ${
                             binding.mode === 'auto'
                               ? 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
-                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary) hover:text-(--e-ink)'
+                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)'
                           }`}
                         >
                           {binding.mode === 'auto' ? 'Auto' : 'Signal Only'}
-                        </button>
+                        </span>
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isRowMutating}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onToggleBindingEnabled(binding)
-                          }}
-                          className={`px-2.5 py-0.5 rounded-(--r-sm) text-xs font-medium border transition-colors disabled:opacity-50 ${
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${
                             binding.enabled
                               ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
                               : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
                           }`}
                         >
                           {binding.enabled ? 'Running' : 'Paused'}
-                        </button>
+                        </span>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
                         {stats?.openPositions ?? 0}
@@ -536,24 +523,63 @@ export function AccountDetailView({
                           ? formatPct(stats.estimatedROC)
                           : '—'}
                       </td>
-                      <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isRowDetaching}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onRequestDetachBinding(binding, stratName)
-                          }}
-                          aria-label={`Detach ${stratName} from ${account.name}`}
-                          className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-50 transition-colors"
-                          title="Detach strategy"
-                        >
-                          {isRowDetaching ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Trash2 className="w-4 h-4" />
-                          )}
-                        </button>
+                      <td
+                        className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            disabled={isRowMutating || isRowDetaching}
+                            onClick={() => onToggleBindingMode(binding, nextMode, stratName)}
+                            title={`Switch to ${nextMode === 'auto' ? 'Auto' : 'Signal Only'} mode`}
+                            aria-label={`Switch ${stratName} to ${nextMode === 'auto' ? 'Auto' : 'Signal Only'} mode`}
+                            className={`p-1.5 rounded-(--r-sm) text-(--e-muted) disabled:opacity-50 transition-colors ${
+                              nextMode === 'auto'
+                                ? 'hover:text-(--e-caution) hover:bg-(--e-caution-fill)'
+                                : 'hover:text-(--e-ink) hover:bg-(--e-subtle)'
+                            }`}
+                          >
+                            {nextMode === 'auto' ? (
+                              <Zap className="w-4 h-4" />
+                            ) : (
+                              <ZapOff className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRowMutating || isRowDetaching}
+                            onClick={() => onToggleBindingEnabled(binding)}
+                            title={binding.enabled ? 'Pause strategy' : 'Resume strategy'}
+                            aria-label={`${binding.enabled ? 'Pause' : 'Resume'} ${stratName} on ${account.name}`}
+                            className={`p-1.5 rounded-(--r-sm) text-(--e-muted) disabled:opacity-50 transition-colors ${
+                              binding.enabled
+                                ? 'hover:text-(--e-ink) hover:bg-(--e-subtle)'
+                                : 'hover:text-(--e-profit) hover:bg-(--e-profit-fill)'
+                            }`}
+                          >
+                            {binding.enabled ? (
+                              <Pause className="w-4 h-4" />
+                            ) : (
+                              <Play className="w-4 h-4" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isRowMutating || isRowDetaching}
+                            onClick={() => onRequestDetachBinding(binding, stratName)}
+                            aria-label={`Detach ${stratName} from ${account.name}`}
+                            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-loss) hover:bg-(--e-loss-fill) disabled:opacity-50 transition-colors"
+                            title="Detach strategy"
+                          >
+                            {isRowDetaching ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-4 h-4" />
+                            )}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )
