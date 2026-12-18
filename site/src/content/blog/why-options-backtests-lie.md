@@ -69,9 +69,11 @@ Index options like `XSP` and `SPXW` present a subtle data problem in historical 
 
 LazyOption solves this directly from the option book in `internal/engine/parity.go` using Put-Call Parity:
 
-$$S = K + e^{rT}(C_{\text{mid}} - P_{\text{mid}})$$
+<div class="math-display" role="math" aria-label="S equals K plus e to the rT times C mid minus P mid">
+  <var>S</var> = <var>K</var> + <var>e</var><sup><var>rT</var></sup>(<var>C</var><sub>mid</sub> &minus; <var>P</var><sub>mid</sub>)
+</div>
 
-`EstimateParitySpot` pairs valid two-sided Call and Put quotes by strike, ranks pairs by ascending $|C_{\text{mid}} - P_{\text{mid}}|$ (closest at-the-money first), and averages the top pairs to synthesize the contemporaneous underlying spot price directly from the OPRA quotes.
+`EstimateParitySpot` pairs valid two-sided Call and Put quotes by strike, ranks pairs by ascending <span class="math-inline">|<var>C</var><sub>mid</sub> &minus; <var>P</var><sub>mid</sub>|</span> (closest at-the-money first), and averages the top pairs to synthesize the contemporaneous underlying spot price directly from the OPRA quotes.
 
 For official end-of-day settlement and zero-lookahead calibration on S&P 500 index series (`SP500`), `internal/marketdata/sources/indexclose/fetcher.go` fetches official daily closes from the keyless St. Louis Fed **FRED** CSV endpoint (`SP500`) as the primary authoritative source, with **Yahoo Finance (`^GSPC`)** as a fallback/supplement. Crucially, `fetchYahoo` guards against storing an unclosed intraday candle before the NYSE session close (`marketclock.SessionBounds`), preventing lookahead leakage into historical runs.
 

@@ -44,7 +44,7 @@ const formatDate = (date: Date) =>
           href="/blog"
           class="inline-flex items-center gap-1.5 text-xs font-mono-num text-(--e-muted) hover:text-(--e-ink) transition-colors"
         >
-          <span aria-hidden="true">&lt;-</span>
+          <span aria-hidden="true">&larr;</span>
           <span>Back to Blog</span>
         </a>
 
@@ -98,22 +98,22 @@ const formatDate = (date: Date) =>
     {
       morePosts.length > 0 && (
         <section class="border-t border-(--e-hairline) bg-(--e-surface)">
-          <div class="mx-auto max-w-3xl px-6 py-12 space-y-6">
+          <div class="mx-auto max-w-6xl px-6 py-12 space-y-6">
             <div class="flex items-center justify-between gap-4">
               <h2 class="font-serif-editorial text-xl text-(--e-ink)">More from the Blog</h2>
               <a
                 href="/blog"
                 class="text-xs font-mono-num text-(--e-secondary) hover:text-(--e-ink) transition-colors"
               >
-                All posts -&gt;
+                All posts &rarr;
               </a>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-5">
               {morePosts.map((other) => (
                 <a
                   href={`/blog/${other.id}`}
-                  class="group rounded-(--r-md) border border-(--e-hairline) hover:border-(--e-hairline-strong) bg-(--e-canvas) p-4 flex flex-col justify-between gap-3 transition-colors"
+                  class="group rounded-(--r-md) border border-(--e-hairline) hover:border-(--e-hairline-strong) bg-(--e-canvas) p-5 flex flex-col justify-between gap-3 transition-colors"
                 >
                   <div class="space-y-2">
                     <div class="font-mono-num text-xs text-(--e-muted)">
