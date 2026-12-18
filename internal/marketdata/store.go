@@ -36,3 +36,37 @@ type CacheStore interface {
 	Clear() error
 	CleanStaleTempFiles() (int, error)
 }
+
+// CompactOptionQuote is a pointer-free option quote row referencing static contract
+// metadata by ContractID so Go's GC skips scanning quote arrays (noscan).
+type CompactOptionQuote struct {
+	TsRecvNs   int64
+	Bid        float64
+	Ask        float64
+	Last       float64
+	BidSize    uint32
+	AskSize    uint32
+	LastSize   uint32
+	ContractID uint32
+}
+
+// CompactOptionContract holds per-contract static metadata within an expiration partition.
+type CompactOptionContract struct {
+	RawSymbol  string
+	OptionType string
+	Strike     float64
+}
+
+// CompactOptionExpirationData holds an expiration partition in compact form.
+type CompactOptionExpirationData struct {
+	Contracts []CompactOptionContract
+	Quotes    []CompactOptionQuote
+	Sorted    bool // true when Quotes is already non-decreasing by TsRecvNs
+}
+
+// CompactOptionQuoteReader is an optional CacheStore fast path for columnar backends
+// that decode option expiration partitions directly into CompactOptionExpirationData
+// without per-row reflection or string allocations.
+type CompactOptionQuoteReader interface {
+	ReadOptionExpirationCompact(symbol, date, expiration string, dst *CompactOptionExpirationData) (bool, error)
+}

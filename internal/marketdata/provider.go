@@ -1,10 +1,13 @@
 package marketdata
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"lazyoption/internal/broker"
@@ -17,18 +20,79 @@ import (
 // (and cleared across trading days in ensureDate) so quiet wings do not vanish mid-session.
 const DefaultOptionQuoteTTL = time.Duration(0)
 
-type cachedOptionQuote struct {
-	contract broker.OptionContract
+const maxPooledQuoteCap = 1 << 20 // 1M CompactOptionQuote (~48 MiB)
+
+var compactQuoteSlicePool = sync.Pool{
+	New: func() any {
+		s := make([]CompactOptionQuote, 0, 16384)
+		return &s
+	},
+}
+
+func borrowCompactQuoteSlice() *[]CompactOptionQuote {
+	return compactQuoteSlicePool.Get().(*[]CompactOptionQuote)
+}
+
+func releaseCompactQuoteSlice(s []CompactOptionQuote) {
+	if cap(s) == 0 || cap(s) > maxPooledQuoteCap {
+		return
+	}
+	s = s[:0]
+	compactQuoteSlicePool.Put(&s)
+}
+
+type expirationContractMeta struct {
+	symbol            string
+	optionType        string
+	strike            float64
+	minPriceIncrement float64
+	pennyProgram      bool
+}
+
+type compactLatestQuote struct {
+	bid      float64
+	ask      float64
+	last     float64
+	bidSize  uint32
+	askSize  uint32
+	lastSize uint32
 	tsNs     int64
+	valid    bool
 }
 
 type expirationCursor struct {
-	quotes []OptionQuote
-	cursor int
-	lastNs int64
-	latest map[string]cachedOptionQuote
-	cached []broker.OptionContract
-	dirty  bool
+	underlying  string
+	expiration  string
+	contracts   []expirationContractMeta
+	symToID     map[string]uint32
+	sortedOrder []uint32
+	quotes      []CompactOptionQuote
+	cursor      int
+	lastNs      int64
+	latest      []compactLatestQuote
+	activeCount int
+	cached      []broker.OptionContract
+	dirty       bool
+}
+
+func (cur *expirationCursor) contractAt(cid uint32) broker.OptionContract {
+	meta := cur.contracts[cid]
+	slot := cur.latest[cid]
+	return broker.OptionContract{
+		Symbol:            meta.symbol,
+		Underlying:        cur.underlying,
+		OptionType:        meta.optionType,
+		Strike:            meta.strike,
+		ExpirationDate:    cur.expiration,
+		Bid:               slot.bid,
+		Ask:               slot.ask,
+		BidSize:           slot.bidSize,
+		AskSize:           slot.askSize,
+		Last:              slot.last,
+		Volume:            int64(slot.lastSize),
+		PennyProgram:      meta.pennyProgram,
+		MinPriceIncrement: meta.minPriceIncrement,
+	}
 }
 
 // ReplayProvider serves point-in-time historical market data from any CacheStore using a virtual Clock.
@@ -107,6 +171,14 @@ func (p *ReplayProvider) ensureDate(dateStr string) error {
 	for sym, bars := range p.underlyingBars {
 		if len(bars) > 0 {
 			p.lastSpot[sym] = bars[len(bars)-1].Close
+		}
+	}
+	for _, expMap := range p.optionQuotesByExp {
+		for _, cur := range expMap {
+			if cur != nil && len(cur.quotes) > 0 {
+				releaseCompactQuoteSlice(cur.quotes)
+				cur.quotes = nil
+			}
 		}
 	}
 
@@ -221,18 +293,147 @@ func (p *ReplayProvider) loadExpirationCursor(sym, dateStr, exp string) (*expira
 			return cur, nil
 		}
 	}
-	rows, err := p.cache.ReadOptionExpirationQuotes(sym, dateStr, exp)
-	if err != nil {
-		return nil, err
+
+	pooled := borrowCompactQuoteSlice()
+	compact := CompactOptionExpirationData{
+		Quotes: (*pooled)[:0],
 	}
-	if len(rows) > 1 {
-		sort.Slice(rows, func(i, j int) bool { return rows[i].TsRecvNs < rows[j].TsRecvNs })
+
+	if fastReader, ok := p.cache.(CompactOptionQuoteReader); ok {
+		found, err := fastReader.ReadOptionExpirationCompact(sym, dateStr, exp, &compact)
+		if err != nil {
+			releaseCompactQuoteSlice(compact.Quotes)
+			return nil, err
+		}
+		if !found || len(compact.Quotes) == 0 {
+			releaseCompactQuoteSlice(compact.Quotes)
+			cur := &expirationCursor{
+				underlying: sym,
+				expiration: exp,
+				lastNs:     -1,
+				dirty:      true,
+			}
+			if p.optionQuotesByExp[sym] == nil {
+				p.optionQuotesByExp[sym] = make(map[string]*expirationCursor)
+			}
+			p.optionQuotesByExp[sym][exp] = cur
+			return cur, nil
+		}
+	} else {
+		rows, err := p.cache.ReadOptionExpirationQuotes(sym, dateStr, exp)
+		if err != nil {
+			releaseCompactQuoteSlice(compact.Quotes)
+			return nil, err
+		}
+		if len(rows) == 0 {
+			releaseCompactQuoteSlice(compact.Quotes)
+			cur := &expirationCursor{
+				underlying: sym,
+				expiration: exp,
+				lastNs:     -1,
+				dirty:      true,
+			}
+			if p.optionQuotesByExp[sym] == nil {
+				p.optionQuotesByExp[sym] = make(map[string]*expirationCursor)
+			}
+			p.optionQuotesByExp[sym][exp] = cur
+			return cur, nil
+		}
+		symMap := make(map[string]uint32, 256)
+		compact.Contracts = make([]CompactOptionContract, 0, 256)
+		if cap(compact.Quotes) >= len(rows) {
+			compact.Quotes = compact.Quotes[:len(rows)]
+		} else {
+			compact.Quotes = make([]CompactOptionQuote, len(rows))
+		}
+		sorted := true
+		for i, q := range rows {
+			if i > 0 && q.TsRecvNs < rows[i-1].TsRecvNs {
+				sorted = false
+			}
+			cid, exists := symMap[q.RawSymbol]
+			if !exists {
+				cid = uint32(len(compact.Contracts))
+				symMap[q.RawSymbol] = cid
+				compact.Contracts = append(compact.Contracts, CompactOptionContract{
+					RawSymbol:  q.RawSymbol,
+					OptionType: q.OptionType,
+					Strike:     q.Strike,
+				})
+			}
+			compact.Quotes[i] = CompactOptionQuote{
+				TsRecvNs:   q.TsRecvNs,
+				Bid:        q.Bid,
+				Ask:        q.Ask,
+				Last:       q.Last,
+				BidSize:    q.BidSize,
+				AskSize:    q.AskSize,
+				LastSize:   q.LastSize,
+				ContractID: cid,
+			}
+		}
+		compact.Sorted = sorted
 	}
+
+	if !compact.Sorted && len(compact.Quotes) > 1 {
+		slices.SortStableFunc(compact.Quotes, func(a, b CompactOptionQuote) int {
+			return cmp.Compare(a.TsRecvNs, b.TsRecvNs)
+		})
+	}
+
+	defMap := p.optionDefsBySym[sym]
+	symPenny, hasSymPenny := p.pennyBySym[sym]
+	nContracts := len(compact.Contracts)
+	contracts := make([]expirationContractMeta, nContracts)
+	symToID := make(map[string]uint32, nContracts)
+	sortedOrder := make([]uint32, nContracts)
+
+	for i, c := range compact.Contracts {
+		cid := uint32(i)
+		var minInc float64
+		if len(defMap) > 0 {
+			minInc = defMap[c.RawSymbol]
+			if minInc <= 0 {
+				minInc = defMap[strings.ReplaceAll(strings.TrimSpace(c.RawSymbol), " ", "")]
+			}
+		}
+		isPenny := symPenny
+		if !hasSymPenny && minInc > 0 {
+			isPenny = minInc <= 0.01+1e-6
+		}
+		contracts[i] = expirationContractMeta{
+			symbol:            c.RawSymbol,
+			optionType:        c.OptionType,
+			strike:            c.Strike,
+			minPriceIncrement: minInc,
+			pennyProgram:      isPenny,
+		}
+		symToID[c.RawSymbol] = cid
+		sortedOrder[i] = cid
+	}
+
+	sort.Slice(sortedOrder, func(i, j int) bool {
+		a := contracts[sortedOrder[i]]
+		b := contracts[sortedOrder[j]]
+		if a.optionType != b.optionType {
+			return a.optionType < b.optionType
+		}
+		if a.strike != b.strike {
+			return a.strike < b.strike
+		}
+		return a.symbol < b.symbol
+	})
+
 	cur := &expirationCursor{
-		quotes: rows,
-		lastNs: -1,
-		latest: make(map[string]cachedOptionQuote),
-		dirty:  true,
+		underlying:  sym,
+		expiration:  exp,
+		contracts:   contracts,
+		symToID:     symToID,
+		sortedOrder: sortedOrder,
+		quotes:      compact.Quotes,
+		lastNs:      -1,
+		latest:      make([]compactLatestQuote, nContracts),
+		dirty:       true,
 	}
 	if p.optionQuotesByExp[sym] == nil {
 		p.optionQuotesByExp[sym] = make(map[string]*expirationCursor)
@@ -577,52 +778,34 @@ func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*ex
 	if nowNs < cur.lastNs {
 		cur.cursor = 0
 		clear(cur.latest)
-		cur.cached = nil
+		cur.activeCount = 0
+		cur.cached = cur.cached[:0]
 		cur.dirty = true
 	}
-
-	defMap := p.optionDefsBySym[sym]
-	symPenny, hasSymPenny := p.pennyBySym[sym]
 
 	for cur.cursor < len(cur.quotes) && cur.quotes[cur.cursor].TsRecvNs <= nowNs {
 		q := cur.quotes[cur.cursor]
 		cur.cursor++
-		var minInc float64
-		if len(defMap) > 0 {
-			minInc = defMap[q.RawSymbol]
-			if minInc <= 0 {
-				minInc = defMap[strings.ReplaceAll(strings.TrimSpace(q.RawSymbol), " ", "")]
-			}
+		slot := &cur.latest[q.ContractID]
+		if !slot.valid {
+			cur.activeCount++
 		}
-		isPenny := symPenny
-		if !hasSymPenny && minInc > 0 {
-			isPenny = minInc <= 0.01+1e-6
-		}
-		cur.latest[q.RawSymbol] = cachedOptionQuote{
-			contract: broker.OptionContract{
-				Symbol:            q.RawSymbol,
-				Underlying:        sym,
-				OptionType:        q.OptionType,
-				Strike:            q.Strike,
-				ExpirationDate:    expiration,
-				Bid:               q.Bid,
-				Ask:               q.Ask,
-				BidSize:           q.BidSize,
-				AskSize:           q.AskSize,
-				Last:              q.Last,
-				Volume:            int64(q.LastSize),
-				PennyProgram:      isPenny,
-				MinPriceIncrement: minInc,
-			},
-			tsNs: q.TsRecvNs,
-		}
+		slot.bid = q.Bid
+		slot.ask = q.Ask
+		slot.last = q.Last
+		slot.bidSize = q.BidSize
+		slot.askSize = q.AskSize
+		slot.lastSize = q.LastSize
+		slot.tsNs = q.TsRecvNs
+		slot.valid = true
 		cur.dirty = true
 	}
-	if p.quoteTTL > 0 && len(cur.latest) > 0 && nowNs != cur.lastNs {
+	if p.quoteTTL > 0 && cur.activeCount > 0 && nowNs != cur.lastNs {
 		cutoffNs := nowNs - p.quoteTTL.Nanoseconds()
-		for k, entry := range cur.latest {
-			if entry.tsNs < cutoffNs {
-				delete(cur.latest, k)
+		for i := range cur.latest {
+			if cur.latest[i].valid && cur.latest[i].tsNs < cutoffNs {
+				cur.latest[i].valid = false
+				cur.activeCount--
 				cur.dirty = true
 			}
 		}
@@ -677,12 +860,12 @@ func (p *ReplayProvider) GetOptionContracts(_ context.Context, symbol, expiratio
 	out := make([]broker.OptionContract, 0, len(contractSymbols))
 	for _, legExp := range expOrder {
 		cur, err := p.advanceExpirationCursor(symbol, legExp)
-		if err != nil || cur == nil || len(cur.latest) == 0 {
+		if err != nil || cur == nil || cur.activeCount == 0 {
 			continue
 		}
 		for _, sym := range byExp[legExp] {
-			if entry, ok := cur.latest[sym]; ok {
-				out = append(out, entry.contract)
+			if cid, ok := cur.symToID[sym]; ok && cur.latest[cid].valid {
+				out = append(out, cur.contractAt(cid))
 			}
 		}
 	}
@@ -698,20 +881,19 @@ func (p *ReplayProvider) GetOptionChain(_ context.Context, symbol, expiration st
 	}
 
 	if cur.dirty {
-		if len(cur.latest) == 0 {
-			cur.cached = nil
+		if cur.activeCount == 0 {
+			cur.cached = cur.cached[:0]
 		} else {
-			snap := make([]broker.OptionContract, 0, len(cur.latest))
-			for _, entry := range cur.latest {
-				snap = append(snap, entry.contract)
+			if cap(cur.cached) < cur.activeCount {
+				cur.cached = make([]broker.OptionContract, 0, cur.activeCount)
+			} else {
+				cur.cached = cur.cached[:0]
 			}
-			sort.Slice(snap, func(i, j int) bool {
-				if snap[i].OptionType != snap[j].OptionType {
-					return snap[i].OptionType < snap[j].OptionType
+			for _, cid := range cur.sortedOrder {
+				if cur.latest[cid].valid {
+					cur.cached = append(cur.cached, cur.contractAt(cid))
 				}
-				return snap[i].Strike < snap[j].Strike
-			})
-			cur.cached = snap
+			}
 		}
 		cur.dirty = false
 	}

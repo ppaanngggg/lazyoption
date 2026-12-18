@@ -81,6 +81,26 @@ func RunCacheStoreContractSuite(t *testing.T, newStore func(t *testing.T) market
 		if err != nil || len(quotes) != 2 || quotes[0].Strike != 570 || quotes[0].BidSize != 42 || quotes[0].AskSize != 55 || quotes[0].LastSize != 3 || quotes[0].Side != "B" || quotes[0].Flags != 128 {
 			t.Fatalf("ReadOptionExpirationQuotes = (%+v, %v)", quotes, err)
 		}
+		if compactReader, ok := cs.(marketdata.CompactOptionQuoteReader); ok {
+			var compact marketdata.CompactOptionExpirationData
+			found, err := compactReader.ReadOptionExpirationCompact("SPY", "2026-11-02", "2026-11-02", &compact)
+			if err != nil || !found || len(compact.Quotes) != len(quotes) || !compact.Sorted {
+				t.Fatalf("ReadOptionExpirationCompact = (found=%v, len=%d, sorted=%v, err=%v)", found, len(compact.Quotes), compact.Sorted, err)
+			}
+			for i, want := range quotes {
+				gotQ := compact.Quotes[i]
+				gotC := compact.Contracts[gotQ.ContractID]
+				if gotQ.TsRecvNs != want.TsRecvNs || gotC.RawSymbol != want.RawSymbol || gotC.OptionType != want.OptionType ||
+					gotC.Strike != want.Strike || gotQ.Bid != want.Bid || gotQ.Ask != want.Ask ||
+					gotQ.BidSize != want.BidSize || gotQ.AskSize != want.AskSize || gotQ.Last != want.Last || gotQ.LastSize != want.LastSize {
+					t.Fatalf("compact row %d mismatch: got (%+v, %+v), want %+v", i, gotQ, gotC, want)
+				}
+			}
+			missingFound, err := compactReader.ReadOptionExpirationCompact("SPY", "2026-11-02", "2099-01-01", &compact)
+			if err != nil || missingFound {
+				t.Fatalf("ReadOptionExpirationCompact(missing) = (found=%v, err=%v), want (false, nil)", missingFound, err)
+			}
+		}
 
 		tsList, err := cs.ListTimestamps(t0930.Add(-time.Minute), t1000.Add(time.Minute))
 		if err != nil || len(tsList) != 2 {
