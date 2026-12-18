@@ -178,7 +178,7 @@ type compareExperimentsInput struct {
 	IncludeSeries   bool      `json:"include_series,omitempty" jsonschema:"Include aligned daily cumulative return and blended drawdown time-series (default false to save context)"`
 }
 
-func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerExperimentTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_list",
 		Description: "List backtest/replay experiments (compact summaries without full equity curves) with SQL-backed filtering, sorting, and pagination (default 20/page, max 100). Fixed-size (1-lot) backtests should be ranked by capital-independent metrics (sharpe_ratio, romc_pct, romad, profit_factor, expectancy) rather than total_return_pct, which depends on the arbitrary initial_cash. Use min_trades to avoid small-sample rankings.",
@@ -392,10 +392,6 @@ func registerExperimentTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 		return nil, experimentSymbolsOutput{Symbols: symbols}, nil
 	})
-
-	if opts.ReadOnly {
-		return
-	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_create",

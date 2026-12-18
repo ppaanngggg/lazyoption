@@ -38,14 +38,6 @@ RECOMMENDED WORKFLOW & SAFETY DISCIPLINE:
 2. Before calling trade_group_close or order_cancel: call order_sync and broker_account_reconcile first to verify live broker state, then confirm exact parameters with the user.
 3. Prefer limit orders over market orders unless the user explicitly asks for a market order.`
 
-// Options controls MCP server permissions.
-type Options struct {
-	// ReadOnly restricts the server to read-only tools and resources only.
-	ReadOnly bool
-	// DisableTrading hides broker order execution/close/cancel tools while still allowing configuration and backtesting.
-	DisableTrading bool
-}
-
 type emptyInput struct{}
 
 type statusOutput struct {
@@ -175,7 +167,7 @@ func destructiveAnn(title string, openWorld bool) *mcp.ToolAnnotations {
 }
 
 // NewServer constructs a configured MCP server exposing full LazyOption capabilities.
-func NewServer(svc *app.Service, opts Options) *mcp.Server {
+func NewServer(svc *app.Service) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "lazyoption",
 		Version: app.Version,
@@ -183,16 +175,16 @@ func NewServer(svc *app.Service, opts Options) *mcp.Server {
 		Instructions: serverInstructions,
 	})
 
-	registerSystemTools(s, svc, opts)
-	registerBrokerAccountTools(s, svc, opts)
-	registerTradeGroupTools(s, svc, opts)
-	registerStrategyTools(s, svc, opts)
-	registerAccountStrategyTools(s, svc, opts)
-	registerSignalTools(s, svc, opts)
-	registerOrderTools(s, svc, opts)
-	registerMarketDataTools(s, svc, opts)
-	registerExperimentTools(s, svc, opts)
-	registerPortfolioTools(s, svc, opts)
+	registerSystemTools(s, svc)
+	registerBrokerAccountTools(s, svc)
+	registerTradeGroupTools(s, svc)
+	registerStrategyTools(s, svc)
+	registerAccountStrategyTools(s, svc)
+	registerSignalTools(s, svc)
+	registerOrderTools(s, svc)
+	registerMarketDataTools(s, svc)
+	registerExperimentTools(s, svc)
+	registerPortfolioTools(s, svc)
 
 	registerResources(s, svc)
 

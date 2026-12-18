@@ -42,7 +42,7 @@ type experimentDeployInput struct {
 	ApplyRiskPolicy bool   `json:"apply_risk_policy,omitempty" jsonschema:"When true, copies the Experiment's portfolio risk_policy onto the target BrokerAccount"`
 }
 
-func registerAccountStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerAccountStrategyTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "account_strategy_list",
 		Description: "List account-strategy bindings (each binding attaches a static Strategy to a BrokerAccount in signal_only or auto-execution mode).",
@@ -68,10 +68,6 @@ func registerAccountStrategyTools(s *mcp.Server, svc *app.Service, opts Options)
 			Count:             len(items),
 		}, nil
 	})
-
-	if opts.ReadOnly {
-		return
-	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "account_strategy_upsert",

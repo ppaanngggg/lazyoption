@@ -66,8 +66,8 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyop
 ./bin/lazyoption
 ```
 
-LazyOption stores its local database in `./data` and opens [http://127.0.0.1:8080](http://127.0.0.1:8080) automatically.  
-For headless server or NAS deployments, run: `./bin/lazyoption --headless --host 0.0.0.0 --port 8080 --data ./data`.
+LazyOption stores its local database in `./data` and serves the Web UI at [http://127.0.0.1:8080](http://127.0.0.1:8080).  
+For server or NAS deployments, run: `./bin/lazyoption --host 0.0.0.0 --port 8080 --data ./data`.
 
 ### Your First Scan (3 Steps)
 

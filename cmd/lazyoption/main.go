@@ -9,9 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -33,10 +31,7 @@ func main() {
 	host := flag.String("host", "127.0.0.1", "HTTP bind host")
 	port := flag.Int("port", 8080, "HTTP bind port")
 	dataDir := flag.String("data", "./data", "Directory for SQLite database")
-	headless := flag.Bool("headless", false, "Do not automatically open the browser")
 	mcpEnabled := flag.Bool("mcp", true, "Enable Streamable HTTP MCP endpoint at /mcp")
-	mcpReadOnly := flag.Bool("mcp-read-only", false, "Restrict MCP endpoint to read-only tools and resources")
-	mcpDisableTrading := flag.Bool("mcp-disable-trading", false, "Disable MCP broker trading tools (signal_execute, trade_group_close, order_cancel)")
 	authToken := flag.String("auth-token", "", "Require access token for API and MCP requests (or set LAZYOPTION_AUTH_TOKEN)")
 	flag.Parse()
 
@@ -90,10 +85,7 @@ func main() {
 	}
 
 	if *mcpEnabled {
-		srv.MountMCP(mcpserver.NewHTTPHandler(svc, mcpserver.Options{
-			ReadOnly:       *mcpReadOnly,
-			DisableTrading: *mcpDisableTrading,
-		}))
+		srv.MountMCP(mcpserver.NewHTTPHandler(svc))
 	}
 
 	srv.StartSupervisor(context.Background())
@@ -123,10 +115,6 @@ func main() {
 		log.Printf("LazyOption MCP Streamable HTTP endpoint available at %s/mcp", url)
 	}
 
-	if !*headless {
-		go openBrowser(url)
-	}
-
 	errCh := make(chan error, 1)
 	go func() {
 		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -152,22 +140,5 @@ func main() {
 	if err := httpServer.Shutdown(ctx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 		_ = httpServer.Close()
-	}
-}
-
-func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", url)
-	case "linux":
-		cmd = exec.Command("xdg-open", url)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	default:
-		return
-	}
-	if err := cmd.Start(); err != nil {
-		log.Printf("could not open browser automatically: %v", err)
 	}
 }

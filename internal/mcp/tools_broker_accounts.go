@@ -61,7 +61,7 @@ type updateBrokerAccountInput struct {
 	RiskPolicy *engine.PortfolioRiskSpec `json:"risk_policy,omitempty" jsonschema:"Updated account-level portfolio risk limits"`
 }
 
-func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerBrokerAccountTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_list",
 		Description: "List all configured broker accounts (credentials masked).",
@@ -130,22 +130,16 @@ func registerBrokerAccountTools(s *mcp.Server, svc *app.Service, opts Options) {
 		return nil, svc.GetReconciliationSummary(), nil
 	})
 
-	if opts.ReadOnly {
-		return
-	}
-
-	if !opts.DisableTrading {
-		mcp.AddTool(s, &mcp.Tool{
-			Name:        "broker_account_order_cancel",
-			Description: "Cancel a live open order directly at the brokerage by broker_order_id (works for both LazyOption-managed and external/manual broker orders) and sync local orders.",
-			Annotations: destructiveAnn("Cancel Live Broker Order", true),
-		}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountOrderCancelInput) (*mcp.CallToolResult, statusOutput, error) {
-			if err := svc.CancelBrokerAccountOrder(ctx, in.ID, in.BrokerOrderID); err != nil {
-				return nil, statusOutput{}, wrapToolError("broker_account_order_cancel", err)
-			}
-			return nil, statusOutput{Status: "canceled", Resource: "broker_order"}, nil
-		})
-	}
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "broker_account_order_cancel",
+		Description: "Cancel a live open order directly at the brokerage by broker_order_id (works for both LazyOption-managed and external/manual broker orders) and sync local orders.",
+		Annotations: destructiveAnn("Cancel Live Broker Order", true),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in brokerAccountOrderCancelInput) (*mcp.CallToolResult, statusOutput, error) {
+		if err := svc.CancelBrokerAccountOrder(ctx, in.ID, in.BrokerOrderID); err != nil {
+			return nil, statusOutput{}, wrapToolError("broker_account_order_cancel", err)
+		}
+		return nil, statusOutput{Status: "canceled", Resource: "broker_order"}, nil
+	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "broker_account_create",

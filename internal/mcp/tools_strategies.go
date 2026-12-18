@@ -43,7 +43,7 @@ type updateStrategyInput struct {
 	app.StrategyPatch
 }
 
-func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerStrategyTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_presets",
 		Description: "List built-in StrategySpec preset templates (bull_put_spread, bear_call_spread, iron_condor, iron_butterfly, csp, cc, bull_call_spread, bear_put_spread, strangle, straddle, calendar_spread).",
@@ -82,10 +82,6 @@ func registerStrategyTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 		return nil, strategyPerformanceOutput{Performance: perf, Count: len(perf)}, nil
 	})
-
-	if opts.ReadOnly {
-		return
-	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "strategy_create",

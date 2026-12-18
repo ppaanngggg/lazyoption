@@ -56,7 +56,7 @@ var (
 	weightingModeEnums  = []any{app.WeightingModeManual, app.WeightingModeEqual, app.WeightingModeInverseVol}
 )
 
-func registerPortfolioTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerPortfolioTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "portfolio_list",
 		Description: "List saved immutable strategy portfolios (lightweight scalar summaries including return, MaxDD, RoMaD, Sharpe, Beta/Alpha, allocation_mode, and constituent weights; omits daily equity curves) with SQL-backed sorting.",
@@ -108,10 +108,6 @@ func registerPortfolioTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 		return nil, res, nil
 	})
-
-	if opts.ReadOnly {
-		return
-	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "portfolio_create",

@@ -9,8 +9,8 @@ import (
 )
 
 // NewHTTPHandler returns a Streamable HTTP handler for /mcp.
-func NewHTTPHandler(svc *app.Service, opts Options) http.Handler {
-	server := NewServer(svc, opts)
+func NewHTTPHandler(svc *app.Service) http.Handler {
+	server := NewServer(svc)
 	return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 		return server
 	}, &mcp.StreamableHTTPOptions{})

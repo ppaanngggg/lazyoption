@@ -33,7 +33,7 @@ type orderIDInput struct {
 	ID int64 `json:"id" jsonschema:"Trade order ID"`
 }
 
-func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerOrderTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "order_list",
 		Description: "List persisted broker trade orders with SQL-backed filtering by account, strategy, or status, and pagination (default 50/page, max 200).",
@@ -71,10 +71,6 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}, nil
 	})
 
-	if opts.ReadOnly {
-		return
-	}
-
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "order_sync",
 		Description: "Sync live order statuses from the broker into LazyOption and reconcile open trade groups. Call before trade_group_close or order_cancel to ensure state is fresh.",
@@ -93,10 +89,6 @@ func registerOrderTools(s *mcp.Server, svc *app.Service, opts Options) {
 			HasMore: hasMore,
 		}, nil
 	})
-
-	if opts.DisableTrading {
-		return
-	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "order_cancel",

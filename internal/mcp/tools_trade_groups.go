@@ -75,7 +75,7 @@ type reconciliationOutput struct {
 	Env               string `json:"env,omitempty"`
 }
 
-func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerTradeGroupTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "trade_group_list",
 		Description: "List tracked trade groups (open/closed/expired/assigned option positions) with SQL-backed filtering and pagination (default 50/page, max 200). Note: entry_credit is per-share USD; collateral and realized_pl are total USD.",
@@ -130,32 +130,26 @@ func registerTradeGroupTools(s *mcp.Server, svc *app.Service, opts Options) {
 		return nil, out, nil
 	})
 
-	if opts.ReadOnly {
-		return
-	}
-
-	if !opts.DisableTrading {
-		mcp.AddTool(s, &mcp.Tool{
-			Name:        "trade_group_close",
-			Description: "Submit a REAL closing broker order for an open trade group (supports both sandbox and production Alpaca accounts). Use this ONLY when you want to place a closing order at the broker; do NOT use for local bookkeeping (use trade_group_mark instead). Always call order_sync and broker_account_reconcile first, and obtain explicit user confirmation.",
-			InputSchema: schemaWithEnums[closeTradeGroupInput](map[string][]any{
-				"order_type": {"limit", "market"},
-				"duration":   {"day", "gtc"},
-			}),
-			Annotations: destructiveAnn("Close Trade Group", true),
-		}, func(ctx context.Context, _ *mcp.CallToolRequest, in closeTradeGroupInput) (*mcp.CallToolResult, store.TradeOrderRecord, error) {
-			ord, err := svc.CloseTradeGroup(ctx, in.ID, executor.CloseTradeGroupOptions{
-				Quantity:   in.Quantity,
-				OrderType:  in.OrderType,
-				LimitPrice: in.LimitPrice,
-				Duration:   in.Duration,
-			})
-			if err != nil {
-				return nil, store.TradeOrderRecord{}, wrapToolError("trade_group_close", err)
-			}
-			return nil, ord, nil
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "trade_group_close",
+		Description: "Submit a REAL closing broker order for an open trade group (supports both sandbox and production Alpaca accounts). Use this ONLY when you want to place a closing order at the broker; do NOT use for local bookkeeping (use trade_group_mark instead). Always call order_sync and broker_account_reconcile first, and obtain explicit user confirmation.",
+		InputSchema: schemaWithEnums[closeTradeGroupInput](map[string][]any{
+			"order_type": {"limit", "market"},
+			"duration":   {"day", "gtc"},
+		}),
+		Annotations: destructiveAnn("Close Trade Group", true),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in closeTradeGroupInput) (*mcp.CallToolResult, store.TradeOrderRecord, error) {
+		ord, err := svc.CloseTradeGroup(ctx, in.ID, executor.CloseTradeGroupOptions{
+			Quantity:   in.Quantity,
+			OrderType:  in.OrderType,
+			LimitPrice: in.LimitPrice,
+			Duration:   in.Duration,
 		})
-	}
+		if err != nil {
+			return nil, store.TradeOrderRecord{}, wrapToolError("trade_group_close", err)
+		}
+		return nil, ord, nil
+	})
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "trade_group_mark",

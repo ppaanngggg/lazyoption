@@ -23,4 +23,4 @@ COPY --from=go-builder /out/lazyoption /app/lazyoption
 VOLUME ["/app/data"]
 EXPOSE 8080
 ENTRYPOINT ["/app/lazyoption"]
-CMD ["--headless", "--host", "0.0.0.0", "--port", "8080", "--data", "/app/data"]
+CMD ["--host", "0.0.0.0", "--port", "8080", "--data", "/app/data"]

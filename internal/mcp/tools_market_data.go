@@ -60,7 +60,7 @@ type marketDataIndexClosesSyncInput struct {
 	ToDate   string `json:"to_date,omitempty" jsonschema:"Optional end date YYYY-MM-DD"`
 }
 
-func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerMarketDataTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "market_data_status",
 		Description: "Inspect summary statistics of the local offline Databento Parquet market data lake (symbols, date range, file counts, total bytes).",
@@ -96,10 +96,6 @@ func registerMarketDataTools(s *mcp.Server, svc *app.Service, opts Options) {
 		}
 		return nil, marketDataJobListOutput{Count: len(jobs), Jobs: jobs}, nil
 	})
-
-	if opts.ReadOnly {
-		return
-	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "market_data_job_create",

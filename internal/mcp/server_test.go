@@ -34,10 +34,10 @@ func setupService(t *testing.T) *app.Service {
 	return app.New(st, cfgMgr)
 }
 
-func connectInMemory(t *testing.T, svc *app.Service, opts mcpserver.Options) *mcp.ClientSession {
+func connectInMemory(t *testing.T, svc *app.Service) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
-	srv := mcpserver.NewServer(svc, opts)
+	srv := mcpserver.NewServer(svc)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
 
 	t1, t2 := mcp.NewInMemoryTransports()
@@ -82,7 +82,7 @@ func callToolJSON[T any](t *testing.T, session *mcp.ClientSession, name string, 
 	return out
 }
 
-func TestToolParityAndPermissionModes(t *testing.T) {
+func TestToolParity(t *testing.T) {
 	expectedAll := []string{
 		// System & Settings (4)
 		"system_health", "settings_get", "settings_update", "treasury_rates_sync",
@@ -118,59 +118,29 @@ func TestToolParityAndPermissionModes(t *testing.T) {
 
 	svc := setupService(t)
 
-	// 1. Full mode: all expected tools registered
-	fullSession := connectInMemory(t, svc, mcpserver.Options{})
+	// All expected tools registered
+	fullSession := connectInMemory(t, svc)
 	fullTools, err := fullSession.ListTools(context.Background(), nil)
 	if err != nil {
-		t.Fatalf("ListTools full: %v", err)
+		t.Fatalf("ListTools: %v", err)
 	}
 	gotNames := make(map[string]bool, len(fullTools.Tools))
 	for _, tool := range fullTools.Tools {
 		gotNames[tool.Name] = true
 	}
 	if len(gotNames) != len(expectedAll) {
-		t.Fatalf("expected %d tools in full mode, got %d", len(expectedAll), len(gotNames))
+		t.Fatalf("expected %d tools, got %d", len(expectedAll), len(gotNames))
 	}
 	for _, name := range expectedAll {
 		if !gotNames[name] {
 			t.Errorf("missing expected MCP tool: %s", name)
 		}
 	}
-
-	// 2. DisableTrading mode: hides the 3 broker trading tools (trade_group_close, order_cancel, broker_account_order_cancel)
-	noTradeSession := connectInMemory(t, svc, mcpserver.Options{DisableTrading: true})
-	noTradeTools, err := noTradeSession.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("ListTools no-trade: %v", err)
-	}
-	if len(noTradeTools.Tools) != len(expectedAll)-3 {
-		t.Fatalf("expected %d tools with DisableTrading, got %d", len(expectedAll)-3, len(noTradeTools.Tools))
-	}
-	for _, tool := range noTradeTools.Tools {
-		if tool.Name == "trade_group_close" || tool.Name == "order_cancel" || tool.Name == "broker_account_order_cancel" {
-			t.Errorf("trading tool %s should be hidden when DisableTrading=true", tool.Name)
-		}
-	}
-
-	// 3. ReadOnly mode: every registered tool must have ReadOnlyHint=true
-	roSession := connectInMemory(t, svc, mcpserver.Options{ReadOnly: true})
-	roTools, err := roSession.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("ListTools read-only: %v", err)
-	}
-	if len(roTools.Tools) != 32 {
-		t.Fatalf("expected 32 read-only tools, got %d", len(roTools.Tools))
-	}
-	for _, tool := range roTools.Tools {
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-			t.Errorf("tool %s exposed in ReadOnly mode without ReadOnlyHint=true", tool.Name)
-		}
-	}
 }
 
 func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 	svc := setupService(t)
-	session := connectInMemory(t, svc, mcpserver.Options{})
+	session := connectInMemory(t, svc)
 
 	// Health
 	health := callToolJSON[app.HealthStatus](t, session, "system_health", nil)
@@ -279,7 +249,7 @@ func TestEndToEndCRUDAndPatchViaMCP(t *testing.T) {
 
 func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 	svc := setupService(t)
-	session := connectInMemory(t, svc, mcpserver.Options{})
+	session := connectInMemory(t, svc)
 	ctx := context.Background()
 
 	// 1. Server instructions document critical unit conventions and tool boundaries
@@ -376,7 +346,7 @@ func TestInstructionsSchemasAndErrorHints(t *testing.T) {
 
 func TestResources(t *testing.T) {
 	svc := setupService(t)
-	session := connectInMemory(t, svc, mcpserver.Options{})
+	session := connectInMemory(t, svc)
 	ctx := context.Background()
 
 	resList, err := session.ListResources(ctx, nil)
@@ -410,7 +380,7 @@ func TestStreamableHTTPMount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
-	srv.MountMCP(mcpserver.NewHTTPHandler(svc, mcpserver.Options{}))
+	srv.MountMCP(mcpserver.NewHTTPHandler(svc))
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
@@ -432,7 +402,7 @@ func TestStreamableHTTPMount(t *testing.T) {
 
 func TestExperimentCreate_RequiresStrategyAndAcceptsSnapshot(t *testing.T) {
 	svc := setupService(t)
-	session := connectInMemory(t, svc, mcpserver.Options{})
+	session := connectInMemory(t, svc)
 
 	// Calling experiment_create with neither strategy_ids nor strategies_snapshot must fail.
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -482,7 +452,7 @@ func TestOpenOrdersResourceAndExpandedStructureEnums(t *testing.T) {
 	svc.SetTradingBrokerFactory(func(_ broker.Credentials) (broker.TradingBroker, string, error) {
 		return nil, "", broker.ErrNotConfigured
 	})
-	session := connectInMemory(t, svc, mcpserver.Options{})
+	session := connectInMemory(t, svc)
 
 	acc := callToolJSON[store.BrokerAccountRecord](t, session, "broker_account_create", map[string]any{
 		"name":       "MCP Paper",
@@ -550,7 +520,7 @@ func TestExperimentMetadataTagsAndBatchViaMCP(t *testing.T) {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
 	svc := app.New(st, cfgMgr)
-	session := connectInMemory(t, svc, mcpserver.Options{})
+	session := connectInMemory(t, svc)
 
 	e1, err := st.CreateExperiment(store.ExperimentRecord{
 		Name: "MCP Exp 1", Tags: []string{"spy", "0dte"}, Status: "completed",
@@ -652,7 +622,7 @@ func TestSignalPayoff_ExperimentScopeViaMCP(t *testing.T) {
 		t.Fatalf("settings.NewManager: %v", err)
 	}
 	svc := app.New(st, cfgMgr)
-	session := connectInMemory(t, svc, mcpserver.Options{})
+	session := connectInMemory(t, svc)
 
 	exp, err := st.CreateExperiment(store.ExperimentRecord{
 		Name: "MCP Payoff Exp", Status: "completed", FromDate: "2026-05-04", ToDate: "2026-05-04", InitialCash: 100000,

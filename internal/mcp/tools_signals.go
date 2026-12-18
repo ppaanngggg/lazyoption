@@ -45,7 +45,7 @@ type signalPayoffInput struct {
 	ExperimentID *int64 `json:"experiment_id,omitempty" jsonschema:"Optional experiment ID when querying a signal persisted inside an experiment (omit for live/paper signals)"`
 }
 
-func registerSignalTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerSignalTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "scan_run_list",
 		Description: "List recent option scan runs and their status, signal counts, and order counts. Pass broker_account_id to list only runs delivered to a specific broker account.",

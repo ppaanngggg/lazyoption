@@ -18,7 +18,7 @@ type updateSettingsInput struct {
 	MarketData             *settings.MarketDataSettingsUpdate `json:"market_data,omitempty" jsonschema:"Historical market data source credentials (e.g. {\"sources\":[{\"provider\":\"databento\",\"api_key\":\"...\"}]})"`
 }
 
-func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
+func registerSystemTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "system_health",
 		Description: "Get LazyOption system health, version, active mode (unconfigured/sandbox/live), broker account summary, and Databento configuration status.",
@@ -34,10 +34,6 @@ func registerSystemTools(s *mcp.Server, svc *app.Service, opts Options) {
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, app.PublicSettings, error) {
 		return nil, svc.GetSettings(), nil
 	})
-
-	if opts.ReadOnly {
-		return
-	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "settings_update",
