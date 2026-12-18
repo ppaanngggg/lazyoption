@@ -66,10 +66,10 @@ Then open [http://localhost:8080](http://localhost:8080) in your browser.
 
 ### Option B: Run Locally as a Single Binary
 
-Requires **Go 1.24+** and **Node.js 22+**:
+Requires **Go 1.24+**, **Node.js 22+**, and **pnpm 12+**:
 
 ```bash
-cd web && npm install && npm run build && cd ..
+cd web && pnpm install --frozen-lockfile && pnpm run build && cd ..
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyoption
 ./bin/lazyoption
 ```

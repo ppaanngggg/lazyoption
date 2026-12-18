@@ -1,10 +1,11 @@
 # Stage 1: Build React frontend
 FROM node:22-alpine AS web-builder
 WORKDIR /app/web
-COPY web/package.json web/package-lock.json* ./
-RUN npm install
+RUN npm install -g pnpm@12
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml* ./
+RUN pnpm install --frozen-lockfile
 COPY web/ ./
-RUN npm run build
+RUN pnpm run build
 
 # Stage 2: Build static Go binary
 FROM golang:1.24-alpine AS go-builder

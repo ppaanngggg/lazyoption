@@ -40,11 +40,11 @@
 - **Honest Errors, Safe Hit Targets & Clean Formatting**: Never mask `isError` as empty state; scope batch actions to visible rows; track row-level `isPending` IDs; format signed currency cleanly (`-$150`, never `$-150`); stop click propagation on checkbox/action `<td>` cells in clickable rows; never let embedded charts hijack page wheel scrolling.
 
 ## 5. Formatting, Testing & Build
-After **every** backend change, run `gofmt -w .`. After **every** frontend change, run Biome lint + format (`cd web && npm run lint:fix`). After **every** code change, verify and rebuild the single binary:
+After **every** backend change, run `gofmt -w .`. After **every** frontend change, run Biome lint + format (`cd web && pnpm run lint:fix`). After **every** code change, verify and rebuild the single binary:
 
 ```bash
 gofmt -w .
-cd web && npm run lint && npm run build && cd ..
+cd web && pnpm run lint && pnpm run build && cd ..
 go test ./...
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyoption
 ```

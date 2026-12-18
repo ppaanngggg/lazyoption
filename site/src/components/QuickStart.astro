@@ -6,7 +6,7 @@ docker run -d -p 8080:8080 -v lazyoption_data:/app/data lazyoption`
 
 const binaryCmd = `git clone https://github.com/ppaanngggg/lazyoption.git
 cd lazyoption
-cd web && npm install && npm run build && cd ..
+cd web && pnpm install --frozen-lockfile && pnpm run build && cd ..
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyoption
 ./bin/lazyoption`
 
@@ -67,7 +67,7 @@ const steps = [
             data-install="binary"
             class="install-tab px-2.5 py-1 rounded-(--r-sm) text-xs font-medium text-(--e-secondary) hover:text-(--e-ink) cursor-pointer transition-colors"
           >
-            Single Binary (Go 1.24+ &amp; Node 22+)
+            Single Binary (Go 1.24+, Node 22+ &amp; pnpm)
           </button>
         </div>
 
