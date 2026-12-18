@@ -63,7 +63,16 @@ type MarketContext struct {
 	OptionBP        float64
 	HasAccountBP    bool
 	RiskFreeRate    float64
+	RateForDTE      func(dte int) float64
+	OverwriteGreeks bool
 	Now             time.Time
+}
+
+func (c MarketContext) rateForDTE(dte int) float64 {
+	if c.RateForDTE != nil {
+		return c.RateForDTE(dte)
+	}
+	return c.RiskFreeRate
 }
 
 // Leg represents a single option leg in a strategy candidate.

@@ -13,6 +13,8 @@ import (
 type resolvedLeg struct {
 	spec     LegSpec
 	contract domain.OptionContract
+	chain    *lazyChain
+	idx      int
 	exp      string
 	dte      int
 	tYears   float64
@@ -38,7 +40,7 @@ func EvaluateStrategySpec(
 		exp    string
 		dte    int
 		tYears float64
-		chain  []domain.OptionContract
+		chain  *lazyChain
 	}
 	minDTE, maxDTE := spec.DTEBounds()
 	expList := make([]string, 0, len(chains))
@@ -58,8 +60,8 @@ func EvaluateStrategySpec(
 		if err != nil || dte < minDTE || dte > maxDTE {
 			continue
 		}
-		en := EnrichChainGreeksWithTime(chains[exp], ctx.UnderlyingPrice, tYears, ctx.RiskFreeRate, false)
-		ed := expData{exp: exp, dte: dte, tYears: tYears, chain: en}
+		lc := newLazyChain(chains[exp], ctx.UnderlyingPrice, tYears, ctx.rateForDTE(dte), ctx.OverwriteGreeks)
+		ed := expData{exp: exp, dte: dte, tYears: tYears, chain: lc}
 		enrichedByExp[exp] = ed
 		orderedExps = append(orderedExps, ed)
 	}
@@ -150,7 +152,8 @@ func EvaluateStrategySpec(
 
 		for _, ed := range matchingExps {
 			picks := selectContractsForLeg(leg, ed.chain, ctx.UnderlyingPrice, chosen, pricing, anchorCap)
-			for _, c := range picks {
+			for _, idx := range picks {
+				c := ed.chain.raw[idx]
 				dup := false
 				for _, prev := range chosen {
 					if prev.contract.Symbol == c.Symbol {
@@ -161,7 +164,15 @@ func EvaluateStrategySpec(
 				if dup {
 					continue
 				}
-				chosen[leg.ID] = resolvedLeg{spec: leg, contract: c, exp: ed.exp, dte: ed.dte, tYears: ed.tYears}
+				chosen[leg.ID] = resolvedLeg{
+					spec:     leg,
+					contract: c,
+					chain:    ed.chain,
+					idx:      idx,
+					exp:      ed.exp,
+					dte:      ed.dte,
+					tYears:   ed.tYears,
+				}
 				dfs(step+1, chosen)
 				delete(chosen, leg.ID)
 			}
@@ -284,36 +295,26 @@ func legPriceForSideWithConcession(c domain.OptionContract, side string, pricing
 
 func selectContractsForLeg(
 	leg LegSpec,
-	chain []domain.OptionContract,
+	lc *lazyChain,
 	spot float64,
 	chosen map[string]resolvedLeg,
 	pricing PricingMode,
 	anchorCap int,
-) []domain.OptionContract {
+) []int {
 	sel := leg.Selector
 	switch sel.Mode {
 	case "delta":
-		var matches []domain.OptionContract
-		for _, c := range chain {
-			if !strings.EqualFold(c.OptionType, leg.Right) {
-				continue
-			}
-			if !inDeltaRange(c.Greeks, sel.MinDelta, sel.MaxDelta) {
-				continue
-			}
-			if !passLegLiquidity(c, leg.Liquidity, leg.Side, pricing) {
-				continue
-			}
-			matches = append(matches, c)
-		}
+		matches := lc.selectDeltaIndices(leg.Right, sel.MinDelta, sel.MaxDelta, func(c domain.OptionContract) bool {
+			return passLegLiquidity(c, leg.Liquidity, leg.Side, pricing)
+		})
 		target := (sel.MinDelta + sel.MaxDelta) / 2.0
 		sort.Slice(matches, func(i, j int) bool {
-			di := math.Abs(math.Abs(matches[i].Greeks.Delta) - target)
-			dj := math.Abs(math.Abs(matches[j].Greeks.Delta) - target)
+			di := math.Abs(math.Abs(lc.greeksAt(matches[i]).Delta) - target)
+			dj := math.Abs(math.Abs(lc.greeksAt(matches[j]).Delta) - target)
 			if math.Abs(di-dj) > 1e-9 {
 				return di < dj
 			}
-			return matches[i].Strike < matches[j].Strike
+			return lc.raw[matches[i]].Strike < lc.raw[matches[j]].Strike
 		})
 		if len(matches) > anchorCap {
 			matches = matches[:anchorCap]
@@ -321,10 +322,10 @@ func selectContractsForLeg(
 		return matches
 
 	case "atm":
-		var best *domain.OptionContract
+		bestIdx := -1
 		bestDist := math.MaxFloat64
-		for i := range chain {
-			c := chain[i]
+		for i := range lc.raw {
+			c := lc.raw[i]
 			if !strings.EqualFold(c.OptionType, leg.Right) {
 				continue
 			}
@@ -332,16 +333,15 @@ func selectContractsForLeg(
 				continue
 			}
 			d := math.Abs(c.Strike - spot)
-			if d < bestDist-1e-9 || (math.Abs(d-bestDist) <= 1e-9 && (best == nil || c.Strike < best.Strike)) {
+			if d < bestDist-1e-9 || (math.Abs(d-bestDist) <= 1e-9 && (bestIdx < 0 || c.Strike < lc.raw[bestIdx].Strike)) {
 				bestDist = d
-				copyC := c
-				best = &copyC
+				bestIdx = i
 			}
 		}
-		if best == nil {
+		if bestIdx < 0 {
 			return nil
 		}
-		return []domain.OptionContract{*best}
+		return []int{bestIdx}
 
 	case "offset_from":
 		anchor, ok := chosen[sel.AnchorLegID]
@@ -349,10 +349,10 @@ func selectContractsForLeg(
 			return nil
 		}
 		targetStrike := anchor.contract.Strike + sel.StrikeOffset
-		var best *domain.OptionContract
+		bestIdx := -1
 		bestErr := math.MaxFloat64
-		for i := range chain {
-			c := chain[i]
+		for i := range lc.raw {
+			c := lc.raw[i]
 			if !strings.EqualFold(c.OptionType, leg.Right) {
 				continue
 			}
@@ -370,56 +370,50 @@ func selectContractsForLeg(
 			if errDist > sel.MaxTolerance+1e-9 {
 				continue
 			}
-			if errDist < bestErr-1e-9 || (math.Abs(errDist-bestErr) <= 1e-9 && (best == nil || c.Strike < best.Strike)) {
+			if errDist < bestErr-1e-9 || (math.Abs(errDist-bestErr) <= 1e-9 && (bestIdx < 0 || c.Strike < lc.raw[bestIdx].Strike)) {
 				bestErr = errDist
-				copyC := c
-				best = &copyC
+				bestIdx = i
 			}
 		}
-		if best == nil {
+		if bestIdx < 0 {
 			return nil
 		}
-		return []domain.OptionContract{*best}
+		return []int{bestIdx}
 
 	case "delta_from":
 		anchor, ok := chosen[sel.AnchorLegID]
 		if !ok {
 			return nil
 		}
-		var best *domain.OptionContract
-		bestDist := math.MaxFloat64
-		target := (sel.MinDelta + sel.MaxDelta) / 2.0
-		for i := range chain {
-			c := chain[i]
-			if !strings.EqualFold(c.OptionType, leg.Right) {
-				continue
-			}
+		matches := lc.selectDeltaIndices(leg.Right, sel.MinDelta, sel.MaxDelta, func(c domain.OptionContract) bool {
 			// For protective wings on same right, ensure wing is further OTM than anchor.
 			if strings.EqualFold(leg.Right, anchor.spec.Right) && leg.Side != anchor.spec.Side {
 				if leg.Right == "put" && leg.Side == "buy" && c.Strike >= anchor.contract.Strike {
-					continue
+					return false
 				}
 				if leg.Right == "call" && leg.Side == "buy" && c.Strike <= anchor.contract.Strike {
-					continue
+					return false
 				}
 			}
-			if !inDeltaRange(c.Greeks, sel.MinDelta, sel.MaxDelta) {
-				continue
-			}
-			if !passLegLiquidity(c, leg.Liquidity, leg.Side, pricing) {
-				continue
-			}
-			d := math.Abs(math.Abs(c.Greeks.Delta) - target)
-			if d < bestDist-1e-9 {
-				bestDist = d
-				copyC := c
-				best = &copyC
-			}
-		}
-		if best == nil {
+			return passLegLiquidity(c, leg.Liquidity, leg.Side, pricing)
+		})
+		if len(matches) == 0 {
 			return nil
 		}
-		return []domain.OptionContract{*best}
+		bestIdx := -1
+		bestDist := math.MaxFloat64
+		target := (sel.MinDelta + sel.MaxDelta) / 2.0
+		for _, idx := range matches {
+			d := math.Abs(math.Abs(lc.greeksAt(idx).Delta) - target)
+			if d < bestDist-1e-9 || (math.Abs(d-bestDist) <= 1e-9 && (bestIdx < 0 || idx < bestIdx)) {
+				bestDist = d
+				bestIdx = idx
+			}
+		}
+		if bestIdx < 0 {
+			return nil
+		}
+		return []int{bestIdx}
 	}
 	return nil
 }
@@ -497,9 +491,6 @@ func buildCandidateFromLegs(
 			Expiration:        rl.exp,
 			ContractSymbol:    c.Symbol,
 			Quantity:          qtyRatio,
-			Delta:             c.Greeks.Delta,
-			Theta:             c.Greeks.Theta,
-			IV:                c.Greeks.MidIV,
 			Bid:               c.Bid,
 			Ask:               c.Ask,
 			Mid:               mid,
@@ -564,7 +555,21 @@ func buildCandidateFromLegs(
 		return SignalCandidate{}, false
 	}
 
-	pop := computeGenericPOP(legs, ctx.UnderlyingPrice, netCredit, breakevens, nearestT, ctx.RiskFreeRate, isCredit)
+	// Defer leg Greeks resolution until all price/credit/collateral/return constraints pass.
+	for i, rl := range ordered {
+		if rl.chain != nil {
+			g := rl.chain.greeksAt(rl.idx)
+			legs[i].Delta = g.Delta
+			legs[i].Theta = g.Theta
+			legs[i].IV = g.MidIV
+		} else {
+			legs[i].Delta = rl.contract.Greeks.Delta
+			legs[i].Theta = rl.contract.Greeks.Theta
+			legs[i].IV = rl.contract.Greeks.MidIV
+		}
+	}
+
+	pop := computeGenericPOP(legs, ctx.UnderlyingPrice, netCredit, breakevens, nearestT, ctx.rateForDTE(nearestDTE), isCredit)
 	if spec.Constraints.MinPOP > 0 && pop < spec.Constraints.MinPOP-1e-9 {
 		return SignalCandidate{}, false
 	}

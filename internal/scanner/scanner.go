@@ -529,6 +529,8 @@ func (sc *Scanner) evaluateStrategy(
 
 		buildSnapshot := func(chains map[string][]broker.OptionContract, r float64) *engine.MarketSnapshot {
 			snap := engine.NewMarketSnapshot(sym, now, quotes[sym], priorClose, openET, snapBars, chains, r)
+			snap.RateForDTE = rateForDTE
+			snap.OverwriteGreeks = true
 			snap.SessionOpenPrice = sessionOpenPx
 			snap.SnapshotVWAP = snapshotVWAP
 			for w, lvl := range preseededORBs {
@@ -597,7 +599,7 @@ func (sc *Scanner) evaluateStrategy(
 			}
 			r := rateForDTE(dte)
 			lastRate = r
-			chains[exp] = engine.EnrichChainGreeksWithTime(chain, quotes[sym], tYears, r, true)
+			chains[exp] = chain
 		}
 
 		if len(chains) == 0 {
@@ -620,6 +622,8 @@ func (sc *Scanner) evaluateStrategy(
 		mktCtx := engine.MarketContext{
 			UnderlyingPrice: quotes[sym],
 			RiskFreeRate:    lastRate,
+			RateForDTE:      rateForDTE,
+			OverwriteGreeks: true,
 			Now:             now,
 		}
 

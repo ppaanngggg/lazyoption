@@ -39,13 +39,23 @@ type MarketSnapshot struct {
 	CompletedBars    []IntradayBar
 	Chains           map[string][]domain.OptionContract
 	RiskFreeRate     float64
+	RateForDTE       func(dte int) float64
+	OverwriteGreeks  bool
 
-	orbCache  map[int]ORBLevels
-	vwapReady bool
-	vwapVal   float64
-	ivReady   bool
-	atmIV     float64
-	emPct     float64
+	orbCache       map[int]ORBLevels
+	vwapReady      bool
+	vwapVal        float64
+	ivReady        bool
+	atmIV          float64
+	emPct          float64
+	volRegimeEvals int
+}
+
+func (s *MarketSnapshot) rateForDTE(dte int) float64 {
+	if s.RateForDTE != nil {
+		return s.RateForDTE(dte)
+	}
+	return s.RiskFreeRate
 }
 
 // NewMarketSnapshot constructs a MarketSnapshot for lazy filter feature evaluation.
@@ -173,38 +183,72 @@ func (s *MarketSnapshot) VolRegime() (atmIV, expectedMovePct float64, ok bool) {
 		if err != nil || tYears <= 0 {
 			continue
 		}
-		chain := EnrichChainGreeksWithTime(s.Chains[exp], s.Spot, tYears, s.RiskFreeRate, false)
-		var bestCall, bestPut *domain.OptionContract
+		rawChain := s.Chains[exp]
+		bestCallIdx := -1
+		bestPutIdx := -1
 		bestCallDist := math.MaxFloat64
 		bestPutDist := math.MaxFloat64
-		for i := range chain {
-			c := &chain[i]
-			dist := math.Abs(c.Strike - s.Spot)
-			if c.OptionType == "call" && dist < bestCallDist && c.Ask > 0 {
-				bestCallDist = dist
-				bestCall = c
+		for i := range rawChain {
+			c := &rawChain[i]
+			if c.Ask <= 0 {
+				continue
 			}
-			if c.OptionType == "put" && dist < bestPutDist && c.Ask > 0 {
+			dist := math.Abs(c.Strike - s.Spot)
+			if c.OptionType == "call" && dist < bestCallDist {
+				bestCallDist = dist
+				bestCallIdx = i
+			}
+			if c.OptionType == "put" && dist < bestPutDist {
 				bestPutDist = dist
-				bestPut = c
+				bestPutIdx = i
 			}
 		}
-		if bestCall == nil && bestPut == nil {
+		if bestCallIdx < 0 && bestPutIdx < 0 {
 			continue
 		}
-		ivSum, ivCnt := 0.0, 0
-		if bestCall != nil && bestCall.Greeks.MidIV > 0 {
-			ivSum += bestCall.Greeks.MidIV
-			ivCnt++
+
+		dte, _ := DaysToExpiration(exp, s.Now)
+		r := s.rateForDTE(dte)
+		if r <= 0 {
+			r = DefaultRiskFreeRate
 		}
-		if bestPut != nil && bestPut.Greeks.MidIV > 0 {
-			ivSum += bestPut.Greeks.MidIV
-			ivCnt++
+		disc := math.Exp(-r * tYears)
+		sqrtT := math.Sqrt(tYears)
+		lastIV := 0.30
+
+		resolveGreeks := func(c domain.OptionContract) domain.Greeks {
+			if !s.OverwriteGreeks && (c.Greeks.Delta != 0 || c.Greeks.MidIV != 0) {
+				return c.Greeks
+			}
+			s.volRegimeEvals++
+			g := computeContractGreeksFast(c, s.Spot, tYears, r, disc, sqrtT, lastIV)
+			if g.MidIV > 0 {
+				lastIV = g.MidIV
+			}
+			return g
+		}
+
+		ivSum, ivCnt := 0.0, 0
+		if bestCallIdx >= 0 {
+			g := resolveGreeks(rawChain[bestCallIdx])
+			if g.MidIV > 0 {
+				ivSum += g.MidIV
+				ivCnt++
+			}
+		}
+		if bestPutIdx >= 0 {
+			g := resolveGreeks(rawChain[bestPutIdx])
+			if g.MidIV > 0 {
+				ivSum += g.MidIV
+				ivCnt++
+			}
 		}
 		if ivCnt > 0 {
 			s.atmIV = ivSum / float64(ivCnt)
 		}
-		if bestCall != nil && bestPut != nil {
+		if bestCallIdx >= 0 && bestPutIdx >= 0 {
+			bestCall := rawChain[bestCallIdx]
+			bestPut := rawChain[bestPutIdx]
 			cMid := (bestCall.Bid + bestCall.Ask) / 2.0
 			pMid := (bestPut.Bid + bestPut.Ask) / 2.0
 			if cMid > 0 && pMid > 0 {
