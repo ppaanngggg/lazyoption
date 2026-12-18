@@ -6,11 +6,19 @@
     Stop digging through noisy option chains every morning. Define your income strategies once, scan the market on schedule, and review ranked setups with exact yields and payoff curves — running privately on your own machine.
   </p>
   <p>
+    <img src="https://img.shields.io/badge/Status-Early%20Development-D97706?style=flat-square" alt="Early Development" />
     <img src="https://img.shields.io/badge/Self--Hosted-100%25%20Local-191715?style=flat-square" alt="Self-Hosted" />
     <img src="https://img.shields.io/badge/Deploy-Single%20Binary-00ADD8?style=flat-square" alt="Single Binary" />
     <img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker Ready" />
   </p>
 </div>
+
+> [!WARNING]
+> **Very Early Development & Not Tested in Live Trading**
+>
+> LazyOption is currently in a **very early stage of development** and has **not been tested in live trading** with real funds. Features, pricing/risk calculations, data schemas, and broker integrations are actively evolving and may contain bugs or breaking changes.
+>
+> **Options trading involves substantial risk of loss** and is not suitable for every investor. Do **not** use this software with real capital — use **paper/sandbox accounts** and historical simulations only, and always independently verify market data, Greeks, margin requirements, and order details with your broker.
 
 ---
 
@@ -85,6 +93,9 @@ For server or NAS deployments, run: `./bin/lazyoption --host 0.0.0.0 --port 8080
 
 ---
 
-## Disclaimer
+## Risk Warning & Disclaimer
 
-> **Disclaimer:** LazyOption is an analytical and educational tool for screening options strategies. It does **not** constitute financial or investment advice, and it does **not** execute live orders automatically. Always verify market data, margin requirements, and risk before placing any trade.
+- **Very Early Development:** LazyOption is in a very early stage of development and is provided **"as is"** without warranty of any kind. Expect bugs, incomplete features, and breaking changes.
+- **Not Live-Tested:** This software has **not** been tested in live trading or real-money environments. Do **not** rely on it with live brokerage funds; use paper/sandbox accounts and simulations only.
+- **Not Financial Advice:** LazyOption is an analytical and educational tool only. Nothing in this project constitutes financial, investment, tax, or legal advice.
+- **Options Trading Risk:** Options strategies involve substantial risk of financial loss—including assignment/early assignment risk, overnight gap risk, liquidity constraints, and slippage—and are not suitable for every investor. You are solely responsible for independently verifying all market data, Greeks, margin requirements, and trades, and you bear full responsibility for any trading decisions and outcomes.
