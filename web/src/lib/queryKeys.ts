@@ -1,4 +1,5 @@
 export const queryKeys = {
+  authStatus: ['auth', 'status'] as const,
   health: ['health'] as const,
   settings: ['settings'] as const,
   brokerAccounts: ['broker-accounts'] as const,

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +37,7 @@ func main() {
 	mcpEnabled := flag.Bool("mcp", true, "Enable Streamable HTTP MCP endpoint at /mcp")
 	mcpReadOnly := flag.Bool("mcp-read-only", false, "Restrict MCP endpoint to read-only tools and resources")
 	mcpDisableTrading := flag.Bool("mcp-disable-trading", false, "Disable MCP broker trading tools (signal_execute, trade_group_close, order_cancel)")
+	authToken := flag.String("auth-token", "", "Require access token for API and MCP requests (or set LAZYOPTION_AUTH_TOKEN)")
 	flag.Parse()
 
 	st, err := store.Open(*dataDir)
@@ -75,7 +77,14 @@ func main() {
 		},
 		IndexCloseFetcher: indexclosesrc.New(indexclosesrc.Config{}),
 	})
-	srv, err := server.New(svc)
+	resolvedAuthToken := strings.TrimSpace(*authToken)
+	if resolvedAuthToken == "" {
+		resolvedAuthToken = strings.TrimSpace(os.Getenv("LAZYOPTION_AUTH_TOKEN"))
+	}
+
+	srv, err := server.NewWithOptions(svc, server.Options{
+		AuthToken: resolvedAuthToken,
+	})
 	if err != nil {
 		log.Fatalf("init server: %v", err)
 	}
@@ -105,6 +114,11 @@ func main() {
 
 	url := fmt.Sprintf("http://%s", addr)
 	log.Printf("LazyOption v%s listening on %s", server.Version, url)
+	if resolvedAuthToken != "" {
+		log.Printf("LazyOption auth enabled (Bearer token / session cookie required for /api/* and /mcp)")
+	} else if *host != "127.0.0.1" && *host != "localhost" && *host != "::1" {
+		log.Printf("WARNING: listening on %s without -auth-token or LAZYOPTION_AUTH_TOKEN", *host)
+	}
 	if *mcpEnabled {
 		log.Printf("LazyOption MCP Streamable HTTP endpoint available at %s/mcp", url)
 	}

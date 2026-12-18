@@ -1,3 +1,10 @@
+export const AUTH_UNAUTHORIZED_EVENT = 'lazyoption:unauthorized'
+
+export interface AuthStatusResponse {
+  auth_required: boolean
+  authenticated: boolean
+}
+
 export interface BrokerAccountSummary {
   id: number
   name: string
@@ -1447,6 +1454,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   })
   if (!res.ok) {
+    if (
+      res.status === 401 &&
+      path !== '/api/auth/login' &&
+      path !== '/api/auth/status' &&
+      typeof window !== 'undefined'
+    ) {
+      window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT))
+    }
     const text = await res.text()
     let message = text
     try {
@@ -1465,6 +1480,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthStatus: () => request<AuthStatusResponse>('/api/auth/status'),
+  login: (token: string) =>
+    request<{ authenticated: boolean }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+  logout: () =>
+    request<{ authenticated: boolean }>('/api/auth/logout', {
+      method: 'POST',
+    }),
   getHealth: () => request<HealthResponse>('/api/health'),
   getSettings: () => request<SettingsResponse>('/api/settings'),
   updateSettings: (payload: UpdateSettingsPayload) =>
@@ -1756,6 +1781,9 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
     })
     if (!res.ok) {
+      if (res.status === 401 && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(AUTH_UNAUTHORIZED_EVENT))
+      }
       const text = await res.text()
       let message = text
       try {

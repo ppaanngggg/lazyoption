@@ -3,6 +3,7 @@ import {
   Database,
   FlaskConical,
   Layers,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   ScanSearch,
@@ -13,6 +14,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router'
 import { AccountsView } from './components/accounts/AccountsView'
+import { AuthGate, type AuthGateRenderProps } from './components/auth/AuthGate'
 import { ExperimentDetailView } from './components/experiments/ExperimentDetailView'
 import { ExperimentsView } from './components/experiments/ExperimentsView'
 import { MarketDataView } from './components/marketdata/MarketDataView'
@@ -55,13 +57,13 @@ export default function App() {
   return (
     <ThemeProvider>
       <BrowserRouter>
-        <AppShell />
+        <AuthGate>{(authProps) => <AppShell {...authProps} />}</AuthGate>
       </BrowserRouter>
     </ThemeProvider>
   )
 }
 
-function AppShell() {
+function AppShell({ authRequired, onLogout }: AuthGateRenderProps) {
   const location = useLocation()
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false)
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
@@ -288,15 +290,28 @@ function AppShell() {
             <span className="text-sm text-(--e-secondary) truncate">{activeNav.label}</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors shrink-0"
-            title="Settings"
-            aria-label="Settings"
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors shrink-0"
+              title="Settings"
+              aria-label="Settings"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+            {authRequired && (
+              <button
+                type="button"
+                onClick={() => void onLogout()}
+                className="p-1.5 rounded-(--r-sm) text-(--e-muted) hover:text-(--e-ink) hover:bg-(--e-subtle) transition-colors shrink-0"
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </header>
 
         {/* Main Workspace */}

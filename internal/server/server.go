@@ -21,25 +21,39 @@ const Version = app.Version
 
 // Server serves the REST API, optional MCP HTTP endpoint, and embedded React SPA.
 type Server struct {
-	svc          *app.Service
-	router       chi.Router
-	streamCtx    context.Context
-	streamCancel context.CancelFunc
+	svc           *app.Service
+	router        chi.Router
+	streamCtx     context.Context
+	streamCancel  context.CancelFunc
+	authToken     string
+	sessionDigest string
+	loginLimiter  *loginRateLimiter
 }
 
 // New constructs a configured HTTP server backed by an existing app.Service.
 func New(svc *app.Service) (*Server, error) {
+	return NewWithOptions(svc, Options{})
+}
+
+// NewWithOptions constructs a configured HTTP server with optional auth settings.
+func NewWithOptions(svc *app.Service, opts Options) (*Server, error) {
 	distFS, err := web.DistFS()
 	if err != nil {
 		return nil, err
 	}
 
 	streamCtx, streamCancel := context.WithCancel(context.Background())
+	token := strings.TrimSpace(opts.AuthToken)
 	s := &Server{
 		svc:          svc,
 		router:       chi.NewRouter(),
 		streamCtx:    streamCtx,
 		streamCancel: streamCancel,
+		authToken:    token,
+	}
+	if token != "" {
+		s.sessionDigest = deriveSessionCookie(token)
+		s.loginLimiter = newLoginRateLimiter()
 	}
 
 	s.router.Use(middleware.RealIP)
@@ -47,83 +61,91 @@ func New(svc *app.Service) (*Server, error) {
 	s.router.Use(middleware.Recoverer)
 
 	s.router.Route("/api", func(r chi.Router) {
-		r.Get("/health", s.handleHealth)
-		r.Get("/events", s.handleEvents)
-		r.Get("/settings", s.handleGetSettings)
-		r.Put("/settings", s.handlePutSettings)
-		r.Post("/settings/rates/sync", s.handleSyncTreasuryRates)
+		r.Get("/auth/status", s.handleAuthStatus)
+		r.Post("/auth/login", s.handleAuthLogin)
+		r.Post("/auth/logout", s.handleAuthLogout)
 
-		r.Get("/broker-accounts", s.handleListBrokerAccounts)
-		r.Post("/broker-accounts", s.handleCreateBrokerAccount)
-		r.Put("/broker-accounts/{id}", s.handleUpdateBrokerAccount)
-		r.Delete("/broker-accounts/{id}", s.handleDeleteBrokerAccount)
-		r.Get("/broker-accounts/{id}/portfolio", s.handleGetBrokerAccountPortfolio)
-		r.Get("/broker-accounts/{id}/equity-snapshots", s.handleListBrokerAccountEquitySnapshots)
-		r.Get("/broker-accounts/{id}/reconciliation", s.handleReconcileBrokerAccount)
-		r.Get("/broker-accounts/{id}/broker-orders", s.handleListBrokerAccountOrders)
-		r.Post("/broker-accounts/{id}/broker-orders/{brokerOrderId}/cancel", s.handleCancelBrokerAccountOrder)
-		r.Post("/broker-accounts/{id}/trade-groups/claim", s.handleClaimBrokerPosition)
-		r.Get("/broker-accounts/{id}/strategies", s.handleListBrokerAccountStrategies)
-		r.Get("/broker-accounts/{id}/strategies/performance", s.handleBrokerAccountStrategyPerformance)
-		r.Put("/broker-accounts/{id}/strategies/{strategyId}", s.handleUpsertAccountStrategy)
-		r.Delete("/broker-accounts/{id}/strategies/{strategyId}", s.handleDeleteAccountStrategy)
-		r.Get("/account-strategies", s.handleListAccountStrategies)
-		r.Get("/reconciliation/summary", s.handleGetReconciliationSummary)
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAuth)
 
-		r.Get("/trade-groups", s.handleListTradeGroups)
-		r.Post("/trade-groups/{id}/close", s.handleCloseTradeGroup)
-		r.Post("/trade-groups/{id}/mark", s.handleMarkTradeGroup)
-		r.Delete("/trade-groups/{id}", s.handleDeleteTradeGroup)
+			r.Get("/health", s.handleHealth)
+			r.Get("/events", s.handleEvents)
+			r.Get("/settings", s.handleGetSettings)
+			r.Put("/settings", s.handlePutSettings)
+			r.Post("/settings/rates/sync", s.handleSyncTreasuryRates)
 
-		r.Get("/strategies", s.handleListStrategies)
-		r.Get("/strategy-presets", s.handleListStrategyPresets)
-		r.Post("/strategies", s.handleCreateStrategy)
-		r.Put("/strategies/{id}", s.handleUpdateStrategy)
-		r.Delete("/strategies/{id}", s.handleDeleteStrategy)
-		r.Get("/strategies/performance", s.handleStrategyPerformance)
+			r.Get("/broker-accounts", s.handleListBrokerAccounts)
+			r.Post("/broker-accounts", s.handleCreateBrokerAccount)
+			r.Put("/broker-accounts/{id}", s.handleUpdateBrokerAccount)
+			r.Delete("/broker-accounts/{id}", s.handleDeleteBrokerAccount)
+			r.Get("/broker-accounts/{id}/portfolio", s.handleGetBrokerAccountPortfolio)
+			r.Get("/broker-accounts/{id}/equity-snapshots", s.handleListBrokerAccountEquitySnapshots)
+			r.Get("/broker-accounts/{id}/reconciliation", s.handleReconcileBrokerAccount)
+			r.Get("/broker-accounts/{id}/broker-orders", s.handleListBrokerAccountOrders)
+			r.Post("/broker-accounts/{id}/broker-orders/{brokerOrderId}/cancel", s.handleCancelBrokerAccountOrder)
+			r.Post("/broker-accounts/{id}/trade-groups/claim", s.handleClaimBrokerPosition)
+			r.Get("/broker-accounts/{id}/strategies", s.handleListBrokerAccountStrategies)
+			r.Get("/broker-accounts/{id}/strategies/performance", s.handleBrokerAccountStrategyPerformance)
+			r.Put("/broker-accounts/{id}/strategies/{strategyId}", s.handleUpsertAccountStrategy)
+			r.Delete("/broker-accounts/{id}/strategies/{strategyId}", s.handleDeleteAccountStrategy)
+			r.Get("/account-strategies", s.handleListAccountStrategies)
+			r.Get("/reconciliation/summary", s.handleGetReconciliationSummary)
 
-		r.Get("/scans/runs", s.handleListScanRuns)
+			r.Get("/trade-groups", s.handleListTradeGroups)
+			r.Post("/trade-groups/{id}/close", s.handleCloseTradeGroup)
+			r.Post("/trade-groups/{id}/mark", s.handleMarkTradeGroup)
+			r.Delete("/trade-groups/{id}", s.handleDeleteTradeGroup)
 
-		r.Get("/signals", s.handleListSignals)
-		r.Get("/signals/{id}/payoff", s.handleSignalPayoff)
+			r.Get("/strategies", s.handleListStrategies)
+			r.Get("/strategy-presets", s.handleListStrategyPresets)
+			r.Post("/strategies", s.handleCreateStrategy)
+			r.Put("/strategies/{id}", s.handleUpdateStrategy)
+			r.Delete("/strategies/{id}", s.handleDeleteStrategy)
+			r.Get("/strategies/performance", s.handleStrategyPerformance)
 
-		r.Get("/orders", s.handleListOrders)
-		r.Post("/orders/sync", s.handleSyncOrders)
-		r.Post("/orders/{id}/cancel", s.handleCancelOrder)
+			r.Get("/scans/runs", s.handleListScanRuns)
 
-		r.Get("/market-data/status", s.handleGetMarketDataStatus)
-		r.Get("/market-data/inventory", s.handleGetMarketDataInventory)
-		r.Post("/market-data/index-closes/sync", s.handleSyncIndexCloses)
-		r.Get("/market-data/jobs", s.handleListMarketDataJobs)
-		r.Post("/market-data/jobs", s.handleCreateMarketDataJob)
-		r.Post("/market-data/jobs/{id}/cancel", s.handleCancelMarketDataJob)
-		r.Delete("/market-data/partitions", s.handleDeleteMarketDataPartitions)
-		r.Post("/market-data/download", s.handleDownloadMarketData)
-		r.Delete("/market-data", s.handleClearMarketData)
+			r.Get("/signals", s.handleListSignals)
+			r.Get("/signals/{id}/payoff", s.handleSignalPayoff)
 
-		r.Get("/experiments", s.handleListExperiments)
-		r.Get("/experiment-tags", s.handleListExperimentTags)
-		r.Get("/experiment-symbols", s.handleListExperimentSymbols)
-		r.Post("/experiments", s.handleCreateExperiment)
-		r.Post("/experiments/compare", s.handleCompareExperiments)
-		r.Post("/experiments/batch-delete", s.handleBatchDeleteExperiments)
-		r.Post("/experiments/batch-tags", s.handleBatchUpdateExperimentTags)
-		r.Get("/experiments/{id}", s.handleGetExperiment)
-		r.Patch("/experiments/{id}", s.handleUpdateExperiment)
-		r.Post("/experiments/{id}/deploy", s.handleDeployExperiment)
-		r.Get("/experiments/{id}/orders", s.handleListExperimentOrders)
-		r.Get("/experiments/{id}/signals", s.handleListExperimentSignals)
-		r.Get("/experiments/{id}/signals/{signal_id}/payoff", s.handleGetExperimentSignalPayoff)
-		r.Get("/experiments/{id}/ledger", s.handleListExperimentLedger)
-		r.Get("/experiments/{id}/timeline", s.handleGetExperimentTimeline)
-		r.Get("/experiments/{id}/trade-groups/{groupId}/track", s.handleGetExperimentTradeGroupTrack)
-		r.Delete("/experiments/{id}", s.handleDeleteExperiment)
+			r.Get("/orders", s.handleListOrders)
+			r.Post("/orders/sync", s.handleSyncOrders)
+			r.Post("/orders/{id}/cancel", s.handleCancelOrder)
 
-		r.Get("/portfolios", s.handleListPortfolios)
-		r.Post("/portfolios", s.handleCreatePortfolio)
-		r.Post("/portfolios/compare", s.handleComparePortfolios)
-		r.Get("/portfolios/{id}", s.handleGetPortfolio)
-		r.Delete("/portfolios/{id}", s.handleDeletePortfolio)
+			r.Get("/market-data/status", s.handleGetMarketDataStatus)
+			r.Get("/market-data/inventory", s.handleGetMarketDataInventory)
+			r.Post("/market-data/index-closes/sync", s.handleSyncIndexCloses)
+			r.Get("/market-data/jobs", s.handleListMarketDataJobs)
+			r.Post("/market-data/jobs", s.handleCreateMarketDataJob)
+			r.Post("/market-data/jobs/{id}/cancel", s.handleCancelMarketDataJob)
+			r.Delete("/market-data/partitions", s.handleDeleteMarketDataPartitions)
+			r.Post("/market-data/download", s.handleDownloadMarketData)
+			r.Delete("/market-data", s.handleClearMarketData)
+
+			r.Get("/experiments", s.handleListExperiments)
+			r.Get("/experiment-tags", s.handleListExperimentTags)
+			r.Get("/experiment-symbols", s.handleListExperimentSymbols)
+			r.Post("/experiments", s.handleCreateExperiment)
+			r.Post("/experiments/compare", s.handleCompareExperiments)
+			r.Post("/experiments/batch-delete", s.handleBatchDeleteExperiments)
+			r.Post("/experiments/batch-tags", s.handleBatchUpdateExperimentTags)
+			r.Get("/experiments/{id}", s.handleGetExperiment)
+			r.Patch("/experiments/{id}", s.handleUpdateExperiment)
+			r.Post("/experiments/{id}/deploy", s.handleDeployExperiment)
+			r.Get("/experiments/{id}/orders", s.handleListExperimentOrders)
+			r.Get("/experiments/{id}/signals", s.handleListExperimentSignals)
+			r.Get("/experiments/{id}/signals/{signal_id}/payoff", s.handleGetExperimentSignalPayoff)
+			r.Get("/experiments/{id}/ledger", s.handleListExperimentLedger)
+			r.Get("/experiments/{id}/timeline", s.handleGetExperimentTimeline)
+			r.Get("/experiments/{id}/trade-groups/{groupId}/track", s.handleGetExperimentTradeGroupTrack)
+			r.Delete("/experiments/{id}", s.handleDeleteExperiment)
+
+			r.Get("/portfolios", s.handleListPortfolios)
+			r.Post("/portfolios", s.handleCreatePortfolio)
+			r.Post("/portfolios/compare", s.handleComparePortfolios)
+			r.Get("/portfolios/{id}", s.handleGetPortfolio)
+			r.Delete("/portfolios/{id}", s.handleDeletePortfolio)
+		})
 	})
 
 	s.router.Handle("/*", spaHandler(distFS))
@@ -137,7 +159,7 @@ func (s *Server) MountMCP(h http.Handler) {
 	if h == nil {
 		return
 	}
-	s.router.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.router.Handle("/mcp", s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			ctx, cancel := context.WithCancel(r.Context())
 			defer cancel()
@@ -146,7 +168,7 @@ func (s *Server) MountMCP(h http.Handler) {
 			r = r.WithContext(ctx)
 		}
 		h.ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // CloseStreams terminates long-lived streaming handlers (SSE /api/events and
