@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"lazyoption/internal/engine"
 )
 
 func TestAlpacaClient_IndexSpotParity_ColdHotAndFallback(t *testing.T) {
@@ -38,7 +40,7 @@ func TestAlpacaClient_IndexSpotParity_ColdHotAndFallback(t *testing.T) {
 	// cMid - pMid = (S - K) / exp(r*T)
 	// => K + exp(r*T)*(cMid - pMid) == S exactly.
 	makeQuote := func(optType string, strike, spot, tYears float64) (float64, float64) {
-		expRT := math.Exp(indexParityRiskFreeRate * tYears)
+		expRT := math.Exp(engine.DefaultRiskFreeRate * tYears)
 		diff := (spot - strike) / expRT
 		// Add a realistic time value floor so both call and put have positive bids.
 		tv := 1.20
@@ -412,7 +414,7 @@ func TestAlpacaClient_GetUnderlyingSnapshots_MixedStockAndIndex(t *testing.T) {
 	}
 	expClose := time.Date(2026, 12, 18, 16, 0, 0, 0, loc)
 	tYears := expClose.Sub(now).Seconds() / (365.0 * 86400.0)
-	wantXSP := 600.0 + math.Exp(indexParityRiskFreeRate*tYears)*(2.50-1.50)
+	wantXSP := 600.0 + math.Exp(engine.DefaultRiskFreeRate*tYears)*(2.50-1.50)
 	if math.Abs(snaps["XSP"].Price-wantXSP) > 1e-6 {
 		t.Fatalf("XSP price = %.6f, want %.6f", snaps["XSP"].Price, wantXSP)
 	}

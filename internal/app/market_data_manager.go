@@ -652,7 +652,7 @@ func (m *MarketDataManager) executeJob(ctx context.Context, job store.MarketData
 					sort.Strings(targetExps)
 					synthExp := targetExps[0]
 					if quotes, qErr := cache.ReadOptionExpirationQuotes(dt.sym, dt.date, synthExp); qErr == nil && len(quotes) > 0 {
-						bars := marketdata.SynthesizeIndexBarsFromOptionQuotes(dt.date, synthExp, quotes, 0.045)
+						bars := marketdata.SynthesizeIndexBarsFromOptionQuotes(dt.date, synthExp, quotes, 0)
 						if len(bars) > 0 {
 							if written, wErr := cache.WriteUnderlyingBars(dt.sym, dt.date, bars); wErr == nil {
 								downloadedAny = true

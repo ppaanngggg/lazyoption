@@ -19,6 +19,7 @@ import (
 
 	"lazyoption/internal/broker"
 	"lazyoption/internal/domain"
+	"lazyoption/internal/engine"
 )
 
 const (
@@ -500,8 +501,6 @@ func (c *Client) GetUnderlyingSnapshots(ctx context.Context, symbols []string) (
 	return out, nil
 }
 
-const indexParityRiskFreeRate = 0.045
-
 // estimateIndexSpot estimates the spot price of a cash-settled index (e.g. XSP) via Put-Call Parity
 // without calling /v2/stocks/snapshots or using an ETF proxy.
 // Hot path fetches only 4 OCC contracts (2 closest Calls + 2 closest Puts around lastIndexSpot);
@@ -533,12 +532,10 @@ func (c *Client) estimateIndexSpot(ctx context.Context, symbol string) (broker.U
 		if err != nil {
 			return nil, fmt.Errorf("alpaca: invalid expiration %q for index %s: %w", exp, sym, err)
 		}
-		expClose := time.Date(expDay.Year(), expDay.Month(), expDay.Day(), 16, 0, 0, 0, loc)
-		remSec := expClose.Sub(now).Seconds()
-		if remSec < 0 {
-			remSec = 0
+		tYears, err := engine.TimeToExpirationYears(exp, now)
+		if err != nil {
+			return nil, fmt.Errorf("alpaca: invalid expiration %q for index %s: %w", exp, sym, err)
 		}
-		tYears := remSec / (365.0 * 86400.0)
 
 		step := 1.0
 		if meta, ok := domain.LookupInstrument(sym); ok && meta.StrikeStep > 0 {
@@ -634,81 +631,16 @@ func formatCompactOCC(underlying string, exp time.Time, cp string, strike float6
 }
 
 func estimateParitySpot(contracts []broker.OptionContract, tYears float64, maxPairs int) (float64, bool) {
-	type strikeQuotes struct {
-		strike  float64
-		callMid float64
-		hasCall bool
-		putMid  float64
-		hasPut  bool
-	}
-
-	byStrike := make(map[int64]*strikeQuotes)
+	quotes := make([]engine.ParityQuote, 0, len(contracts))
 	for _, ct := range contracts {
-		if ct.Strike <= 0 || ct.Bid <= 0 || ct.Ask <= 0 {
-			continue
-		}
-		mid := (ct.Bid + ct.Ask) / 2.0
-		key := int64(math.Round(ct.Strike * 1000.0))
-		sq, exists := byStrike[key]
-		if !exists {
-			sq = &strikeQuotes{strike: ct.Strike}
-			byStrike[key] = sq
-		}
-		switch strings.ToLower(strings.TrimSpace(ct.OptionType)) {
-		case "call":
-			sq.callMid = mid
-			sq.hasCall = true
-		case "put":
-			sq.putMid = mid
-			sq.hasPut = true
-		}
+		quotes = append(quotes, engine.ParityQuote{
+			OptionType: ct.OptionType,
+			Strike:     ct.Strike,
+			Bid:        ct.Bid,
+			Ask:        ct.Ask,
+		})
 	}
-
-	type strikePair struct {
-		strike  float64
-		callMid float64
-		putMid  float64
-		diff    float64
-	}
-	pairs := make([]strikePair, 0, len(byStrike))
-	for _, sq := range byStrike {
-		if sq.hasCall && sq.hasPut {
-			pairs = append(pairs, strikePair{
-				strike:  sq.strike,
-				callMid: sq.callMid,
-				putMid:  sq.putMid,
-				diff:    math.Abs(sq.callMid - sq.putMid),
-			})
-		}
-	}
-	if len(pairs) == 0 {
-		return 0, false
-	}
-
-	sort.Slice(pairs, func(i, j int) bool {
-		if pairs[i].diff != pairs[j].diff {
-			return pairs[i].diff < pairs[j].diff
-		}
-		return pairs[i].strike < pairs[j].strike
-	})
-	if maxPairs > 0 && len(pairs) > maxPairs {
-		pairs = pairs[:maxPairs]
-	}
-
-	expRT := math.Exp(indexParityRiskFreeRate * tYears)
-	var sum float64
-	var count int
-	for _, p := range pairs {
-		s := p.strike + expRT*(p.callMid-p.putMid)
-		if s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) {
-			sum += s
-			count++
-		}
-	}
-	if count == 0 {
-		return 0, false
-	}
-	return sum / float64(count), true
+	return engine.EstimateParitySpot(quotes, tYears, engine.DefaultRiskFreeRate, maxPairs)
 }
 
 // GetQuotes fetches latest underlying prices via GetUnderlyingSnapshots.
