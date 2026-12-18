@@ -11,6 +11,8 @@
     <img src="https://img.shields.io/badge/Self--Hosted-100%25%20Local-191715?style=flat-square" alt="Self-Hosted" />
     <img src="https://img.shields.io/badge/Deploy-Single%20Binary-00ADD8?style=flat-square" alt="Single Binary" />
     <img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker Ready" />
+    <a href="https://ko-fi.com/ppaanngggg"><img src="https://img.shields.io/badge/Ko--fi-Support-FF5E5B?style=flat-square&logo=ko-fi&logoColor=white" alt="Support on Ko-fi" /></a>
+    <a href="https://buymeacoffee.com/ppaanngggg"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=flat-square&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee" /></a>
   </p>
 </div>
 
@@ -136,6 +138,15 @@ For server or NAS deployments, run with authentication enabled:
 - **Intraday Momentum & Macro Event Blackouts** — Composable intraday momentum/exhaustion gates and embedded `FOMC`/`CPI`/`NFP`/`PCE`/`PPI` release blackout windows.
 - **Single-Side Defensive Close & Partial Take-Profit** — Leg-scoped (`tested_side`, `put_side`, `call_side`) exits and partial scale-out (`close_pct`).
 - **Versioned SQLite Schema Migrations** — Lossless numbered migrations once the v1 schema stabilizes.
+
+---
+
+## Support
+
+LazyOption is 100% free, local-first, and open-source software with zero telemetry or cloud subscriptions. If it helps your options research or OPRA backtesting workflow, you can support ongoing development and historical market data testing:
+
+- **Ko-fi:** [ko-fi.com/ppaanngggg](https://ko-fi.com/ppaanngggg)
+- **Buy Me a Coffee:** [buymeacoffee.com/ppaanngggg](https://buymeacoffee.com/ppaanngggg)
 
 ---
 

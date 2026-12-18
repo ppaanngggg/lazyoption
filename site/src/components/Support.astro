@@ -1,0 +1,79 @@
+---
+const kofiUrl = 'https://ko-fi.com/ppaanngggg'
+const buyMeACoffeeUrl = 'https://buymeacoffee.com/ppaanngggg'
+---
+
+<section id="support" class="border-b border-(--e-hairline) bg-(--e-surface)">
+  <div class="mx-auto max-w-6xl px-6 py-16 md:py-20">
+    <div
+      class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-canvas) p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6"
+    >
+      <div class="max-w-2xl space-y-3">
+        <div class="font-mono-num text-xs text-(--e-muted) uppercase tracking-wider">
+          Support the Project
+        </div>
+        <h2 class="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink) tracking-tight">
+          Independent &amp; open source.
+        </h2>
+        <p class="text-sm text-(--e-secondary) leading-relaxed">
+          LazyOption is 100% local, self-hosted, and free of telemetry or cloud subscriptions. If it
+          saves you time researching strategies or running OPRA backtests, consider supporting
+          ongoing development and historical market data testing.
+        </p>
+      </div>
+
+      <div class="flex flex-col items-start lg:items-end gap-3 shrink-0">
+        <div class="flex flex-wrap items-center gap-3">
+          <a
+            href={kofiUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="h-10 px-5 inline-flex items-center justify-center gap-2 rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
+          >
+            <svg
+              class="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+            </svg>
+            <span>Support on Ko-fi</span>
+          </a>
+
+          <a
+            href={buyMeACoffeeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="h-10 px-5 inline-flex items-center justify-center gap-2 rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) text-(--e-ink) text-sm font-medium hover:bg-(--e-subtle) transition-colors"
+          >
+            <svg
+              class="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M10 2v2" />
+              <path d="M14 2v2" />
+              <path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1" />
+              <path d="M6 2v2" />
+            </svg>
+            <span>Buy Me a Coffee</span>
+          </a>
+        </div>
+
+        <div class="font-mono-num text-xs text-(--e-muted)">
+          @ppaanngggg · One-time or recurring
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
