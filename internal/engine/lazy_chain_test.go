@@ -652,3 +652,112 @@ func BenchmarkVolRegime_300Contracts(b *testing.B) {
 		_, _, _ = snap.VolRegime()
 	}
 }
+
+func TestLazyChainATMOutward_CorruptQuotesAndITMStraddling(t *testing.T) {
+	now := time.Date(2025, 6, 2, 14, 0, 0, 0, time.UTC)
+	exp := "2025-06-20"
+	spot, rate := 500.0, 0.045
+	tYears, _ := TimeToExpirationYears(exp, now)
+
+	chain := buildSynthetic300Chain("SPY", exp, spot, tYears, rate, false)
+	// Inject a corrupt far-OTM put quote priced like deep ITM (would mislead naive binary search)
+	// and a corrupt mid-walk quote between ATM and 0.25 delta (zero bid/ask -> failed IV).
+	for i := range chain {
+		if chain[i].OptionType == "put" && chain[i].Strike == 430 {
+			chain[i].Bid = 45.0
+			chain[i].Ask = 46.0
+		}
+		if chain[i].OptionType == "put" && chain[i].Strike == 495 {
+			chain[i].Bid = 0.01
+			chain[i].Ask = 0.01 // abnormally cheap -> IV fails or near-0 delta mid-walk
+		}
+	}
+
+	rawChains := map[string][]domain.OptionContract{exp: chain}
+	eagerChains := map[string][]domain.OptionContract{
+		exp: EnrichChainGreeksWithTime(chain, spot, tYears, rate, true),
+	}
+
+	cases := []struct {
+		name     string
+		right    string
+		side     string
+		minDelta float64
+		maxDelta float64
+	}{
+		{"OTM_Put_WithCorruptMidAndFar", "put", "sell", 0.15, 0.25},
+		{"ITM_Put_HighDelta", "put", "buy", 0.65, 0.80},
+		{"ATM_Straddling_Put", "put", "sell", 0.40, 0.60},
+		{"ITM_Call_HighDelta", "call", "buy", 0.65, 0.80},
+		{"ATM_Straddling_Call", "call", "sell", 0.40, 0.60},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := StrategySpec{
+				Symbols: []string{"SPY"},
+				Legs: []LegSpec{
+					{
+						ID:        "leg1",
+						Side:      tc.side,
+						Right:     tc.right,
+						QtyRatio:  1,
+						DTE:       DTERange{Min: 10, Max: 30},
+						Selector:  LegSelector{Mode: "delta", MinDelta: tc.minDelta, MaxDelta: tc.maxDelta},
+						Liquidity: LegLiquidity{MinVolume: 10},
+					},
+				},
+			}
+			lazyCands, err := EvaluateStrategySpec(spec, "SPY", MarketContext{
+				UnderlyingPrice: spot,
+				RiskFreeRate:    rate,
+				OverwriteGreeks: true,
+				Now:             now,
+			}, rawChains)
+			if err != nil {
+				t.Fatalf("lazy EvaluateStrategySpec: %v", err)
+			}
+			eagerCands, err := EvaluateStrategySpec(spec, "SPY", MarketContext{
+				UnderlyingPrice: spot,
+				RiskFreeRate:    rate,
+				OverwriteGreeks: false,
+				Now:             now,
+			}, eagerChains)
+			if err != nil {
+				t.Fatalf("eager EvaluateStrategySpec: %v", err)
+			}
+			if len(lazyCands) == 0 {
+				t.Fatalf("expected non-empty candidates for %s", tc.name)
+			}
+			if len(lazyCands) != len(eagerCands) {
+				t.Fatalf("candidate count mismatch: lazy=%d eager=%d", len(lazyCands), len(eagerCands))
+			}
+			for i := range lazyCands {
+				if lazyCands[i].Legs[0].ContractSymbol != eagerCands[i].Legs[0].ContractSymbol {
+					t.Fatalf("cand[%d] symbol mismatch: lazy=%s eager=%s", i, lazyCands[i].Legs[0].ContractSymbol, eagerCands[i].Legs[0].ContractSymbol)
+				}
+			}
+		})
+	}
+}
+
+func TestLazyChainATMOutward_0DTENarrowEvalCount(t *testing.T) {
+	loc := nyLocation()
+	now := time.Date(2025, 6, 2, 10, 0, 0, 0, loc)
+	exp := "2025-06-02"
+	spot, rate := 500.0, 0.045
+	tYears, _ := TimeToExpirationYears(exp, now)
+
+	chain := buildSynthetic300Chain("SPY", exp, spot, tYears, rate, false)
+	lc := newLazyChain(chain, spot, tYears, rate, true)
+	matches := lc.selectDeltaIndices("put", 0.12, 0.20, func(c domain.OptionContract) bool {
+		return passLegLiquidity(c, LegLiquidity{MinVolume: 10}, "sell", PricingMid)
+	})
+	if len(matches) == 0 {
+		t.Fatal("expected at least 1 matching 0DTE put")
+	}
+	// On a 0DTE chain, ATM outward scan should only touch a handful of strikes near spot.
+	if lc.evalCount > 20 {
+		t.Fatalf("expected 0DTE ATM-outward scan evalCount <= 20 on 300-contract chain, got %d", lc.evalCount)
+	}
+}
