@@ -3,15 +3,41 @@ const githubUrl = 'https://github.com/ppaanngggg/lazyoption'
 ---
 
 <section class="border-b border-(--e-hairline)">
-  <div class="mx-auto max-w-6xl px-6 py-16 md:py-24">
+  <div class="mx-auto max-w-6xl px-6 py-10 md:py-16 space-y-8">
+    <!-- Prominent Early Development & Risk Warning Callout -->
+    <div
+      role="note"
+      aria-label="Early development and risk warning"
+      class="rounded-(--r-md) border border-(--e-caution)/35 bg-(--e-caution-fill) px-4 py-3 text-xs sm:text-sm text-(--e-ink) leading-relaxed"
+    >
+      <span class="font-mono-num font-medium text-(--e-caution) uppercase tracking-wider mr-2">
+        Early Development · Not Live-Tested
+      </span>
+      <span class="text-(--e-secondary)">
+        LazyOption is in <strong class="text-(--e-ink) font-medium">very early development</strong>
+        and has <strong class="text-(--e-ink) font-medium">not been tested in live trading</strong>
+        with real funds. Options trading involves substantial risk of loss — use
+        <strong class="text-(--e-ink) font-medium">paper/sandbox accounts</strong> and historical
+        simulations only, and always independently verify market data, Greeks, margin requirements,
+        and order details with your broker.
+      </span>
+    </div>
+
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
       <!-- Left Editorial Pitch -->
       <div class="lg:col-span-6 space-y-6">
-        <div
-          class="inline-flex items-center gap-2 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-mono-num text-(--e-secondary)"
-        >
-          <span class="w-1.5 h-1.5 rounded-full bg-(--e-profit)"></span>
-          <span>SELF-HOSTED · SINGLE GO BINARY · MCP-NATIVE</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <div
+            class="inline-flex items-center gap-2 px-2.5 py-1 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-xs font-mono-num text-(--e-secondary)"
+          >
+            <span class="w-1.5 h-1.5 rounded-full bg-(--e-profit)"></span>
+            <span>AI-NATIVE · 100% WEB UI ↔ MCP PARITY</span>
+          </div>
+          <div
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) text-xs font-mono-num text-(--e-caution)"
+          >
+            <span>EARLY DEV</span>
+          </div>
         </div>
 
         <h1
@@ -21,15 +47,18 @@ const githubUrl = 'https://github.com/ppaanngggg/lazyoption'
         </h1>
 
         <p class="text-base text-(--e-secondary) leading-relaxed max-w-xl">
-          Stop digging through noisy option chains every morning. Define your income strategies
-          once, scan the market on schedule with independent Black-Scholes Greeks, backtest against
-          historical OPRA data, and review ranked setups with your AI agent over MCP — running
-          privately on your own machine.
+          Built from the ground up for human–AI collaboration: the Web UI and
+          <strong class="text-(--e-ink) font-medium">64 typed MCP tools (+ 10 resources)</strong>
+          are 100% feature-equivalent over one shared Go core (<code
+            class="font-mono-num text-xs px-1 py-0.5 rounded-(--r-sm) bg-(--e-subtle) text-(--e-ink)"
+          >internal/app</code>) with real-time SSE browser sync. Scan 18 option structures with
+          independent Black-Scholes Greeks and backtest on historical OPRA data — locally on your
+          own machine.
         </p>
 
         <div class="flex flex-wrap items-center gap-3 pt-2">
           <a
-            href="#quickstart"
+            href="/#quickstart"
             class="h-10 px-5 inline-flex items-center justify-center rounded-(--r-sm) bg-(--e-btn-bg) text-(--e-btn-text) text-sm font-medium hover:opacity-90 transition-opacity"
           >
             Get Started in 3 Minutes
@@ -44,18 +73,18 @@ const githubUrl = 'https://github.com/ppaanngggg/lazyoption'
           </a>
         </div>
 
-        <div class="pt-4 border-t border-(--e-hairline) grid grid-cols-3 gap-4 max-w-md">
+        <div class="pt-4 border-t border-(--e-hairline) grid grid-cols-3 gap-4 max-w-lg">
           <div>
-            <div class="font-mono-num text-lg text-(--e-ink)">5</div>
-            <div class="text-xs text-(--e-muted)">Income structures</div>
+            <div class="font-mono-num text-lg text-(--e-ink)">18</div>
+            <div class="text-xs text-(--e-muted)">Option structures (11 presets + custom)</div>
           </div>
           <div>
-            <div class="font-mono-num text-lg text-(--e-ink)">40+</div>
-            <div class="text-xs text-(--e-muted)">MCP tools at /mcp</div>
+            <div class="font-mono-num text-lg text-(--e-ink)">64</div>
+            <div class="text-xs text-(--e-muted)">MCP tools (100% Web UI parity)</div>
           </div>
           <div>
             <div class="font-mono-num text-lg text-(--e-ink)">100%</div>
-            <div class="text-xs text-(--e-muted)">Local · Zero cloud</div>
+            <div class="text-xs text-(--e-muted)">Local · Single binary</div>
           </div>
         </div>
       </div>

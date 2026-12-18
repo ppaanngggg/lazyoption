@@ -13,18 +13,18 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyop
 const steps = [
   {
     num: '01',
-    title: 'Connect Broker (Sandbox or Live)',
-    desc: 'Open Accounts or Settings, choose Tradier or Alpaca (free paper/sandbox account supported), and save your credentials locally.',
+    title: 'Connect Alpaca Account (Paper/Sandbox Recommended)',
+    desc: 'Open Accounts, add your Alpaca Paper/Sandbox (recommended during early development) or Live credentials, and keep all keys strictly local.',
   },
   {
     num: '02',
-    title: 'Define a Strategy',
-    desc: 'Pick a ticker, income structure, DTE range, Delta bounds, minimum annualized return, and liquidity guardrails.',
+    title: 'Define a Strategy or Run an OPRA Backtest',
+    desc: 'Start from 11 built-in presets or a custom multi-leg spec, configure regime filters and exit rules, or replay historical Databento OPRA quotes.',
   },
   {
     num: '03',
-    title: 'Scan, Backtest & Review',
-    desc: 'Click Run Scan (or schedule weekday NYSE scans) and inspect ranked candidates, Greeks, payoff curves, or run a Databento replay.',
+    title: 'Bind to Account or Deploy via Web UI / MCP',
+    desc: 'Bind strategies to your account with per-account risk guardrails, or promote a backtested experiment via Web UI or MCP with live SSE sync.',
   },
 ]
 ---
@@ -95,7 +95,8 @@ const steps = [
           browser once running.
         </span>
         <span class="font-mono-num">
-          Server / NAS: ./bin/lazyoption --host 0.0.0.0 --port 8080 --data ./data
+          Server / NAS: ./bin/lazyoption --host 0.0.0.0 --port 8080 --data ./data --auth-token
+          &lt;secret&gt; (or LAZYOPTION_AUTH_TOKEN)
         </span>
       </div>
     </div>

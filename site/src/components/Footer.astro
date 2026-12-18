@@ -5,7 +5,7 @@ const githubUrl = 'https://github.com/ppaanngggg/lazyoption'
 <footer class="mt-auto bg-(--e-canvas)">
   <div class="mx-auto max-w-6xl px-6 py-12 space-y-8">
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-      <div class="flex items-center gap-2.5">
+      <a href="/" class="flex items-center gap-2.5 hover:opacity-85 transition-opacity">
         <img
           src="/favicon.png"
           alt="LazyOption"
@@ -15,12 +15,14 @@ const githubUrl = 'https://github.com/ppaanngggg/lazyoption'
         />
         <span class="font-serif-editorial text-lg text-(--e-ink)">LazyOption</span>
         <span class="text-xs text-(--e-muted)">· Self-Hosted AI-Native Options Copilot</span>
-      </div>
+      </a>
 
-      <div class="flex items-center gap-5 text-sm text-(--e-secondary)">
-        <a href="#strategies" class="hover:text-(--e-ink) transition-colors">Strategies</a>
-        <a href="#experiments" class="hover:text-(--e-ink) transition-colors">Backtesting</a>
-        <a href="#mcp" class="hover:text-(--e-ink) transition-colors">MCP</a>
+      <div class="flex flex-wrap items-center gap-5 text-sm text-(--e-secondary)">
+        <a href="/#strategies" class="hover:text-(--e-ink) transition-colors">Strategies</a>
+        <a href="/#experiments" class="hover:text-(--e-ink) transition-colors">Backtesting</a>
+        <a href="/#mcp" class="hover:text-(--e-ink) transition-colors">MCP</a>
+        <a href="/#quickstart" class="hover:text-(--e-ink) transition-colors">Quick Start</a>
+        <a href="/blog" class="hover:text-(--e-ink) transition-colors">Blog</a>
         <a
           href={githubUrl}
           target="_blank"
@@ -33,15 +35,36 @@ const githubUrl = 'https://github.com/ppaanngggg/lazyoption'
     </div>
 
     <div
-      class="pt-6 border-t border-(--e-hairline) text-xs text-(--e-muted) leading-relaxed space-y-2"
+      class="pt-6 border-t border-(--e-hairline) text-xs text-(--e-muted) leading-relaxed space-y-2.5"
     >
-      <p>
-        <strong class="text-(--e-secondary) font-medium">Disclaimer:</strong> LazyOption is an
-        analytical and educational tool for screening, backtesting, and monitoring options
-        strategies. It does not constitute financial or investment advice, and automated execution
-        is restricted to sandbox/paper mode by default. Always verify market data, margin
-        requirements, and risk before placing any live trade.
-      </p>
+      <div class="font-mono-num text-(--e-secondary) uppercase tracking-wider">
+        Risk Warning &amp; Disclaimer
+      </div>
+      <ul class="space-y-1.5 list-disc pl-4">
+        <li>
+          <strong class="text-(--e-secondary) font-medium">Very Early Development:</strong>
+          LazyOption is in a very early stage of development and is provided &ldquo;as is&rdquo;
+          without warranty of any kind. Expect bugs, incomplete features, and breaking changes.
+        </li>
+        <li>
+          <strong class="text-(--e-secondary) font-medium">Not Live-Tested:</strong> This software
+          has not been tested in live trading or real-money environments. Do not rely on it with
+          live brokerage funds; use paper/sandbox accounts and historical simulations only.
+        </li>
+        <li>
+          <strong class="text-(--e-secondary) font-medium">Not Financial Advice:</strong> LazyOption
+          is an analytical and educational tool only. Nothing in this project constitutes financial,
+          investment, tax, or legal advice.
+        </li>
+        <li>
+          <strong class="text-(--e-secondary) font-medium">Options Trading Risk:</strong> Options
+          strategies involve substantial risk of financial loss — including assignment/early
+          assignment risk, overnight gap risk, liquidity constraints, and slippage — and are not
+          suitable for every investor. You are solely responsible for independently verifying all
+          market data, Greeks, margin requirements, and trades, and you bear full responsibility for
+          any trading decisions and outcomes.
+        </li>
+      </ul>
     </div>
   </div>
 </footer>

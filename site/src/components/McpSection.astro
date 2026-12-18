@@ -1,17 +1,42 @@
 ---
 const mcpTools = [
-  { name: 'strategy_list / strategy_create', desc: 'Inspect or configure strategy rules, DTE, delta, and ORB filters.' },
-  { name: 'scan_run / signal_payoff', desc: 'Scan live chains and inspect exact breakevens, collateral, and max loss.' },
-  { name: 'broker_account_portfolio', desc: 'Check sandbox vs. production mode, balances, and option buying power.' },
-  { name: 'signal_execute / trade_group_close', desc: 'Submit sandbox/confirmed limit orders and reconcile open positions.' },
-  { name: 'experiment_create / experiment_timeline', desc: 'Run Databento replays and inspect order lifecycle & P&L tracks.' },
-  { name: 'market_data_download / market_data_inventory', desc: 'Manage local OPRA Parquet archives directly from your agent.' },
+  {
+    name: 'strategy_presets / strategy_create',
+    desc: 'Inspect 11 built-in presets or create custom multi-leg strategy rules.',
+  },
+  {
+    name: 'account_strategy_upsert / experiment_deploy',
+    desc: 'Bind strategies to paper/live accounts or promote backtested snapshots.',
+  },
+  {
+    name: 'signal_list / signal_payoff',
+    desc: 'Query market-pure signals and inspect breakevens, collateral, and max loss.',
+  },
+  {
+    name: 'broker_account_portfolio / broker_account_reconcile',
+    desc: 'Audit Alpaca balances, buying power, and reconcile broker positions.',
+  },
+  {
+    name: 'experiment_create / experiment_timeline',
+    desc: 'Run Databento OPRA replays and inspect order lifecycle & P&L tracks.',
+  },
+  {
+    name: 'portfolio_compare / market_data_download',
+    desc: 'Compare Saved Portfolios vs. SPY benchmark and manage Parquet archives.',
+  },
+  {
+    name: 'trade_group_close / order_sync',
+    desc: 'Close open trade groups and synchronize order statuses with the broker.',
+  },
 ]
 
 const mcpConfig = `{
   "mcpServers": {
     "lazyoption": {
-      "url": "http://127.0.0.1:8080/mcp"
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
     }
   }
 }`
@@ -26,16 +51,21 @@ const mcpConfig = `{
           <div
             class="px-4 py-2.5 border-b border-(--e-hairline) bg-(--e-subtle) flex items-center justify-between text-xs font-mono-num"
           >
-            <span class="text-(--e-ink)">MCP ENDPOINT · HTTP STREAMABLE</span>
+            <span class="text-(--e-ink)">MCP ENDPOINT · 64 TOOLS + 10 RESOURCES</span>
             <span class="text-(--e-profit)">● SSE Live Sync</span>
           </div>
           <pre
             class="p-4 text-xs font-mono-num text-(--e-ink) bg-(--e-canvas) overflow-x-auto leading-relaxed"><code>{mcpConfig}</code></pre>
+          <div class="px-4 py-2 border-t border-(--e-hairline) bg-(--e-subtle) text-xs text-(--e-muted)">
+            <code class="font-mono-num text-(--e-ink)">Authorization: Bearer &lt;token&gt;</code> is
+            optional and only required when <code class="font-mono-num text-(--e-ink)">--auth-token</code>
+            (or <code class="font-mono-num text-(--e-ink)">LAZYOPTION_AUTH_TOKEN</code>) is enabled.
+          </div>
         </div>
 
         <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) divide-y divide-(--e-hairline)">
           <div class="px-4 py-2.5 bg-(--e-subtle) text-xs font-mono-num text-(--e-secondary)">
-            SELECTED MCP TOOLS (FULL WEB UI PARITY)
+            SELECTED MCP TOOLS (1:1 WEB UI PARITY)
           </div>
           {
             mcpTools.map((tool) => (
@@ -51,18 +81,22 @@ const mcpConfig = `{
       <!-- Right Narrative -->
       <div class="lg:col-span-6 space-y-5 order-1 lg:order-2">
         <div class="font-mono-num text-xs text-(--e-muted) uppercase tracking-wider">
-          Human–AI Co-Pilot
+          AI-Native Architecture
         </div>
         <h2 class="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink) tracking-tight">
-          Full Web UI ↔ MCP parity with live browser sync.
+          1:1 Web UI ↔ MCP parity with live browser sync.
         </h2>
         <p class="text-sm text-(--e-secondary) leading-relaxed">
-          Everything you can click in the LazyOption Web UI is exposed as a typed MCP tool at
+          Every workflow in the LazyOption Web UI is backed by the exact same
+          <code class="font-mono-num text-xs px-1.5 py-0.5 rounded-(--r-sm) bg-(--e-subtle) text-(--e-ink)">
+            internal/app
+          </code>
+          service as its <strong class="text-(--e-ink) font-medium">64 typed MCP tools and 10 resources</strong>
+          at
           <code class="font-mono-num text-xs px-1.5 py-0.5 rounded-(--r-sm) bg-(--e-subtle) text-(--e-ink)">
             /mcp
-          </code>
-          . Connect Claude Desktop, Cursor, Antigravity, or any MCP-compatible agent to design
-          strategies, audit risk, and run historical experiments alongside you.
+          </code>. Connect Claude Desktop, Cursor, Antigravity, or any MCP-compatible agent to
+          design strategies, run OPRA experiments, compare portfolios, and audit risk alongside you.
         </p>
 
         <div class="space-y-3">
@@ -70,8 +104,8 @@ const mcpConfig = `{
             <h3 class="text-sm font-medium text-(--e-ink)">Real-Time SSE Co-Pilot View</h3>
             <p class="text-sm text-(--e-secondary)">
               Every mutation publishes a domain event over <code class="font-mono-num text-xs text-(--e-ink)">GET /api/events</code>.
-              When your AI agent creates a strategy, runs a scan, or launches a backtest, your open
-              browser tab updates immediately without manual reload.
+              When your AI agent creates a strategy, launches a backtest, or deploys an experiment,
+              your open browser tab updates immediately without manual reload.
             </p>
           </div>
 

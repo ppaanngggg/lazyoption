@@ -1,0 +1,91 @@
+---
+import { getCollection } from 'astro:content'
+
+const posts = (await getCollection('blog'))
+  .sort((a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf())
+  .slice(0, 4)
+
+const formatDate = (date: Date) =>
+  date.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
+---
+
+<section id="blog" class="border-b border-(--e-hairline) bg-(--e-canvas)">
+  <div class="mx-auto max-w-6xl px-6 py-16 md:py-20 space-y-10">
+    <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div class="max-w-2xl space-y-3">
+        <div class="font-mono-num text-xs text-(--e-muted) uppercase tracking-wider">
+          Engineering &amp; Research Notes
+        </div>
+        <h2 class="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink) tracking-tight">
+          From the LazyOption Blog
+        </h2>
+        <p class="text-sm text-(--e-secondary) leading-relaxed">
+          Deep dives into local Black-Scholes pricing, OPRA replay methodology, single-binary
+          architecture, and systematic options income workflows.
+        </p>
+      </div>
+
+      <a
+        href="/blog"
+        class="inline-flex items-center gap-1.5 text-sm font-medium text-(--e-ink) hover:text-(--e-secondary) transition-colors shrink-0"
+      >
+        <span>View all posts</span>
+        <span aria-hidden="true">-&gt;</span>
+      </a>
+    </div>
+
+    {
+      posts.length > 0 ? (
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {posts.map((post) => (
+            <a
+              href={`/blog/${post.id}`}
+              class="group rounded-(--r-md) border border-(--e-hairline) hover:border-(--e-hairline-strong) bg-(--e-surface) p-6 flex flex-col justify-between gap-4 transition-colors"
+            >
+              <div class="space-y-3">
+                <div class="flex flex-wrap items-center gap-2 text-xs font-mono-num text-(--e-muted)">
+                  <span class="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)">
+                    {post.data.category}
+                  </span>
+                  <time datetime={post.data.pubDate.toISOString()}>
+                    {formatDate(post.data.pubDate)}
+                  </time>
+                  <span aria-hidden="true">·</span>
+                  <span>{post.data.readingTime}</span>
+                </div>
+
+                <h3 class="font-serif-editorial text-lg sm:text-xl text-(--e-ink) group-hover:underline decoration-(--e-hairline-strong) underline-offset-4 leading-snug">
+                  {post.data.title}
+                </h3>
+
+                <p class="text-sm text-(--e-secondary) leading-relaxed line-clamp-3">
+                  {post.data.description}
+                </p>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-(--e-hairline)">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  {post.data.tags.slice(0, 3).map((tag) => (
+                    <span class="font-mono-num text-xs text-(--e-muted)">#{tag}</span>
+                  ))}
+                </div>
+                <span class="text-xs font-mono-num text-(--e-secondary) group-hover:text-(--e-ink) transition-colors">
+                  Read -&gt;
+                </span>
+              </div>
+            </a>
+          ))}
+        </div>
+      ) : (
+        <div class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-sm text-(--e-muted)">
+          No posts published yet.
+        </div>
+      )
+    }
+  </div>
+</section>

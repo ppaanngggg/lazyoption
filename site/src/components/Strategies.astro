@@ -1,49 +1,72 @@
 ---
 const strategies = [
   {
-    name: 'Cash-Secured Put',
-    code: 'CSP',
-    bias: 'Bullish / Neutral',
-    risk: 'Cash-Secured',
-    summary: 'Collect option premium while waiting to acquire shares at a lower target strike.',
+    name: 'Credit & Income',
+    code: '8 STRUCTURES',
+    bias: 'Neutral / Directional',
+    risk: 'Defined & Cash-Secured',
+    summary:
+      'Cash-Secured Put (CSP), Covered Call (CC), Bull Put, Bear Call, Iron Condor, Iron Butterfly, Short Strangle, and Short Straddle.',
   },
   {
-    name: 'Covered Call',
-    code: 'CC',
-    bias: 'Neutral / Bullish',
-    risk: 'Share-Backed',
-    summary: 'Generate recurring yield against underlying stock positions you already hold.',
-  },
-  {
-    name: 'Bull Put Spread',
-    code: 'BPS',
-    bias: 'Bullish / Neutral',
+    name: 'Directional Debit',
+    code: '6 STRUCTURES',
+    bias: 'Bullish / Bearish / Vol',
     risk: 'Defined Risk',
-    summary: 'Sell a higher-strike put and buy a lower-strike wing to cap collateral and max loss.',
+    summary:
+      'Bull Call Spread, Bear Put Spread, Long Call, Long Put, Long Strangle, and Long Straddle for directional or volatility-expansion setups.',
   },
   {
-    name: 'Bear Call Spread',
-    code: 'BCS',
-    bias: 'Bearish / Neutral',
-    risk: 'Defined Risk',
-    summary: 'Sell a lower-strike call and hedge above it when expecting overhead resistance.',
+    name: 'Ratio & Backspreads',
+    code: '2 STRUCTURES',
+    bias: 'Convex / Tail',
+    risk: 'Asymmetric',
+    summary:
+      'Call and Put Ratio/Backspreads with configurable leg ratios for asymmetric payoff profiles and tail-risk structures.',
   },
   {
-    name: 'Iron Condor',
-    code: 'IC',
-    bias: 'Range-Bound',
+    name: 'Cross-Expiration',
+    code: 'CALENDAR',
+    bias: 'Neutral / Term-Structure',
     risk: 'Defined Risk',
-    summary: 'Combine a bull put and bear call spread to harvest theta on both sides of spot.',
+    summary:
+      'Calendar Spreads across distinct front and back expirations to capture term-structure decay and volatility skew.',
+  },
+  {
+    name: 'Custom Multi-Leg',
+    code: 'CUSTOM',
+    bias: 'Any',
+    risk: 'User-Defined',
+    summary:
+      'Arbitrary multi-leg option structures built from explicit leg templates, delta/strike rules, and ratio definitions.',
   },
 ]
 
 const filters = [
-  { label: 'DTE & 0DTE Windows', detail: 'Target exact expiration ranges from 0DTE intraday to 60+ DTE.' },
-  { label: 'Delta & Wing Rules', detail: 'Bound short and long legs by absolute delta or fixed strike width.' },
-  { label: 'Liquidity Guardrails', detail: 'Enforce minimum open interest, max bid-ask spread %, and mid/natural pricing.' },
-  { label: 'Buying Power Check', detail: 'Verify every candidate against your live or paper account collateral.' },
-  { label: '1-Min ORB Filter', detail: 'Gate entries by Opening Range Breakout direction (up, down, or inside range).' },
-  { label: 'US Eastern Scheduler', detail: 'Run scans automatically on NYSE market hours (America/New_York).' },
+  {
+    label: 'DTE & 0DTE Windows',
+    detail: 'Target exact expiration ranges from 0DTE intraday sessions to 60+ DTE multi-week cycles.',
+  },
+  {
+    label: 'Delta, Wing & Custom Leg Rules',
+    detail: 'Bound short and long legs by absolute delta, fixed strike width, or custom multi-leg templates across 11 presets + custom.',
+  },
+  {
+    label: 'Market Regime Filters',
+    detail: 'Gate entries by configurable ORB window, VWAP trend, Opening Gap, and Volatility Regime (ATM IV / Expected Move %).',
+  },
+  {
+    label: 'Priority Exit Engine',
+    detail: 'Ordered risk exits for TP, SL, Trailing Stop, Breakeven, Underlying Breach, Short Delta, DTE, and NYSE-calendar Forced Close / EOD guards.',
+  },
+  {
+    label: 'Account-Scoped Risk & Buying Power',
+    detail: 'Market-pure signals stay decoupled from accounts while execution enforces per-account buying power and risk guardrails.',
+  },
+  {
+    label: 'US Eastern NYSE Scheduler',
+    detail: 'Run scans and exit checks automatically on NYSE market hours (America/New_York) with holiday and early-close awareness.',
+  },
 ]
 ---
 
@@ -54,12 +77,13 @@ const filters = [
         Strategy Engine
       </div>
       <h2 class="font-serif-editorial text-2xl sm:text-3xl text-(--e-ink) tracking-tight">
-        Five income structures, filtered with zero guesswork.
+        18 option structures, filtered with zero guesswork.
       </h2>
       <p class="text-sm text-(--e-secondary) leading-relaxed">
-        Every qualifying candidate produces a complete decision brief: net credit, collateral check,
-        max profit and loss, breakevens, annualized yield, local Greeks, and an expiration payoff
-        curve.
+        Combine 11 built-in presets or arbitrary <code class="font-mono-num text-xs text-(--e-ink)">custom</code>
+        multi-leg definitions. Every qualifying candidate produces a complete decision brief: net
+        credit/debit, collateral check, max profit and loss, breakevens, annualized yield, local
+        Black-Scholes Greeks, and an expiration payoff curve.
       </p>
     </div>
 

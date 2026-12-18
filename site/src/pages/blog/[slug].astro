@@ -1,0 +1,138 @@
+---
+import { type CollectionEntry, getCollection, render } from 'astro:content'
+import Footer from '../../components/Footer.astro'
+import Header from '../../components/Header.astro'
+import Layout from '../../layouts/Layout.astro'
+
+export async function getStaticPaths() {
+  const posts = (await getCollection('blog')).sort(
+    (a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),
+  )
+
+  return posts.map((post) => ({
+    params: { slug: post.id },
+    props: {
+      post,
+      morePosts: posts.filter((p) => p.id !== post.id).slice(0, 3),
+    },
+  }))
+}
+
+interface Props {
+  post: CollectionEntry<'blog'>
+  morePosts: CollectionEntry<'blog'>[]
+}
+
+const { post, morePosts } = Astro.props
+const { Content } = await render(post)
+
+const formatDate = (date: Date) =>
+  date.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
+---
+
+<Layout title={`${post.data.title} — LazyOption Blog`} description={post.data.description}>
+  <Header />
+  <main class="flex-1 bg-(--e-canvas)">
+    <article class="mx-auto max-w-3xl px-6 py-12 md:py-16">
+      <header class="space-y-5 pb-8 border-b border-(--e-hairline)">
+        <a
+          href="/blog"
+          class="inline-flex items-center gap-1.5 text-xs font-mono-num text-(--e-muted) hover:text-(--e-ink) transition-colors"
+        >
+          <span aria-hidden="true">&lt;-</span>
+          <span>Back to Blog</span>
+        </a>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs font-mono-num text-(--e-muted)">
+          <span class="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-secondary)">
+            {post.data.category}
+          </span>
+          <time datetime={post.data.pubDate.toISOString()}>
+            {formatDate(post.data.pubDate)}
+          </time>
+          <span aria-hidden="true">·</span>
+          <span>{post.data.readingTime}</span>
+        </div>
+
+        <h1 class="font-serif-editorial text-3xl sm:text-4xl text-(--e-ink) tracking-tight leading-tight">
+          {post.data.title}
+        </h1>
+
+        <p class="text-base text-(--e-secondary) leading-relaxed">
+          {post.data.description}
+        </p>
+
+        {
+          post.data.tags.length > 0 && (
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              {post.data.tags.map((tag) => (
+                <span class="font-mono-num text-xs text-(--e-muted)">#{tag}</span>
+              ))}
+            </div>
+          )
+        }
+      </header>
+
+      <div class="prose-editorial py-10">
+        <Content />
+      </div>
+
+      <aside class="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-5 space-y-1.5">
+        <div class="font-mono-num text-xs text-(--e-caution) uppercase tracking-wider">
+          Editorial Note · Early Development
+        </div>
+        <p class="text-xs text-(--e-secondary) leading-relaxed">
+          LazyOption is open-source software in active early development. All articles, examples,
+          and backtest discussions are for educational and engineering purposes only and do not
+          constitute financial, investment, or trading advice. Always verify order parameters and
+          risk limits in paper/sandbox mode first.
+        </p>
+      </aside>
+    </article>
+
+    {
+      morePosts.length > 0 && (
+        <section class="border-t border-(--e-hairline) bg-(--e-surface)">
+          <div class="mx-auto max-w-3xl px-6 py-12 space-y-6">
+            <div class="flex items-center justify-between gap-4">
+              <h2 class="font-serif-editorial text-xl text-(--e-ink)">More from the Blog</h2>
+              <a
+                href="/blog"
+                class="text-xs font-mono-num text-(--e-secondary) hover:text-(--e-ink) transition-colors"
+              >
+                All posts -&gt;
+              </a>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {morePosts.map((other) => (
+                <a
+                  href={`/blog/${other.id}`}
+                  class="group rounded-(--r-md) border border-(--e-hairline) hover:border-(--e-hairline-strong) bg-(--e-canvas) p-4 flex flex-col justify-between gap-3 transition-colors"
+                >
+                  <div class="space-y-2">
+                    <div class="font-mono-num text-xs text-(--e-muted)">
+                      {other.data.category}
+                    </div>
+                    <h3 class="font-serif-editorial text-base text-(--e-ink) group-hover:underline decoration-(--e-hairline-strong) underline-offset-4 leading-snug">
+                      {other.data.title}
+                    </h3>
+                  </div>
+                  <div class="font-mono-num text-xs text-(--e-muted)">
+                    {formatDate(other.data.pubDate)}
+                  </div>
+                </a>
+              ))}
+            </div>
+          </div>
+        </section>
+      )
+    }
+  </main>
+  <Footer />
+</Layout>

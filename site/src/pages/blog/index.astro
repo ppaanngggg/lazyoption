@@ -1,0 +1,157 @@
+---
+import { getCollection } from 'astro:content'
+import Footer from '../../components/Footer.astro'
+import Header from '../../components/Header.astro'
+import Layout from '../../layouts/Layout.astro'
+
+const posts = (await getCollection('blog')).sort(
+  (a, b) => b.data.pubDate.valueOf() - a.data.pubDate.valueOf(),
+)
+
+const categories = ['All', 'Engineering', 'Quant & Research', 'Guides'] as const
+
+const formatDate = (date: Date) =>
+  date.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
+---
+
+<Layout
+  title="Blog — LazyOption"
+  description="Engineering notes, quantitative research, and practical guides on systematic options income, local Black-Scholes Greeks, OPRA backtesting, and AI-native MCP workflows."
+>
+  <Header />
+  <main class="flex-1 bg-(--e-canvas)">
+    <section class="border-b border-(--e-hairline) bg-(--e-surface)">
+      <div class="mx-auto max-w-4xl px-6 py-14 md:py-18 space-y-6">
+        <div class="space-y-3">
+          <div class="font-mono-num text-xs text-(--e-muted) uppercase tracking-wider">
+            LazyOption Journal
+          </div>
+          <h1 class="font-serif-editorial text-3xl sm:text-4xl text-(--e-ink) tracking-tight">
+            Engineering, Quant &amp; Guides
+          </h1>
+          <p class="text-sm sm:text-base text-(--e-secondary) leading-relaxed max-w-2xl">
+            Technical notes on building a self-hosted options income co-pilot: local Black-Scholes
+            pricing, Databento OPRA replay, deterministic risk guardrails, and MCP integration.
+          </p>
+        </div>
+
+        <div
+          class="flex flex-wrap items-center gap-1.5 pt-2"
+          role="tablist"
+          aria-label="Filter posts by category"
+        >
+          {
+            categories.map((cat, idx) => (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={idx === 0 ? 'true' : 'false'}
+                data-category={cat}
+                class:list={[
+                  'blog-filter-tab px-3 py-1.5 rounded-(--r-sm) text-xs font-medium transition-colors cursor-pointer border',
+                  idx === 0
+                    ? 'bg-(--e-btn-bg) text-(--e-btn-text) border-(--e-btn-bg)'
+                    : 'bg-(--e-canvas) text-(--e-secondary) border-(--e-hairline) hover:text-(--e-ink) hover:border-(--e-hairline-strong)',
+                ]}
+              >
+                {cat}
+              </button>
+            ))
+          }
+        </div>
+      </div>
+    </section>
+
+    <section class="mx-auto max-w-4xl px-6 py-12 md:py-16">
+      <div id="blog-post-list" class="divide-y divide-(--e-hairline) border-y border-(--e-hairline)">
+        {
+          posts.map((post) => (
+            <article
+              class="blog-post-item py-8 first:pt-6 last:pb-6"
+              data-category={post.data.category}
+            >
+              <a href={`/blog/${post.id}`} class="group block space-y-3">
+                <div class="flex flex-wrap items-center gap-2 text-xs font-mono-num text-(--e-muted)">
+                  <span class="px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-surface) text-(--e-secondary)">
+                    {post.data.category}
+                  </span>
+                  <time datetime={post.data.pubDate.toISOString()}>
+                    {formatDate(post.data.pubDate)}
+                  </time>
+                  <span aria-hidden="true">·</span>
+                  <span>{post.data.readingTime}</span>
+                </div>
+
+                <h2 class="font-serif-editorial text-xl sm:text-2xl text-(--e-ink) group-hover:underline decoration-(--e-hairline-strong) underline-offset-4 leading-snug">
+                  {post.data.title}
+                </h2>
+
+                <p class="text-sm text-(--e-secondary) leading-relaxed max-w-3xl">
+                  {post.data.description}
+                </p>
+
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    {post.data.tags.map((tag) => (
+                      <span class="font-mono-num text-xs text-(--e-muted)">#{tag}</span>
+                    ))}
+                  </div>
+                  <span class="text-xs font-mono-num text-(--e-secondary) group-hover:text-(--e-ink) transition-colors">
+                    Read article -&gt;
+                  </span>
+                </div>
+              </a>
+            </article>
+          ))
+        }
+      </div>
+
+      <div
+        id="blog-empty-state"
+        class="hidden rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) p-8 text-sm text-(--e-muted)"
+      >
+        No posts found in this category yet.
+      </div>
+    </section>
+  </main>
+  <Footer />
+</Layout>
+
+<script>
+  const tabs = document.querySelectorAll<HTMLButtonElement>('.blog-filter-tab')
+  const items = document.querySelectorAll<HTMLElement>('.blog-post-item')
+  const emptyState = document.getElementById('blog-empty-state')
+  const postList = document.getElementById('blog-post-list')
+
+  tabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const selected = tab.dataset.category ?? 'All'
+
+      tabs.forEach((t) => {
+        const isCurrent = t.dataset.category === selected
+        t.setAttribute('aria-selected', String(isCurrent))
+        t.classList.toggle('bg-(--e-btn-bg)', isCurrent)
+        t.classList.toggle('text-(--e-btn-text)', isCurrent)
+        t.classList.toggle('border-(--e-btn-bg)', isCurrent)
+        t.classList.toggle('bg-(--e-canvas)', !isCurrent)
+        t.classList.toggle('text-(--e-secondary)', !isCurrent)
+        t.classList.toggle('border-(--e-hairline)', !isCurrent)
+      })
+
+      let visibleCount = 0
+      items.forEach((item) => {
+        const match = selected === 'All' || item.dataset.category === selected
+        item.classList.toggle('hidden', !match)
+        if (match) visibleCount++
+      })
+
+      postList?.classList.toggle('hidden', visibleCount === 0)
+      emptyState?.classList.toggle('hidden', visibleCount > 0)
+    })
+  })
+</script>

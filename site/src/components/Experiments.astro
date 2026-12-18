@@ -42,34 +42,36 @@ const lifecycleRows = [
           Backtest on real OPRA quotes before risking a dollar.
         </h2>
         <p class="text-sm text-(--e-secondary) leading-relaxed">
-          Download DTE-filtered historical options data from Databento into local Zstd-compressed
-          Parquet partitions, then replay your exact strategy rules minute-by-minute without
-          phantom fills.
+          Download DTE-filtered historical OPRA quotes from Databento into local Zstd-compressed
+          Parquet partitions, then run multi-strategy experiments, compare Saved Portfolios against
+          an offline SPY benchmark (Beta, Downside Beta, Alpha), and promote winners with one-click
+          <code class="font-mono-num text-xs text-(--e-ink)">experiment_deploy</code>.
         </p>
 
         <ul class="space-y-3 text-sm text-(--e-secondary)">
           <li class="flex items-start gap-2.5">
             <span class="font-mono-num text-xs text-(--e-ink) mt-0.5">01</span>
             <span>
-              <strong class="text-(--e-ink) font-medium">Realistic Quote-Book Matching</strong> —
-              Market orders fill at natural bid/ask; resting limit orders fill at their limit price
-              only when the live quote book supports it, with fill-time book snapshots recorded.
+              <strong class="text-(--e-ink) font-medium">Realistic Quote-Book &amp; Tick Alignment</strong> —
+              Market orders fill at natural bid/ask; resting limits fill only when the quote book
+              supports it, with tick-size alignment ($0.01 / $0.05 / $0.10) and NYSE early-close
+              awareness (15:45 ET regular / 12:45 ET early close).
             </span>
           </li>
           <li class="flex items-start gap-2.5">
             <span class="font-mono-num text-xs text-(--e-ink) mt-0.5">02</span>
             <span>
-              <strong class="text-(--e-ink) font-medium">NYSE Calendar-Aware Risk Exits</strong> —
-              Configure take-profit, stop-loss, and forced-close offsets before session close (e.g.,
-              15:45 ET regular / 12:45 ET early close).
+              <strong class="text-(--e-ink) font-medium">European Index Options (XSP / SPXW)</strong> —
+              Cash-settled index backtesting powered by OPRA Put-Call Parity spot synthesis paired
+              with official S&amp;P 500 daily settlement closes.
             </span>
           </li>
           <li class="flex items-start gap-2.5">
             <span class="font-mono-num text-xs text-(--e-ink) mt-0.5">03</span>
             <span>
-              <strong class="text-(--e-ink) font-medium">Compact Local Parquet Archive</strong> —
-              Partitioned by month, trade date, and expiration with lazy column projection for fast
-              repeated experiments.
+              <strong class="text-(--e-ink) font-medium">Columnar Parquet &amp; Pointer-Free Replay</strong> —
+              Partitioned by symbol, month, trade date, and expiration with a columnar Parquet
+              reader and pointer-free replay cursor for fast repeated sweeps.
             </span>
           </li>
         </ul>
@@ -85,25 +87,25 @@ const lifecycleRows = [
             <span class="text-(--e-muted)">Databento OPRA · Parquet Zstd</span>
           </div>
 
-          <!-- Experiment KPIs -->
+          <!-- Margin-Normalized Experiment KPIs -->
           <div
             class="grid grid-cols-2 sm:grid-cols-4 gap-px bg-(--e-hairline) border-b border-(--e-hairline)"
           >
+            <div class="bg-(--e-canvas) p-4">
+              <div class="text-xs text-(--e-muted)">RoMC</div>
+              <div class="mt-1 font-mono-num text-lg text-(--e-profit)">+18.6%</div>
+            </div>
             <div class="bg-(--e-canvas) p-4">
               <div class="text-xs text-(--e-muted)">Realized P&amp;L</div>
               <div class="mt-1 font-mono-num text-lg text-(--e-profit)">+$2,418</div>
             </div>
             <div class="bg-(--e-canvas) p-4">
+              <div class="text-xs text-(--e-muted)">Max DD / RoMaD</div>
+              <div class="mt-1 font-mono-num text-lg text-(--e-loss)">-4.8% · 3.88</div>
+            </div>
+            <div class="bg-(--e-canvas) p-4">
               <div class="text-xs text-(--e-muted)">Win Rate</div>
               <div class="mt-1 font-mono-num text-lg text-(--e-ink)">74.2%</div>
-            </div>
-            <div class="bg-(--e-canvas) p-4">
-              <div class="text-xs text-(--e-muted)">Profit Factor</div>
-              <div class="mt-1 font-mono-num text-lg text-(--e-ink)">2.14</div>
-            </div>
-            <div class="bg-(--e-canvas) p-4">
-              <div class="text-xs text-(--e-muted)">Max Drawdown</div>
-              <div class="mt-1 font-mono-num text-lg text-(--e-loss)">-4.8%</div>
             </div>
           </div>
 
@@ -148,7 +150,7 @@ const lifecycleRows = [
             </div>
 
             <div class="text-xs font-mono-num text-(--e-muted) flex flex-wrap justify-between gap-2">
-              <span>Partition: 2026-03/2026-03-18/exp=2026-03-18.parquet</span>
+              <span>Partition: symbol=SPY/2026-03/2026-03-18/exp=2026-03-18.parquet</span>
               <span>Illustrative backtest output</span>
             </div>
           </div>

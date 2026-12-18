@@ -85,3 +85,188 @@
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums slashed-zero;
 }
+
+.prose-editorial {
+  color: var(--e-secondary);
+  font-size: 15px;
+  line-height: 1.75;
+  max-width: 68ch;
+}
+
+.prose-editorial > * + * {
+  margin-top: 1.25rem;
+}
+
+.prose-editorial h2 {
+  font-family:
+    ui-serif, "New York", Charter, "Noto Serif", "Liberation Serif", Cambria, "Times New Roman",
+    serif;
+  font-variant-numeric: lining-nums;
+  color: var(--e-ink);
+  font-size: 1.5rem;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  margin-top: 2.5rem;
+  margin-bottom: 0.75rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--e-hairline);
+}
+
+.prose-editorial h2:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.prose-editorial h3 {
+  font-family:
+    ui-serif, "New York", Charter, "Noto Serif", "Liberation Serif", Cambria, "Times New Roman",
+    serif;
+  font-variant-numeric: lining-nums;
+  color: var(--e-ink);
+  font-size: 1.2rem;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  margin-top: 2rem;
+  margin-bottom: 0.5rem;
+}
+
+.prose-editorial h4 {
+  color: var(--e-ink);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 1.5rem;
+  margin-bottom: 0.375rem;
+}
+
+.prose-editorial p {
+  color: var(--e-secondary);
+  line-height: 1.75;
+}
+
+.prose-editorial strong {
+  color: var(--e-ink);
+  font-weight: 600;
+}
+
+.prose-editorial a {
+  color: var(--e-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--e-hairline-strong);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 150ms ease;
+}
+
+.prose-editorial a:hover {
+  text-decoration-color: var(--e-ink);
+}
+
+.prose-editorial ul,
+.prose-editorial ol {
+  padding-left: 1.375rem;
+  color: var(--e-secondary);
+}
+
+.prose-editorial ul {
+  list-style-type: disc;
+}
+
+.prose-editorial ol {
+  list-style-type: decimal;
+}
+
+.prose-editorial li {
+  margin-top: 0.4rem;
+  line-height: 1.7;
+}
+
+.prose-editorial li::marker {
+  color: var(--e-muted);
+}
+
+.prose-editorial blockquote {
+  border-left: 2px solid var(--e-hairline-strong);
+  background-color: var(--e-surface);
+  padding: 0.875rem 1.125rem;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  color: var(--e-secondary);
+  font-style: normal;
+}
+
+.prose-editorial blockquote p {
+  margin: 0;
+}
+
+.prose-editorial code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-size: 0.8125rem;
+  color: var(--e-ink);
+  background-color: var(--e-subtle);
+  border: 1px solid var(--e-hairline);
+  border-radius: var(--r-sm);
+  padding: 0.1rem 0.35rem;
+}
+
+.prose-editorial pre {
+  background-color: var(--e-surface) !important;
+  border: 1px solid var(--e-hairline);
+  border-radius: var(--r-md);
+  padding: 1rem 1.25rem;
+  overflow-x: auto;
+  font-size: 0.8125rem;
+  line-height: 1.65;
+}
+
+.prose-editorial pre code {
+  background-color: transparent;
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  color: var(--e-ink);
+  font-size: 0.8125rem;
+}
+
+.prose-editorial table {
+  display: block;
+  width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  border: 1px solid var(--e-hairline);
+  border-radius: var(--r-md);
+}
+
+.prose-editorial thead {
+  background-color: var(--e-subtle);
+  border-bottom: 1px solid var(--e-hairline);
+}
+
+.prose-editorial th {
+  color: var(--e-ink);
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  text-align: left;
+  padding: 0.625rem 0.875rem;
+  white-space: nowrap;
+}
+
+.prose-editorial td {
+  color: var(--e-secondary);
+  padding: 0.625rem 0.875rem;
+  border-top: 1px solid var(--e-hairline);
+  vertical-align: top;
+}
+
+.prose-editorial tbody tr:hover {
+  background-color: var(--e-row-active);
+}
+
+.prose-editorial hr {
+  border: none;
+  border-top: 1px solid var(--e-hairline);
+  margin: 2rem 0;
+}
