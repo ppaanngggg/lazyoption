@@ -10,6 +10,11 @@ const {
   title = 'LazyOption — The Calm, AI-Native Options Copilot',
   description = 'AI-native, self-hosted options copilot with 100% Web UI and MCP parity (64 typed tools + 10 resources), local Black-Scholes Greeks, and Databento OPRA backtesting in a single Go binary.',
 } = Astro.props
+
+const siteOrigin = (Astro.site ?? new URL('https://lazyoption.com')).toString().replace(/\/+$/, '')
+const normalizedPath =
+  Astro.url.pathname === '/' ? '/' : Astro.url.pathname.replace(/\/+$/, '')
+const canonicalURL = `${siteOrigin}${normalizedPath}`
 ---
 
 <!doctype html>
@@ -20,6 +25,8 @@ const {
     <meta name="google-site-verification" content="0v9y7_C7nXAVpH8vrvq2CzxcuKyr4dxeO4bQOe-r3Ac" />
     <title>{title}</title>
     <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalURL} />
+    <link rel="sitemap" href="/sitemap.xml" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
