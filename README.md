@@ -2,11 +2,12 @@
   <img src="web/public/icon-512.png" alt="LazyOption" width="64" height="64" />
   <h1>LazyOption</h1>
   <p>
-    <strong>The calm, self-hosted options income scanner.</strong><br />
-    Stop digging through noisy option chains every morning. Define your income strategies once, scan the market on schedule, and review ranked setups with exact yields and payoff curves — running privately on your own machine.
+    <strong>The calm, AI-native options copilot.</strong><br />
+    Self-hosted single Go binary for scanning 18 option structures, backtesting on historical Databento OPRA quotes, comparing portfolios, and supervising Alpaca paper/live execution — built from the ground up for human–AI collaboration with 100% Web UI ↔ MCP parity and live SSE browser sync.
   </p>
   <p>
     <img src="https://img.shields.io/badge/Status-Early%20Development-D97706?style=flat-square" alt="Early Development" />
+    <img src="https://img.shields.io/badge/AI--Native-64%20MCP%20Tools%20%2B%2010%20Resources-10B981?style=flat-square" alt="AI-Native MCP" />
     <img src="https://img.shields.io/badge/Self--Hosted-100%25%20Local-191715?style=flat-square" alt="Self-Hosted" />
     <img src="https://img.shields.io/badge/Deploy-Single%20Binary-00ADD8?style=flat-square" alt="Single Binary" />
     <img src="https://img.shields.io/badge/Docker-Ready-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker Ready" />
@@ -24,32 +25,69 @@
 
 ## Why LazyOption?
 
-- **Automate the Daily Option Hunt** — Screen your watchlist across expirations and strikes in seconds instead of manually clicking through option chains and spreadsheets.
-- **Strategy-Based, Zero Guesswork** — Filter strictly by days to expiration (DTE), Delta, minimum annualized yield, open interest, bid-ask spread, and your actual option buying power.
-- **Independent, Transparent Math** — Implied Volatility and Greeks (`Delta`, `Gamma`, `Theta`, `Vega`) are calculated locally with Black-Scholes using live U.S. Treasury yield curves interpolated to each contract's exact DTE.
-- **100% Local & Private (BYOK)** — No cloud account, no subscription, no telemetry. Your broker API keys, strategies, and scan history stay on your own device — and LazyOption **never** places orders on your behalf.
+- **AI-Native with 100% Web UI ↔ MCP Parity** — Every capability in the Web UI is exposed through **64 typed MCP tools and 10 resources** at `/mcp` over one shared Go core (`internal/app`), with real-time SSE (`GET /api/events`) so open browser views update automatically as your AI agent works.
+- **Single CGO-Free Go Binary** — One static executable serves the embedded React UI, REST API, SQLite database, NYSE market-hours scheduler, order supervisor, and Streamable HTTP `/mcp` server together — zero separate daemons or cloud dependencies.
+- **Independent Local Black-Scholes & OPRA Math** — Providers only supply raw quotes, expirations, and option chains. IV and Greeks (`Delta`, `Gamma`, `Theta`, `Vega`) are computed locally with Black-Scholes against live U.S. Treasury yield curves, with OPRA put-call parity for cash-settled index options (`XSP` / `SPXW`).
+- **100% Local, Private & Multi-Account Isolated** — Broker credentials (Alpaca Paper/Sandbox and Live), strategies, and Zstd-compressed Parquet archives stay on your own device with zero telemetry. Optional `--auth-token` / `LAZYOPTION_AUTH_TOKEN` protects `/api/*`, `/api/events`, and `/mcp` for NAS/server deployments.
 
 ---
 
-## Supported Income Strategies
+## AI-Native Workflow (MCP + Live SSE Sync)
 
-| Strategy | Best For |
+LazyOption ships with a built-in **Streamable HTTP MCP server** at `/mcp` (enabled by default; disable with `--mcp=false`). Connect Claude Desktop, Cursor, Antigravity, or any MCP-compatible agent to design strategies, download OPRA data, run backtest experiments, compare portfolios, and audit account risk alongside you:
+
+```json
+{
+  "mcpServers": {
+    "lazyoption": {
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer <token>"
+      }
+    }
+  }
+}
+```
+
+> `Authorization: Bearer <token>` is optional and only required when `--auth-token` (or `LAZYOPTION_AUTH_TOKEN`) is enabled.
+
+- **Real-Time SSE Co-Pilot View** — Every state mutation publishes a domain event on `GET /api/events`. When your AI agent creates a strategy, runs a backtest, or deploys an experiment, open browser tabs refresh immediately without manual reload.
+- **Financial Unit & Schema Discipline** — Strict JSON Schema `enum` constraints, explicit per-share vs. total-USD unit conventions, and actionable error hints reduce LLM mistakes when inspecting strikes, credits, and order parameters.
+
+| Workflow Area | Representative MCP Tools (1:1 Web UI Parity) |
 | :--- | :--- |
-| **Cash-Secured Put (CSP)** | Collecting premium while waiting to buy shares at a lower strike. |
-| **Covered Call (CC)** | Generating recurring yield on stock you already hold. |
-| **Bull Put Spread** | Defined-risk credit spread with a bullish-to-neutral outlook. |
-| **Bear Call Spread** | Defined-risk credit spread with a bearish-to-neutral outlook. |
-| **Iron Condor** | Defined-risk, range-bound income on both sides of the underlying. |
-
-Every qualifying candidate gives you a complete decision brief: **Net Credit** (Mid or Natural pricing), **Collateral & Buying Power check**, **Max Profit / Max Loss**, **Breakeven(s)**, **Annualized Return**, **Greeks**, and an interactive **Expiration Payoff Curve**.
+| **Strategies & Presets** | `strategy_presets`, `strategy_create`, `strategy_update`, `strategy_performance` |
+| **Historical Market Data** | `market_data_download`, `market_data_inventory`, `market_data_index_closes_sync` |
+| **Backtest Experiments** | `experiment_create`, `experiment_timeline`, `experiment_trade_group_track`, `experiment_compare`, `experiment_deploy` |
+| **Saved Portfolios** | `portfolio_create`, `portfolio_get`, `portfolio_compare` |
+| **Accounts, Signals & Execution** | `broker_account_portfolio`, `broker_account_reconcile`, `account_strategy_upsert`, `signal_list`, `signal_payoff`, `order_sync`, `trade_group_close` |
 
 ---
 
-## Designed for Focus
+## Supported Option Structures & Engine
 
-- **Distraction-Free Editorial UI** — Switch between **Obsidian Ink (Dark)** and **Warm Paper (Light)** themes with clean typography and dual-zone profit/loss payoff charts.
-- **Market-Hours Automation** — Built-in US Eastern (`America/New_York`) cron scheduler (e.g., `10:00 AM ET`, Monday–Friday) so fresh candidates are ready when you sit down.
-- **Paper or Live Account Context** — Connects to **Tradier** (`Sandbox` for paper trading or `Production` for live balances, positions, and buying power checks).
+LazyOption supports **18 option structures** (**11 built-in presets** plus arbitrary `custom` multi-leg definitions):
+
+| Category | Structures |
+| :--- | :--- |
+| **Credit & Income (8)** | Cash-Secured Put (CSP), Covered Call (CC), Bull Put Spread, Bear Call Spread, Iron Condor, Iron Butterfly, Short Strangle, Short Straddle |
+| **Directional Debit (6)** | Bull Call Spread, Bear Put Spread, Long Call, Long Put, Long Strangle, Long Straddle |
+| **Ratio & Backspreads (2)** | Ratio Spread, Ratio Backspread |
+| **Cross-Expiration (1)** | Calendar Spread |
+| **Custom Multi-Leg (1)** | Arbitrary multi-leg templates with custom delta/strike rules and leg ratios |
+
+- **0DTE to Multi-Week Windows** — Target exact DTE ranges from 0DTE intraday sessions to multi-week cycles on an NYSE-calendar-aware (`America/New_York`) scheduler with holiday and early-close awareness.
+- **Market Regime Filters** — Gate entries by Opening Range Breakout (ORB), VWAP trend, Opening Gap, and Volatility Regime (ATM IV / Expected Move %).
+- **Ordered Priority Exit Engine** — Configure Take-Profit, Stop-Loss, Trailing Stop, Breakeven, Underlying Breach, Short Delta, DTE, and NYSE-calendar Forced Close / EOD guards, alongside entry price concession, TTL market fallback, and option tick-size alignment (`$0.01` / `$0.05` / `$0.10`).
+
+---
+
+## Historical OPRA Replay, Portfolios & Execution
+
+- **Databento OPRA Replay** — Download DTE-filtered historical OPRA quotes into local Zstd-compressed Parquet partitions (`<YYYY-MM>/<YYYY-MM-DD>/exp=<YYYY-MM-DD>.parquet`) and replay with a columnar Parquet reader, pointer-free cursor, realistic quote-book fills, and free keyless official S&P 500 daily settlement closes (FRED `SP500` with Yahoo Finance fallback) for `XSP`/`SPXW`.
+- **Margin-Normalized Metrics & Saved Portfolios** — Track intraday Peak Margin, RoMC, RoMaD, Profit Factor, Expectancy, and Sharpe, and compare Saved Portfolios against an offline `SPY` benchmark (Beta, Downside Beta, Alpha, correlation, and stress-day performance).
+- **Alpaca Paper & Live Accounts** — Bind strategies (`signal_only` or `auto`) per broker account or promote backtested experiments via one-click `experiment_deploy`, with per-account risk guardrails, automated order supervision, and background broker reconciliation. *(Paper/Sandbox strongly recommended during early development.)*
+- **Distraction-Free Editorial UI** — Switch between **Obsidian Ink (Dark)** and **Warm Paper (Light)** themes with interactive expiration payoff curves, order lifecycle timelines, and live SSE updates.
 
 ---
 
@@ -66,7 +104,7 @@ Then open [http://localhost:8080](http://localhost:8080) in your browser.
 
 ### Option B: Run Locally as a Single Binary
 
-Requires **Go 1.24+**, **Node.js 22+**, and **pnpm 12+**:
+Requires **Go 1.26+**, **Node.js 22+**, and **pnpm**:
 
 ```bash
 cd web && pnpm install --frozen-lockfile && pnpm run build && cd ..
@@ -74,22 +112,30 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lazyoption ./cmd/lazyop
 ./bin/lazyoption
 ```
 
-LazyOption stores its local database in `./data` and serves the Web UI at [http://127.0.0.1:8080](http://127.0.0.1:8080).  
-For server or NAS deployments, run: `./bin/lazyoption --host 0.0.0.0 --port 8080 --data ./data`.
+LazyOption stores its local SQLite database and Parquet archives in `./data`, serves the Web UI at [http://127.0.0.1:8080](http://127.0.0.1:8080), and exposes the MCP endpoint at `http://127.0.0.1:8080/mcp`.  
+For server or NAS deployments, run with authentication enabled:
 
-### Your First Scan (3 Steps)
+```bash
+./bin/lazyoption --host 0.0.0.0 --port 8080 --data ./data --auth-token <secret>
+# or set LAZYOPTION_AUTH_TOKEN=<secret>
+```
 
-1. **Connect Tradier** — Open **Settings**, choose `Sandbox` (free paper account) or `Production`, and save your **Account ID** and **Access Token**.
-2. **Create a Strategy** — Go to **Strategies** and add a strategy (ticker, structure, DTE range, Delta range, minimum annualized return, and liquidity filters).
-3. **Scan & Review** — Click **Run Scan** (or enable the weekday schedule in Settings) and select any candidate to inspect its legs, Greeks, and payoff curve.
+### Quick Workflow (3 Steps)
+
+1. **Connect Alpaca (Paper/Sandbox Recommended)** — Open **Accounts** to add your Alpaca Paper/Sandbox credentials (and optionally add a **Databento** API key in **Settings → Market Data** for historical OPRA downloads).
+2. **Design & Backtest** — Create a strategy from 11 built-in presets or custom multi-leg rules and run historical replays in **Experiments** — or let your AI agent do it over `/mcp`.
+3. **Bind or Deploy** — Bind strategies to your paper account (or promote a backtested experiment via **Deploy**) in `signal_only` or `auto` mode with per-account risk guardrails.
 
 ---
 
 ## Roadmap
 
-- **AI Decision Critic & Position Audit** — Optional BYOK LLM review for trade risk flags and portfolio concentration.
-- **More Brokers & Real-Time OPRA Feeds** — Pluggable market data (Polygon/Massive, MarketData.app, Databento) and additional brokers (IBKR, tastytrade).
-- **Faster Multi-Strategy Scans** — Built-in quote/chain caching and rate limiting across shared symbols.
+- **Native Parameter Sweep & Walk-Forward Studies** — Batch study runner (`experiment_study_create`) for parameter grids, perturbation neighborhoods, IS/OOS splits, and friction matrices.
+- **Independent Market Data & Broker Selection** — Decouple live market data provider selection from the trading broker and add optional real-time OPRA feeds and additional brokers.
+- **Simulated Top-of-Book Liquidity** — Optional `BidSize`/`AskSize` depth and partial-fill constraints in the replay simulator.
+- **Intraday Momentum & Macro Event Blackouts** — Composable intraday momentum/exhaustion gates and embedded `FOMC`/`CPI`/`NFP`/`PCE`/`PPI` release blackout windows.
+- **Single-Side Defensive Close & Partial Take-Profit** — Leg-scoped (`tested_side`, `put_side`, `call_side`) exits and partial scale-out (`close_pct`).
+- **Versioned SQLite Schema Migrations** — Lossless numbered migrations once the v1 schema stabilizes.
 
 ---
 
