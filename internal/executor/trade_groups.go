@@ -1695,7 +1695,7 @@ func (e *Executor) currentCloseOrderContracts(
 	addContracts := func(items []broker.OptionContract) {
 		for _, c := range items {
 			key := normalizeOCCContract(c.Symbol)
-			if key != "" {
+			if key != "" && c.Bid >= 0 && c.Ask >= 0 && c.Bid <= c.Ask {
 				out[key] = c
 			}
 		}
@@ -1759,6 +1759,9 @@ func (e *Executor) currentCloseOrderContracts(
 }
 
 func applyCloseOrderContractSnapshot(leg *store.SignalLegRecord, c broker.OptionContract) {
+	if c.Bid < 0 || c.Ask < 0 || c.Bid > c.Ask {
+		return
+	}
 	if c.Bid <= 0 && c.Ask <= 0 {
 		return
 	}

@@ -254,6 +254,9 @@ func computeLivePackageCredit(ord store.TradeOrderRecord, chain []broker.OptionC
 		if !found {
 			return 0, 0, false
 		}
+		if c.Bid < 0 || c.Ask < 0 || c.Bid > c.Ask {
+			return 0, 0, false
+		}
 		mid := 0.0
 		if c.Bid > 0 && c.Ask > 0 {
 			mid = (c.Bid + c.Ask) / 2.0
@@ -298,6 +301,9 @@ func computeTradeGroupCloseCostAt(tg store.TradeGroupRecord, chain []broker.Opti
 		activeLegs++
 		c, found := bySym[normalizeOCCContract(leg.ContractSymbol)]
 		if !found {
+			return 0, 0, false
+		}
+		if c.Bid < 0 || c.Ask < 0 || c.Bid > c.Ask {
 			return 0, 0, false
 		}
 		legQty := leg.Quantity

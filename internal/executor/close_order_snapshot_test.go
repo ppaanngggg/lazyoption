@@ -85,3 +85,20 @@ func TestCloseOrderLegsUseCurrentMarketSnapshot(t *testing.T) {
 		t.Fatalf("close leg Greeks/IV not recomputed: delta=%.6f iv=%.6f theta=%.6f", leg.Delta, leg.IV, leg.Theta)
 	}
 }
+
+func TestComputeTradeGroupCloseCostRejectsCrossedQuote(t *testing.T) {
+	tg := store.TradeGroupRecord{
+		Symbol: "SPY", Structure: "bull_put_spread", Expiration: "2025-04-08",
+		Legs: []store.SignalLegRecord{
+			{Action: "sell", OptionType: "put", ContractSymbol: "SPY   250408P00499000", Strike: 499, Expiration: "2025-04-08", Quantity: 1},
+			{Action: "buy", OptionType: "put", ContractSymbol: "SPY   250408P00489000", Strike: 489, Expiration: "2025-04-08", Quantity: 1},
+		},
+	}
+	chain := []broker.OptionContract{
+		{Symbol: "SPY   250408P00499000", OptionType: "put", Strike: 499, ExpirationDate: "2025-04-08", Bid: 16.39, Ask: 16.82},
+		{Symbol: "SPY   250408P00489000", OptionType: "put", Strike: 489, ExpirationDate: "2025-04-08", Bid: 11.30, Ask: 11.27},
+	}
+	if _, _, ok := computeTradeGroupCloseCostAt(tg, chain, time.Date(2025, 4, 7, 9, 31, 0, 0, time.UTC)); ok {
+		t.Fatal("expected crossed quote to be rejected as unavailable")
+	}
+}

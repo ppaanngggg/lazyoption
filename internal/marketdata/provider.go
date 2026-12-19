@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -21,6 +22,19 @@ import (
 const DefaultOptionQuoteTTL = time.Duration(0)
 
 const maxPooledQuoteCap = 1 << 20 // 1M CompactOptionQuote (~48 MiB)
+
+// isValidOptionQuoteSnapshot reports whether a raw option NBBO snapshot is usable.
+// Crossed books (Bid > Ask) and negative/non-finite prices occur in OPRA data during
+// volatile opens and must be skipped instead of being treated as tradeable quotes.
+func isValidOptionQuoteSnapshot(bid, ask float64) bool {
+	if math.IsNaN(bid) || math.IsNaN(ask) || math.IsInf(bid, 0) || math.IsInf(ask, 0) {
+		return false
+	}
+	if bid < 0 || ask < 0 {
+		return false
+	}
+	return bid <= ask
+}
 
 var compactQuoteSlicePool = sync.Pool{
 	New: func() any {
@@ -786,6 +800,9 @@ func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*ex
 	for cur.cursor < len(cur.quotes) && cur.quotes[cur.cursor].TsRecvNs <= nowNs {
 		q := cur.quotes[cur.cursor]
 		cur.cursor++
+		if !isValidOptionQuoteSnapshot(q.Bid, q.Ask) {
+			continue
+		}
 		slot := &cur.latest[q.ContractID]
 		if !slot.valid {
 			cur.activeCount++

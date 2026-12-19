@@ -1901,6 +1901,9 @@ func isDebitOrder(req broker.OrderRequest) bool {
 func legFillPrice(c broker.OptionContract, action string, isMarket bool, isMultiLeg bool, slippage float64) (float64, bool) {
 	// Order execution must rely strictly on the live quote book (Bid/Ask),
 	// never on stale Last trade prices when no quote is present.
+	if c.Bid < 0 || c.Ask < 0 || c.Bid > c.Ask {
+		return 0, false
+	}
 	if c.Bid <= 0 && c.Ask <= 0 {
 		return 0, false
 	}
