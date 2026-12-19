@@ -67,6 +67,10 @@ type ReplayEnv struct {
 	TradingBroker         broker.TradingBroker
 }
 
+// IndexCloseLookupFunc fetches the official daily closing spot for a PM-settled index symbol
+// (already scaled to the option underlying, e.g. SP500 * 0.1 for XSP) on expDate (YYYY-MM-DD).
+type IndexCloseLookupFunc func(ctx context.Context, symbol, expDate string) (float64, bool, error)
+
 // Executor handles order construction, risk guardrails, auto-execution, and broker order synchronization.
 type Executor struct {
 	store                 store.ExecutionStore
@@ -77,6 +81,7 @@ type Executor struct {
 	replayRate            float64
 	tradingFactory        broker.TradingBrokerFactory
 	marketDataFactory     broker.MarketDataFactory
+	indexCloseLookup      IndexCloseLookupFunc
 	marketHoursOnly       bool
 	commissionPerContract float64
 	nowFunc               func() time.Time
@@ -86,6 +91,9 @@ type Executor struct {
 	peakProfit            map[int64]float64
 	lastOrderSyncMu       sync.Mutex
 	lastOrderSync         map[int64]time.Time
+	indexCloseMu          sync.Mutex
+	indexCloseLastAttempt map[string]time.Time
+	indexCloseCache       map[string]float64
 	superviseSyncTTL      time.Duration
 	preemptSyncRetries    int
 	preemptSyncInterval   time.Duration
@@ -95,19 +103,26 @@ type Executor struct {
 func New(st store.Store, cfg *settings.Manager) *Executor {
 	rm, _ := rates.NewManager(st)
 	return &Executor{
-		store:               st,
-		liveStore:           st,
-		settings:            cfg,
-		rates:               rm,
-		marketHoursOnly:     true,
-		nowFunc:             time.Now,
-		acctLocks:           make(map[int64]*sync.Mutex),
-		peakProfit:          make(map[int64]float64),
-		lastOrderSync:       make(map[int64]time.Time),
-		superviseSyncTTL:    3 * time.Second,
-		preemptSyncRetries:  3,
-		preemptSyncInterval: time.Second,
+		store:                 st,
+		liveStore:             st,
+		settings:              cfg,
+		rates:                 rm,
+		marketHoursOnly:       true,
+		nowFunc:               time.Now,
+		acctLocks:             make(map[int64]*sync.Mutex),
+		peakProfit:            make(map[int64]float64),
+		lastOrderSync:         make(map[int64]time.Time),
+		indexCloseLastAttempt: make(map[string]time.Time),
+		indexCloseCache:       make(map[string]float64),
+		superviseSyncTTL:      3 * time.Second,
+		preemptSyncRetries:    3,
+		preemptSyncInterval:   time.Second,
 	}
+}
+
+// SetIndexCloseLookup configures an optional lookup for official PM-settled index daily closing spots.
+func (e *Executor) SetIndexCloseLookup(fn IndexCloseLookupFunc) {
+	e.indexCloseLookup = fn
 }
 
 // SetRatesManager overrides the shared US Treasury rates manager used in live mode.
@@ -1238,7 +1253,7 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 			return updated, err
 		}
 	}
-	expUpdated, err := e.reconcileExpiredTradeGroups(ctx, st, client, accountID, brokerAccountID, nowTime, nowTS)
+	expUpdated, err := e.reconcileExpiredTradeGroups(ctx, st, client, accountID, brokerAccountID, nowTime, nowTS, brokerOrders, localOrders)
 	if err != nil {
 		return updated, err
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"lazyoption/internal/broker"
+	"lazyoption/internal/domain"
 	"lazyoption/internal/executor"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/rates"
@@ -145,6 +146,25 @@ func New(st store.Store, cfg *settings.Manager, opts ...Options) *Service {
 	if opt.TradingBrokerFactory != nil {
 		sc.SetTradingBrokerFactory(opt.TradingBrokerFactory)
 		exec.SetTradingBrokerFactory(opt.TradingBrokerFactory)
+	}
+	if opt.IndexCloseFetcher != nil {
+		fetcher := opt.IndexCloseFetcher
+		exec.SetIndexCloseLookup(func(ctx context.Context, symbol, expDate string) (float64, bool, error) {
+			series, scale, ok := domain.SettlementCloseMapping(symbol)
+			if !ok {
+				return 0, false, nil
+			}
+			rows, err := fetcher.FetchIndexDailyCloses(ctx, series, expDate, expDate)
+			if err != nil {
+				return 0, false, err
+			}
+			for _, row := range rows {
+				if row.Date == expDate && row.Close > 0 {
+					return row.Close * scale, true, nil
+				}
+			}
+			return 0, false, nil
+		})
 	}
 	svc := &Service{
 		store:             st,

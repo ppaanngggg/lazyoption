@@ -341,7 +341,37 @@ func computeTradeGroupCloseCostAt(tg store.TradeGroupRecord, chain []broker.Opti
 	if activeLegs == 0 {
 		return 0, 0, false
 	}
+	// For same-expiration net credit structures (e.g. vertical credit spreads, ICs, IBs),
+	// closing cost cannot mathematically be negative; stale/inverted wing quotes near expiry
+	// must not inflate ProfitFraction above 100% or poison PeakProfitFrac.
+	if isSameExpirationCreditTradeGroup(tg) {
+		if closeMid < 0 {
+			closeMid = 0
+		}
+		if closeNatural < 0 {
+			closeNatural = 0
+		}
+	}
 	return closeMid, closeNatural, true
+}
+
+func isSameExpirationCreditTradeGroup(tg store.TradeGroupRecord) bool {
+	if tg.EntryCredit <= 0 || len(tg.Legs) == 0 {
+		return false
+	}
+	commonExp := ""
+	for _, leg := range tg.Legs {
+		exp := legExpirationDate(leg, tg.Expiration)
+		if exp == "" {
+			return false
+		}
+		if commonExp == "" {
+			commonExp = exp
+		} else if exp != commonExp {
+			return false
+		}
+	}
+	return commonExp != ""
 }
 
 func signedCloseLimitPrice(markCost float64) float64 {

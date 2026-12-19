@@ -557,7 +557,7 @@ func TestDebitSpread_Lifecycle_OpenLimit_CloseCost_TPClose_AndExpiration(t *test
 	}
 	settleTime := time.Date(2026, 5, 4, 20, 0, 0, 0, time.UTC)
 	sb := &fakeDebitSettlementBroker{spot: 510.0, settledAt: settleTime}
-	updated, err := (&Executor{store: st}).reconcileExpiredTradeGroups(context.Background(), st, sb, "sim", nil, settleTime, "2026-05-04T20:00:00Z")
+	updated, err := (&Executor{store: st}).reconcileExpiredTradeGroups(context.Background(), st, sb, "sim", nil, settleTime, "2026-05-04T20:00:00Z", nil, nil)
 	if err != nil || updated != 1 {
 		t.Fatalf("reconcileExpiredTradeGroups: updated=%d err=%v", updated, err)
 	}
