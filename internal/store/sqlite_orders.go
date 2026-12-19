@@ -269,14 +269,29 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 	return out, rows.Err()
 }
 
-// UpdateTradeOrderStatus updates the status, filled_quantity, avg_fill_price, error_msg, and broker fill timestamp for a trade order.
-func (s *SQLiteStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string, filledAt string) error {
+// UpdateTradeOrderStatus updates order status in one write, optionally including actual fill risk metrics.
+func (s *SQLiteStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string, filledAt string, risk *TradeOrderRisk) error {
 	nowTS := s.nowUTC()
-	if strings.EqualFold(strings.TrimSpace(status), "filled") {
-		fillTS := strings.TrimSpace(filledAt)
-		if fillTS == "" {
-			fillTS = nowTS
+	isFilled := strings.EqualFold(strings.TrimSpace(status), "filled")
+	fillTS := strings.TrimSpace(filledAt)
+	if isFilled && fillTS == "" {
+		fillTS = nowTS
+	}
+	if risk != nil {
+		if isFilled {
+			_, err := s.db.Exec(
+				`UPDATE trade_orders SET status = ?, filled_quantity = ?, avg_fill_price = ?, error_msg = ?, filled_at = COALESCE(filled_at, ?), collateral = ?, max_profit = ?, max_loss = ?, updated_at = ? WHERE id = ?`,
+				status, filledQuantity, avgFillPrice, errMsg, fillTS, risk.Collateral, risk.MaxProfit, risk.MaxLoss, nowTS, id,
+			)
+			return err
 		}
+		_, err := s.db.Exec(
+			`UPDATE trade_orders SET status = ?, filled_quantity = ?, avg_fill_price = ?, error_msg = ?, collateral = ?, max_profit = ?, max_loss = ?, updated_at = ? WHERE id = ?`,
+			status, filledQuantity, avgFillPrice, errMsg, risk.Collateral, risk.MaxProfit, risk.MaxLoss, nowTS, id,
+		)
+		return err
+	}
+	if isFilled {
 		_, err := s.db.Exec(
 			`UPDATE trade_orders SET status = ?, filled_quantity = ?, avg_fill_price = ?, error_msg = ?, filled_at = COALESCE(filled_at, ?), updated_at = ? WHERE id = ?`,
 			status, filledQuantity, avgFillPrice, errMsg, fillTS, nowTS, id,

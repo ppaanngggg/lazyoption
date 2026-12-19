@@ -559,7 +559,7 @@ func buildCandidateFromLegs(
 
 	// Compute Collateral, MaxProfit, MaxLoss, Breakevens, and wing width.
 	collateral, maxProfit, maxLoss, breakevens, maxWingWidth := computeGenericRiskMetrics(
-		strategy, ordered, legs, netCredit, ctx.UnderlyingPrice, ctx.CostBasis, crossExp,
+		strategy, legs, netCredit, ctx.UnderlyingPrice, ctx.CostBasis, crossExp,
 	)
 	if collateral <= 0 {
 		return SignalCandidate{}, false
@@ -622,9 +622,23 @@ func buildCandidateFromLegs(
 	return cand, true
 }
 
+// ComputeRiskMetricsForEntryCredit recomputes per-package collateral, max profit, and max loss
+// using the signed per-share entry net credit (>0 credit, <0 debit). Returned values are total USD
+// for one strategy package.
+func ComputeRiskMetricsForEntryCredit(
+	strategy StrategyType,
+	legs []Leg,
+	spot float64,
+	costBasis float64,
+	crossExp bool,
+	netCredit float64,
+) (collateral, maxProfit, maxLoss float64) {
+	collateral, maxProfit, maxLoss, _, _ = computeGenericRiskMetrics(strategy, legs, netCredit, spot, costBasis, crossExp)
+	return round2(collateral), round2(maxProfit), round2(maxLoss)
+}
+
 func computeGenericRiskMetrics(
 	strategy StrategyType,
-	ordered []resolvedLeg,
 	legs []Leg,
 	netCredit float64,
 	spot float64,
@@ -672,16 +686,16 @@ func computeGenericRiskMetrics(
 
 	// Compute wing widths for credit-to-width checks.
 	var shortPutK, longPutK, shortCallK, longCallK float64
-	for _, rl := range ordered {
+	for _, l := range legs {
 		switch {
-		case rl.spec.Side == "sell" && rl.spec.Right == "put":
-			shortPutK = rl.contract.Strike
-		case rl.spec.Side == "buy" && rl.spec.Right == "put":
-			longPutK = rl.contract.Strike
-		case rl.spec.Side == "sell" && rl.spec.Right == "call":
-			shortCallK = rl.contract.Strike
-		case rl.spec.Side == "buy" && rl.spec.Right == "call":
-			longCallK = rl.contract.Strike
+		case l.Action == "sell" && l.OptionType == "put":
+			shortPutK = l.Strike
+		case l.Action == "buy" && l.OptionType == "put":
+			longPutK = l.Strike
+		case l.Action == "sell" && l.OptionType == "call":
+			shortCallK = l.Strike
+		case l.Action == "buy" && l.OptionType == "call":
+			longCallK = l.Strike
 		}
 	}
 	if shortPutK > 0 && longPutK > 0 {
@@ -720,8 +734,11 @@ func computeGenericRiskMetrics(
 
 	evalPL := func(s float64) float64 {
 		pl := netCredit
-		for i, l := range legs {
-			ratio := float64(ordered[i].spec.QtyRatio)
+		for _, l := range legs {
+			ratio := float64(l.Quantity)
+			if ratio <= 0 {
+				ratio = 1
+			}
 			var intr float64
 			if l.OptionType == "call" {
 				intr = math.Max(0, s-l.Strike)
@@ -766,12 +783,16 @@ func computeGenericRiskMetrics(
 
 	// Check upside net call slope (undefined upside risk for naked short calls / strangles / straddles).
 	netCallSlope := 0
-	for i, l := range legs {
+	for _, l := range legs {
 		if l.OptionType == "call" {
+			ratio := l.Quantity
+			if ratio <= 0 {
+				ratio = 1
+			}
 			if l.Action == "buy" {
-				netCallSlope += ordered[i].spec.QtyRatio
+				netCallSlope += ratio
 			} else {
-				netCallSlope -= ordered[i].spec.QtyRatio
+				netCallSlope -= ratio
 			}
 		}
 	}

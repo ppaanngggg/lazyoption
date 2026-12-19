@@ -1153,6 +1153,107 @@ func brokerOrderFillTimestamp(bo broker.BrokerOrder, fallbackTS string) string {
 	return strings.TrimSpace(fallbackTS)
 }
 
+type entryRiskMetrics struct {
+	perUnitCollateral float64
+	perUnitMaxProfit  float64
+	perUnitMaxLoss    float64
+	ok                bool
+}
+
+func resolveOrderFillPrice(lo store.TradeOrderRecord, avgFill float64) float64 {
+	fillPx := avgFill
+	if fillPx <= 0 {
+		fillPx = lo.AvgFillPrice
+	}
+	if fillPx <= 0 && !strings.EqualFold(strings.TrimSpace(lo.OrderType), "market") {
+		fillPx = lo.LimitPrice
+	}
+	return fillPx
+}
+
+func entryCreditForOrder(lo store.TradeOrderRecord, fillPx float64, netFillCredit *float64) float64 {
+	if netFillCredit != nil {
+		return *netFillCredit
+	}
+	if isOpenOrderDebit(lo) {
+		return -fillPx
+	}
+	return fillPx
+}
+
+func isOpenOrderIntent(lo store.TradeOrderRecord) bool {
+	intent := strings.ToLower(strings.TrimSpace(lo.OrderIntent))
+	return intent == "" || intent == "open"
+}
+
+func computeEntryRiskMetrics(st store.ExecutionStore, lo store.TradeOrderRecord, entryCredit float64) entryRiskMetrics {
+	if lo.SignalID == nil || len(lo.Legs) == 0 || strings.TrimSpace(lo.Structure) == "" {
+		return entryRiskMetrics{}
+	}
+	sig, err := st.GetSignalByID(*lo.SignalID)
+	if err != nil || sig == nil {
+		return entryRiskMetrics{}
+	}
+	legs := make([]engine.Leg, 0, len(lo.Legs))
+	firstExp := strings.TrimSpace(lo.Legs[0].Expiration)
+	crossExp := false
+	for _, l := range lo.Legs {
+		qty := l.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		exp := strings.TrimSpace(l.Expiration)
+		if exp != "" && firstExp != "" && exp != firstExp {
+			crossExp = true
+		}
+		legs = append(legs, engine.Leg{
+			Action:         strings.ToLower(strings.TrimSpace(l.Action)),
+			OptionType:     strings.ToLower(strings.TrimSpace(l.OptionType)),
+			Strike:         l.Strike,
+			Expiration:     l.Expiration,
+			ContractSymbol: l.ContractSymbol,
+			Quantity:       qty,
+			Bid:            l.Bid,
+			Ask:            l.Ask,
+			Mid:            l.Mid,
+		})
+	}
+	collateral, maxProfit, maxLoss := engine.ComputeRiskMetricsForEntryCredit(
+		engine.StrategyType(strings.ToLower(strings.TrimSpace(lo.Structure))),
+		legs, sig.UnderlyingPrice, sig.CostBasis, crossExp, entryCredit,
+	)
+	if collateral <= 0 && maxProfit <= 0 && maxLoss <= 0 {
+		return entryRiskMetrics{}
+	}
+	return entryRiskMetrics{
+		perUnitCollateral: collateral,
+		perUnitMaxProfit:  maxProfit,
+		perUnitMaxLoss:    maxLoss,
+		ok:                true,
+	}
+}
+
+// applyOpenOrderFillRisk computes actual risk metrics from the confirmed fill credit and
+// updates the local order copy so the same single status UPDATE persists both status and risk.
+func applyOpenOrderFillRisk(st store.ExecutionStore, lo *store.TradeOrderRecord, avgFill float64, netFillCredit *float64) *store.TradeOrderRisk {
+	if lo == nil || !isOpenOrderIntent(*lo) || lo.SignalID == nil || lo.Quantity <= 0 {
+		return nil
+	}
+	fillPx := resolveOrderFillPrice(*lo, avgFill)
+	entryCredit := entryCreditForOrder(*lo, fillPx, netFillCredit)
+	risk := computeEntryRiskMetrics(st, *lo, entryCredit)
+	if !risk.ok {
+		return nil
+	}
+	collateral := roundMoney(risk.perUnitCollateral * float64(lo.Quantity))
+	maxProfit := roundMoney(risk.perUnitMaxProfit * float64(lo.Quantity))
+	maxLoss := roundMoney(risk.perUnitMaxLoss * float64(lo.Quantity))
+	lo.Collateral = collateral
+	lo.MaxProfit = maxProfit
+	lo.MaxLoss = maxLoss
+	return &store.TradeOrderRisk{Collateral: collateral, MaxProfit: maxProfit, MaxLoss: maxLoss}
+}
+
 func syncTradeGroupOnFill(st store.ExecutionStore, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS, fillTS string, commissionPerContract float64) error {
 	return syncTradeGroupOnFillSigned(st, lo, prevStatus, newStatus, filledQty, avgFill, nil, nowTS, fillTS, commissionPerContract)
 }
@@ -1188,25 +1289,10 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 		return nil
 	}
 
-	isMarket := strings.EqualFold(strings.TrimSpace(lo.OrderType), "market")
-	fillPx := avgFill
-	if fillPx <= 0 {
-		fillPx = lo.AvgFillPrice
-	}
-	if fillPx <= 0 && !isMarket {
-		fillPx = lo.LimitPrice
-	}
+	fillPx := resolveOrderFillPrice(lo, avgFill)
 
 	if intent == "open" {
-		var entryCredit float64
-		if netFillCredit != nil {
-			entryCredit = *netFillCredit
-		} else {
-			entryCredit = fillPx
-			if isOpenOrderDebit(lo) {
-				entryCredit = -fillPx
-			}
-		}
+		entryCredit := entryCreditForOrder(lo, fillPx, netFillCredit)
 
 		existing, err := st.GetTradeGroupByOpenOrderID(lo.ID)
 		if err != nil {
@@ -1236,7 +1322,9 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 					existing.EntryCredit = (float64(prevRemQty)*existing.EntryCredit + marginalTotalCredit) / float64(existing.RemainingQuantity)
 				}
 			}
-			if lo.Quantity > 0 && lo.Collateral > 0 {
+			if blendedRisk := computeEntryRiskMetrics(st, lo, existing.EntryCredit); blendedRisk.ok {
+				existing.Collateral = roundMoney(blendedRisk.perUnitCollateral * float64(existing.RemainingQuantity))
+			} else if lo.Quantity > 0 && lo.Collateral > 0 {
 				existing.Collateral += lo.Collateral * (float64(deltaQty) / float64(lo.Quantity))
 			}
 			deltaComm := commissionPerContract * float64(contractsPerPackage(lo.Legs)*deltaQty)
@@ -1253,7 +1341,7 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 		orderID := lo.ID
 		collateral := lo.Collateral
 		if lo.Quantity > 0 && settledQty < lo.Quantity && collateral > 0 {
-			collateral = collateral * (float64(settledQty) / float64(lo.Quantity))
+			collateral = roundMoney(collateral * (float64(settledQty) / float64(lo.Quantity)))
 		}
 		stratName := strings.TrimSpace(lo.StrategyName)
 		if stratName == "" {

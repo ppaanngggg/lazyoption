@@ -555,7 +555,7 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 			t.Fatalf("HasActiveOrderForContracts = (%v, %v)", dup, err)
 		}
 
-		if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 2, 2.50, "", ""); err != nil {
+		if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 2, 2.50, "", "", nil); err != nil {
 			t.Fatalf("UpdateTradeOrderStatus: %v", err)
 		}
 		filledOrders, err := st.ListTradeOrders(TradeOrderFilter{StrategyID: &strat.ID, Status: "filled", Limit: 10})
@@ -1618,7 +1618,7 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 		if err := st.UpdateTradeOrderReplacement(ord.ID, "ord-rep-1", 1.45); err != nil {
 			t.Fatalf("UpdateTradeOrderReplacement: %v", err)
 		}
-		if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 1, 1.46, "", ""); err != nil {
+		if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 1, 1.46, "", "", nil); err != nil {
 			t.Fatalf("UpdateTradeOrderStatus: %v", err)
 		}
 		gotOrd, err := st.GetTradeOrder(ord.ID)
@@ -1626,7 +1626,7 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 			t.Fatalf("GetTradeOrder chase/filled_at = %+v (err=%v)", gotOrd, err)
 		}
 
-		// UpdateTradeOrderStatus stores the broker fill timestamp and preserves it on later updates.
+		// UpdateTradeOrderStatus stores the broker fill timestamp and fill risk in one write, preserving filled_at.
 		ordAt, err := st.CreateTradeOrder(TradeOrderRecord{
 			Symbol:     "SPY",
 			Structure:  "bull_put_spread",
@@ -1636,19 +1636,19 @@ func TestSQLiteStore_ExtensionsAndExperimentIsolation(t *testing.T) {
 			t.Fatalf("CreateTradeOrder(fill ts): %v", err)
 		}
 		wantFillTS := "2026-06-10T15:32:00Z"
-		if err := st.UpdateTradeOrderStatus(ordAt.ID, "filled", 1, 1.00, "", wantFillTS); err != nil {
+		if err := st.UpdateTradeOrderStatus(ordAt.ID, "filled", 1, 1.00, "", wantFillTS, &TradeOrderRisk{Collateral: 455, MaxProfit: 45, MaxLoss: 455}); err != nil {
 			t.Fatalf("UpdateTradeOrderStatus: %v", err)
 		}
 		gotAt, err := st.GetTradeOrder(ordAt.ID)
-		if err != nil || gotAt == nil || gotAt.FilledAt == nil || *gotAt.FilledAt != wantFillTS {
+		if err != nil || gotAt == nil || gotAt.FilledAt == nil || *gotAt.FilledAt != wantFillTS || gotAt.Collateral != 455 || gotAt.MaxProfit != 45 || gotAt.MaxLoss != 455 {
 			t.Fatalf("GetTradeOrder after UpdateTradeOrderStatus = %+v (err=%v)", gotAt, err)
 		}
-		if err := st.UpdateTradeOrderStatus(ordAt.ID, "filled", 1, 1.05, "", "2026-06-10T15:35:00Z"); err != nil {
+		if err := st.UpdateTradeOrderStatus(ordAt.ID, "filled", 1, 1.05, "", "2026-06-10T15:35:00Z", nil); err != nil {
 			t.Fatalf("UpdateTradeOrderStatus(second): %v", err)
 		}
 		gotAt2, err := st.GetTradeOrder(ordAt.ID)
-		if err != nil || gotAt2 == nil || gotAt2.FilledAt == nil || *gotAt2.FilledAt != wantFillTS || gotAt2.AvgFillPrice != 1.05 {
-			t.Fatalf("GetTradeOrder filled_at must not be overwritten: %+v (err=%v)", gotAt2, err)
+		if err != nil || gotAt2 == nil || gotAt2.FilledAt == nil || *gotAt2.FilledAt != wantFillTS || gotAt2.AvgFillPrice != 1.05 || gotAt2.Collateral != 455 || gotAt2.MaxProfit != 45 || gotAt2.MaxLoss != 455 {
+			t.Fatalf("GetTradeOrder filled_at/risk must be preserved: %+v (err=%v)", gotAt2, err)
 		}
 
 		// TradeGroup PeakProfitFrac, StrategySpecJSON, ExitSnapshotJSON, GetAccountRealizedPL

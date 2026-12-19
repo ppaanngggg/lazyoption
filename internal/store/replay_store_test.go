@@ -114,7 +114,7 @@ func TestReplayStore_ExecutionStoreParityWithSQLite(t *testing.T) {
 
 	// Fill open order & create TradeGroup
 	now = now.Add(5 * time.Minute)
-	if err := rs.UpdateTradeOrderStatus(openOrd.ID, "filled", 1, 1.05, "", ""); err != nil {
+	if err := rs.UpdateTradeOrderStatus(openOrd.ID, "filled", 1, 1.05, "", "", nil); err != nil {
 		t.Fatalf("UpdateTradeOrderStatus(filled): %v", err)
 	}
 	if active, _ := rs.ListTradeOrders(TradeOrderFilter{Status: "active"}); len(active) != 0 {
@@ -280,7 +280,7 @@ func TestActiveCountsAndDedupe_PartialFillCanceledAndClaimedParity(t *testing.T)
 				BrokerAccountID: tc.acc, StrategyID: &s1.ID, Symbol: "SPY", Structure: "csp",
 				Expiration: "2026-06-19", ContractKey: "sell:SPY260619P00490000", Quantity: 5, Status: "open", OrderIntent: "open",
 			})
-			_ = tc.st.UpdateTradeOrderStatus(unfilled.ID, "canceled", 0, 0, "cancel_after_min", "")
+			_ = tc.st.UpdateTradeOrderStatus(unfilled.ID, "canceled", 0, 0, "cancel_after_min", "", nil)
 
 			if cnt, _ := tc.st.CountOpeningOrdersBetween(tc.acc, "2026-06-10 00:00:00", "2026-06-11 00:00:00"); cnt != 0 {
 				t.Fatalf("unfilled canceled order counted in CountOpeningOrdersBetween: %d, want 0", cnt)
@@ -302,7 +302,7 @@ func TestActiveCountsAndDedupe_PartialFillCanceledAndClaimedParity(t *testing.T)
 			}
 
 			// Now CancelAfterMin cancels the remaining 5 contracts -> order status becomes "canceled", TradeGroup remains "open"!
-			_ = tc.st.UpdateTradeOrderStatus(partOrd.ID, "canceled", 5, 2.0, "cancel_after_min", "")
+			_ = tc.st.UpdateTradeOrderStatus(partOrd.ID, "canceled", 5, 2.0, "cancel_after_min", "", nil)
 
 			if cnt, _ := tc.st.CountActiveOrdersForStrategy(s1.ID, "2026-06-10"); cnt != 1 {
 				t.Fatalf("after partial-fill cancel CountActiveOrdersForStrategy = %d, want 1", cnt)

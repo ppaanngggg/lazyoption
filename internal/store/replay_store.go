@@ -531,7 +531,7 @@ func (r *ReplayStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 	return out, nil
 }
 
-func (r *ReplayStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string, filledAt string) error {
+func (r *ReplayStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string, filledAt string, risk *TradeOrderRisk) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	idx, ok := r.ordersByID[id]
@@ -544,6 +544,11 @@ func (r *ReplayStore) UpdateTradeOrderStatus(id int64, status string, filledQuan
 	o.FilledQuantity = filledQuantity
 	o.AvgFillPrice = avgFillPrice
 	o.ErrorMsg = errMsg
+	if risk != nil {
+		o.Collateral = risk.Collateral
+		o.MaxProfit = risk.MaxProfit
+		o.MaxLoss = risk.MaxLoss
+	}
 	o.UpdatedAt = nowTS
 	if strings.EqualFold(strings.TrimSpace(status), "filled") && o.FilledAt == nil {
 		ts := strings.TrimSpace(filledAt)

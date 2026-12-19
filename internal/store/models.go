@@ -197,6 +197,13 @@ type TradeOrderRecord struct {
 	UpdatedAt         string            `json:"updated_at"`
 }
 
+// TradeOrderRisk carries the actual risk metrics written when an order fill is confirmed.
+type TradeOrderRisk struct {
+	Collateral float64
+	MaxProfit  float64
+	MaxLoss    float64
+}
+
 // TradeGroupRecord represents a strategy-level virtual position (lot) created from an opening fill or claimed broker position.
 type TradeGroupRecord struct {
 	ID                int64             `json:"id"`

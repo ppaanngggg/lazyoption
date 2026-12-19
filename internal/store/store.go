@@ -52,9 +52,10 @@ type ExecutionStore interface {
 	CreateTradeOrder(o TradeOrderRecord) (TradeOrderRecord, error)
 	GetTradeOrder(id int64) (*TradeOrderRecord, error)
 	ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, error)
-	// UpdateTradeOrderStatus updates order status. When status is filled, filledAt records the broker fill timestamp;
-	// an empty filledAt falls back to the store clock. Existing filled_at is preserved (COALESCE).
-	UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string, filledAt string) error
+	// UpdateTradeOrderStatus updates order status in one write. When status is filled, filledAt records the broker
+	// fill timestamp; an empty filledAt falls back to the store clock. Existing filled_at is preserved (COALESCE).
+	// When risk is non-nil, collateral/max_profit/max_loss are written in the same update.
+	UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string, filledAt string, risk *TradeOrderRisk) error
 	UpdateTradeOrderSubmission(id int64, brokerOrderID string, status string, errMsg string) error
 	UpdateTradeOrderReplacement(id int64, brokerOrderID string, newLimitPrice float64) error
 	CountActiveOrdersForStrategy(strategyID int64, today string) (int, error)

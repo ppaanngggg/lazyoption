@@ -768,6 +768,82 @@ func TestSyncTradeGroupOnFill_UsesFillTimestampForOpenedAt(t *testing.T) {
 	}
 }
 
+func TestApplyOpenOrderFillRisk_RecomputesFromActualFillCredit(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	nowTS := "2026-05-04T15:30:00Z"
+	legs := []store.SignalLegRecord{
+		{LegIndex: 0, Action: "sell", OptionType: "put", Strike: 5980, Expiration: "2026-05-04", ContractSymbol: "SPXW  260504P05980000", Quantity: 1},
+		{LegIndex: 1, Action: "buy", OptionType: "put", Strike: 5975, Expiration: "2026-05-04", ContractSymbol: "SPXW  260504P05975000", Quantity: 1},
+	}
+	run, err := st.CreateScanRun("replay", nil, "replay")
+	if err != nil {
+		t.Fatalf("CreateScanRun: %v", err)
+	}
+	if err := st.SaveScanSignals(run.ID, []store.SignalRecord{{
+		RunID:           run.ID,
+		Symbol:          "SPXW",
+		Structure:       "bull_put_spread",
+		UnderlyingPrice: 6000,
+		Expiration:      "2026-05-04",
+		ValuationMode:   "mid",
+		NetCredit:       0.43,
+		MaxProfit:       42.5,
+		MaxLoss:         457.5,
+		Collateral:      457.5,
+		Legs:            legs,
+		CreatedAt:       nowTS,
+	}}); err != nil {
+		t.Fatalf("SaveScanSignals: %v", err)
+	}
+	sigs, err := st.ListSignals(store.SignalFilter{RunID: &run.ID})
+	if err != nil || len(sigs) != 1 {
+		t.Fatalf("ListSignals = (%d, %v)", len(sigs), err)
+	}
+	sigID := sigs[0].ID
+	ord, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		SignalID:    &sigID,
+		Symbol:      "SPXW",
+		Structure:   "bull_put_spread",
+		Expiration:  "2026-05-04",
+		Legs:        legs,
+		Quantity:    1,
+		OrderType:   "credit",
+		LimitPrice:  0.45,
+		Collateral:  457.5,
+		MaxProfit:   42.5,
+		MaxLoss:     457.5,
+		OrderIntent: "open",
+		Status:      "open",
+		CreatedAt:   nowTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder: %v", err)
+	}
+	risk := applyOpenOrderFillRisk(st, &ord, 0.45, nil)
+	if risk == nil || math.Abs(risk.Collateral-455) > 1e-6 || math.Abs(risk.MaxProfit-45) > 1e-6 || math.Abs(risk.MaxLoss-455) > 1e-6 {
+		t.Fatalf("applyOpenOrderFillRisk = %+v, want collateral 455 max_profit 45 max_loss 455", risk)
+	}
+	if err := st.UpdateTradeOrderStatus(ord.ID, "filled", 1, 0.45, "", nowTS, risk); err != nil {
+		t.Fatalf("UpdateTradeOrderStatus: %v", err)
+	}
+	gotOrd, err := st.GetTradeOrder(ord.ID)
+	if err != nil || gotOrd == nil || math.Abs(gotOrd.Collateral-455) > 1e-6 || math.Abs(gotOrd.MaxProfit-45) > 1e-6 || math.Abs(gotOrd.MaxLoss-455) > 1e-6 {
+		t.Fatalf("persisted order risk = %+v (err=%v)", gotOrd, err)
+	}
+	if err := syncTradeGroupOnFill(st, ord, "open", "filled", 1, 0.45, nowTS, nowTS, 0.65); err != nil {
+		t.Fatalf("syncTradeGroupOnFill: %v", err)
+	}
+	tg, err := st.GetTradeGroupByOpenOrderID(ord.ID)
+	if err != nil || tg == nil || math.Abs(tg.Collateral-455) > 1e-6 || math.Abs(tg.EntryCredit-0.45) > 1e-6 {
+		t.Fatalf("trade group = %+v (err=%v), want collateral 455 entry_credit 0.45", tg, err)
+	}
+}
+
 func TestBrokerOrderFillTimestampPrecedence(t *testing.T) {
 	fallback := "2026-05-04T15:40:00Z"
 	bo := broker.BrokerOrder{
