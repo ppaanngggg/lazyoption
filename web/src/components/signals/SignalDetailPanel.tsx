@@ -5,6 +5,7 @@ import {
   formatCurrency,
   formatPct,
   formatSignedCurrency,
+  formatSignedOptionPrice,
   getStrategyMeta,
   humanizeEnum,
   isCancelableOrderStatus,
@@ -100,7 +101,7 @@ export function SignalDetailPanel({
                 signal.net_credit < 0 ? 'text-(--e-ink)' : 'text-(--e-profit)'
               }`}
             >
-              {formatSignedCurrency(signal.net_credit)}
+              {formatSignedOptionPrice(signal.net_credit)}
             </p>
           </div>
           <div className="p-3 border-b border-(--e-hairline)">

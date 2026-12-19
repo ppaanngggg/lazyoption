@@ -87,3 +87,38 @@ func TestBuildCandidateFromLegs_ValuationIndependentOfConcession(t *testing.T) {
 		t.Fatalf("natural valuation NetCredit = %.4f, want 0.8000 (sell bid 2.00 - buy ask 1.20)", naturalCand.NetCredit)
 	}
 }
+
+func TestBuildCandidateFromLegs_PreservesSubCentMidCredit(t *testing.T) {
+	ordered := []resolvedLeg{
+		{
+			spec: LegSpec{ID: "short_put", Side: "sell", Right: "put", QtyRatio: 1},
+			contract: domain.OptionContract{
+				Symbol: "SPXW  260504P05980000", OptionType: "put", Strike: 5980,
+				ExpirationDate: "2026-05-04", Bid: 2.10, Ask: 2.20,
+			},
+			exp: "2026-05-04", dte: 0, tYears: 0,
+		},
+		{
+			spec: LegSpec{ID: "long_put", Side: "buy", Right: "put", QtyRatio: 1},
+			contract: domain.OptionContract{
+				Symbol: "SPXW  260504P05975000", OptionType: "put", Strike: 5975,
+				ExpirationDate: "2026-05-04", Bid: 1.70, Ask: 1.75,
+			},
+			exp: "2026-05-04", dte: 0, tYears: 0,
+		},
+	}
+	spec := StrategySpec{
+		Symbols: []string{"SPXW"},
+		Entry:   EntrySpec{OrderType: "limit", ValuationMode: ValuationMid},
+	}
+	cand, ok := buildCandidateFromLegs(spec, "SPXW", StrategyBullPutSpread, MarketContext{UnderlyingPrice: 6000}, ordered, ValuationMid)
+	if !ok {
+		t.Fatal("expected candidate")
+	}
+	if math.Abs(cand.NetCredit-0.425) > 1e-9 {
+		t.Fatalf("NetCredit = %.6f, want 0.425000 (sub-cent mid credit preserved)", cand.NetCredit)
+	}
+	if math.Abs(cand.MaxProfit-42.5) > 1e-9 || math.Abs(cand.Collateral-457.5) > 1e-9 {
+		t.Fatalf("MaxProfit/Collateral = %.2f/%.2f, want 42.50/457.50", cand.MaxProfit, cand.Collateral)
+	}
+}

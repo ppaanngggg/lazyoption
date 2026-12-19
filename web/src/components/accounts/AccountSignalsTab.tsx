@@ -2,6 +2,7 @@ import type { ScanRun, Signal, TradeGroup } from '../../lib/api'
 import {
   formatCurrency,
   formatLegsSummary,
+  formatOptionPrice,
   formatPct,
   formatSignedCurrency,
   pnlToneClass,
@@ -153,7 +154,7 @@ export function AccountSignalsTab({
                           sig.net_credit < 0 ? 'text-(--e-secondary)' : 'text-(--e-profit)'
                         }`}
                       >
-                        {formatCurrency(sig.net_credit)}
+                        {formatOptionPrice(sig.net_credit)}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary) whitespace-nowrap">
                         {formatCurrency(sig.max_loss || sig.collateral, 0)}

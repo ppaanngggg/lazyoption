@@ -13,6 +13,7 @@ import {
   formatETDateTime,
   formatETTimeOnly,
   formatLegsSummary,
+  formatOptionPrice,
   formatPct,
   formatSignedCurrency,
   formatSignedPct,
@@ -344,8 +345,8 @@ export function ExperimentTimeline({
                             DTE
                           </div>
                           <div className="font-mono-num text-xs text-(--e-muted) mt-0.5">
-                            Spot ${chosenSig.underlying_price.toFixed(2)} · Cr $
-                            {chosenSig.net_credit.toFixed(2)} · POP{' '}
+                            Spot ${chosenSig.underlying_price.toFixed(2)} · Cr{' '}
+                            {formatOptionPrice(chosenSig.net_credit)} · POP{' '}
                             {(chosenSig.pop * 100).toFixed(0)}%
                           </div>
                         </>
@@ -506,7 +507,7 @@ export function ExperimentTimeline({
                                             )}
                                           </td>
                                           <td className="py-2 pr-2 font-mono-num text-right text-(--e-ink)">
-                                            ${sig.net_credit.toFixed(2)}
+                                            {formatOptionPrice(sig.net_credit)}
                                           </td>
                                           <td className="py-2 pr-2 font-mono-num text-right text-(--e-secondary)">
                                             {formatCurrency(sig.max_loss)}

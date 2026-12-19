@@ -6,6 +6,7 @@ import {
   formatCurrency,
   formatETDateTime,
   formatLegsSummary,
+  formatOptionPrice,
   formatPct,
   formatSignedCurrency,
   getStrategyMeta,
@@ -309,7 +310,7 @@ export function ExperimentSignalsTable({
                     {sig.expiration} ({sig.dte}d)
                   </td>
                   <td className="py-2 pr-3 font-mono-num text-right text-(--e-ink)">
-                    {formatCurrency(sig.net_credit)}
+                    {formatOptionPrice(sig.net_credit)}
                   </td>
                   <td className="py-2 font-mono-num text-right text-(--e-profit)">
                     {formatPct(sig.annual_return)}

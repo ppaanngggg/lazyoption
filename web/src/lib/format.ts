@@ -135,6 +135,31 @@ export function formatCurrency(value: number, decimals = 2): string {
 }
 
 /**
+ * Formats a per-share option premium without forcing cent rounding or truncating
+ * sub-cent mid values (e.g. 0.425 -> $0.425, 0.45 -> $0.45, 1 -> $1.00).
+ */
+export function formatOptionPrice(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  const normalized = Math.abs(value) < ZERO_EPSILON ? 0 : value
+  const sign = normalized < 0 ? '-' : ''
+  return `${sign}$${Math.abs(normalized).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 20,
+  })}`
+}
+
+/** Signed variant of formatOptionPrice with explicit +/- prefix. */
+export function formatSignedOptionPrice(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  if (Math.abs(value) < ZERO_EPSILON) return '$0.00'
+  const sign = value > 0 ? '+' : '-'
+  return `${sign}$${Math.abs(value).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 20,
+  })}`
+}
+
+/**
  * Formats a signed USD amount, handling `-0` / `< 1e-9` cleanly as `$0.00`.
  * Negatives always format as `-$150.00`, never `$-150.00`.
  */

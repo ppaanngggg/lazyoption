@@ -609,7 +609,7 @@ func buildCandidateFromLegs(
 		Expiration:       nearestExp,
 		DTE:              nearestDTE,
 		Legs:             legs,
-		NetCredit:        round2(netCredit),
+		NetCredit:        round4(netCredit),
 		Collateral:       round2(collateral),
 		MaxProfit:        round2(maxProfit),
 		MaxLoss:          round2(maxLoss),
@@ -1034,6 +1034,10 @@ func specTargetFitDistance(c SignalCandidate, spec StrategySpec) float64 {
 
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+func round4(v float64) float64 {
+	return math.Round(v*10000) / 10000
 }
 
 func inDeltaRange(g domain.Greeks, minD, maxD float64) bool {
