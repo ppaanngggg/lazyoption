@@ -78,7 +78,7 @@ func EvaluateStrategySpec(
 		origIdxByID[l.ID] = i
 	}
 
-	pricing := spec.Entry.PricingMode
+	pricing := spec.Entry.ValuationMode
 	inferredStruct := StrategyType(spec.InferStructure())
 
 	anchorCount := 0
@@ -223,7 +223,7 @@ func topoSortLegs(legs []LegSpec) ([]LegSpec, error) {
 	return out, nil
 }
 
-func passLegLiquidity(c domain.OptionContract, liq LegLiquidity, side string, pricing PricingMode) bool {
+func passLegLiquidity(c domain.OptionContract, liq LegLiquidity, side string, pricing ValuationMode) bool {
 	if c.Ask <= 0 && c.Bid <= 0 {
 		return false
 	}
@@ -253,26 +253,33 @@ func passLegLiquidity(c domain.OptionContract, liq LegLiquidity, side string, pr
 	return true
 }
 
-func legPriceForSide(c domain.OptionContract, side string, pricing PricingMode) float64 {
-	return legPriceForSideWithConcession(c, side, pricing, 0)
-}
-
-func legPriceForSideWithConcession(c domain.OptionContract, side string, pricing PricingMode, concession float64) float64 {
-	if pricing == PricingNatural {
+func legPriceForSide(c domain.OptionContract, side string, valuation ValuationMode) float64 {
+	if valuation == ValuationNatural {
 		if side == "sell" {
 			return c.Bid
 		}
 		return c.Ask
 	}
+	return legMidPriceWithConcession(c.Bid, c.Ask, side, 0)
+}
+
+// LegPriceWithConcession prices a leg from its bid/ask midpoint, shifted toward the
+// natural side by concession in [0, 1] (0 = exact mid, 1 = natural bid/ask).
+// Used for limit entry order pricing independent of signal valuation mode.
+func LegPriceWithConcession(bid, ask float64, side string, concession float64) float64 {
+	return legMidPriceWithConcession(bid, ask, side, concession)
+}
+
+func legMidPriceWithConcession(bid, ask float64, side string, concession float64) float64 {
 	var mid float64
-	if c.Bid > 0 && c.Ask > 0 {
-		mid = (c.Bid + c.Ask) / 2.0
+	if bid > 0 && ask > 0 {
+		mid = (bid + ask) / 2.0
 	} else if side == "sell" {
-		mid = c.Bid
-	} else if c.Ask > 0 {
-		mid = c.Ask / 2.0
+		mid = bid
+	} else if ask > 0 {
+		mid = ask / 2.0
 	} else {
-		mid = c.Bid
+		mid = bid
 	}
 	if concession <= 0 {
 		return mid
@@ -281,16 +288,31 @@ func legPriceForSideWithConcession(c domain.OptionContract, side string, pricing
 		concession = 1
 	}
 	if side == "sell" {
-		natural := c.Bid
+		natural := bid
 		if natural < 0 {
 			natural = 0
 		}
 		return mid - concession*(mid-natural)
 	}
-	if c.Ask > 0 {
-		return mid + concession*(c.Ask-mid)
+	if ask > 0 {
+		return mid + concession*(ask-mid)
 	}
 	return mid
+}
+
+func legPriceForSideWithConcession(c domain.OptionContract, side string, concession float64) float64 {
+	return legMidPriceWithConcession(c.Bid, c.Ask, side, concession)
+}
+
+func validEntryCredit(strategy StrategyType, netCredit float64) bool {
+	switch string(strategy) {
+	case "csp", "cc", "strangle", "straddle", "bull_put_spread", "bear_call_spread", "iron_condor", "iron_butterfly":
+		return netCredit > 1e-6 && round2(netCredit) > 0
+	case "bull_call_spread", "bear_put_spread", "long_call", "long_put", "long_strangle", "long_straddle":
+		return netCredit < -1e-6 && round2(-netCredit) > 0
+	default:
+		return math.Abs(netCredit) > 1e-6
+	}
 }
 
 func selectContractsForLeg(
@@ -298,7 +320,7 @@ func selectContractsForLeg(
 	lc *lazyChain,
 	spot float64,
 	chosen map[string]resolvedLeg,
-	pricing PricingMode,
+	pricing ValuationMode,
 	anchorCap int,
 ) []int {
 	sel := leg.Selector
@@ -448,33 +470,46 @@ func buildCandidateFromLegs(
 	strategy StrategyType,
 	ctx MarketContext,
 	ordered []resolvedLeg,
-	pricing PricingMode,
+	valuation ValuationMode,
 ) (SignalCandidate, bool) {
 	legs := make([]Leg, len(ordered))
 	netCredit := 0.0
+	limitCredit := 0.0
 	nearestDTE := ordered[0].dte
 	nearestExp := ordered[0].exp
 	nearestT := ordered[0].tYears
 	crossExp := false
 
+	isLimitEntry := strings.EqualFold(spec.Entry.OrderType, "limit")
 	concession := 0.0
-	if spec.Entry.OrderType == "limit" && pricing == PricingMid && spec.Entry.PriceConcession > 0 {
+	if isLimitEntry {
 		concession = spec.Entry.PriceConcession
+		if concession < 0 {
+			concession = 0
+		} else if concession > 1 {
+			concession = 1
+		}
 	}
 
 	for i, rl := range ordered {
 		c := rl.contract
 		mid := (c.Bid + c.Ask) / 2.0
-		px := legPriceForSideWithConcession(c, rl.spec.Side, pricing, concession)
+		px := legPriceForSide(c, rl.spec.Side, valuation)
 		qtyRatio := rl.spec.QtyRatio
 		if qtyRatio <= 0 {
 			qtyRatio = 1
 		}
 		ratio := float64(qtyRatio)
+		limitPx := px
+		if isLimitEntry {
+			limitPx = legPriceForSideWithConcession(c, rl.spec.Side, concession)
+		}
 		if rl.spec.Side == "sell" {
 			netCredit += px * ratio
+			limitCredit += limitPx * ratio
 		} else {
 			netCredit -= px * ratio
+			limitCredit -= limitPx * ratio
 		}
 		if rl.dte < nearestDTE || (rl.dte == nearestDTE && rl.exp < nearestExp) {
 			nearestDTE = rl.dte
@@ -500,21 +535,13 @@ func buildCandidateFromLegs(
 		}
 	}
 
-	// Reject impossible sign inversions caused by wide/one-sided quotes or aggressive price_concession
-	// (e.g. an iron_butterfly or bull_put_spread flipping into a net debit on entry).
-	switch string(strategy) {
-	case "csp", "cc", "strangle", "straddle", "bull_put_spread", "bear_call_spread", "iron_condor", "iron_butterfly":
-		if netCredit <= 1e-6 || round2(netCredit) <= 0 {
-			return SignalCandidate{}, false
-		}
-	case "bull_call_spread", "bear_put_spread", "long_call", "long_put", "long_strangle", "long_straddle":
-		if netCredit >= -1e-6 || round2(-netCredit) <= 0 {
-			return SignalCandidate{}, false
-		}
-	default:
-		if math.Abs(netCredit) <= 1e-6 {
-			return SignalCandidate{}, false
-		}
+	// Reject impossible sign inversions caused by wide/one-sided quotes on valuation or
+	// by an aggressive limit price_concession (e.g. a credit spread flipping into a net debit at its limit price).
+	if !validEntryCredit(strategy, netCredit) {
+		return SignalCandidate{}, false
+	}
+	if isLimitEntry && !validEntryCredit(strategy, limitCredit) {
+		return SignalCandidate{}, false
 	}
 
 	// Determine if this is a credit or debit structure based on netCredit sign.

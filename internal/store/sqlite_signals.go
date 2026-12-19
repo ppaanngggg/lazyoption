@@ -273,7 +273,7 @@ func (s *SQLiteStore) SaveScanSignals(runID int64, signals []SignalRecord) error
 			premium = sig.NetCredit
 		}
 
-		pricingMode := sig.PricingMode
+		pricingMode := sig.ValuationMode
 		if pricingMode == "" {
 			pricingMode = "mid"
 		}
@@ -338,7 +338,7 @@ func scanSignal(sc rowScanner) (SignalRecord, error) {
 		&sig.ID, &strategyID, &runID, &sig.Symbol, &sig.ContractSymbol, &sig.UnderlyingPrice, &sig.Structure,
 		&sig.Strike, &sig.Expiration, &sig.DTE, &sig.Delta, &sig.Premium, &sig.AnnualReturn, &sig.POP,
 		&sig.NetCredit, &sig.MaxProfit, &sig.MaxLoss, &sig.Collateral, &beJSON, &legsJSON,
-		&sig.NetDelta, &sig.NetTheta, &sufficientBP, &sig.PricingMode, &sig.CostBasis, &sig.CreatedAt,
+		&sig.NetDelta, &sig.NetTheta, &sufficientBP, &sig.ValuationMode, &sig.CostBasis, &sig.CreatedAt,
 		&sig.StrategyName,
 	)
 	if err != nil {

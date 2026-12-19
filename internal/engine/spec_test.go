@@ -466,7 +466,7 @@ func TestEntryConcession_Fallback_ProfitPct_And_RatioStructures(t *testing.T) {
 			{ID: "lp", Side: "buy", Right: "put", DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.01, MaxDelta: 0.05}},
 		},
 		Sizing: SizingSpec{Mode: "fixed", Quantity: 1},
-		Entry:  EntrySpec{OrderType: "limit", PricingMode: PricingMid, PriceConcession: 0.5, CancelAfterMin: 2, FallbackToMarket: true},
+		Entry:  EntrySpec{OrderType: "limit", ValuationMode: ValuationMid, PriceConcession: 0.5, CancelAfterMin: 2, FallbackToMarket: true},
 	})
 	if err := ValidateSpec(base); err != nil {
 		t.Fatalf("expected valid concession+fallback spec, got: %v", err)
@@ -491,18 +491,18 @@ func TestEntryConcession_Fallback_ProfitPct_And_RatioStructures(t *testing.T) {
 		t.Fatal("expected error for fallback_to_market without cancel_after_min")
 	}
 
-	// 2. legPriceForSideWithConcession math
+	// 2. legPriceForSideWithConcession math (always anchored to mid, shifted toward natural)
 	c := domain.OptionContract{Bid: 1.00, Ask: 1.20}
-	if got := legPriceForSideWithConcession(c, "sell", PricingMid, 0); math.Abs(got-1.10) > 1e-9 {
+	if got := legPriceForSideWithConcession(c, "sell", 0); math.Abs(got-1.10) > 1e-9 {
 		t.Fatalf("sell conc=0: got %.4f want 1.10", got)
 	}
-	if got := legPriceForSideWithConcession(c, "sell", PricingMid, 0.5); math.Abs(got-1.05) > 1e-9 {
+	if got := legPriceForSideWithConcession(c, "sell", 0.5); math.Abs(got-1.05) > 1e-9 {
 		t.Fatalf("sell conc=0.5: got %.4f want 1.05", got)
 	}
-	if got := legPriceForSideWithConcession(c, "buy", PricingMid, 0.5); math.Abs(got-1.15) > 1e-9 {
+	if got := legPriceForSideWithConcession(c, "buy", 0.5); math.Abs(got-1.15) > 1e-9 {
 		t.Fatalf("buy conc=0.5: got %.4f want 1.15", got)
 	}
-	if got := legPriceForSideWithConcession(c, "sell", PricingMid, 1.0); math.Abs(got-1.00) > 1e-9 {
+	if got := legPriceForSideWithConcession(c, "sell", 1.0); math.Abs(got-1.00) > 1e-9 {
 		t.Fatalf("sell conc=1.0: got %.4f want 1.00", got)
 	}
 
@@ -515,7 +515,7 @@ func TestEntryConcession_Fallback_ProfitPct_And_RatioStructures(t *testing.T) {
 			{ID: "lp", Side: "buy", Right: "put", QtyRatio: 2, DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.12, MaxDelta: 0.18}},
 		},
 		Sizing: SizingSpec{Mode: "fixed", Quantity: 1},
-		Entry:  EntrySpec{OrderType: "market", PricingMode: PricingMid},
+		Entry:  EntrySpec{OrderType: "market", ValuationMode: ValuationMid},
 		Exits:  []ExitRuleSpec{{Name: "TP150", Trigger: ExitTrigger{Type: "profit_pct", Value: 1.50}, OrderType: "limit"}},
 	}
 	if got := backspread.InferStructure(); got != "ratio_backspread" {
@@ -542,7 +542,7 @@ func TestEntryConcession_Fallback_ProfitPct_And_RatioStructures(t *testing.T) {
 			{ID: "lc", Side: "buy", Right: "call", DTE: DTERange{Min: 0, Max: 0}, Selector: LegSelector{Mode: "delta", MinDelta: 0.15, MaxDelta: 0.22}},
 		},
 		Sizing: SizingSpec{Mode: "fixed", Quantity: 1},
-		Entry:  EntrySpec{OrderType: "market", PricingMode: PricingMid},
+		Entry:  EntrySpec{OrderType: "market", ValuationMode: ValuationMid},
 		Exits:  []ExitRuleSpec{{Name: "TP200", Trigger: ExitTrigger{Type: "profit_pct", Value: 2.00}, OrderType: "limit"}},
 	}
 	if got := longStrangle.InferStructure(); got != "long_strangle" {

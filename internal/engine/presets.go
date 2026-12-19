@@ -56,8 +56,8 @@ func BuildPreset(name string, opts PresetOptions) (StrategySpec, error) {
 			Quantity: 1,
 		},
 		Entry: EntrySpec{
-			OrderType:   "limit",
-			PricingMode: PricingMid,
+			OrderType:     "limit",
+			ValuationMode: ValuationMid,
 		},
 		MaxOpenPositions: 1,
 	}

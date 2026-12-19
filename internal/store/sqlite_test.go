@@ -76,7 +76,7 @@ func TestStrategiesCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPreset: %v", err)
 	}
-	bpsSpec.Entry.PricingMode = engine.PricingNatural
+	bpsSpec.Entry.ValuationMode = engine.ValuationNatural
 	bpsSpec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 2}
 	bpsSpec.MaxOpenPositions = 3
 
@@ -93,7 +93,7 @@ func TestStrategiesCRUD(t *testing.T) {
 	if len(created.Spec.Symbols) != 2 || created.Spec.Symbols[0] != "AAPL" || created.Spec.Symbols[1] != "MSFT" {
 		t.Fatalf("expected normalized symbols [AAPL MSFT], got %v", created.Spec.Symbols)
 	}
-	if created.Structure != "bull_put_spread" || created.Spec.Entry.PricingMode != engine.PricingNatural ||
+	if created.Structure != "bull_put_spread" || created.Spec.Entry.ValuationMode != engine.ValuationNatural ||
 		created.Spec.Sizing.Quantity != 2 || created.Spec.MaxOpenPositions != 3 ||
 		created.Spec.Entry.OrderType != "limit" {
 		t.Fatalf("unexpected strategy fields: %+v", created)
@@ -165,7 +165,7 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 			Structure:       "bull_put_spread",
 			Expiration:      "2026-01-16",
 			DTE:             30,
-			PricingMode:     "mid",
+			ValuationMode:   "mid",
 			NetCredit:       1.25,
 			MaxProfit:       125.0,
 			MaxLoss:         375.0,
@@ -221,7 +221,7 @@ func TestScanRunsAndMultiLegSignals(t *testing.T) {
 			Structure:       "iron_condor",
 			Expiration:      "2026-01-16",
 			DTE:             30,
-			PricingMode:     "mid",
+			ValuationMode:   "mid",
 			NetCredit:       2.40,
 			MaxProfit:       240.0,
 			MaxLoss:         760.0,

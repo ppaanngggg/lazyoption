@@ -70,8 +70,8 @@ export function SignalDetailPanel({
             )}
           </div>
           <p className="text-xs text-(--e-muted) font-mono-num mt-1">
-            Exp {signal.expiration} ({signal.dte} DTE) · Pricing:{' '}
-            <span className="text-(--e-secondary)">{humanizeEnum(signal.pricing_mode)}</span>
+            Exp {signal.expiration} ({signal.dte} DTE) · Valuation:{' '}
+            <span className="text-(--e-secondary)">{humanizeEnum(signal.valuation_mode)}</span>
           </p>
         </div>
 

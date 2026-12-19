@@ -206,7 +206,7 @@ export function StrategiesView() {
                           </span>
                         </div>
                         <div className="text-xs font-mono-num text-(--e-muted) mt-0.5 truncate max-w-[280px]">
-                          {formatSpecSchedule(spec)} · {spec?.entry?.pricing_mode ?? 'mid'}/
+                          {formatSpecSchedule(spec)} · {spec?.entry?.valuation_mode ?? 'mid'}/
                           {spec?.entry?.order_type ?? 'limit'}
                         </div>
                       </td>

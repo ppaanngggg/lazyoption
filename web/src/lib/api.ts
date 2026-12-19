@@ -211,7 +211,7 @@ export type StrategyType =
   | 'custom'
   | string
 
-export type PricingMode = 'mid' | 'natural'
+export type ValuationMode = 'mid' | 'natural'
 export type RankBy = 'risk_adjusted' | 'target_fit' | 'pop' | 'annual_return'
 export type OrderType = 'limit' | 'market'
 export type OrderDuration = 'day' | 'gtc'
@@ -297,7 +297,7 @@ export interface SizingSpec {
 
 export interface EntrySpec {
   order_type: OrderType
-  pricing_mode: PricingMode
+  valuation_mode: ValuationMode
   price_concession?: number
   cancel_after_min?: number
   fallback_to_market?: boolean
@@ -440,7 +440,7 @@ export interface Signal {
   structure: StrategyType
   expiration: string
   dte: number
-  pricing_mode: PricingMode
+  valuation_mode: ValuationMode
   net_credit: number
   max_profit: number
   max_loss: number

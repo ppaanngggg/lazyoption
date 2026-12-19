@@ -642,7 +642,7 @@ func (e *Executor) ExecuteAuto(ctx context.Context, in AutoExecuteInput) (int, [
 						isPenny = v
 					}
 				}
-				req := buildOrderRequestWithTick(sig, qty, strat.Spec.Entry.OrderType, "day", strat.ID, isPenny)
+				req := buildOrderRequestForEntry(sig, qty, strat.Spec.Entry, "day", strat.ID, isPenny)
 				clientTag := nextClientTag(e.now())
 				req.Tag = clientTag
 				sigID := sig.ID
@@ -953,6 +953,56 @@ func buildOrderRequest(sig store.SignalRecord, qty int, orderType, duration stri
 }
 
 func buildOrderRequestWithTick(sig store.SignalRecord, qty int, orderType, duration string, strategyID int64, isPenny bool) broker.OrderRequest {
+	return buildOrderRequestWithPrice(sig, qty, orderType, duration, strategyID, sig.NetCredit, isPenny)
+}
+
+func buildOrderRequestForEntry(sig store.SignalRecord, qty int, entry engine.EntrySpec, duration string, strategyID int64, isPenny bool) broker.OrderRequest {
+	orderCredit := sig.NetCredit
+	if strings.EqualFold(strings.TrimSpace(entry.OrderType), "limit") {
+		orderCredit = limitEntryOrderCredit(sig, entry)
+	}
+	return buildOrderRequestWithPrice(sig, qty, entry.OrderType, duration, strategyID, orderCredit, isPenny)
+}
+
+// limitEntryOrderCredit computes the limit entry net credit from the signal's stored leg quotes
+// using the entry price concession (0 = mid, 1 = natural), independently of the signal valuation mode.
+func limitEntryOrderCredit(sig store.SignalRecord, entry engine.EntrySpec) float64 {
+	if len(sig.Legs) == 0 {
+		return sig.NetCredit
+	}
+	concession := entry.PriceConcession
+	if concession < 0 {
+		concession = 0
+	} else if concession > 1 {
+		concession = 1
+	}
+	hasQuote := false
+	for _, l := range sig.Legs {
+		if l.Bid > 0 || l.Ask > 0 {
+			hasQuote = true
+			break
+		}
+	}
+	if !hasQuote {
+		return sig.NetCredit
+	}
+	net := 0.0
+	for _, l := range sig.Legs {
+		px := engine.LegPriceWithConcession(l.Bid, l.Ask, l.Action, concession)
+		qty := l.Quantity
+		if qty < 1 {
+			qty = 1
+		}
+		if strings.EqualFold(strings.TrimSpace(l.Action), "sell") {
+			net += px * float64(qty)
+		} else {
+			net -= px * float64(qty)
+		}
+	}
+	return net
+}
+
+func buildOrderRequestWithPrice(sig store.SignalRecord, qty int, orderType, duration string, strategyID int64, orderCredit float64, isPenny bool) broker.OrderRequest {
 	if qty < 1 {
 		qty = 1
 	}
@@ -985,7 +1035,7 @@ func buildOrderRequestWithTick(sig store.SignalRecord, qty int, orderType, durat
 	if len(legs) > 1 {
 		class = "multileg"
 		if orderType == "limit" {
-			if sig.NetCredit < 0 {
+			if orderCredit < 0 {
 				brokerOrderType = "debit"
 			} else {
 				brokerOrderType = "credit"
@@ -1003,7 +1053,7 @@ func buildOrderRequestWithTick(sig store.SignalRecord, qty int, orderType, durat
 				effPenny = false
 			}
 		}
-		price = math.Round(math.Abs(sig.NetCredit)*100+1e-9) / 100
+		price = math.Round(math.Abs(orderCredit)*100+1e-9) / 100
 		price = engine.AlignOptionPrice(sig.Symbol, price, effPenny, len(legs) > 1, minInc)
 	}
 

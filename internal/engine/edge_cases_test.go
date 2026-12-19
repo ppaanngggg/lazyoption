@@ -253,7 +253,7 @@ func TestAssembler_RejectsNegativeConcededCreditOnCreditStructures(t *testing.T)
 		},
 		Constraints: CandidatePolicy{RankBy: RankRiskAdjusted},
 		Sizing:      SizingSpec{Mode: "fixed", Quantity: 1},
-		Entry:       EntrySpec{OrderType: "limit", PricingMode: PricingMid, PriceConcession: 0.75, CancelAfterMin: 5, FallbackToMarket: true},
+		Entry:       EntrySpec{OrderType: "limit", ValuationMode: ValuationMid, PriceConcession: 0.75, CancelAfterMin: 5, FallbackToMarket: true},
 	}
 	cands, err := EvaluateStrategySpec(spec, "XSP", MarketContext{
 		UnderlyingPrice: 500,

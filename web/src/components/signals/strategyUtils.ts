@@ -94,7 +94,7 @@ export function createDefaultStrategySpec(): StrategySpec {
     },
     entry: {
       order_type: 'limit',
-      pricing_mode: 'mid',
+      valuation_mode: 'mid',
       cancel_after_min: 5,
     },
     exits: [

@@ -392,7 +392,7 @@ func validCSPStrategy(name string, _ *int64) store.StrategyRecord {
 	spec.Schedule = engine.ScheduleSpec{Mode: "fixed_times", FixedTimes: []string{"10:00"}}
 	spec.Legs[0].Liquidity.MaxSpreadPct = 0.30
 	spec.Constraints.MinAnnualReturn = 0.01
-	spec.Entry.PricingMode = engine.PricingMid
+	spec.Entry.ValuationMode = engine.ValuationMid
 	spec.Entry.OrderType = "limit"
 	spec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 1}
 	spec.MaxOpenPositions = 5

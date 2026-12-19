@@ -16,12 +16,12 @@ const (
 	StrategyIronCondor     StrategyType = "iron_condor"
 )
 
-// PricingMode determines how leg option prices are quoted.
-type PricingMode string
+// ValuationMode determines how leg option prices are valued during scanning and risk assessment.
+type ValuationMode string
 
 const (
-	PricingMid     PricingMode = "mid"
-	PricingNatural PricingMode = "natural"
+	ValuationMid     ValuationMode = "mid"
+	ValuationNatural ValuationMode = "natural"
 )
 
 // RankBy determines how qualified signal candidates are ranked within a strategy.

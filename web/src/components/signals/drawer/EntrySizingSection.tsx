@@ -1,4 +1,4 @@
-import type { EntrySpec, OrderType, PricingMode, SizingSpec } from '../../../lib/api'
+import type { EntrySpec, OrderType, SizingSpec, ValuationMode } from '../../../lib/api'
 import { InfoTip } from '../../ui/InfoTip'
 import { type SelectOption, SelectWithHints } from '../../ui/SelectWithHints'
 import { NumericField } from './NumericField'
@@ -8,7 +8,7 @@ const ENTRY_ORDER_OPTIONS: readonly SelectOption<OrderType>[] = [
     value: 'limit',
     label: 'Limit',
     description:
-      'Submits a limit order at the chosen Pricing Mode price (Mid or Natural); will not fill worse than the limit.',
+      'Submits a limit order priced from mid toward natural using Concession; will not fill worse than the limit.',
   },
   {
     value: 'market',
@@ -17,18 +17,18 @@ const ENTRY_ORDER_OPTIONS: readonly SelectOption<OrderType>[] = [
   },
 ]
 
-const PRICING_MODE_OPTIONS: readonly SelectOption<PricingMode>[] = [
+const VALUATION_MODE_OPTIONS: readonly SelectOption<ValuationMode>[] = [
   {
     value: 'mid',
     label: 'Mid',
     description:
-      'Prices the signal and limit order at the bid/ask midpoint for better execution price.',
+      'Values scanned signals, risk metrics, filters, and sizing at the bid/ask midpoint (default).',
   },
   {
     value: 'natural',
     label: 'Natural',
     description:
-      'Prices at the natural side of the quote (sell at bid, buy at ask) for higher fill probability.',
+      'Values scanned signals at the natural side of the quote (sell at bid, buy at ask). Does not change market-order fills or limit-order pricing.',
   },
 ]
 
@@ -85,15 +85,15 @@ export function EntrySizingSection({
         </div>
         <div>
           <span className="block text-xs text-(--e-muted) mb-1">
-            Pricing Mode <InfoTip term="pricing_mode" />
+            Valuation Mode <InfoTip term="valuation_mode" />
           </span>
           <SelectWithHints
-            value={entry.pricing_mode}
-            options={PRICING_MODE_OPTIONS}
+            value={entry.valuation_mode ?? 'mid'}
+            options={VALUATION_MODE_OPTIONS}
             disabled={readOnly}
-            ariaLabel="Pricing Mode"
-            onChange={(nextPricing) =>
-              onEntryChange((prev) => ({ ...prev, pricing_mode: nextPricing }))
+            ariaLabel="Valuation Mode"
+            onChange={(nextValuation) =>
+              onEntryChange((prev) => ({ ...prev, valuation_mode: nextValuation }))
             }
           />
         </div>
@@ -115,7 +115,7 @@ export function EntrySizingSection({
             }))
           }}
         />
-        {entry.order_type === 'limit' && entry.pricing_mode === 'mid' && (
+        {entry.order_type === 'limit' && (
           <NumericField
             id="entry-price-concession"
             label="Concession (%)"

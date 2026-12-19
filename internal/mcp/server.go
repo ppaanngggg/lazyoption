@@ -117,7 +117,7 @@ func wrapToolError(toolName string, err error) error {
 		case "broker_position_claim":
 			hint = "check structure (" + strings.Join(engine.SupportedStructures(), "|") + "), legs (non-empty), quantity (>0), and entry_credit (per-share USD)"
 		case "strategy_create", "strategy_update":
-			hint = "check structure, pricing_mode, wing_mode, rank_by, order_type, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
+			hint = "check structure, valuation_mode, price_concession, wing_mode, rank_by, order_type, orb_filter, schedule_mode, and decimal/delta ranges (0..1)"
 		case "account_strategy_upsert":
 			hint = "check broker_account_id (from broker_account_list), strategy_id (from strategy_list), and mode (signal_only|auto)"
 		case "experiment_deploy":

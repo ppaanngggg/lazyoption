@@ -410,7 +410,7 @@ func TestExecuteAutoAndCancelOrder_Guardrails(t *testing.T) {
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})

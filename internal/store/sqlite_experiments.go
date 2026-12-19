@@ -1372,7 +1372,7 @@ func (s *SQLiteStore) PersistExperimentRun(experimentID int64, data ExperimentRu
 					runArg = sig.RunID
 				}
 			}
-			pricingMode := sig.PricingMode
+			pricingMode := sig.ValuationMode
 			if pricingMode == "" {
 				pricingMode = "mid"
 			}

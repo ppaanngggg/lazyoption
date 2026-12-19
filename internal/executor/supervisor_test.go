@@ -210,7 +210,7 @@ func TestSuperviseOpenOrders_DoubleFillGuard(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "AAPL CSP",
 		Structure: "csp",
-		Spec:      engine.StrategySpec{Symbols: []string{"AAPL"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 1}},
+		Spec:      engine.StrategySpec{Symbols: []string{"AAPL"}, Entry: engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid, CancelAfterMin: 1}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -273,7 +273,7 @@ func TestSuperviseOpenOrders_TTLCancel(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "QQQ CSP",
 		Structure: "csp",
-		Spec:      engine.StrategySpec{Symbols: []string{"QQQ"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 15}},
+		Spec:      engine.StrategySpec{Symbols: []string{"QQQ"}, Entry: engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid, CancelAfterMin: 15}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -547,7 +547,7 @@ func TestSuperviseOpenOrders_PartiallyFilledTTLCancelCreatesTradeGroup(t *testin
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "SPY Partial TTL",
 		Structure: "csp",
-		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 15}},
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}, Entry: engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid, CancelAfterMin: 15}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -614,7 +614,7 @@ func TestSuperviseOpenOrders_PendingCancelReconcilesLateFill(t *testing.T) {
 	strat, err := st.CreateStrategy(store.StrategyRecord{
 		Name:      "SPY Cancel Race",
 		Structure: "csp",
-		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}, Entry: engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid, CancelAfterMin: 10}},
+		Spec:      engine.StrategySpec{Symbols: []string{"SPY"}, Entry: engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid, CancelAfterMin: 10}},
 	})
 	if err != nil {
 		t.Fatalf("CreateStrategy: %v", err)
@@ -690,7 +690,7 @@ func TestSuperviseOpenOrders_TTLFallbackToMarket(t *testing.T) {
 			Symbols: []string{"SPY"},
 			Entry: engine.EntrySpec{
 				OrderType:        "limit",
-				PricingMode:      engine.PricingMid,
+				ValuationMode:    engine.ValuationMid,
 				CancelAfterMin:   5,
 				FallbackToMarket: true,
 			},

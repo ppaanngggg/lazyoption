@@ -402,7 +402,7 @@ func TestLazyChainCallCounts(t *testing.T) {
 	// 2. Delta selector on 300-contract chain evaluates far fewer contracts than full chain.
 	lc := newLazyChain(raw, spot, tYears, rate, true)
 	matches := lc.selectDeltaIndices("put", 0.20, 0.25, func(c domain.OptionContract) bool {
-		return passLegLiquidity(c, LegLiquidity{MinVolume: 10, MaxSpreadAbs: 1.0}, "sell", PricingMid)
+		return passLegLiquidity(c, LegLiquidity{MinVolume: 10, MaxSpreadAbs: 1.0}, "sell", ValuationMid)
 	})
 	if len(matches) == 0 {
 		t.Fatalf("expected non-empty delta matches")
@@ -419,13 +419,13 @@ func TestLazyChainCallCounts(t *testing.T) {
 	scLeg := LegSpec{ID: "sc", Side: "sell", Right: "call", QtyRatio: 1, Selector: LegSelector{Mode: "atm"}}
 	lcLeg := LegSpec{ID: "lc", Side: "buy", Right: "call", QtyRatio: 1, Selector: LegSelector{Mode: "offset_from", AnchorLegID: "sc", StrikeOffset: 10, MaxTolerance: 1}}
 
-	spPicks := selectContractsForLeg(spLeg, lcBfly, spot, chosen, PricingMid, 12)
+	spPicks := selectContractsForLeg(spLeg, lcBfly, spot, chosen, ValuationMid, 12)
 	chosen["sp"] = resolvedLeg{spec: spLeg, contract: raw[spPicks[0]], chain: lcBfly, idx: spPicks[0], exp: exp, dte: 18, tYears: tYears}
-	lpPicks := selectContractsForLeg(lpLeg, lcBfly, spot, chosen, PricingMid, 12)
+	lpPicks := selectContractsForLeg(lpLeg, lcBfly, spot, chosen, ValuationMid, 12)
 	chosen["lp"] = resolvedLeg{spec: lpLeg, contract: raw[lpPicks[0]], chain: lcBfly, idx: lpPicks[0], exp: exp, dte: 18, tYears: tYears}
-	scPicks := selectContractsForLeg(scLeg, lcBfly, spot, chosen, PricingMid, 12)
+	scPicks := selectContractsForLeg(scLeg, lcBfly, spot, chosen, ValuationMid, 12)
 	chosen["sc"] = resolvedLeg{spec: scLeg, contract: raw[scPicks[0]], chain: lcBfly, idx: scPicks[0], exp: exp, dte: 18, tYears: tYears}
-	lcPicks := selectContractsForLeg(lcLeg, lcBfly, spot, chosen, PricingMid, 12)
+	lcPicks := selectContractsForLeg(lcLeg, lcBfly, spot, chosen, ValuationMid, 12)
 	chosen["lc"] = resolvedLeg{spec: lcLeg, contract: raw[lcPicks[0]], chain: lcBfly, idx: lcPicks[0], exp: exp, dte: 18, tYears: tYears}
 
 	if lcBfly.evalCount != 0 {
@@ -438,7 +438,7 @@ func TestLazyChainCallCounts(t *testing.T) {
 		"iron_butterfly",
 		MarketContext{UnderlyingPrice: spot, RiskFreeRate: rate, OverwriteGreeks: true, Now: now},
 		ordered,
-		PricingMid,
+		ValuationMid,
 	)
 	if !ok {
 		t.Fatalf("expected iron_butterfly candidate to build")
@@ -751,7 +751,7 @@ func TestLazyChainATMOutward_0DTENarrowEvalCount(t *testing.T) {
 	chain := buildSynthetic300Chain("SPY", exp, spot, tYears, rate, false)
 	lc := newLazyChain(chain, spot, tYears, rate, true)
 	matches := lc.selectDeltaIndices("put", 0.12, 0.20, func(c domain.OptionContract) bool {
-		return passLegLiquidity(c, LegLiquidity{MinVolume: 10}, "sell", PricingMid)
+		return passLegLiquidity(c, LegLiquidity{MinVolume: 10}, "sell", ValuationMid)
 	})
 	if len(matches) == 0 {
 		t.Fatal("expected at least 1 matching 0DTE put")

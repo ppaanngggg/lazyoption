@@ -117,10 +117,10 @@ export const GLOSSARY = {
     description:
       'How the protective long leg is chosen for spreads/condors: fixed strike distance (Width) or target absolute delta (Delta).',
   },
-  pricing_mode: {
-    title: 'Pricing Mode',
+  valuation_mode: {
+    title: 'Valuation Mode',
     description:
-      'Mid uses the bid/ask midpoint to estimate credit and set limits; Natural uses the conservative bid (sell) / ask (buy) prices.',
+      'How scanned signals are valued for metrics, filters, and sizing: Mid uses the bid/ask midpoint; Natural uses bid (sell) / ask (buy). Does not change market-order fills or limit-order pricing.',
   },
   max_spread: {
     title: 'Max Bid-Ask Spread (%)',
@@ -296,7 +296,7 @@ export const GLOSSARY = {
   price_concession: {
     title: 'Limit Price Concession',
     description:
-      'Fraction (0%–100%) shifting a Limit + Mid entry price toward the natural bid/ask to improve fill rate without crossing the full spread.',
+      'Fraction (0%–100%) shifting a Limit entry price from mid toward the natural bid/ask (0% = exact mid, 100% = natural) to improve fill rate without losing price protection.',
   },
   fallback_to_market: {
     title: 'TTL Fallback to Market',
@@ -585,7 +585,7 @@ export function formatScheduleModeLabel(raw: string): string {
   }
 }
 
-export function formatPricingModeLabel(raw: string): string {
+export function formatValuationModeLabel(raw: string): string {
   switch (raw) {
     case 'natural':
       return 'Natural (Bid/Ask)'

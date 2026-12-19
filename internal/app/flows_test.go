@@ -63,7 +63,7 @@ func TestFlow_TradingLifecycle_ScanExecuteSyncReconcileCloseMark(t *testing.T) {
 	bpsSpec.Legs[0].Liquidity.MaxSpreadPct = 0.30
 	bpsSpec.Legs[1].Liquidity.MaxSpreadPct = 0.30
 	bpsSpec.Constraints.MinAnnualReturn = 0.01
-	bpsSpec.Entry.PricingMode = engine.PricingMid
+	bpsSpec.Entry.ValuationMode = engine.ValuationMid
 	bpsInput := store.StrategyRecord{
 		Name:      "SPY BPS E2E",
 		Structure: "bull_put_spread",

@@ -116,11 +116,11 @@ type SizingSpec struct {
 
 // EntrySpec defines entry order parameters evaluated in internal/executor.
 type EntrySpec struct {
-	OrderType        string      `json:"order_type"`   // "limit" | "market"
-	PricingMode      PricingMode `json:"pricing_mode"` // "mid" | "natural"
-	PriceConcession  float64     `json:"price_concession,omitempty" jsonschema:"Optional fraction in [0, 1] shifting a limit+mid entry price toward natural (0 = exact mid, 0.5 = halfway between mid and natural, 1 = natural). Requires order_type=limit and pricing_mode=mid."`
-	CancelAfterMin   int         `json:"cancel_after_min,omitempty"`
-	FallbackToMarket bool        `json:"fallback_to_market,omitempty" jsonschema:"When true and a limit entry order expires at cancel_after_min, automatically cancel the resting order and submit a market order for any remaining unfilled quantity. Requires order_type=limit and cancel_after_min > 0."`
+	OrderType        string        `json:"order_type"`     // "limit" | "market"
+	ValuationMode    ValuationMode `json:"valuation_mode"` // "mid" | "natural" (scan-time signal valuation; default mid)
+	PriceConcession  float64       `json:"price_concession,omitempty" jsonschema:"Optional fraction in [0, 1] shifting a limit entry price from mid toward natural (0 = exact mid, 0.5 = halfway between mid and natural, 1 = natural). Requires order_type=limit."`
+	CancelAfterMin   int           `json:"cancel_after_min,omitempty"`
+	FallbackToMarket bool          `json:"fallback_to_market,omitempty" jsonschema:"When true and a limit entry order expires at cancel_after_min, automatically cancel the resting order and submit a market order for any remaining unfilled quantity. Requires order_type=limit and cancel_after_min > 0."`
 }
 
 // ExitTrigger defines when an ExitRuleSpec fires.
@@ -253,9 +253,9 @@ func NormalizeSpec(spec StrategySpec) StrategySpec {
 	if out.Entry.OrderType == "" {
 		out.Entry.OrderType = "limit"
 	}
-	out.Entry.PricingMode = PricingMode(strings.ToLower(strings.TrimSpace(string(out.Entry.PricingMode))))
-	if out.Entry.PricingMode == "" {
-		out.Entry.PricingMode = PricingMid
+	out.Entry.ValuationMode = ValuationMode(strings.ToLower(strings.TrimSpace(string(out.Entry.ValuationMode))))
+	if out.Entry.ValuationMode == "" {
+		out.Entry.ValuationMode = ValuationMid
 	}
 
 	if len(spec.Exits) > 0 {
@@ -467,8 +467,8 @@ func ValidateSpec(spec StrategySpec) error {
 	if spec.Entry.OrderType != "limit" && spec.Entry.OrderType != "market" {
 		return fmt.Errorf("invalid entry.order_type %q (expected limit or market)", spec.Entry.OrderType)
 	}
-	if spec.Entry.PricingMode != PricingMid && spec.Entry.PricingMode != PricingNatural {
-		return fmt.Errorf("invalid entry.pricing_mode %q (expected mid or natural)", spec.Entry.PricingMode)
+	if spec.Entry.ValuationMode != ValuationMid && spec.Entry.ValuationMode != ValuationNatural {
+		return fmt.Errorf("invalid entry.valuation_mode %q (expected mid or natural)", spec.Entry.ValuationMode)
 	}
 	if spec.Entry.CancelAfterMin < 0 {
 		return fmt.Errorf("entry.cancel_after_min must be >= 0")
@@ -476,13 +476,8 @@ func ValidateSpec(spec StrategySpec) error {
 	if spec.Entry.PriceConcession < 0 || spec.Entry.PriceConcession > 1 {
 		return fmt.Errorf("entry.price_concession must be in [0, 1]")
 	}
-	if spec.Entry.PriceConcession > 0 {
-		if spec.Entry.OrderType != "limit" {
-			return fmt.Errorf("entry.price_concession requires entry.order_type=limit")
-		}
-		if spec.Entry.PricingMode != PricingMid {
-			return fmt.Errorf("entry.price_concession requires entry.pricing_mode=mid")
-		}
+	if spec.Entry.PriceConcession > 0 && spec.Entry.OrderType != "limit" {
+		return fmt.Errorf("entry.price_concession requires entry.order_type=limit")
 	}
 	if spec.Entry.FallbackToMarket {
 		if spec.Entry.OrderType != "limit" {

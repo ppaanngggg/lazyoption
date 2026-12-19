@@ -76,7 +76,7 @@ func TestCandidateToSignalRecord_NetGreeksSign(t *testing.T) {
 			},
 			NetCredit: 2.50,
 		}
-		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.PricingMid)
+		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.ValuationMid)
 		if math.Abs(rec.NetDelta-0.25) > 1e-6 || math.Abs(rec.NetTheta-0.04) > 1e-6 {
 			t.Fatalf("CSP net greeks = (delta=%v, theta=%v), want (0.25, 0.04)", rec.NetDelta, rec.NetTheta)
 		}
@@ -92,7 +92,7 @@ func TestCandidateToSignalRecord_NetGreeksSign(t *testing.T) {
 			},
 			NetCredit: 1.45,
 		}
-		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.PricingMid)
+		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.ValuationMid)
 		if math.Abs(rec.NetDelta-0.13) > 1e-6 || math.Abs(rec.NetTheta-0.03) > 1e-6 {
 			t.Fatalf("BPS net greeks = (delta=%v, theta=%v), want (0.13, 0.03)", rec.NetDelta, rec.NetTheta)
 		}
@@ -110,7 +110,7 @@ func TestCandidateToSignalRecord_NetGreeksSign(t *testing.T) {
 			},
 			NetCredit: 2.35,
 		}
-		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.PricingMid)
+		rec := candidateToSignalRecord(1, 10, cand, ctx, engine.ValuationMid)
 		if math.Abs(rec.NetDelta-(-0.01)) > 1e-6 || math.Abs(rec.NetTheta-0.06) > 1e-6 {
 			t.Fatalf("IC net greeks = (delta=%v, theta=%v), want (-0.01, 0.06)", rec.NetDelta, rec.NetTheta)
 		}
@@ -285,8 +285,8 @@ func TestCandidateToSignalRecord_PreservesQtyRatioAndWeightsGreeks(t *testing.T)
 			},
 		},
 		Entry: engine.EntrySpec{
-			OrderType:   "limit",
-			PricingMode: engine.PricingMid,
+			OrderType:     "limit",
+			ValuationMode: engine.ValuationMid,
 		},
 		Sizing: engine.SizingSpec{Mode: "fixed", Quantity: 1},
 	}
@@ -320,7 +320,7 @@ func TestCandidateToSignalRecord_PreservesQtyRatioAndWeightsGreeks(t *testing.T)
 	if len(cands) != 1 {
 		t.Fatalf("expected 1 candidate, got %d", len(cands))
 	}
-	sig := candidateToSignalRecord(1, 1, cands[0], mktCtx, engine.PricingMid)
+	sig := candidateToSignalRecord(1, 1, cands[0], mktCtx, engine.ValuationMid)
 	if len(sig.Legs) != 2 {
 		t.Fatalf("expected 2 signal legs, got %d", len(sig.Legs))
 	}

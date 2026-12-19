@@ -25,7 +25,7 @@ Two shortcuts ruin most retail options backtests:
 In LazyOption, historical replays step through real intraday OPRA quote books (cached locally in Parquet) and match orders against realistic bid/ask quotes in `internal/broker/sim`:
 
 - **Configurable half-spread slippage (`Slippage` in `[0, 1]`):** `0.0` models exact mid, `0.5` models halfway between mid and natural bid/ask, and `1.0` models full natural bid/ask execution.
-- **Limit-order `price_concession`:** For `order_type=limit` with `pricing_mode=mid`, strategies can specify `price_concession` in `[0, 1]` to shift a limit entry from exact mid (`0`) toward the natural quote (`1`), capped by the same-bar natural quote so a limit order never claims a better fill than the market offered.
+- **Limit-order `price_concession`:** For `order_type=limit`, strategies can specify `price_concession` in `[0, 1]` to shift a limit entry from exact mid (`0`) toward the natural quote (`1`), capped by the same-bar natural quote so a limit order never claims a better fill than the market offered. Signal valuation is configured separately via `entry.valuation_mode` (default `mid`).
 - **Sign-inversion protection:** On credit-opening structures, wide or one-sided quotes combined with aggressive concession can push net credit to zero or negative. LazyOption explicitly rejects non-positive net credits on credit opens (`internal/engine/assembler.go`) instead of silently opening a debit trade.
 - **Natural-quote take-profit gating:** In `internal/engine/exits.go`, market take-profit rules (`profit_pct` with `order_type=market`) evaluate against `CloseNaturalCost` when available, preventing wide spreads or zero-bid quotes from triggering a losing market fill.
 

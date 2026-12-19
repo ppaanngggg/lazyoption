@@ -115,7 +115,7 @@ type SignalRecord struct {
 	DTE             int               `json:"dte"`
 	Delta           float64           `json:"delta"`
 	Premium         float64           `json:"premium"`
-	PricingMode     string            `json:"pricing_mode"`
+	ValuationMode   string            `json:"valuation_mode"`
 	NetCredit       float64           `json:"net_credit"`
 	MaxProfit       float64           `json:"max_profit"`
 	MaxLoss         float64           `json:"max_loss"`

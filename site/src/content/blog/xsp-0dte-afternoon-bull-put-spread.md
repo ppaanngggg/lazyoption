@@ -22,7 +22,7 @@ Before adding any clever filters, we want a blunt baseline. Why `XSP`? It is Eur
 Here is the first prompt we send to our MCP-connected AI client (Claude Desktop, Cursor, or Antigravity):
 
 > **Prompt:**
-> "Run a baseline backtest on `XSP` from `2024-01-02` to `2026-11-30` (`initial_cash: 100000`, `commission: 0.60`, `slippage: 0.50`, `risk_free_rate: 0.045`). Sell a 1-lot 0DTE bull put spread at `14:30 ET` with a `15–25Δ` short put and a `-10` strike long put (`max_open_positions: 1`). Enter with a limit order (`pricing_mode: mid`, `price_concession: 0.75`, 5-minute cancel with market fallback) and hold to cash-settled expiration. Return `closed_trades`, `win_rate`, `realized_pl`, `expectancy`, `profit_factor`, `sharpe_ratio`, `romc_pct`, `max_drawdown_usd`, `romad`, `worst_day_pl`, and `cvar_95`."
+> "Run a baseline backtest on `XSP` from `2024-01-02` to `2026-11-30` (`initial_cash: 100000`, `commission: 0.60`, `slippage: 0.50`, `risk_free_rate: 0.045`). Sell a 1-lot 0DTE bull put spread at `14:30 ET` with a `15–25Δ` short put and a `-10` strike long put (`max_open_positions: 1`). Enter with a limit order (`price_concession: 0.75`, 5-minute cancel with market fallback; `valuation_mode: mid`) and hold to cash-settled expiration. Return `closed_trades`, `win_rate`, `realized_pl`, `expectancy`, `profit_factor`, `sharpe_ratio`, `romc_pct`, `max_drawdown_usd`, `romad`, `worst_day_pl`, and `cvar_95`."
 
 The agent calls `experiment_create` with the frozen `strategies_snapshot` and polls `experiment_get` (`include_summary: true`). The verdict is immediate—and ugly:
 

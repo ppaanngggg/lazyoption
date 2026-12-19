@@ -579,7 +579,7 @@ func (e *Executor) evaluateTradeGroupExit(
 	}
 
 	markCost := closeMid
-	if strat.Spec.Entry.PricingMode == engine.PricingNatural && hasQuote {
+	if strat.Spec.Entry.ValuationMode == engine.ValuationNatural && hasQuote {
 		markCost = closeNatural
 	}
 

@@ -150,7 +150,7 @@ func TestStrategiesCRUD(t *testing.T) {
 	spec := mustPreset(t, "csp", "aapl", "nvda")
 	spec.Legs[0].Liquidity.MaxSpreadPct = 0.25
 	spec.Constraints.MinAnnualReturn = 0.05
-	spec.Entry.PricingMode = engine.PricingMid
+	spec.Entry.ValuationMode = engine.ValuationMid
 	spec.Entry.OrderType = "limit"
 	spec.Sizing = engine.SizingSpec{Mode: "fixed", Quantity: 2}
 	spec.MaxOpenPositions = 3

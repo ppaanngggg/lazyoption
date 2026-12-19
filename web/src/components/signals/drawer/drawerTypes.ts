@@ -71,7 +71,11 @@ export function toDraft(spec: StrategySpec): StrategyDraft {
     legs: (cloned.legs ?? []).map((leg) => ({ uid: nextUid('leg'), leg })),
     constraints: cloned.constraints ?? { rank_by: 'risk_adjusted' },
     sizing: cloned.sizing ?? { mode: 'fixed', quantity: 1 },
-    entry: cloned.entry ?? { order_type: 'limit', pricing_mode: 'mid', cancel_after_min: 5 },
+    entry: {
+      ...(cloned.entry ?? { order_type: 'limit', cancel_after_min: 5 }),
+      order_type: cloned.entry?.order_type === 'market' ? 'market' : 'limit',
+      valuation_mode: cloned.entry?.valuation_mode === 'natural' ? 'natural' : 'mid',
+    },
     exits: (cloned.exits ?? []).map((rule) => ({ uid: nextUid('ext'), rule })),
     max_open_positions: cloned.max_open_positions,
   }
@@ -268,7 +272,7 @@ export function normalizeAndValidateJsonSpec(
       },
       entry: {
         order_type: rawEntry.order_type === 'market' ? 'market' : 'limit',
-        pricing_mode: rawEntry.pricing_mode === 'natural' ? 'natural' : 'mid',
+        valuation_mode: rawEntry.valuation_mode === 'natural' ? 'natural' : 'mid',
         cancel_after_min:
           typeof rawEntry.cancel_after_min === 'number' ? rawEntry.cancel_after_min : undefined,
         price_concession:

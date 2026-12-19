@@ -639,7 +639,7 @@ func (sc *Scanner) evaluateStrategy(
 		diags = append(diags, symDiag)
 
 		for _, cand := range candidates {
-			out = append(out, candidateToSignalRecord(strat.ID, runID, cand, mktCtx, strat.Spec.Entry.PricingMode))
+			out = append(out, candidateToSignalRecord(strat.ID, runID, cand, mktCtx, strat.Spec.Entry.ValuationMode))
 		}
 	}
 
@@ -794,7 +794,7 @@ func candidateToSignalRecord(
 	strategyID, runID int64,
 	cand engine.SignalCandidate,
 	ctx engine.MarketContext,
-	pricingMode engine.PricingMode,
+	pricingMode engine.ValuationMode,
 ) store.SignalRecord {
 	sid := strategyID
 	legs := make([]store.SignalLegRecord, 0, len(cand.Legs))
@@ -862,7 +862,7 @@ func candidateToSignalRecord(
 		DTE:             cand.DTE,
 		Delta:           netDelta,
 		Premium:         cand.NetCredit,
-		PricingMode:     pm,
+		ValuationMode:   pm,
 		NetCredit:       cand.NetCredit,
 		MaxProfit:       cand.MaxProfit,
 		MaxLoss:         cand.MaxLoss,

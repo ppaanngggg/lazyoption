@@ -443,14 +443,21 @@ export function StrategyDetailView() {
                 </span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-(--e-muted)">Pricing Mode</span>
+                <span className="text-(--e-muted)">Valuation Mode</span>
                 <span className="font-mono-num text-(--e-ink) capitalize">
-                  {spec?.entry?.pricing_mode ?? 'mid'}
-                  {spec?.entry?.price_concession
-                    ? ` (+${Math.round(spec.entry.price_concession * 100)}% conc.)`
-                    : ''}
+                  {spec?.entry?.valuation_mode ?? 'mid'}
                 </span>
               </div>
+              {spec?.entry?.order_type === 'limit' && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-(--e-muted)">Limit Concession</span>
+                  <span className="font-mono-num text-(--e-ink)">
+                    {spec.entry.price_concession
+                      ? `${Math.round(spec.entry.price_concession * 100)}% toward natural`
+                      : '0% (mid)'}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
                 <span className="text-(--e-muted)">Cancel Timeout</span>
                 <span className="font-mono-num text-(--e-ink)">

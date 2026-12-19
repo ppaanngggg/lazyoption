@@ -70,7 +70,7 @@ func TestExecuteAuto_MaxPositionsPerSymbolAndRankOrder(t *testing.T) {
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY", "QQQ"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
@@ -190,7 +190,7 @@ func TestExecuteAuto_SameDirectionSharedLegAllowed(t *testing.T) {
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
@@ -247,7 +247,7 @@ func TestExecuteAuto_OppositeDirectionBlockedAndZeroQtyIgnored(t *testing.T) {
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
@@ -317,7 +317,7 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
@@ -330,7 +330,7 @@ func TestExecuteAuto_CrossStrategySameDirectionAndOpenTradeGroupDedupe(t *testin
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
@@ -415,7 +415,7 @@ func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
@@ -428,7 +428,7 @@ func TestExecuteAuto_IntraRunOppositeDirectionConflictBlocked(t *testing.T) {
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
@@ -518,7 +518,7 @@ func TestExecuteAuto_MaxPositionsPerSymbol_AllowsReEntryAfterIntradayClose(t *te
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 2,
 		},
 	})
@@ -603,7 +603,7 @@ func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "risk_pct", RiskPct: 0.02, MinQty: 1, MaxQty: 10},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
@@ -616,7 +616,7 @@ func TestExecuteAuto_PortfolioRiskAndRiskPctSizing(t *testing.T) {
 		Spec: engine.StrategySpec{
 			Symbols:          []string{"SPY"},
 			Sizing:           engine.SizingSpec{Mode: "fixed", Quantity: 1},
-			Entry:            engine.EntrySpec{OrderType: "limit", PricingMode: engine.PricingMid},
+			Entry:            engine.EntrySpec{OrderType: "limit", ValuationMode: engine.ValuationMid},
 			MaxOpenPositions: 5,
 		},
 	})
