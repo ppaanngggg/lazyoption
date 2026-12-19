@@ -43,7 +43,7 @@ type listExperimentsInput struct {
 	Status    string   `json:"status,omitempty" jsonschema:"Optional status filter: all (default), completed, running, queued, or failed"`
 	Tags      []string `json:"tags,omitempty" jsonschema:"Optional tag filter with AND semantics (only return experiments having ALL specified tags; normalized lowercase)"`
 	MinTrades int      `json:"min_trades,omitempty" jsonschema:"Only return experiments with at least this many closed trades (count). Use to avoid small-sample rankings."`
-	SortBy    string   `json:"sort_by,omitempty" jsonschema:"Sort field: created_at (default, newest first), sharpe_ratio, romc_pct (return on peak margin, percent), romad (net P&L / max drawdown USD, ratio), profit_factor, expectancy (USD per closed trade), avg_ror_pct (avg return on trade risk, percent), realized_pl (total USD), max_drawdown_usd (USD), win_rate (0-1), closed_trades (count), or total_return_pct (account return, percent). Incomplete and zero-trade experiments always sort last for performance metrics."`
+	SortBy    string   `json:"sort_by,omitempty" jsonschema:"Sort field: created_at (default, newest first), sharpe_ratio, calmar_ratio, romc_pct (return on peak margin, percent), romad (net P&L / max drawdown USD, ratio), profit_factor, expectancy (USD per closed trade), avg_ror_pct (avg return on trade risk, percent), realized_pl (total USD), max_drawdown_usd (USD), win_rate (0-1), closed_trades (count), or total_return_pct (account return, percent). Incomplete and zero-trade experiments always sort last for performance metrics."`
 	SortDir   string   `json:"sort_dir,omitempty" jsonschema:"Sort direction: desc (default) or asc"`
 }
 
@@ -181,10 +181,10 @@ type compareExperimentsInput struct {
 func registerExperimentTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "experiment_list",
-		Description: "List backtest/replay experiments (compact summaries without full equity curves) with SQL-backed filtering, sorting, and pagination (default 20/page, max 100). Fixed-size (1-lot) backtests should be ranked by capital-independent metrics (sharpe_ratio, romc_pct, romad, profit_factor, expectancy) rather than total_return_pct, which depends on the arbitrary initial_cash. Use min_trades to avoid small-sample rankings.",
+		Description: "List backtest/replay experiments (compact summaries without full equity curves) with SQL-backed filtering, sorting, and pagination (default 20/page, max 100). Fixed-size (1-lot) backtests should be ranked by capital-independent metrics (sharpe_ratio, calmar_ratio, romc_pct, romad, profit_factor, expectancy) rather than total_return_pct, which depends on the arbitrary initial_cash. Use min_trades to avoid small-sample rankings.",
 		InputSchema: schemaWithEnums[listExperimentsInput](map[string][]any{
 			"status":   {"all", "completed", "running", "queued", "failed"},
-			"sort_by":  {"created_at", "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"},
+			"sort_by":  {"created_at", "sharpe_ratio", "calmar_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"},
 			"sort_dir": {"desc", "asc"},
 		}),
 		Annotations: readOnlyAnn("List Experiments", false),

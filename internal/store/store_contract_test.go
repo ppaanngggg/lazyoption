@@ -1231,14 +1231,14 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		pfLow := 1.5
 		eLow, err := st.CreateExperiment(ExperimentRecord{
 			Name: "ExpLowSharpe", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
-			ClosedTrades: 20, Wins: 12, Losses: 8, WinRate: 0.6, ProfitFactor: &pfLow, SharpeRatio: 1.2, RoMCPct: 80, MaxDrawdownUSD: 300,
+			ClosedTrades: 20, Wins: 12, Losses: 8, WinRate: 0.6, ProfitFactor: &pfLow, SharpeRatio: 1.2, CalmarRatio: 5.0, RoMCPct: 80, MaxDrawdownUSD: 300,
 		})
 		if err != nil {
 			t.Fatalf("CreateExperiment eLow: %v", err)
 		}
 		eHigh, err := st.CreateExperiment(ExperimentRecord{
 			Name: "ExpHighSharpeInfPF", Status: "completed", FromDate: "2026-01-02", ToDate: "2026-01-31", InitialCash: 100000,
-			ClosedTrades: 10, Wins: 10, Losses: 0, WinRate: 1.0, ProfitFactor: nil, ProfitFactorInfinite: true, SharpeRatio: 3.1, RoMCPct: 210, MaxDrawdownUSD: 120,
+			ClosedTrades: 10, Wins: 10, Losses: 0, WinRate: 1.0, ProfitFactor: nil, ProfitFactorInfinite: true, SharpeRatio: 3.1, CalmarRatio: 2.0, RoMCPct: 210, MaxDrawdownUSD: 120,
 		})
 		if err != nil {
 			t.Fatalf("CreateExperiment eHigh: %v", err)
@@ -1262,6 +1262,10 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		qExpsDD, _, err := st.QueryExperiments(ExperimentListQuery{Status: "completed", SortBy: "max_drawdown_usd", SortDir: "asc", Limit: 10})
 		if err != nil || len(qExpsDD) < 3 || qExpsDD[0].ID != eHigh.ID || qExpsDD[len(qExpsDD)-1].ID != eZeroTrades.ID {
 			t.Fatalf("QueryExperiments(max_drawdown_usd asc) expected eHigh first and eZeroTrades sunk, got %+v (err=%v)", qExpsDD, err)
+		}
+		qExpsCalmar, _, err := st.QueryExperiments(ExperimentListQuery{Status: "completed", SortBy: "calmar_ratio", SortDir: "desc", Limit: 10})
+		if err != nil || len(qExpsCalmar) < 3 || qExpsCalmar[0].ID != eLow.ID || qExpsCalmar[len(qExpsCalmar)-1].ID != eZeroTrades.ID {
+			t.Fatalf("QueryExperiments(calmar_ratio desc) expected eLow first and eZeroTrades sunk, got %+v (err=%v)", qExpsCalmar, err)
 		}
 		_ = st.DeleteExperiment(eLow.ID)
 		_ = st.DeleteExperiment(eHigh.ID)

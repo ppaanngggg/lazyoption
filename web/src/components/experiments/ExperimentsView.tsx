@@ -78,6 +78,7 @@ const ALL_ONLY_SORT_FIELDS = new Set<ExperimentListSortBy>([
 const SORT_OPTIONS: [ExperimentListSortBy, string][] = [
   ['created_at', 'Newest'],
   ['sharpe_ratio', 'Sharpe'],
+  ['calmar_ratio', 'Calmar'],
   ['romc_pct', 'RoMC'],
   ['romad', 'RoMaD'],
   ['profit_factor', 'Profit Factor'],
@@ -821,6 +822,16 @@ export function ExperimentsView() {
                   >
                     <InfoTip term="sharpe_ratio" />
                   </SortHeader>
+                  <SortHeader
+                    label="Calmar"
+                    field="calmar_ratio"
+                    sortBy={sortBy}
+                    sortDir={sortDir}
+                    onSort={handleSort}
+                    align="right"
+                  >
+                    <InfoTip term="calmar_ratio" />
+                  </SortHeader>
                   {showAllColumns && (
                     <SortHeader
                       label="RoMaD"
@@ -1050,6 +1061,16 @@ export function ExperimentsView() {
                         {done ? (
                           <span className="text-(--e-ink)">
                             {(exp.sharpe_ratio ?? 0).toFixed(2)}
+                          </span>
+                        ) : (
+                          <span className="text-(--e-muted)">—</span>
+                        )}
+                      </td>
+
+                      <td className={metricCell}>
+                        {done ? (
+                          <span className="text-(--e-ink)">
+                            {(exp.calmar_ratio ?? 0).toFixed(2)}
                           </span>
                         ) : (
                           <span className="text-(--e-muted)">—</span>

@@ -1106,6 +1106,8 @@ func (s *SQLiteStore) QueryExperiments(q ExperimentListQuery) ([]ExperimentRecor
 		orderBy = "id " + dir
 	case "sharpe_ratio":
 		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.sharpe_ratio'), 0) " + dir + ", id DESC"
+	case "calmar_ratio":
+		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.calmar_ratio'), 0) " + dir + ", id DESC"
 	case "romc_pct":
 		orderBy = tradeSink + ", COALESCE(json_extract(summary_json, '$.romc_pct'), 0) " + dir + ", id DESC"
 	case "romad":

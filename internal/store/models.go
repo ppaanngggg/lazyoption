@@ -352,7 +352,7 @@ type ExperimentListQuery struct {
 	Symbol    string   // Optional case-insensitive underlying symbol filter (e.g. "SPY", "XSP")
 	Tags      []string // AND semantics: experiment must have every tag in this slice
 	MinTrades int      // > 0 filters closed_trades >= MinTrades
-	SortBy    string   // "created_at" (default), "sharpe_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"
+	SortBy    string   // "created_at" (default), "sharpe_ratio", "calmar_ratio", "romc_pct", "romad", "profit_factor", "expectancy", "avg_ror_pct", "realized_pl", "max_drawdown_usd", "win_rate", "closed_trades", "total_return_pct"
 	SortDir   string   // "desc" (default) or "asc"
 	Limit     int
 	Offset    int

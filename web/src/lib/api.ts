@@ -897,6 +897,7 @@ export interface PaginatedResponse<T> {
 export type ExperimentListSortBy =
   | 'created_at'
   | 'sharpe_ratio'
+  | 'calmar_ratio'
   | 'romc_pct'
   | 'romad'
   | 'profit_factor'
