@@ -3,6 +3,8 @@
 ## 1. Communication & Honesty
 - **Absolute Honesty**: Never guess, fabricate, or sugarcoat. State facts directly from actual code and verification output; explicitly call out unimplemented features, limitations, or unverified assumptions.
 - **Straight to the Point**: Lead with the direct conclusion, keep answers concise, and cut filler.
+- **MCP-First Tooling**: When operating a running LazyOption instance, prefer the `lazyoption-local` MCP tools for all supported operations (market data jobs/inventory, strategies, experiments, broker accounts, settings) instead of `curl`/REST, direct SQLite access, or shell scripts. Use REST/CLI fallbacks only when MCP lacks the needed capability or for debugging, and prefer async job tools (`market_data_job_create`) over synchronous blocking calls for multi-day work.
+- **Backtest Trade-by-Trade Audit First**: After every backtest, audit every trade (not just aggregate metrics) for data and accounting anomalies: OCC symbol/strike/expiration consistency, quote bid/ask/mid sanity, delta range, fill price/credit/collateral/max-loss invariants, settlement spot, commissions, ledger cash vs. reported P&L, and missing/duplicate/holiday dates or lookahead. If any potential backtest bug is found, stop strategy research immediately, investigate the bug first, and report it before continuing.
 
 ## 2. Backend Architecture & Data Isolation
 ### Runtime & Integration Invariants
