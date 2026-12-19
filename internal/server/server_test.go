@@ -907,7 +907,8 @@ func (r *reconcileStubBroker) GetPositions(_ context.Context, _ string) ([]broke
 
 func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 	srv, st := setupTestServer(t)
-	exp := time.Now().UTC().AddDate(0, 0, 30).Format("2006-01-02")
+	expTime := time.Now().UTC().AddDate(0, 0, 30)
+	exp := expTime.Format("2006-01-02")
 	backing := &reconcileStubBroker{
 		stubBroker: &stubBroker{exp: exp},
 	}
@@ -944,7 +945,7 @@ func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 		t.Fatalf("CreateStrategy strat2: %v", err)
 	}
 
-	occ := "SPY261218P00550000"
+	occ := fmt.Sprintf("SPY%sP00550000", expTime.Format("060102"))
 	// Two separate orders from two strategies selling the SAME contract.
 	_, err = st.CreateTradeOrder(store.TradeOrderRecord{
 		StrategyID:        &strat1.ID,
@@ -1042,7 +1043,7 @@ func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 	}
 
 	// Add an external broker option position -> broker_excess drift.
-	extraOCC := "QQQ261218P00480000"
+	extraOCC := fmt.Sprintf("QQQ%sP00480000", expTime.Format("060102"))
 	backing.positions = append(backing.positions, broker.Position{Symbol: extraOCC, Quantity: -1, CostBasis: -150})
 	rec = doJSON(t, h, http.MethodGet, fmt.Sprintf("/api/broker-accounts/%d/reconciliation", acc.ID), nil)
 	if rec.Code != http.StatusOK {
@@ -1057,7 +1058,7 @@ func TestTradeGroupsLifecycleAndReconciliation(t *testing.T) {
 	rec = doJSON(t, h, http.MethodPost, fmt.Sprintf("/api/broker-accounts/%d/trade-groups/claim", acc.ID), map[string]any{
 		"symbol":       "QQQ",
 		"structure":    "csp",
-		"expiration":   "2026-12-18",
+		"expiration":   exp,
 		"quantity":     1,
 		"entry_credit": 1.50,
 		"legs": []map[string]any{

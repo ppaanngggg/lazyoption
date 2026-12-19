@@ -732,19 +732,16 @@ func TestSuperviseOpenOrders_TTLFallbackToMarket(t *testing.T) {
 		t.Fatalf("CreateTradeOrder: %v", err)
 	}
 
-	// Set current time to regular US market hours, 6 min after order creation.
+	// Set current time to regular US market hours (skipping weekends/holidays), >= 6 min after order creation.
 	loc, _ := time.LoadLocation("America/New_York")
 	createdAt, _ := parseOrderTimestamp(ord.CreatedAt)
-	inMarket := time.Date(createdAt.Year(), createdAt.Month(), createdAt.Day(), 14, 0, 0, 0, loc)
+	createdET := createdAt.In(loc)
+	inMarket := time.Date(createdET.Year(), createdET.Month(), createdET.Day(), 14, 0, 0, 0, loc)
 	if inMarket.Sub(createdAt) < 6*time.Minute {
-		inMarket = createdAt.Add(6 * time.Minute)
-		// Ensure it's inside regular US market hours (10:30 ET next weekday if needed).
-		if !isUSRegularMarketHours(inMarket) {
-			inMarket = time.Date(createdAt.Year(), createdAt.Month(), createdAt.Day()+1, 10, 30, 0, 0, loc)
-			for inMarket.Weekday() == time.Saturday || inMarket.Weekday() == time.Sunday {
-				inMarket = inMarket.AddDate(0, 0, 1)
-			}
-		}
+		inMarket = createdAt.Add(6 * time.Minute).In(loc)
+	}
+	for !isUSRegularMarketHours(inMarket) {
+		inMarket = time.Date(inMarket.Year(), inMarket.Month(), inMarket.Day()+1, 10, 30, 0, 0, loc)
 	}
 	*now = inMarket
 
