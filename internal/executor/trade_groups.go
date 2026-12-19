@@ -1595,7 +1595,7 @@ func (e *Executor) CloseTradeGroup(ctx context.Context, tradeGroupID int64, opts
 		}
 	}
 
-	return e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, opts)
+	return e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds, client, mode, opts)
 }
 
 func computeAlignedCloseOrderPriceAndType(
@@ -1653,16 +1653,153 @@ func computeAlignedCloseOrderPriceAndTypeAt(
 	return orderType, brokerOrderType, price
 }
 
+// currentCloseOrderContracts fetches current option quotes (and locally computed Greeks when spot
+// data is available) for a trade group's active legs. Close order records must snapshot these
+// close-time quotes rather than copying the opening leg snapshot from the trade group.
+func (e *Executor) currentCloseOrderContracts(
+	ctx context.Context,
+	tg *store.TradeGroupRecord,
+	creds broker.Credentials,
+	client broker.TradingBroker,
+	now time.Time,
+) map[string]broker.OptionContract {
+	if tg == nil || len(tg.Legs) == 0 {
+		return nil
+	}
+	mdClient, _ := e.ResolveMarketData(e.resolveMarketDataCredentials(creds))
+	if mdClient == nil {
+		if mdp, ok := client.(broker.MarketDataProvider); ok {
+			mdClient = mdp
+		}
+	}
+	if mdClient == nil {
+		return nil
+	}
+
+	symsByExp := make(map[string][]string, len(tg.Legs))
+	for _, leg := range tg.Legs {
+		if strings.TrimSpace(leg.ContractSymbol) == "" {
+			continue
+		}
+		exp := legExpirationDate(leg, tg.Expiration)
+		if exp == "" || isTradeGroupExpired(exp, now) {
+			continue
+		}
+		symsByExp[exp] = append(symsByExp[exp], leg.ContractSymbol)
+	}
+	if len(symsByExp) == 0 {
+		return nil
+	}
+
+	out := make(map[string]broker.OptionContract, len(tg.Legs))
+	addContracts := func(items []broker.OptionContract) {
+		for _, c := range items {
+			key := normalizeOCCContract(c.Symbol)
+			if key != "" {
+				out[key] = c
+			}
+		}
+	}
+	if lookup, ok := mdClient.(broker.OptionContractLookup); ok {
+		for exp, syms := range symsByExp {
+			if fetched, err := lookup.GetOptionContracts(ctx, tg.Symbol, exp, syms); err == nil {
+				addContracts(fetched)
+			}
+		}
+	}
+	for exp, syms := range symsByExp {
+		missing := false
+		for _, sym := range syms {
+			if _, ok := out[normalizeOCCContract(sym)]; !ok {
+				missing = true
+				break
+			}
+		}
+		if !missing {
+			continue
+		}
+		if chain, err := mdClient.GetOptionChain(ctx, tg.Symbol, exp); err == nil {
+			addContracts(chain)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+
+	spot := 0.0
+	if quotes, err := mdClient.GetQuotes(ctx, []string{tg.Symbol}); err == nil {
+		spot = quotes[strings.ToUpper(strings.TrimSpace(tg.Symbol))]
+		if spot == 0 {
+			spot = quotes[strings.TrimSpace(tg.Symbol)]
+		}
+	}
+	if spot > 0 {
+		for key, c := range out {
+			exp := strings.TrimSpace(c.ExpirationDate)
+			if exp == "" {
+				if parsed, ok := parseOCCExpirationDate(c.Symbol); ok {
+					exp = parsed
+				}
+			}
+			if exp == "" {
+				continue
+			}
+			dte, dErr := engine.DaysToExpiration(exp, now)
+			tYears, tErr := engine.TimeToExpirationYears(exp, now)
+			if dErr != nil || tErr != nil || tYears <= 0 {
+				continue
+			}
+			enriched := engine.EnrichChainGreeksWithTime([]broker.OptionContract{c}, spot, tYears, e.riskFreeRateForDTE(dte), true)
+			if len(enriched) > 0 {
+				out[key] = enriched[0]
+			}
+		}
+	}
+	return out
+}
+
+func applyCloseOrderContractSnapshot(leg *store.SignalLegRecord, c broker.OptionContract) {
+	if c.Bid <= 0 && c.Ask <= 0 {
+		return
+	}
+	leg.Bid = c.Bid
+	leg.Ask = c.Ask
+	switch {
+	case c.Bid > 0 && c.Ask > 0:
+		leg.Mid = (c.Bid + c.Ask) / 2.0
+	case c.Bid > 0:
+		leg.Mid = c.Bid
+	default:
+		leg.Mid = c.Ask
+	}
+	if leg.Mid > 0 {
+		leg.SpreadPct = (c.Ask - c.Bid) / leg.Mid
+	} else {
+		leg.SpreadPct = 0
+	}
+	leg.OpenInterest = int(c.OpenInterest)
+	leg.Volume = int(c.Volume)
+	if c.MinPriceIncrement > 0 {
+		leg.MinPriceIncrement = c.MinPriceIncrement
+	}
+	if c.Greeks.Delta != 0 || c.Greeks.MidIV != 0 {
+		leg.Delta = c.Greeks.Delta
+		leg.Theta = c.Greeks.Theta
+		leg.IV = c.Greeks.MidIV
+	}
+}
+
 func (e *Executor) submitCloseTradeGroupLocked(
 	ctx context.Context,
 	tg *store.TradeGroupRecord,
 	accIDPtr *int64,
 	accName string,
-	brokerAccountNumber string,
+	creds broker.Credentials,
 	client broker.TradingBroker,
 	mode string,
 	opts CloseTradeGroupOptions,
 ) (store.TradeOrderRecord, error) {
+	brokerAccountNumber := creds.AccountID
 	qty := opts.Quantity
 	if qty <= 0 {
 		qty = tg.RemainingQuantity
@@ -1712,6 +1849,16 @@ func (e *Executor) submitCloseTradeGroupLocked(
 		lCopy := l
 		lCopy.Action = closeAction
 		orderLegs = append(orderLegs, lCopy)
+	}
+
+	// Refresh close order leg quotes/Greeks from the current quote book, falling back to the
+	// opening trade-group snapshot only when current market data is unavailable.
+	if currentContracts := e.currentCloseOrderContracts(ctx, tg, creds, client, now); len(currentContracts) > 0 {
+		for i := range orderLegs {
+			if c, ok := currentContracts[normalizeOCCContract(orderLegs[i].ContractSymbol)]; ok {
+				applyCloseOrderContractSnapshot(&orderLegs[i], c)
+			}
+		}
 	}
 
 	class := "option"

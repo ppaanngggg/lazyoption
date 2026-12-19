@@ -793,7 +793,7 @@ func (e *Executor) SuperviseExitRules(ctx context.Context) (SuperviseResult, err
 					tg = updatedTG
 				}
 
-				createdOrd, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
+				createdOrd, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds, client, mode, CloseTradeGroupOptions{
 					Quantity:      tg.RemainingQuantity,
 					OrderType:     dec.OrderType,
 					LimitPrice:    limitPx,
@@ -1388,7 +1388,7 @@ func (e *Executor) SuperviseTradeGroup(ctx context.Context, groupID int64) (Supe
 	if acc != nil {
 		accName = acc.Name
 	}
-	_, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds.AccountID, client, mode, CloseTradeGroupOptions{
+	_, cErr := e.submitCloseTradeGroupLocked(ctx, tg, accIDPtr, accName, creds, client, mode, CloseTradeGroupOptions{
 		Quantity:      tg.RemainingQuantity,
 		OrderType:     dec.OrderType,
 		LimitPrice:    limitPx,
