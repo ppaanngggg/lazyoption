@@ -237,8 +237,8 @@ func (r *ReplayStore) SaveScanSignals(runID int64, signals []SignalRecord) error
 		cp.ID = r.nextSignalID
 		cp.RunID = runID
 		cp.Symbol = strings.ToUpper(strings.TrimSpace(cp.Symbol))
-		if cp.PricingMode == "" {
-			cp.PricingMode = "mid"
+		if cp.ValuationMode == "" {
+			cp.ValuationMode = "mid"
 		}
 		if cp.ContractSymbol == "" && len(cp.Legs) > 0 {
 			cp.ContractSymbol = cp.Legs[0].ContractSymbol
@@ -531,7 +531,7 @@ func (r *ReplayStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 	return out, nil
 }
 
-func (r *ReplayStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error {
+func (r *ReplayStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string, filledAt string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	idx, ok := r.ordersByID[id]
@@ -546,7 +546,10 @@ func (r *ReplayStore) UpdateTradeOrderStatus(id int64, status string, filledQuan
 	o.ErrorMsg = errMsg
 	o.UpdatedAt = nowTS
 	if strings.EqualFold(strings.TrimSpace(status), "filled") && o.FilledAt == nil {
-		ts := nowTS
+		ts := strings.TrimSpace(filledAt)
+		if ts == "" {
+			ts = nowTS
+		}
 		o.FilledAt = &ts
 	}
 	if isActiveOrderStatusStr(status) {

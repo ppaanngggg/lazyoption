@@ -1138,11 +1138,26 @@ func roundMoney(v float64) float64 {
 
 // syncTradeGroupOnFill creates an open TradeGroup on opening fill (or partial fill settled on cancel/expire)
 // or reduces RemainingQuantity on closing fill.
-func syncTradeGroupOnFill(st store.ExecutionStore, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS string, commissionPerContract float64) error {
-	return syncTradeGroupOnFillSigned(st, lo, prevStatus, newStatus, filledQty, avgFill, nil, nowTS, commissionPerContract)
+// brokerOrderFillTimestamp returns the broker's actual fill timestamp when available,
+// preferring FilledAt over TransactionDate (which may be an order update time), and
+// falling back to fallbackTS (sync time) if neither contains a parseable timestamp.
+func brokerOrderFillTimestamp(bo broker.BrokerOrder, fallbackTS string) string {
+	for _, cand := range []string{bo.FilledAt, bo.TransactionDate} {
+		if ts, ok := parseOrderTimestamp(cand); ok {
+			return ts.UTC().Format(time.RFC3339)
+		}
+	}
+	if ts, ok := parseOrderTimestamp(fallbackTS); ok {
+		return ts.UTC().Format(time.RFC3339)
+	}
+	return strings.TrimSpace(fallbackTS)
 }
 
-func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, netFillCredit *float64, nowTS string, commissionPerContract float64) error {
+func syncTradeGroupOnFill(st store.ExecutionStore, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, nowTS, fillTS string, commissionPerContract float64) error {
+	return syncTradeGroupOnFillSigned(st, lo, prevStatus, newStatus, filledQty, avgFill, nil, nowTS, fillTS, commissionPerContract)
+}
+
+func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderRecord, prevStatus, newStatus string, filledQty int, avgFill float64, netFillCredit *float64, nowTS, fillTS string, commissionPerContract float64) error {
 	isFilled := strings.EqualFold(newStatus, "filled")
 	isPartiallyFilled := strings.EqualFold(newStatus, "partially_filled") && filledQty > 0
 	isTerminalWithPartial := (strings.EqualFold(newStatus, "canceled") || strings.EqualFold(newStatus, "expired")) && filledQty > 0
@@ -1244,9 +1259,12 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 		if stratName == "" {
 			stratName = "Manual"
 		}
-		openedAt := strings.TrimSpace(lo.CreatedAt)
+		openedAt := strings.TrimSpace(fillTS)
+		if openedAt == "" && lo.FilledAt != nil {
+			openedAt = strings.TrimSpace(*lo.FilledAt)
+		}
 		if openedAt == "" {
-			openedAt = nowTS
+			openedAt = strings.TrimSpace(nowTS)
 		}
 
 		openComm := commissionPerContract * float64(contractsPerPackage(lo.Legs)*settledQty)
@@ -1346,7 +1364,11 @@ func syncTradeGroupOnFillSigned(st store.ExecutionStore, lo store.TradeOrderReco
 			default:
 				tg.CloseReason = "order"
 			}
-			tg.ClosedAt = &nowTS
+			closedAt := strings.TrimSpace(fillTS)
+			if closedAt == "" {
+				closedAt = nowTS
+			}
+			tg.ClosedAt = &closedAt
 		}
 		_, err = st.UpdateTradeGroup(*tg)
 		return err

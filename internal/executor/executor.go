@@ -939,7 +939,7 @@ func (e *Executor) CancelOrder(ctx context.Context, orderID int64) (*store.Trade
 		}
 		return nil, fmt.Errorf("%w: %v", ErrBrokerRejected, err)
 	}
-	if err := e.store.UpdateTradeOrderStatus(ord.ID, "pending_cancel", ord.FilledQuantity, ord.AvgFillPrice, ""); err != nil {
+	if err := e.store.UpdateTradeOrderStatus(ord.ID, "pending_cancel", ord.FilledQuantity, ord.AvgFillPrice, "", ""); err != nil {
 		return nil, err
 	}
 	if _, sErr := e.syncOrdersWithBroker(ctx, client, creds.AccountID, accIDPtr, e.now().UTC().Format(time.RFC3339)); sErr != nil {
@@ -1215,16 +1215,17 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 					if strings.EqualFold(newStatus, "filled") && filledQty <= 0 {
 						filledQty = lo.Quantity
 					}
+					fillTS := brokerOrderFillTimestamp(bo, nowTS)
 					if err := st.UpdateTradeOrderSubmission(lo.ID, bo.ID, newStatus, errMsg); err != nil {
 						return updated, err
 					}
 					if bo.AvgFillPrice > 0 || filledQty > 0 || bo.NetFillCredit != nil {
-						if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, filledQty, bo.AvgFillPrice, errMsg); err != nil {
+						if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, filledQty, bo.AvgFillPrice, errMsg, fillTS); err != nil {
 							return updated, err
 						}
 					}
 					lo.BrokerOrderID = bo.ID
-					if err := syncTradeGroupOnFillSigned(st, lo, lo.Status, newStatus, filledQty, bo.AvgFillPrice, bo.NetFillCredit, nowTS, e.commissionPerContract); err != nil {
+					if err := syncTradeGroupOnFillSigned(st, lo, lo.Status, newStatus, filledQty, bo.AvgFillPrice, bo.NetFillCredit, nowTS, fillTS, e.commissionPerContract); err != nil {
 						return updated, err
 					}
 					updated++
@@ -1251,7 +1252,11 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 		}
 		if !ok {
 			if strings.EqualFold(lo.Status, "filled") || ((strings.EqualFold(lo.Status, "canceled") || strings.EqualFold(lo.Status, "expired")) && lo.FilledQuantity > 0) {
-				if err := syncTradeGroupOnFill(st, lo, lo.Status, lo.Status, lo.FilledQuantity, lo.AvgFillPrice, nowTS, e.commissionPerContract); err != nil {
+				fillTS := strings.TrimSpace(nowTS)
+				if lo.FilledAt != nil && strings.TrimSpace(*lo.FilledAt) != "" {
+					fillTS = strings.TrimSpace(*lo.FilledAt)
+				}
+				if err := syncTradeGroupOnFillSigned(st, lo, lo.Status, lo.Status, lo.FilledQuantity, lo.AvgFillPrice, nil, nowTS, fillTS, e.commissionPerContract); err != nil {
 					return updated, err
 				}
 			}
@@ -1293,13 +1298,14 @@ func (e *Executor) syncOrdersWithBroker(ctx context.Context, client broker.Tradi
 			errMsg = strings.TrimSpace(bo.Reason)
 		}
 		prevStatus := lo.Status
+		fillTS := brokerOrderFillTimestamp(bo, nowTS)
 		if newStatus != lo.Status || filledQty != lo.FilledQuantity || avgFill != lo.AvgFillPrice || errMsg != lo.ErrorMsg {
-			if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, filledQty, avgFill, errMsg); err != nil {
+			if err := st.UpdateTradeOrderStatus(lo.ID, newStatus, filledQty, avgFill, errMsg, fillTS); err != nil {
 				return updated, err
 			}
 			updated++
 		}
-		if err := syncTradeGroupOnFillSigned(st, lo, prevStatus, newStatus, filledQty, avgFill, bo.NetFillCredit, nowTS, e.commissionPerContract); err != nil {
+		if err := syncTradeGroupOnFillSigned(st, lo, prevStatus, newStatus, filledQty, avgFill, bo.NetFillCredit, nowTS, fillTS, e.commissionPerContract); err != nil {
 			return updated, err
 		}
 	}

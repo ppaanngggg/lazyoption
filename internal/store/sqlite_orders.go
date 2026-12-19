@@ -269,13 +269,17 @@ func (s *SQLiteStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 	return out, rows.Err()
 }
 
-// UpdateTradeOrderStatus updates the status, filled_quantity, avg_fill_price, and error_msg for a trade order.
-func (s *SQLiteStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string) error {
+// UpdateTradeOrderStatus updates the status, filled_quantity, avg_fill_price, error_msg, and broker fill timestamp for a trade order.
+func (s *SQLiteStore) UpdateTradeOrderStatus(id int64, status string, filledQuantity int, avgFillPrice float64, errMsg string, filledAt string) error {
 	nowTS := s.nowUTC()
 	if strings.EqualFold(strings.TrimSpace(status), "filled") {
+		fillTS := strings.TrimSpace(filledAt)
+		if fillTS == "" {
+			fillTS = nowTS
+		}
 		_, err := s.db.Exec(
 			`UPDATE trade_orders SET status = ?, filled_quantity = ?, avg_fill_price = ?, error_msg = ?, filled_at = COALESCE(filled_at, ?), updated_at = ? WHERE id = ?`,
-			status, filledQuantity, avgFillPrice, errMsg, nowTS, nowTS, id,
+			status, filledQuantity, avgFillPrice, errMsg, fillTS, nowTS, id,
 		)
 		return err
 	}

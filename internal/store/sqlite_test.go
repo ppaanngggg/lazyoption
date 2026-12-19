@@ -346,7 +346,7 @@ func TestTradeOrdersAndStrategyPerformance(t *testing.T) {
 		t.Fatalf("expected dup=true, got %v (err=%v)", dup, err)
 	}
 
-	if err := st.UpdateTradeOrderStatus(o1.ID, "filled", 2, 2.55, ""); err != nil {
+	if err := st.UpdateTradeOrderStatus(o1.ID, "filled", 2, 2.55, "", ""); err != nil {
 		t.Fatalf("update trade order status: %v", err)
 	}
 

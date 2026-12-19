@@ -133,7 +133,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 							log.Printf("supervisor: cancel expired order #%d (%s) failed: %v", ord.ID, ord.BrokerOrderID, err)
 							continue
 						}
-						if err := e.store.UpdateTradeOrderStatus(ord.ID, "pending_cancel", ord.FilledQuantity, ord.AvgFillPrice, "auto-canceled: order TTL expired"); err != nil {
+						if err := e.store.UpdateTradeOrderStatus(ord.ID, "pending_cancel", ord.FilledQuantity, ord.AvgFillPrice, "auto-canceled: order TTL expired", ""); err != nil {
 							res.Errors++
 							log.Printf("supervisor: update pending_cancel order #%d status failed: %v", ord.ID, err)
 							continue
@@ -211,7 +211,7 @@ func (e *Executor) SuperviseOpenOrders(ctx context.Context) (SuperviseResult, er
 									}
 									resp, pErr := client.PlaceOrder(ctx, creds.AccountID, fbReq)
 									if pErr != nil {
-										_ = e.store.UpdateTradeOrderStatus(createdFB.ID, "rejected", 0, 0, fmt.Sprintf("ttl fallback market order failed: %v", pErr))
+										_ = e.store.UpdateTradeOrderStatus(createdFB.ID, "rejected", 0, 0, fmt.Sprintf("ttl fallback market order failed: %v", pErr), "")
 										res.Errors++
 										log.Printf("supervisor: TTL fallback PlaceOrder for #%d failed: %v", ord.ID, pErr)
 										continue
@@ -928,7 +928,7 @@ func (e *Executor) cancelRestingOpenOrderBeforeCloseLocked(
 				return refreshedTG, false
 			}
 		} else {
-			if uErr := e.store.UpdateTradeOrderStatus(openOrd.ID, "pending_cancel", openOrd.FilledQuantity, openOrd.AvgFillPrice, fmt.Sprintf("canceled remainder before %s close", reason)); uErr != nil {
+			if uErr := e.store.UpdateTradeOrderStatus(openOrd.ID, "pending_cancel", openOrd.FilledQuantity, openOrd.AvgFillPrice, fmt.Sprintf("canceled remainder before %s close", reason), ""); uErr != nil {
 				if res != nil {
 					res.Errors++
 				}
@@ -1022,7 +1022,7 @@ func (e *Executor) preemptRestingClosesLocked(
 				return tg, false
 			}
 		}
-		if uErr := e.store.UpdateTradeOrderStatus(rc.ID, "pending_cancel", rc.FilledQuantity, rc.AvgFillPrice, fmt.Sprintf("superseded by %s exit", dec.CloseReason)); uErr != nil {
+		if uErr := e.store.UpdateTradeOrderStatus(rc.ID, "pending_cancel", rc.FilledQuantity, rc.AvgFillPrice, fmt.Sprintf("superseded by %s exit", dec.CloseReason), ""); uErr != nil {
 			if res != nil {
 				res.Errors++
 			}

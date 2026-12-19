@@ -159,7 +159,7 @@ func TestStrategySpecFrozenOnTradeGroupFill(t *testing.T) {
 		OrderIntent: "open",
 		Status:      "open",
 	})
-	if err := syncTradeGroupOnFill(st, ord, "open", "filled", 1, 1.50, "2026-06-10T14:00:00Z", 0); err != nil {
+	if err := syncTradeGroupOnFill(st, ord, "open", "filled", 1, 1.50, "2026-06-10T14:00:00Z", "2026-06-10T14:00:00Z", 0); err != nil {
 		t.Fatalf("syncTradeGroupOnFill: %v", err)
 	}
 	tg, err := st.GetTradeGroupByOpenOrderID(ord.ID)

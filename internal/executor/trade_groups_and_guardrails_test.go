@@ -563,7 +563,7 @@ func TestSyncTradeGroupOnFill_DeductsCommission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTradeOrder(open): %v", err)
 	}
-	if err := syncTradeGroupOnFill(st, openOrd, "open", "filled", 2, 1.00, nowTS, 0.65); err != nil {
+	if err := syncTradeGroupOnFill(st, openOrd, "open", "filled", 2, 1.00, nowTS, nowTS, 0.65); err != nil {
 		t.Fatalf("syncTradeGroupOnFill(open): %v", err)
 	}
 
@@ -592,7 +592,7 @@ func TestSyncTradeGroupOnFill_DeductsCommission(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTradeOrder(close): %v", err)
 	}
-	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 0.40, nowTS, 0.65); err != nil {
+	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 0.40, nowTS, nowTS, 0.65); err != nil {
 		t.Fatalf("syncTradeGroupOnFill(close): %v", err)
 	}
 
@@ -647,7 +647,7 @@ func TestMarketOrder_ZeroAndNegativeFill_NoLimitFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTradeOrder: %v", err)
 	}
-	if err := syncTradeGroupOnFill(st, zeroOrd, "open", "filled", 1, 0.0, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFill(st, zeroOrd, "open", "filled", 1, 0.0, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("syncTradeGroupOnFill(zero): %v", err)
 	}
 	tg, err := st.GetTradeGroupByOpenOrderID(zeroOrd.ID)
@@ -675,7 +675,7 @@ func TestMarketOrder_ZeroAndNegativeFill_NoLimitFallback(t *testing.T) {
 		t.Fatalf("CreateTradeOrder(neg): %v", err)
 	}
 	negFill := -0.05
-	if err := syncTradeGroupOnFillSigned(st, negOrd, "open", "filled", 1, 0.05, &negFill, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFillSigned(st, negOrd, "open", "filled", 1, 0.05, &negFill, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("syncTradeGroupOnFillSigned(neg open): %v", err)
 	}
 	negTG, err := st.GetTradeGroupByOpenOrderID(negOrd.ID)
@@ -703,7 +703,7 @@ func TestMarketOrder_ZeroAndNegativeFill_NoLimitFallback(t *testing.T) {
 		t.Fatalf("CreateTradeOrder(closeNeg): %v", err)
 	}
 	closeFill := -0.20 // paid $0.20 debit to close
-	if err := syncTradeGroupOnFillSigned(st, closeNegOrd, "open", "filled", 1, 0.20, &closeFill, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFillSigned(st, closeNegOrd, "open", "filled", 1, 0.20, &closeFill, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("syncTradeGroupOnFillSigned(closeNeg): %v", err)
 	}
 	closedTG, err := st.GetTradeGroup(negTG.ID)
@@ -712,5 +712,77 @@ func TestMarketOrder_ZeroAndNegativeFill_NoLimitFallback(t *testing.T) {
 	}
 	if math.Abs(closedTG.RealizedPL-(-25.0)) > 1e-6 {
 		t.Fatalf("neg open + debit close RealizedPL=%.4f, want -25.0000", closedTG.RealizedPL)
+	}
+}
+
+func TestSyncTradeGroupOnFill_UsesFillTimestampForOpenedAt(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	createdTS := "2026-05-04T15:30:00Z"
+	firstFillTS := "2026-05-04T15:32:00Z"
+	secondFillTS := "2026-05-04T15:35:00Z"
+	legs := []store.SignalLegRecord{
+		{LegIndex: 0, Action: "sell", OptionType: "put", Strike: 500, Expiration: "2026-05-04", ContractSymbol: "SPXW  260504P00500000", Quantity: 1},
+		{LegIndex: 1, Action: "buy", OptionType: "put", Strike: 495, Expiration: "2026-05-04", ContractSymbol: "SPXW  260504P00495000", Quantity: 1},
+	}
+	ord, err := st.CreateTradeOrder(store.TradeOrderRecord{
+		Symbol:      "SPXW",
+		Structure:   "bull_put_spread",
+		Expiration:  "2026-05-04",
+		Legs:        legs,
+		Quantity:    2,
+		LimitPrice:  1.00,
+		Collateral:  1000,
+		OrderIntent: "open",
+		Status:      "open",
+		CreatedAt:   createdTS,
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeOrder: %v", err)
+	}
+	// Resting limit order fills partially two minutes later: opened_at must reflect the fill, not order creation.
+	if err := syncTradeGroupOnFillSigned(st, ord, "open", "partially_filled", 1, 1.00, nil, firstFillTS, firstFillTS, 0.65); err != nil {
+		t.Fatalf("syncTradeGroupOnFillSigned(partial): %v", err)
+	}
+	tg, err := st.GetTradeGroupByOpenOrderID(ord.ID)
+	if err != nil || tg == nil {
+		t.Fatalf("GetTradeGroupByOpenOrderID: tg=%v err=%v", tg, err)
+	}
+	if tg.OpenedAt != firstFillTS {
+		t.Fatalf("OpenedAt=%q, want first fill timestamp %q (not CreatedAt %q)", tg.OpenedAt, firstFillTS, createdTS)
+	}
+	// Remaining fill later must preserve the earliest open timestamp.
+	if err := syncTradeGroupOnFillSigned(st, ord, "partially_filled", "filled", 2, 1.00, nil, secondFillTS, secondFillTS, 0.65); err != nil {
+		t.Fatalf("syncTradeGroupOnFillSigned(final): %v", err)
+	}
+	tg2, err := st.GetTradeGroup(tg.ID)
+	if err != nil || tg2 == nil {
+		t.Fatalf("GetTradeGroup: tg=%v err=%v", tg2, err)
+	}
+	if tg2.OpenedAt != firstFillTS {
+		t.Fatalf("OpenedAt after final fill=%q, want first fill timestamp %q", tg2.OpenedAt, firstFillTS)
+	}
+}
+
+func TestBrokerOrderFillTimestampPrecedence(t *testing.T) {
+	fallback := "2026-05-04T15:40:00Z"
+	bo := broker.BrokerOrder{
+		FilledAt:        "2026-05-04T15:32:00Z",
+		TransactionDate: "2026-05-04T15:35:00Z",
+	}
+	if got := brokerOrderFillTimestamp(bo, fallback); got != "2026-05-04T15:32:00Z" {
+		t.Fatalf("FilledAt preference = %q", got)
+	}
+	bo.FilledAt = ""
+	if got := brokerOrderFillTimestamp(bo, fallback); got != "2026-05-04T15:35:00Z" {
+		t.Fatalf("TransactionDate fallback = %q", got)
+	}
+	bo.TransactionDate = ""
+	if got := brokerOrderFillTimestamp(bo, fallback); got != fallback {
+		t.Fatalf("sync-time fallback = %q", got)
 	}
 }

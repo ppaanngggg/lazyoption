@@ -500,7 +500,7 @@ func TestDebitSpread_Lifecycle_OpenLimit_CloseCost_TPClose_AndExpiration(t *test
 		t.Fatalf("CreateTradeOrder(open): %v", err)
 	}
 	nowTS := "2026-05-04T14:00:00Z"
-	if err := syncTradeGroupOnFill(st, openOrd, "open", "filled", 1, 2.00, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFill(st, openOrd, "open", "filled", 1, 2.00, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("syncTradeGroupOnFill(open): %v", err)
 	}
 	createdTG, err := st.GetTradeGroupByOpenOrderID(openOrd.ID)
@@ -528,7 +528,7 @@ func TestDebitSpread_Lifecycle_OpenLimit_CloseCost_TPClose_AndExpiration(t *test
 	if err != nil {
 		t.Fatalf("CreateTradeOrder(close): %v", err)
 	}
-	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 3.00, "2026-05-04T15:00:00Z", 0); err != nil {
+	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 3.00, "2026-05-04T15:00:00Z", "2026-05-04T15:00:00Z", 0); err != nil {
 		t.Fatalf("syncTradeGroupOnFill(close): %v", err)
 	}
 	closedTG, err := st.GetTradeGroup(createdTG.ID)
@@ -637,7 +637,7 @@ func TestSyncTradeGroupOnFill_MapsAllAutoExitReasons(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: CreateTradeOrder: %v", tc.trigger, err)
 		}
-		if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 0.50, "2026-05-04T15:00:00Z", 0); err != nil {
+		if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 1, 0.50, "2026-05-04T15:00:00Z", "2026-05-04T15:00:00Z", 0); err != nil {
 			t.Fatalf("%s: syncTradeGroupOnFill: %v", tc.trigger, err)
 		}
 		got, err := st.GetTradeGroup(tg.ID)

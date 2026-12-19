@@ -283,7 +283,7 @@ func TestPartialCloseCollateralLinearReduction(t *testing.T) {
 
 	nowTS := time.Now().UTC().Format(time.RFC3339)
 	close1 := store.TradeOrderRecord{ID: 101, TradeGroupID: &tg.ID, OrderIntent: "close", OrderType: "debit", Quantity: 1}
-	if err := syncTradeGroupOnFill(st, close1, "open", "filled", 1, 0.50, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFill(st, close1, "open", "filled", 1, 0.50, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("close 1: %v", err)
 	}
 	after1, _ := st.GetTradeGroup(tg.ID)
@@ -292,7 +292,7 @@ func TestPartialCloseCollateralLinearReduction(t *testing.T) {
 	}
 
 	close2 := store.TradeOrderRecord{ID: 102, TradeGroupID: &tg.ID, OrderIntent: "close", OrderType: "debit", Quantity: 1}
-	if err := syncTradeGroupOnFill(st, close2, "open", "filled", 1, 0.50, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFill(st, close2, "open", "filled", 1, 0.50, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("close 2: %v", err)
 	}
 	after2, _ := st.GetTradeGroup(tg.ID)
@@ -556,7 +556,7 @@ func TestPartialFillOpeningOrder_CreatesAndGrowsTradeGroup(t *testing.T) {
 
 	// 1) Partial fill: 5/10 filled @ $2.00 -> immediately creates open TradeGroup with OpenQuantity=5, RemainingQuantity=5, Collateral=5000.
 	c1 := 2.00
-	if err := syncTradeGroupOnFillSigned(st, openOrd, "open", "partially_filled", 5, 2.00, &c1, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFillSigned(st, openOrd, "open", "partially_filled", 5, 2.00, &c1, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("partial fill 5/10: %v", err)
 	}
 	tg, err := st.GetTradeGroupByOpenOrderID(openOrd.ID)
@@ -569,7 +569,7 @@ func TestPartialFillOpeningOrder_CreatesAndGrowsTradeGroup(t *testing.T) {
 
 	// 2) User/exit closes 2 contracts while remaining 5 of opening order are still working -> RemainingQuantity=3, Collateral=3000.
 	closeOrd := store.TradeOrderRecord{ID: 999, TradeGroupID: &tg.ID, OrderIntent: "close", OrderType: "limit", Quantity: 2}
-	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 2, 1.00, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFill(st, closeOrd, "open", "filled", 2, 1.00, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("partial close 2: %v", err)
 	}
 	tgMid, _ := st.GetTradeGroup(tg.ID)
@@ -580,7 +580,7 @@ func TestPartialFillOpeningOrder_CreatesAndGrowsTradeGroup(t *testing.T) {
 	// 3) Remaining 5 contracts of opening order fill (10/10 cumulative avg $2.10 -> marginal 5 filled @ $2.20).
 	// Blended over remaining 8 open contracts (3 @ $2.00 + 5 @ $2.20): EntryCredit = 17.00 / 8 = $2.125.
 	c2 := 2.10
-	if err := syncTradeGroupOnFillSigned(st, openOrd, "partially_filled", "filled", 10, 2.10, &c2, nowTS, 0); err != nil {
+	if err := syncTradeGroupOnFillSigned(st, openOrd, "partially_filled", "filled", 10, 2.10, &c2, nowTS, nowTS, 0); err != nil {
 		t.Fatalf("final fill 10/10: %v", err)
 	}
 	tgFinal, _ := st.GetTradeGroup(tg.ID)
@@ -832,10 +832,10 @@ func TestDebitMarkTradeGroup_LateFillReopenClearsCloseReason_AndPositionZeroJSON
 	})
 	nowTS := "2026-06-10T15:00:00Z"
 	c1 := 2.00
-	_ = syncTradeGroupOnFillSigned(st, openOrd, "open", "partially_filled", 5, 2.00, &c1, nowTS, 0)
+	_ = syncTradeGroupOnFillSigned(st, openOrd, "open", "partially_filled", 5, 2.00, &c1, nowTS, nowTS, 0)
 	tg, _ := st.GetTradeGroupByOpenOrderID(openOrd.ID)
 	closeOrd := store.TradeOrderRecord{ID: 888, TradeGroupID: &tg.ID, OrderIntent: "close", OrderType: "limit", Quantity: 5, TriggerSource: "auto_tp"}
-	_ = syncTradeGroupOnFill(st, closeOrd, "open", "filled", 5, 1.00, nowTS, 0)
+	_ = syncTradeGroupOnFill(st, closeOrd, "open", "filled", 5, 1.00, nowTS, nowTS, 0)
 	closedTG, _ := st.GetTradeGroup(tg.ID)
 	if closedTG.Status != "closed" || closedTG.CloseReason != "take_profit" || closedTG.ClosedAt == nil {
 		t.Fatalf("expected closed group with CloseReason=take_profit, got %+v", closedTG)
@@ -843,7 +843,7 @@ func TestDebitMarkTradeGroup_LateFillReopenClearsCloseReason_AndPositionZeroJSON
 
 	// Remaining 5 contracts fill at $2.40 (cumulative 10-lot avg = $2.20).
 	c2 := 2.20
-	if err := syncTradeGroupOnFillSigned(st, openOrd, "partially_filled", "filled", 10, 2.20, &c2, "2026-06-10T15:05:00Z", 0); err != nil {
+	if err := syncTradeGroupOnFillSigned(st, openOrd, "partially_filled", "filled", 10, 2.20, &c2, "2026-06-10T15:05:00Z", "2026-06-10T15:05:00Z", 0); err != nil {
 		t.Fatalf("late fill reopen: %v", err)
 	}
 	reopened, _ := st.GetTradeGroup(tg.ID)
