@@ -1391,6 +1391,9 @@ func applyOpenOrderFillRisk(st store.ExecutionStore, lo *store.TradeOrderRecord,
 		return nil
 	}
 	fillPx := resolveOrderFillPrice(*lo, avgFill)
+	if netFillCredit == nil && fillPx <= 0 {
+		return nil
+	}
 	entryCredit := entryCreditForOrder(*lo, fillPx, netFillCredit)
 	risk := computeEntryRiskMetrics(st, *lo, entryCredit)
 	if !risk.ok {

@@ -842,6 +842,29 @@ func TestApplyOpenOrderFillRisk_RecomputesFromActualFillCredit(t *testing.T) {
 	if err != nil || tg == nil || math.Abs(tg.Collateral-455) > 1e-6 || math.Abs(tg.EntryCredit-0.45) > 1e-6 {
 		t.Fatalf("trade group = %+v (err=%v), want collateral 455 entry_credit 0.45", tg, err)
 	}
+
+	// Market order with no confirmed fill price yet (avgFill=0, netFillCredit=nil) must NOT
+	// overwrite order risk using synthetic entryCredit=0 (which would set max_profit=0, max_loss=500).
+	mktOrd := store.TradeOrderRecord{
+		SignalID:    &sigID,
+		Symbol:      "SPXW",
+		Structure:   "bull_put_spread",
+		Expiration:  "2026-05-04",
+		Legs:        legs,
+		Quantity:    1,
+		OrderType:   "market",
+		Collateral:  457.5,
+		MaxProfit:   42.5,
+		MaxLoss:     457.5,
+		OrderIntent: "open",
+		Status:      "filled",
+	}
+	if risk := applyOpenOrderFillRisk(st, &mktOrd, 0, nil); risk != nil {
+		t.Fatalf("expected nil risk when market fill price is missing, got %+v", risk)
+	}
+	if math.Abs(mktOrd.Collateral-457.5) > 1e-6 || math.Abs(mktOrd.MaxProfit-42.5) > 1e-6 || math.Abs(mktOrd.MaxLoss-457.5) > 1e-6 {
+		t.Fatalf("market order risk was mutated without fill price: %+v", mktOrd)
+	}
 }
 
 func TestBrokerOrderFillTimestampPrecedence(t *testing.T) {
