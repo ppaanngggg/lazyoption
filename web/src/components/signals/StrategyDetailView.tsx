@@ -427,6 +427,14 @@ export function StrategyDetailView() {
                     : 'Mon – Fri'}
                 </span>
               </div>
+              {spec?.schedule?.blackout_events && spec.schedule.blackout_events.length > 0 && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-(--e-muted)">Blackout Events</span>
+                  <span className="font-mono-num text-(--e-ink)">
+                    {spec.schedule.blackout_events.join(', ')}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 

@@ -174,10 +174,21 @@ export interface MarketDataSettingsUpdate {
   sources?: MarketDataSourceUpdate[]
 }
 
+export interface EventCalendarStatus {
+  event_type: string
+  name: string
+  source: string
+  coverage_start: string
+  coverage_end: string
+  fetched_at: string
+  event_count: number
+}
+
 export interface SettingsResponse {
   risk_free_rate_mode: 'auto' | 'manual'
   risk_free_rate_manual: number
   treasury_curve: YieldCurve | null
+  event_calendar?: EventCalendarStatus | null
   market_data: MarketDataSettings
   market_data_account_id: number | null
 }
@@ -228,6 +239,7 @@ export interface ScheduleSpec {
   interval_min?: number
   entry_window?: TimeWindow | null
   weekdays?: number[]
+  blackout_events?: string[]
 }
 
 export type FilterType = 'orb' | 'trend' | 'gap' | 'vol_regime'
@@ -1500,6 +1512,10 @@ export const api = {
     }),
   syncTreasuryRates: () =>
     request<YieldCurve>('/api/settings/rates/sync', {
+      method: 'POST',
+    }),
+  syncEventCalendar: () =>
+    request<EventCalendarStatus>('/api/settings/events/sync', {
       method: 'POST',
     }),
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"lazyoption/internal/broker"
 	"lazyoption/internal/domain"
 	"lazyoption/internal/executor"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/marketdata"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/replay"
@@ -94,6 +96,8 @@ type Service struct {
 	customSourceFactory bool
 	databentoBaseURL    string
 	dataDir             string
+	eventCalendarURL    string
+	eventCalendarClient *http.Client
 
 	expMu       sync.Mutex
 	expSem      chan struct{}
@@ -114,6 +118,8 @@ type Options struct {
 	CacheStoreFactory       CacheStoreFactory
 	HistoricalSourceFactory marketdata.SourceFactory
 	IndexCloseFetcher       marketdata.IndexCloseFetcher
+	EventCalendarURL        string
+	EventCalendarHTTPClient *http.Client
 }
 
 // New constructs a configured Service.
@@ -166,22 +172,35 @@ func New(st store.Store, cfg *settings.Manager, opts ...Options) *Service {
 			return 0, false, nil
 		})
 	}
+	eventCalendarURL := strings.TrimSpace(opt.EventCalendarURL)
+	if eventCalendarURL == "" {
+		eventCalendarURL = marketclock.DefaultFOMCCalendarURL
+	}
+	eventCalendarClient := opt.EventCalendarHTTPClient
+	if eventCalendarClient == nil {
+		eventCalendarClient = &http.Client{Timeout: 15 * time.Second}
+	}
 	svc := &Service{
-		store:             st,
-		settings:          cfg,
-		rates:             ratesMgr,
-		scanner:           sc,
-		executor:          exec,
-		supervisor:        executor.NewOrderSupervisor(exec, 15*time.Second),
-		events:            NewEventBus(),
-		cacheStoreFactory: opt.CacheStoreFactory,
-		sourceFactory:     opt.HistoricalSourceFactory,
-		indexCloseFetcher: opt.IndexCloseFetcher,
-		dataDir:           dataDir,
-		expSem:            make(chan struct{}, DefaultMaxConcurrentExperiments),
-		expCancels:        make(map[int64]context.CancelFunc),
-		expProgress:       make(map[int64]replay.Progress),
-		driftByAccount:    make(map[int64]AccountDriftStatus),
+		store:               st,
+		settings:            cfg,
+		rates:               ratesMgr,
+		scanner:             sc,
+		executor:            exec,
+		supervisor:          executor.NewOrderSupervisor(exec, 15*time.Second),
+		events:              NewEventBus(),
+		cacheStoreFactory:   opt.CacheStoreFactory,
+		sourceFactory:       opt.HistoricalSourceFactory,
+		indexCloseFetcher:   opt.IndexCloseFetcher,
+		dataDir:             dataDir,
+		eventCalendarURL:    eventCalendarURL,
+		eventCalendarClient: eventCalendarClient,
+		expSem:              make(chan struct{}, DefaultMaxConcurrentExperiments),
+		expCancels:          make(map[int64]context.CancelFunc),
+		expProgress:         make(map[int64]replay.Progress),
+		driftByAccount:      make(map[int64]AccountDriftStatus),
+	}
+	if err := svc.loadSyncedEventCalendar(); err != nil {
+		log.Printf("load synced event calendar: %v", err)
 	}
 
 	svc.mdManager = newMarketDataManager(svc)
@@ -334,6 +353,13 @@ func (s *Service) SetTradingBrokerFactory(fn broker.TradingBrokerFactory) {
 func (s *Service) SetTreasuryBaseURL(url string) {
 	if s.rates != nil {
 		s.rates.SetBaseURL(url)
+	}
+}
+
+// SetEventCalendarURL overrides the official event calendar source URL (intended for tests).
+func (s *Service) SetEventCalendarURL(url string) {
+	if strings.TrimSpace(url) != "" {
+		s.eventCalendarURL = strings.TrimSpace(url)
 	}
 }
 

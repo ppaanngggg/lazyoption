@@ -6,6 +6,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazyoption/internal/app"
+	"lazyoption/internal/marketclock"
 	"lazyoption/internal/rates"
 	"lazyoption/internal/settings"
 )
@@ -29,7 +30,7 @@ func registerSystemTools(s *mcp.Server, svc *app.Service) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "settings_get",
-		Description: "Get public runtime settings (risk-free rate mode, manual rate, cached US Treasury yield curve, and masked credential status).",
+		Description: "Get public runtime settings (risk-free rate mode, manual rate, cached US Treasury yield curve, event calendar status, and masked credential status).",
 		Annotations: readOnlyAnn("Get Settings", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, app.PublicSettings, error) {
 		return nil, svc.GetSettings(), nil
@@ -76,5 +77,17 @@ func registerSystemTools(s *mcp.Server, svc *app.Service) {
 			return nil, rates.YieldCurve{}, wrapToolError("treasury_rates_sync", err)
 		}
 		return nil, curve, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "event_calendar_sync",
+		Description: "Fetch the official Federal Reserve FOMC meeting calendar, persist it locally, and activate it for schedule blackout_events holding-period checks. Returns the synced calendar coverage and fetched status.",
+		Annotations: writeAnn("Sync Event Calendar", true, true),
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, marketclock.EventCalendarStatus, error) {
+		status, err := svc.SyncEventCalendar(ctx)
+		if err != nil {
+			return nil, marketclock.EventCalendarStatus{}, wrapToolError("event_calendar_sync", err)
+		}
+		return nil, status, nil
 	})
 }

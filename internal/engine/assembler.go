@@ -20,6 +20,12 @@ type resolvedLeg struct {
 	tYears   float64
 }
 
+// StrategyEvalDiagnostics summarizes candidate-level filter rejections during evaluation.
+type StrategyEvalDiagnostics struct {
+	FilterBlockedCount int
+	FilterBlockReason  string
+}
+
 // EvaluateStrategySpec screens option chains using the declarative StrategySpec.
 // Note: buying power filtering is NOT performed here (executor enforces BP using final qty).
 func EvaluateStrategySpec(
@@ -28,9 +34,22 @@ func EvaluateStrategySpec(
 	ctx MarketContext,
 	chains map[string][]domain.OptionContract,
 ) ([]SignalCandidate, error) {
+	cands, _, err := EvaluateStrategySpecWithDiagnostics(spec, symbol, ctx, chains)
+	return cands, err
+}
+
+// EvaluateStrategySpecWithDiagnostics screens option chains using the declarative StrategySpec
+// and returns candidate-level filter rejection diagnostics alongside matched candidates.
+func EvaluateStrategySpecWithDiagnostics(
+	spec StrategySpec,
+	symbol string,
+	ctx MarketContext,
+	chains map[string][]domain.OptionContract,
+) ([]SignalCandidate, StrategyEvalDiagnostics, error) {
+	var diag StrategyEvalDiagnostics
 	spec = NormalizeSpec(spec)
 	if err := ValidateSpec(spec); err != nil {
-		return nil, err
+		return nil, diag, err
 	}
 	if ctx.Now.IsZero() {
 		ctx.Now = time.Now()
@@ -66,12 +85,12 @@ func EvaluateStrategySpec(
 		orderedExps = append(orderedExps, ed)
 	}
 	if len(orderedExps) == 0 {
-		return nil, nil
+		return nil, diag, nil
 	}
 
 	topoLegs, err := topoSortLegs(spec.Legs)
 	if err != nil {
-		return nil, err
+		return nil, diag, err
 	}
 	origIdxByID := make(map[string]int, len(spec.Legs))
 	for i, l := range spec.Legs {
@@ -106,6 +125,13 @@ func EvaluateStrategySpec(
 			}
 			cand, ok := buildCandidateFromLegs(spec, symbol, inferredStruct, ctx, ordered, pricing)
 			if !ok {
+				return
+			}
+			if eventOK, reason := EvaluateBlackoutEvents(spec.Schedule.BlackoutEvents, ctx.Now, cand.Legs); !eventOK {
+				diag.FilterBlockedCount++
+				if diag.FilterBlockReason == "" {
+					diag.FilterBlockReason = reason
+				}
 				return
 			}
 			results = append(results, cand)
@@ -182,7 +208,7 @@ func EvaluateStrategySpec(
 	dfs(0, make(map[string]resolvedLeg, len(spec.Legs)))
 
 	sortSpecCandidates(results, spec)
-	return results, nil
+	return results, diag, nil
 }
 
 func topoSortLegs(legs []LegSpec) ([]LegSpec, error) {

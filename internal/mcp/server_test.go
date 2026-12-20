@@ -84,8 +84,8 @@ func callToolJSON[T any](t *testing.T, session *mcp.ClientSession, name string, 
 
 func TestToolParity(t *testing.T) {
 	expectedAll := []string{
-		// System & Settings (4)
-		"system_health", "settings_get", "settings_update", "treasury_rates_sync",
+		// System & Settings (5)
+		"system_health", "settings_get", "settings_update", "treasury_rates_sync", "event_calendar_sync",
 		// Broker Accounts (8)
 		"broker_account_list", "broker_account_create", "broker_account_update",
 		"broker_account_delete", "broker_account_portfolio",

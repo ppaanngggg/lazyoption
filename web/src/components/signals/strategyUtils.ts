@@ -44,6 +44,9 @@ export function formatSpecSchedule(spec: StrategySpec | undefined): string {
     const days = sched.weekdays.map((d) => WEEKDAY_LABEL_BY_ID[d] || String(d)).join('/')
     base += ` · ${days}`
   }
+  if (sched.blackout_events && sched.blackout_events.length > 0) {
+    base += ` · Excl. ${sched.blackout_events.join(', ')}`
+  }
   return base
 }
 

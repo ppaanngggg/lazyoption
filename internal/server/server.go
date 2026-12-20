@@ -73,6 +73,7 @@ func NewWithOptions(svc *app.Service, opts Options) (*Server, error) {
 			r.Get("/settings", s.handleGetSettings)
 			r.Put("/settings", s.handlePutSettings)
 			r.Post("/settings/rates/sync", s.handleSyncTreasuryRates)
+			r.Post("/settings/events/sync", s.handleSyncEventCalendar)
 
 			r.Get("/broker-accounts", s.handleListBrokerAccounts)
 			r.Post("/broker-accounts", s.handleCreateBrokerAccount)
@@ -206,6 +207,11 @@ func (s *Server) StopSupervisor() {
 // SetTreasuryBaseURL overrides the Treasury XML feed base URL (intended for tests).
 func (s *Server) SetTreasuryBaseURL(url string) {
 	s.svc.SetTreasuryBaseURL(url)
+}
+
+// SetEventCalendarURL overrides the official event calendar source URL (intended for tests).
+func (s *Server) SetEventCalendarURL(url string) {
+	s.svc.SetEventCalendarURL(url)
 }
 
 // SetDataDir overrides the root data directory used for market data and experiment isolation.

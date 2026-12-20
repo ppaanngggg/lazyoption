@@ -186,6 +186,11 @@ export const GLOSSARY = {
     description:
       'Composable pre-scan gates evaluated on the underlying before option evaluation: Opening Range Breakout (ORB), VWAP Trend, Overnight Gap %, and Volatility Regime (ATM IV / Expected Move %). Index symbols (e.g., XSP) have no trading volume and do not support volume-based VWAP filters.',
   },
+  blackout_events: {
+    title: 'Blackout Events',
+    description:
+      'Skips new entries whenever any selected event date falls inside the inclusive holding date range from entry date through the latest leg expiration date (America/New_York). Fails closed until the calendar is synced in Settings or when dates fall outside synced coverage. Existing open positions are not force-closed.',
+  },
   exit_rules: {
     title: 'Exit Rules',
     description:

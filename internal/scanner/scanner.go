@@ -627,14 +627,18 @@ func (sc *Scanner) evaluateStrategy(
 			Now:             now,
 		}
 
-		candidates, err := engine.EvaluateStrategySpec(strat.Spec, sym, mktCtx, chains)
+		candidates, evalDiag, err := engine.EvaluateStrategySpecWithDiagnostics(strat.Spec, sym, mktCtx, chains)
 		if err != nil {
 			return nil, diags, err
 		}
 
 		symDiag.SignalCount = len(candidates)
 		if len(candidates) == 0 {
-			symDiag.SkipReason = "no candidates matched leg/entry rules"
+			if evalDiag.FilterBlockedCount > 0 && evalDiag.FilterBlockReason != "" {
+				symDiag.SkipReason = evalDiag.FilterBlockReason
+			} else {
+				symDiag.SkipReason = "no candidates matched leg/entry rules"
+			}
 		}
 		diags = append(diags, symDiag)
 

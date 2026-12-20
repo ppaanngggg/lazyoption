@@ -8,6 +8,7 @@ import { Modal, ModalBody, ModalFooter } from '../ui/Modal'
 import { StatePanel } from '../ui/StatePanel'
 import { AppearanceSection } from './AppearanceSection'
 import { BrokerAccountsSection } from './BrokerAccountsSection'
+import { EventCalendarSection } from './EventCalendarSection'
 import { MarketDataSection, type MutatingSourceState } from './MarketDataSection'
 import { RiskFreeRateSection } from './RiskFreeRateSection'
 
@@ -242,6 +243,10 @@ export function SettingsModal({ version, onClose }: SettingsModalProps) {
           }}
           onSubmitGlobal={handleSaveGlobalSettings}
         />
+
+        <hr className="border-(--e-hairline)" />
+
+        <EventCalendarSection calendar={settingsQuery.data?.event_calendar} />
 
         <AppearanceSection />
       </ModalBody>

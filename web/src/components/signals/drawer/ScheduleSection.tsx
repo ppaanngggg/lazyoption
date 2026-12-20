@@ -22,6 +22,8 @@ const SCHEDULE_MODE_OPTIONS: readonly SelectOption<ScheduleMode>[] = [
 
 const ALL_WEEKDAY_IDS = WEEKDAYS.map((w) => w.id)
 
+const BLACKOUT_EVENT_OPTIONS = [{ id: 'FOMC', label: 'FOMC' }] as const
+
 interface ScheduleSectionProps {
   symbolsText: string
   fixedTimesText: string
@@ -60,6 +62,18 @@ export function ScheduleSection({
       return {
         ...prev,
         weekdays: next.length === ALL_WEEKDAY_IDS.length ? [] : next,
+      }
+    })
+  }
+
+  const toggleBlackoutEvent = (eventId: string) => {
+    onScheduleChange((prev) => {
+      const current = prev.blackout_events ?? []
+      const exists = current.includes(eventId)
+      const next = exists ? current.filter((ev) => ev !== eventId) : [...current, eventId]
+      return {
+        ...prev,
+        blackout_events: next.length > 0 ? next : undefined,
       }
     })
   }
@@ -221,6 +235,33 @@ export function ScheduleSection({
                 }`}
               >
                 {wd.label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+      <div>
+        <span className="block text-xs font-medium text-(--e-muted) mb-1.5">
+          Blackout Events (skip holding periods overlapping selected dates){' '}
+          <InfoTip term="blackout_events" />
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          {BLACKOUT_EVENT_OPTIONS.map((ev) => {
+            const active = (schedule.blackout_events ?? []).includes(ev.id)
+            return (
+              <button
+                key={ev.id}
+                type="button"
+                disabled={readOnly}
+                aria-pressed={active}
+                onClick={() => toggleBlackoutEvent(ev.id)}
+                className={`px-2.5 py-1 rounded-(--r-sm) border text-xs font-medium transition-colors ${
+                  active
+                    ? 'border-(--e-ink) bg-(--e-btn-bg) text-(--e-btn-text)'
+                    : 'border-(--e-hairline) bg-(--e-canvas) text-(--e-muted) hover:text-(--e-ink)'
+                }`}
+              >
+                {ev.label}
               </button>
             )
           })}

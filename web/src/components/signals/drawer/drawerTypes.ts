@@ -168,6 +168,12 @@ export function normalizeAndValidateJsonSpec(
     weekdays: Array.isArray(rawSched.weekdays)
       ? rawSched.weekdays.filter((d): d is number => typeof d === 'number')
       : undefined,
+    blackout_events: Array.isArray(rawSched.blackout_events)
+      ? rawSched.blackout_events
+          .filter((ev): ev is string => typeof ev === 'string')
+          .map((ev) => ev.trim().toUpperCase())
+          .filter(Boolean)
+      : undefined,
   }
 
   if (raw.legs !== undefined && !Array.isArray(raw.legs)) {

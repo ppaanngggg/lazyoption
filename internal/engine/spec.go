@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"lazyoption/internal/domain"
+	"lazyoption/internal/marketclock"
 )
 
 // StrategySpec is the declarative specification for an option strategy.
@@ -39,11 +40,12 @@ type TimeWindow struct {
 
 // ScheduleSpec defines when a strategy scans for signals.
 type ScheduleSpec struct {
-	Mode        string      `json:"mode"` // "fixed_times" | "interval"
-	FixedTimes  []string    `json:"fixed_times,omitempty"`
-	IntervalMin int         `json:"interval_min,omitempty"`
-	EntryWindow *TimeWindow `json:"entry_window,omitempty"`
-	Weekdays    []int       `json:"weekdays,omitempty"` // 1=Mon .. 5=Fri (empty = all weekdays)
+	Mode           string      `json:"mode"` // "fixed_times" | "interval"
+	FixedTimes     []string    `json:"fixed_times,omitempty"`
+	IntervalMin    int         `json:"interval_min,omitempty"`
+	EntryWindow    *TimeWindow `json:"entry_window,omitempty"`
+	Weekdays       []int       `json:"weekdays,omitempty"`        // 1=Mon .. 5=Fri (empty = all weekdays)
+	BlackoutEvents []string    `json:"blackout_events,omitempty"` // event types whose dates cannot overlap [entry, latest leg expiration] (currently "FOMC")
 }
 
 // FilterSpec configures a single strategy-level market regime gate.
@@ -194,6 +196,27 @@ func NormalizeSpec(spec StrategySpec) StrategySpec {
 		}
 	}
 
+	if len(spec.Schedule.BlackoutEvents) > 0 {
+		seen := make(map[string]struct{}, len(spec.Schedule.BlackoutEvents))
+		events := make([]string, 0, len(spec.Schedule.BlackoutEvents))
+		for _, raw := range spec.Schedule.BlackoutEvents {
+			ev := strings.ToUpper(strings.TrimSpace(raw))
+			if ev == "" {
+				continue
+			}
+			if _, dup := seen[ev]; dup {
+				continue
+			}
+			seen[ev] = struct{}{}
+			events = append(events, ev)
+		}
+		if len(events) > 0 {
+			out.Schedule.BlackoutEvents = events
+		} else {
+			out.Schedule.BlackoutEvents = nil
+		}
+	}
+
 	if len(spec.Filters) > 0 {
 		filters := make([]FilterSpec, len(spec.Filters))
 		for i, f := range spec.Filters {
@@ -315,6 +338,11 @@ func ValidateSpec(spec StrategySpec) error {
 	for _, wd := range spec.Schedule.Weekdays {
 		if wd < 1 || wd > 5 {
 			return fmt.Errorf("invalid schedule.weekdays value %d (expected 1=Mon..5=Fri)", wd)
+		}
+	}
+	for _, ev := range spec.Schedule.BlackoutEvents {
+		if !marketclock.IsSupportedEventType(ev) {
+			return fmt.Errorf("unsupported schedule.blackout_events entry %q (supported: %s)", ev, strings.Join(marketclock.SupportedEventTypes(), ", "))
 		}
 	}
 

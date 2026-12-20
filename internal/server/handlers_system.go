@@ -39,3 +39,12 @@ func (s *Server) handleSyncTreasuryRates(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, curve)
 }
+
+func (s *Server) handleSyncEventCalendar(w http.ResponseWriter, r *http.Request) {
+	status, err := s.svc.SyncEventCalendar(r.Context())
+	if err != nil {
+		writeAppError(w, err, "")
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}

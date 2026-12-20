@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"lazyoption/internal/domain"
+	"lazyoption/internal/marketclock"
 )
 
 // IntradayBar is a minimal OHLCV bar used by MarketSnapshot for filter feature calculation.
@@ -258,6 +260,39 @@ func (s *MarketSnapshot) VolRegime() (atmIV, expectedMovePct float64, ok bool) {
 		return s.atmIV, s.emPct, s.atmIV > 0 || s.emPct > 0
 	}
 	return 0, 0, false
+}
+
+// EvaluateBlackoutEvents rejects a candidate when any selected blackout event date
+// falls inside the inclusive holding date range from entry date through the latest
+// leg's expiration date in America/New_York.
+func EvaluateBlackoutEvents(blackoutEvents []string, entry time.Time, legs []Leg) (bool, string) {
+	if len(blackoutEvents) == 0 {
+		return true, ""
+	}
+	if len(legs) == 0 {
+		return false, "blackout_events: candidate has no legs to determine holding window"
+	}
+	latestExp := ""
+	for _, l := range legs {
+		exp := strings.TrimSpace(l.Expiration)
+		if exp == "" {
+			return false, "blackout_events: candidate leg missing expiration"
+		}
+		if exp > latestExp {
+			latestExp = exp
+		}
+	}
+	loc := marketclock.NYLocation()
+	expDate, err := time.ParseInLocation("2006-01-02", latestExp, loc)
+	if err != nil {
+		return false, fmt.Sprintf("blackout_events: invalid expiration %q: %v", latestExp, err)
+	}
+	for _, ev := range blackoutEvents {
+		if blocked, reason := marketclock.EventConflictsWithHolding(ev, entry, expDate); blocked {
+			return false, reason
+		}
+	}
+	return true, ""
 }
 
 // EvaluateFilters runs all FilterSpec gates in order against snap.
