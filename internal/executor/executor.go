@@ -978,9 +978,14 @@ func limitEntryOrderCredit(sig store.SignalRecord, entry engine.EntrySpec) float
 	}
 	hasQuote := false
 	for _, l := range sig.Legs {
+		if math.IsNaN(l.Bid) || math.IsNaN(l.Ask) || math.IsInf(l.Bid, 0) || math.IsInf(l.Ask, 0) {
+			return sig.NetCredit
+		}
+		if l.Bid < 0 || l.Ask < 0 || l.Bid > l.Ask {
+			return sig.NetCredit
+		}
 		if l.Bid > 0 || l.Ask > 0 {
 			hasQuote = true
-			break
 		}
 	}
 	if !hasQuote {
@@ -988,16 +993,28 @@ func limitEntryOrderCredit(sig store.SignalRecord, entry engine.EntrySpec) float
 	}
 	net := 0.0
 	for _, l := range sig.Legs {
-		px := engine.LegPriceWithConcession(l.Bid, l.Ask, l.Action, concession)
+		act := strings.ToLower(strings.TrimSpace(l.Action))
+		isShort := act == "sell" || act == "sell_to_open"
+		side := "buy"
+		if isShort {
+			side = "sell"
+		}
+		px := engine.LegPriceWithConcession(l.Bid, l.Ask, side, concession)
 		qty := l.Quantity
 		if qty < 1 {
 			qty = 1
 		}
-		if strings.EqualFold(strings.TrimSpace(l.Action), "sell") {
+		if isShort {
 			net += px * float64(qty)
 		} else {
 			net -= px * float64(qty)
 		}
+	}
+	if math.IsNaN(net) || math.IsInf(net, 0) {
+		return sig.NetCredit
+	}
+	if (sig.NetCredit > 0 && net <= 0) || (sig.NetCredit < 0 && net >= 0) {
+		return sig.NetCredit
 	}
 	return net
 }
