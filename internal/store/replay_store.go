@@ -436,6 +436,20 @@ func (r *ReplayStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 			tgSet[id] = struct{}{}
 		}
 	}
+	var brokerIDSet map[string]struct{}
+	if ids := trimNonEmptyStrings(f.BrokerOrderIDs); len(ids) > 0 {
+		brokerIDSet = make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			brokerIDSet[id] = struct{}{}
+		}
+	}
+	var tagSet map[string]struct{}
+	if tags := trimNonEmptyStrings(f.ClientTags); len(tags) > 0 {
+		tagSet = make(map[string]struct{}, len(tags))
+		for _, tag := range tags {
+			tagSet[tag] = struct{}{}
+		}
+	}
 	var runSet map[int64]struct{}
 	if len(f.RunIDs) > 0 {
 		runSet = make(map[int64]struct{}, len(f.RunIDs))
@@ -459,6 +473,16 @@ func (r *ReplayStore) ListTradeOrders(f TradeOrderFilter) ([]TradeOrderRecord, e
 				return false
 			}
 			if _, ok := tgSet[*o.TradeGroupID]; !ok {
+				return false
+			}
+		}
+		if brokerIDSet != nil {
+			if _, ok := brokerIDSet[strings.TrimSpace(o.BrokerOrderID)]; !ok {
+				return false
+			}
+		}
+		if tagSet != nil {
+			if _, ok := tagSet[strings.TrimSpace(o.ClientTag)]; !ok {
 				return false
 			}
 		}

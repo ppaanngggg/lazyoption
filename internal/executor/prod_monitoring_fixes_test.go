@@ -287,3 +287,166 @@ func TestIndexSettlement_DelaysForOfficialCloseAndSkipsDrift(t *testing.T) {
 		t.Fatalf("XSP RealizedPL = %.2f (status=%s), want +149.70 (expired); snap=%s", gotXSP.RealizedPL, gotXSP.Status, gotXSP.ExitSnapshotJSON)
 	}
 }
+
+func TestIndexSettlement_FullyExternalClosedDoesNotWaitForOfficialClose(t *testing.T) {
+	ctx := context.Background()
+	st, exec, _, nowPtr := setupSupervisorTest(t, false)
+	loc := time.FixedZone("EST", -5*3600)
+
+	sb := &settlementSpotMockBroker{
+		supervisorMockBroker: *newSupervisorMockBroker(false),
+		snapshots:            make(map[string]broker.UnderlyingSnapshot),
+	}
+	exec.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return sb, "sandbox", nil
+	})
+	var lookupCalls atomic.Int32
+	exec.SetIndexCloseLookup(func(_ context.Context, _ string, _ string) (float64, bool, error) {
+		lookupCalls.Add(1)
+		return 0, false, nil // official SP500 close not published yet
+	})
+
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+	tgEarly, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "XSP", Structure: "csp", Expiration: "2026-12-18",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 0.30, Collateral: 72400, Status: "open",
+		OpenedAt: "2026-12-18T18:30:00Z",
+		Legs:     []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "XSP261218P00724000", Strike: 724, Expiration: "2026-12-18", Quantity: 1}},
+	})
+	tgLate, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, Symbol: "XSP", Structure: "csp", Expiration: "2026-12-18",
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 0.30, Collateral: 72400, Status: "open",
+		OpenedAt: "2026-12-18T18:35:00Z",
+		Legs:     []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "XSP261218P00724000", Strike: 724, Expiration: "2026-12-18", Quantity: 1}},
+	})
+	// External order closes 1 contract at 15:45:11 ET @ 0.12 (FIFO -> absorbs tgEarly only).
+	sb.orders["EXT-XSP-1"] = broker.BrokerOrder{
+		ID: "EXT-XSP-1", Tag: "uuid-ext-xsp-1", Class: "simple",
+		Symbol: "XSP261218P00724000", OptionSymbol: "XSP261218P00724000",
+		Side: "buy", Status: "filled", ExecQuantity: 1, AvgFillPrice: 0.12,
+		FilledAt: "2026-12-18T20:45:11Z",
+	}
+
+	*nowPtr = time.Date(2026, 12, 18, 16, 25, 0, 0, loc)
+	n, err := exec.SettleExpiredPositions(ctx)
+	if err != nil {
+		t.Fatalf("SettleExpiredPositions: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected exactly 1 group (tgEarly) settled immediately, got n=%d", n)
+	}
+
+	gotEarly, _ := st.GetTradeGroup(tgEarly.ID)
+	if gotEarly.Status != "closed" || gotEarly.CloseReason != "external_close" || math.Abs(gotEarly.RealizedPL-18.0) > 1e-6 {
+		t.Fatalf("tgEarly should be closed/external_close (+18.00), got status=%s reason=%s pl=%.2f", gotEarly.Status, gotEarly.CloseReason, gotEarly.RealizedPL)
+	}
+	if gotEarly.ClosedAt == nil || *gotEarly.ClosedAt != "2026-12-18T20:45:11Z" {
+		t.Fatalf("tgEarly ClosedAt = %v, want 2026-12-18T20:45:11Z", gotEarly.ClosedAt)
+	}
+	var snapEarly map[string]any
+	if err := json.Unmarshal([]byte(gotEarly.ExitSnapshotJSON), &snapEarly); err != nil {
+		t.Fatalf("invalid ExitSnapshotJSON: %v (%s)", err, gotEarly.ExitSnapshotJSON)
+	}
+	if _, hasSpotSource := snapEarly["spot_source"]; hasSpotSource {
+		t.Fatalf("fully externally closed group must not record spot_source, got %s", gotEarly.ExitSnapshotJSON)
+	}
+
+	gotLate, _ := st.GetTradeGroup(tgLate.ID)
+	if gotLate.Status != "open" || gotLate.RemainingQuantity != 1 {
+		t.Fatalf("tgLate must remain open awaiting official close, got status=%s rem=%d", gotLate.Status, gotLate.RemainingQuantity)
+	}
+	if lookupCalls.Load() != 1 {
+		t.Fatalf("expected official close lookup called once for tgLate, got %d", lookupCalls.Load())
+	}
+}
+
+func TestReconcileExpiredTradeGroups_LocalCloseOlderThanRecentWindowNotExternal(t *testing.T) {
+	ctx := context.Background()
+	st, exec, _, nowPtr := setupSupervisorTest(t, false)
+	loc := time.FixedZone("EST", -5*3600)
+
+	sb := &settlementSpotMockBroker{
+		supervisorMockBroker: *newSupervisorMockBroker(false),
+		snapshots:            make(map[string]broker.UnderlyingSnapshot),
+	}
+	exec.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return sb, "sandbox", nil
+	})
+	accs, _ := st.ListBrokerAccounts()
+	accID := accs[0].ID
+
+	// 1. An already-closed TradeGroup #A that previously closed the same OCC contract SPY261218P00724000 locally.
+	openA, _ := st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accID, BrokerOrderID: "OPEN-A", ClientTag: "lo-open-a",
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-12-18",
+		Quantity: 1, FilledQuantity: 1, AvgFillPrice: 0.25, Status: "filled", OrderIntent: "open",
+	})
+	tgA, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, OpenOrderID: &openA.ID,
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-12-18",
+		OpenQuantity: 1, RemainingQuantity: 0, EntryCredit: 0.25, Collateral: 0, RealizedPL: 15.0, Status: "closed",
+		OpenedAt: "2026-12-18T14:30:00Z",
+		Legs:     []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY261218P00724000", Strike: 724, Expiration: "2026-12-18", Quantity: 1}},
+	})
+	_, _ = st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accID, TradeGroupID: &tgA.ID, BrokerOrderID: "CLOSE-A", ClientTag: "lo-close-a",
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-12-18",
+		Quantity: 1, FilledQuantity: 1, AvgFillPrice: 0.10, Status: "filled", OrderIntent: "close",
+	})
+
+	// 2. An open TradeGroup #B (2 lots) on the same contract, partially closed (1 lot) locally @ 0.15.
+	openB, _ := st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accID, BrokerOrderID: "OPEN-B", ClientTag: "lo-open-b",
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-12-18",
+		Quantity: 2, FilledQuantity: 2, AvgFillPrice: 0.30, Status: "filled", OrderIntent: "open",
+	})
+	tgB, _ := st.CreateTradeGroup(store.TradeGroupRecord{
+		BrokerAccountID: &accID, OpenOrderID: &openB.ID,
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-12-18",
+		OpenQuantity: 2, RemainingQuantity: 1, EntryCredit: 0.30, Collateral: 72400, RealizedPL: 15.0, Status: "open",
+		OpenedAt: "2026-12-18T15:00:00Z",
+		Legs:     []store.SignalLegRecord{{Action: "sell", OptionType: "put", ContractSymbol: "SPY261218P00724000", Strike: 724, Expiration: "2026-12-18", Quantity: 1}},
+	})
+	_, _ = st.CreateTradeOrder(store.TradeOrderRecord{
+		BrokerAccountID: &accID, TradeGroupID: &tgB.ID, BrokerOrderID: "CLOSE-B-PARTIAL", ClientTag: "lo-close-b-partial",
+		Symbol: "SPY", Structure: "csp", Expiration: "2026-12-18",
+		Quantity: 1, FilledQuantity: 1, AvgFillPrice: 0.15, Status: "filled", OrderIntent: "close",
+	})
+
+	// Push CLOSE-A and CLOSE-B-PARTIAL past the recentFilled (Limit: 50) window with 55 unrelated filled orders.
+	for i := 0; i < 55; i++ {
+		_, _ = st.CreateTradeOrder(store.TradeOrderRecord{
+			BrokerAccountID: &accID, BrokerOrderID: "OTHER-" + string(rune('A'+(i%26))), ClientTag: "lo-other",
+			Symbol: "QQQ", Structure: "csp", Expiration: "2026-12-18",
+			Quantity: 1, FilledQuantity: 1, AvgFillPrice: 0.50, Status: "filled", OrderIntent: "open",
+		})
+	}
+
+	// Broker still returns both old local close orders (matched by BrokerOrderID for CLOSE-A and by ClientTag for CLOSE-B-PARTIAL).
+	sb.orders["CLOSE-A"] = broker.BrokerOrder{
+		ID: "CLOSE-A", Tag: "other-tag-ignored", Class: "simple",
+		Symbol: "SPY261218P00724000", OptionSymbol: "SPY261218P00724000",
+		Side: "buy", Status: "filled", ExecQuantity: 1, AvgFillPrice: 0.10,
+		FilledAt: "2026-12-18T16:00:00Z",
+	}
+	sb.orders["OTHER-ID-FOR-B"] = broker.BrokerOrder{
+		ID: "OTHER-ID-FOR-B", Tag: "lo-close-b-partial", Class: "simple",
+		Symbol: "SPY261218P00724000", OptionSymbol: "SPY261218P00724000",
+		Side: "buy", Status: "filled", ExecQuantity: 1, AvgFillPrice: 0.15,
+		FilledAt: "2026-12-18T17:00:00Z",
+	}
+	// SPY closes ITM at 723.00 -> remaining 1 lot settles at intrinsic 1.00 -> delta PL = (0.30 - 1.00)*100 = -70.00 -> total -55.00, status=assigned.
+	sb.snapshots["SPY"] = broker.UnderlyingSnapshot{Price: 723.00, SessionClose: 723.00}
+
+	*nowPtr = time.Date(2026, 12, 18, 16, 5, 0, 0, loc)
+	if _, err := exec.SettleExpiredPositions(ctx); err != nil {
+		t.Fatalf("SettleExpiredPositions: %v", err)
+	}
+
+	gotB, _ := st.GetTradeGroup(tgB.ID)
+	if gotB.Status != "assigned" || gotB.CloseReason != "assigned" || math.Abs(gotB.RealizedPL-(-55.0)) > 1e-6 {
+		t.Fatalf("tgB should settle remaining lot at intrinsic (-55.00, assigned), not reuse old local closes; got status=%s reason=%s pl=%.2f snap=%s",
+			gotB.Status, gotB.CloseReason, gotB.RealizedPL, gotB.ExitSnapshotJSON)
+	}
+}

@@ -250,6 +250,8 @@ type TradeOrderFilter struct {
 	StrategyID      *int64
 	TradeGroupID    *int64
 	TradeGroupIDs   []int64
+	BrokerOrderIDs  []string
+	ClientTags      []string
 	RunIDs          []int64
 	OrderIntent     string // "", "open", "close"
 	Status          string

@@ -161,6 +161,26 @@ func (s *SQLiteStore) GetTradeOrder(id int64) (*TradeOrderRecord, error) {
 	return &rec, nil
 }
 
+func trimNonEmptyStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
 func appendTradeOrderFilterClauses(clauses []string, args []any, f TradeOrderFilter) ([]string, []any) {
 	if f.BrokerAccountID != nil {
 		clauses = append(clauses, "broker_account_id = ?")
@@ -181,6 +201,22 @@ func appendTradeOrderFilterClauses(clauses []string, args []any, f TradeOrderFil
 			args = append(args, gid)
 		}
 		clauses = append(clauses, "trade_group_id IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if ids := trimNonEmptyStrings(f.BrokerOrderIDs); len(ids) > 0 {
+		placeholders := make([]string, len(ids))
+		for i, id := range ids {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		clauses = append(clauses, "broker_order_id IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if tags := trimNonEmptyStrings(f.ClientTags); len(tags) > 0 {
+		placeholders := make([]string, len(tags))
+		for i, tag := range tags {
+			placeholders[i] = "?"
+			args = append(args, tag)
+		}
+		clauses = append(clauses, "client_tag IN ("+strings.Join(placeholders, ",")+")")
 	}
 	if len(f.RunIDs) > 0 {
 		placeholders := make([]string, len(f.RunIDs))

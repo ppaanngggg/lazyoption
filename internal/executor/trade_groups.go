@@ -382,6 +382,189 @@ func collectExternalFilledLegs(
 	return out
 }
 
+func brokerOrderTouchesContracts(bo broker.BrokerOrder, targetContracts map[string]struct{}) bool {
+	if len(bo.Legs) > 0 {
+		for _, leg := range bo.Legs {
+			if _, ok := targetContracts[normalizeOCCContract(leg.Symbol)]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	sym := normalizeOCCContract(bo.OptionSymbol)
+	if sym == "" {
+		sym = normalizeOCCContract(bo.Symbol)
+	}
+	_, ok := targetContracts[sym]
+	return ok
+}
+
+// addKnownLocalOrdersFromDB verifies any filled broker orders touching targetContracts that
+// were not already present in the bounded localOrders window (e.g. older partial closes or
+// closed trade groups on the same OCC contract) against the full trade_orders table.
+func addKnownLocalOrdersFromDB(
+	st store.ExecutionStore,
+	brokerAccountID *int64,
+	brokerOrders []broker.BrokerOrder,
+	targetContracts map[string]struct{},
+	knownBrokerIDs map[string]struct{},
+	knownTags map[string]struct{},
+) error {
+	if len(brokerOrders) == 0 || len(targetContracts) == 0 {
+		return nil
+	}
+	const chunkSize = 400
+	var missingIDs []string
+	var missingTags []string
+	seenIDs := make(map[string]struct{})
+	seenTags := make(map[string]struct{})
+	for _, bo := range brokerOrders {
+		status := strings.ToLower(strings.TrimSpace(bo.Status))
+		if status != "filled" && bo.ExecQuantity <= 0 {
+			continue
+		}
+		if !brokerOrderTouchesContracts(bo, targetContracts) {
+			continue
+		}
+		if id := strings.TrimSpace(bo.ID); id != "" {
+			if _, known := knownBrokerIDs[id]; !known {
+				if _, dup := seenIDs[id]; !dup {
+					seenIDs[id] = struct{}{}
+					missingIDs = append(missingIDs, id)
+				}
+			}
+		}
+		if tag := strings.TrimSpace(bo.Tag); tag != "" {
+			if _, known := knownTags[tag]; !known {
+				if _, dup := seenTags[tag]; !dup {
+					seenTags[tag] = struct{}{}
+					missingTags = append(missingTags, tag)
+				}
+			}
+		}
+	}
+	recordFound := func(rows []store.TradeOrderRecord) {
+		for _, lo := range rows {
+			if id := strings.TrimSpace(lo.BrokerOrderID); id != "" {
+				knownBrokerIDs[id] = struct{}{}
+			}
+			if tag := strings.TrimSpace(lo.ClientTag); tag != "" {
+				knownTags[tag] = struct{}{}
+			}
+		}
+	}
+	for i := 0; i < len(missingIDs); i += chunkSize {
+		end := i + chunkSize
+		if end > len(missingIDs) {
+			end = len(missingIDs)
+		}
+		chunk := missingIDs[i:end]
+		rows, err := st.ListTradeOrders(store.TradeOrderFilter{
+			BrokerAccountID: brokerAccountID,
+			BrokerOrderIDs:  chunk,
+			Limit:           len(chunk),
+		})
+		if err != nil {
+			return err
+		}
+		recordFound(rows)
+	}
+	for i := 0; i < len(missingTags); i += chunkSize {
+		end := i + chunkSize
+		if end > len(missingTags) {
+			end = len(missingTags)
+		}
+		chunk := missingTags[i:end]
+		rows, err := st.ListTradeOrders(store.TradeOrderFilter{
+			BrokerAccountID: brokerAccountID,
+			ClientTags:      chunk,
+			Limit:           len(chunk),
+		})
+		if err != nil {
+			return err
+		}
+		recordFound(rows)
+	}
+	return nil
+}
+
+func matchExternalFillsForTradeGroup(
+	tg store.TradeGroupRecord,
+	extLegs []externalFilledLeg,
+) (externalCloseCost float64, attributed []attributedExternalFill, unclosedLegs []store.SignalLegRecord, totalUnclosedContracts int, latestExtFillTS string) {
+	openTime, hasOpenTime := parseOrderTimestamp(tg.OpenedAt)
+	var latestExtFillTime time.Time
+
+	for _, leg := range tg.Legs {
+		legQty := leg.Quantity
+		if legQty < 1 {
+			legQty = 1
+		}
+		totalLegQty := legQty * tg.RemainingQuantity
+		exp := legExpirationDate(leg, tg.Expiration)
+		act := strings.ToLower(strings.TrimSpace(leg.Action))
+		isShort := act == "sell" || act == "sell_to_open"
+		closeSide := "sell"
+		if isShort {
+			closeSide = "buy"
+		}
+
+		extClosedQty := 0
+		if len(extLegs) > 0 {
+			occSym := normalizeOCCContract(leg.ContractSymbol)
+			_, expClose, hasBounds := expirationSessionBounds(exp)
+			for i := range extLegs {
+				if extClosedQty >= totalLegQty {
+					break
+				}
+				el := &extLegs[i]
+				if el.remainingQty <= 0 || el.contractSymbol != occSym || el.side != closeSide {
+					continue
+				}
+				if hasOpenTime && !el.filledAt.IsZero() && el.filledAt.Before(openTime) {
+					continue
+				}
+				if hasBounds && !el.filledAt.IsZero() && el.filledAt.After(expClose.Add(30*time.Minute)) {
+					continue
+				}
+				take := el.remainingQty
+				need := totalLegQty - extClosedQty
+				if take > need {
+					take = need
+				}
+				el.remainingQty -= take
+				extClosedQty += take
+				if isShort {
+					externalCloseCost += el.avgFillPrice * float64(take)
+				} else {
+					externalCloseCost -= el.avgFillPrice * float64(take)
+				}
+				if !el.filledAt.IsZero() && el.filledAt.After(latestExtFillTime) {
+					latestExtFillTime = el.filledAt
+					latestExtFillTS = el.filledAtRaw
+				}
+				attributed = append(attributed, attributedExternalFill{
+					BrokerOrderID:  el.brokerOrderID,
+					ContractSymbol: el.contractSymbol,
+					Action:         el.side,
+					Quantity:       take,
+					AvgFillPrice:   el.avgFillPrice,
+					FilledAt:       el.filledAtRaw,
+				})
+			}
+		}
+
+		unclosedQty := totalLegQty - extClosedQty
+		if unclosedQty > 0 {
+			totalUnclosedContracts += unclosedQty
+			remLeg := leg
+			remLeg.Quantity = unclosedQty
+			unclosedLegs = append(unclosedLegs, remLeg)
+		}
+	}
+	return externalCloseCost, attributed, unclosedLegs, totalUnclosedContracts, latestExtFillTS
+}
+
 func activeTradeGroupLegsAt(tg *store.TradeGroupRecord, now time.Time) []store.SignalLegRecord {
 	if tg == nil || len(tg.Legs) == 0 {
 		return nil
@@ -716,14 +899,59 @@ func (e *Executor) reconcileExpiredTradeGroups(
 	})
 
 	// For live/paper brokers without SettlementInfo:
-	// 1. Collect known local order IDs/tags (active + recent filled + each candidate's OpenOrderID)
+	// 1. Collect known local order IDs/tags (active + recent filled + each candidate's OpenOrderID
+	//    + exact DB lookup for any remaining filled broker orders touching candidate contracts)
 	//    and extract unmatched external filled orders (e.g. Alpaca 15:45 auto-liquidation).
-	// 2. Resolve closing spot: PM-settled indices prefer official SP500 close (deferring until
-	//    available or next session 09:00 ET cutoff); equities use regular-session close immediately.
+	// 2. Match external fills in FIFO order BEFORE checking closing spots so fully externally
+	//    closed positions (including PM-settled indices) settle immediately without waiting
+	//    for official SP500 closing spots.
 	spotBySymExp := make(map[string]float64)
 	spotSourceBySymExp := make(map[string]string)
 	deferredSymExp := make(map[string]bool)
 	var extLegs []externalFilledLeg
+	var mdClient broker.MarketDataProvider
+	resolveMD := func() broker.MarketDataProvider {
+		if mdClient != nil {
+			return mdClient
+		}
+		if _, creds, aErr := e.resolveAccount(brokerAccountID); aErr == nil {
+			mdClient, _ = e.ResolveMarketData(e.resolveMarketDataCredentials(creds))
+		}
+		if mdClient == nil {
+			if mdp, ok := client.(broker.MarketDataProvider); ok {
+				mdClient = mdp
+			}
+		}
+		return mdClient
+	}
+	ensureSpot := func(sym, exp string) (spot float64, source string, ok bool) {
+		key := sym + "|" + exp
+		if deferredSymExp[key] {
+			return 0, "", false
+		}
+		if px, seen := spotBySymExp[key]; seen {
+			return px, spotSourceBySymExp[key], px > 0
+		}
+		_, _, isPMIndex := domain.SettlementCloseMapping(sym)
+		if isPMIndex && e.indexCloseLookup != nil {
+			if officialPx, found := e.lookupIndexOfficialClose(ctx, sym, exp, now); found {
+				spotBySymExp[key] = officialPx
+				spotSourceBySymExp[key] = "official_sp500"
+				return officialPx, "official_sp500", true
+			}
+			if _, expClose, hasBounds := expirationSessionBounds(exp); hasBounds && now.Before(indexOfficialSettlementCutoff(expClose)) {
+				deferredSymExp[key] = true
+				return 0, "", false
+			}
+			spotSourceBySymExp[key] = "synthetic_fallback"
+		}
+		if md := resolveMD(); md != nil {
+			spotBySymExp[key] = resolveExpirationCloseSpot(ctx, md, sym, exp, now)
+		} else {
+			spotBySymExp[key] = 0
+		}
+		return spotBySymExp[key], spotSourceBySymExp[key], spotBySymExp[key] > 0
+	}
 	if !hasSettlement {
 		targetContracts := make(map[string]struct{})
 		for _, tg := range candidates {
@@ -755,55 +983,10 @@ func (e *Executor) reconcileExpiredTradeGroups(
 				}
 			}
 		}
+		if err := addKnownLocalOrdersFromDB(st, brokerAccountID, brokerOrders, targetContracts, knownBrokerIDs, knownTags); err != nil {
+			return 0, err
+		}
 		extLegs = collectExternalFilledLegs(brokerOrders, targetContracts, knownBrokerIDs, knownTags)
-
-		var mdClient broker.MarketDataProvider
-		resolveMD := func() broker.MarketDataProvider {
-			if mdClient != nil {
-				return mdClient
-			}
-			if _, creds, aErr := e.resolveAccount(brokerAccountID); aErr == nil {
-				mdClient, _ = e.ResolveMarketData(e.resolveMarketDataCredentials(creds))
-			}
-			if mdClient == nil {
-				if mdp, ok := client.(broker.MarketDataProvider); ok {
-					mdClient = mdp
-				}
-			}
-			return mdClient
-		}
-		for _, tg := range candidates {
-			sym := strings.ToUpper(strings.TrimSpace(tg.Symbol))
-			if sym == "" {
-				continue
-			}
-			_, _, isPMIndex := domain.SettlementCloseMapping(sym)
-			for _, leg := range tg.Legs {
-				exp := legExpirationDate(leg, tg.Expiration)
-				if exp == "" {
-					continue
-				}
-				key := sym + "|" + exp
-				if _, seen := spotBySymExp[key]; seen || deferredSymExp[key] {
-					continue
-				}
-				if isPMIndex && e.indexCloseLookup != nil {
-					if officialPx, ok := e.lookupIndexOfficialClose(ctx, sym, exp, now); ok {
-						spotBySymExp[key] = officialPx
-						spotSourceBySymExp[key] = "official_sp500"
-						continue
-					}
-					if _, expClose, hasBounds := expirationSessionBounds(exp); hasBounds && now.Before(indexOfficialSettlementCutoff(expClose)) {
-						deferredSymExp[key] = true
-						continue
-					}
-					spotSourceBySymExp[key] = "synthetic_fallback"
-				}
-				if md := resolveMD(); md != nil {
-					spotBySymExp[key] = resolveExpirationCloseSpot(ctx, md, sym, exp, now)
-				}
-			}
-		}
 	}
 
 	updated := 0
@@ -813,6 +996,13 @@ func (e *Executor) reconcileExpiredTradeGroups(
 		var settledAt time.Time
 		legSpots := make(map[string]float64, len(tg.Legs))
 		spotSource := ""
+
+		externalCloseCost := 0.0
+		intrinsicCloseCost := 0.0
+		totalUnclosedContracts := 0
+		latestExtFillTS := ""
+		var attributed []attributedExternalFill
+		var unclosedLegs []store.SignalLegRecord
 
 		if hasSettlement {
 			anySettled := false
@@ -836,116 +1026,75 @@ func (e *Executor) reconcileExpiredTradeGroups(
 			if !anySettled || !allHaveSpot {
 				continue
 			}
+			for _, leg := range tg.Legs {
+				legQty := leg.Quantity
+				if legQty < 1 {
+					legQty = 1
+				}
+				totalLegQty := legQty * tg.RemainingQuantity
+				exp := legExpirationDate(leg, tg.Expiration)
+				spot := legSpots[sym+"|"+exp]
+				intr := optionIntrinsicPrice(leg.OptionType, leg.Strike, spot)
+				act := strings.ToLower(strings.TrimSpace(leg.Action))
+				isShort := act == "sell" || act == "sell_to_open"
+				if isShort {
+					intrinsicCloseCost += intr * float64(totalLegQty)
+				} else {
+					intrinsicCloseCost -= intr * float64(totalLegQty)
+				}
+				totalUnclosedContracts += totalLegQty
+			}
 		} else {
 			if sym == "" {
 				continue
 			}
-			allHaveSpot := true
-			for _, leg := range tg.Legs {
-				exp := legExpirationDate(leg, tg.Expiration)
-				key := sym + "|" + exp
-				if deferredSymExp[key] || spotBySymExp[key] <= 0 {
-					allHaveSpot = false
-					break
-				}
-				legSpots[key] = spotBySymExp[key]
-				if src := spotSourceBySymExp[key]; src != "" {
-					spotSource = src
-				}
-			}
-			if !allHaveSpot {
-				continue
-			}
-		}
+			// Match external fills FIFO first (reserving this group's FIFO share even if
+			// remaining unclosed contracts are still awaiting an official closing spot).
+			externalCloseCost, attributed, unclosedLegs, totalUnclosedContracts, latestExtFillTS = matchExternalFillsForTradeGroup(tg, extLegs)
 
-		// Compute per-leg settlement cost: externally closed contracts use actual external fill price;
-		// remaining unclosed contracts settle via expiration intrinsic value.
-		openTime, hasOpenTime := parseOrderTimestamp(tg.OpenedAt)
-		externalCloseCost := 0.0
-		intrinsicCloseCost := 0.0
-		totalUnclosedContracts := 0
-		var attributed []attributedExternalFill
-		var unclosedLegs []store.SignalLegRecord
-
-		for _, leg := range tg.Legs {
-			legQty := leg.Quantity
-			if legQty < 1 {
-				legQty = 1
-			}
-			totalLegQty := legQty * tg.RemainingQuantity
-			exp := legExpirationDate(leg, tg.Expiration)
-			spot := legSpots[sym+"|"+exp]
-			intr := optionIntrinsicPrice(leg.OptionType, leg.Strike, spot)
-			act := strings.ToLower(strings.TrimSpace(leg.Action))
-			isShort := act == "sell" || act == "sell_to_open"
-			closeSide := "sell"
-			if isShort {
-				closeSide = "buy"
-			}
-
-			extClosedQty := 0
-			if !hasSettlement && len(extLegs) > 0 {
-				occSym := normalizeOCCContract(leg.ContractSymbol)
-				_, expClose, hasBounds := expirationSessionBounds(exp)
-				for i := range extLegs {
-					if extClosedQty >= totalLegQty {
+			if totalUnclosedContracts > 0 {
+				allHaveSpot := true
+				for _, leg := range unclosedLegs {
+					exp := legExpirationDate(leg, tg.Expiration)
+					if exp == "" {
+						allHaveSpot = false
 						break
 					}
-					el := &extLegs[i]
-					if el.remainingQty <= 0 || el.contractSymbol != occSym || el.side != closeSide {
-						continue
+					key := sym + "|" + exp
+					px, src, ok := ensureSpot(sym, exp)
+					if !ok {
+						allHaveSpot = false
+						break
 					}
-					if hasOpenTime && !el.filledAt.IsZero() && el.filledAt.Before(openTime) {
-						continue
+					legSpots[key] = px
+					if src != "" {
+						spotSource = src
 					}
-					if hasBounds && !el.filledAt.IsZero() && el.filledAt.After(expClose.Add(30*time.Minute)) {
-						continue
-					}
-					take := el.remainingQty
-					need := totalLegQty - extClosedQty
-					if take > need {
-						take = need
-					}
-					el.remainingQty -= take
-					extClosedQty += take
+				}
+				if !allHaveSpot {
+					continue
+				}
+				for _, leg := range unclosedLegs {
+					exp := legExpirationDate(leg, tg.Expiration)
+					spot := legSpots[sym+"|"+exp]
+					intr := optionIntrinsicPrice(leg.OptionType, leg.Strike, spot)
+					act := strings.ToLower(strings.TrimSpace(leg.Action))
+					isShort := act == "sell" || act == "sell_to_open"
 					if isShort {
-						externalCloseCost += el.avgFillPrice * float64(take)
+						intrinsicCloseCost += intr * float64(leg.Quantity)
 					} else {
-						externalCloseCost -= el.avgFillPrice * float64(take)
+						intrinsicCloseCost -= intr * float64(leg.Quantity)
 					}
-					attributed = append(attributed, attributedExternalFill{
-						BrokerOrderID:  el.brokerOrderID,
-						ContractSymbol: el.contractSymbol,
-						Action:         el.side,
-						Quantity:       take,
-						AvgFillPrice:   el.avgFillPrice,
-						FilledAt:       el.filledAtRaw,
-					})
 				}
+				assigned = hasUnpairedITMShortLeg(unclosedLegs, tg.Expiration, sym, legSpots)
 			}
-
-			unclosedQty := totalLegQty - extClosedQty
-			if unclosedQty > 0 {
-				totalUnclosedContracts += unclosedQty
-				if isShort {
-					intrinsicCloseCost += intr * float64(unclosedQty)
-				} else {
-					intrinsicCloseCost -= intr * float64(unclosedQty)
-				}
-				remLeg := leg
-				remLeg.Quantity = unclosedQty
-				unclosedLegs = append(unclosedLegs, remLeg)
-			}
-		}
-
-		if !hasSettlement {
-			assigned = hasUnpairedITMShortLeg(unclosedLegs, tg.Expiration, sym, legSpots)
 		}
 
 		tg.RealizedPL = roundMoney(tg.RealizedPL + tg.EntryCredit*100.0*float64(tg.RemainingQuantity) - (externalCloseCost+intrinsicCloseCost)*100.0)
 		tg.RemainingQuantity = 0
 		tg.Collateral = 0
-		if !hasSettlement && totalUnclosedContracts == 0 && len(attributed) > 0 {
+		fullyExternalClose := !hasSettlement && totalUnclosedContracts == 0 && len(attributed) > 0
+		if fullyExternalClose {
 			tg.Status = "closed"
 			tg.CloseReason = "external_close"
 		} else if assigned {
@@ -955,12 +1104,12 @@ func (e *Executor) reconcileExpiredTradeGroups(
 			tg.Status = "expired"
 			tg.CloseReason = "expired"
 		}
-		if len(attributed) > 0 || spotSource != "" {
+		if len(attributed) > 0 || (spotSource != "" && !fullyExternalClose) {
 			patch := make(map[string]any)
 			if len(attributed) > 0 {
 				patch["external_fills"] = attributed
 			}
-			if spotSource != "" {
+			if spotSource != "" && !fullyExternalClose {
 				patch["spot_source"] = spotSource
 			}
 			tg.ExitSnapshotJSON = mergeExitSnapshotJSON(tg.ExitSnapshotJSON, patch)
@@ -968,6 +1117,8 @@ func (e *Executor) reconcileExpiredTradeGroups(
 		closedTS := nowTS
 		if !settledAt.IsZero() {
 			closedTS = settledAt.UTC().Format(time.RFC3339)
+		} else if fullyExternalClose && latestExtFillTS != "" {
+			closedTS = latestExtFillTS
 		}
 		tg.ClosedAt = &closedTS
 

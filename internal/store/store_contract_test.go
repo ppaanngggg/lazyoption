@@ -603,6 +603,35 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(acc2Orders) != 1 || acc2Orders[0].BrokerOrderID != "trd-1" {
 			t.Fatalf("ListTradeOrders(BrokerAccountID=acc2) = %+v (err=%v)", acc2Orders, err)
 		}
+		byBrokerIDs, err := st.ListTradeOrders(TradeOrderFilter{BrokerAccountID: &acc.ID, BrokerOrderIDs: []string{"  alp-2 ", "", "trd-1", "alp-2"}})
+		if err != nil || len(byBrokerIDs) != 1 || byBrokerIDs[0].BrokerOrderID != "alp-2" {
+			t.Fatalf("ListTradeOrders(BrokerOrderIDs) = %+v (err=%v)", byBrokerIDs, err)
+		}
+		if taggedOrd, err := st.CreateTradeOrder(TradeOrderRecord{
+			BrokerAccountID: &acc.ID,
+			BrokerOrderID:   "alp-tag-1",
+			ClientTag:       "lo-tag-1",
+			Mode:            "sandbox",
+			Symbol:          "SPY",
+			Structure:       "csp",
+			Expiration:      "2026-12-18",
+			ContractKey:     "sell:SPY261218P00540000",
+			Quantity:        1,
+			LimitPrice:      1.20,
+			Status:          "filled",
+			TriggerSource:   "manual",
+		}); err != nil {
+			t.Fatalf("CreateTradeOrder taggedOrd: %v", err)
+		} else {
+			byTags, err := st.ListTradeOrders(TradeOrderFilter{BrokerAccountID: &acc.ID, ClientTags: []string{" lo-tag-1 ", ""}})
+			if err != nil || len(byTags) != 1 || byTags[0].ID != taggedOrd.ID {
+				t.Fatalf("ListTradeOrders(ClientTags) = %+v (err=%v)", byTags, err)
+			}
+			byTagsOtherAcc, err := st.ListTradeOrders(TradeOrderFilter{BrokerAccountID: &acc2.ID, ClientTags: []string{"lo-tag-1"}})
+			if err != nil || len(byTagsOtherAcc) != 0 {
+				t.Fatalf("ListTradeOrders(ClientTags other acc) = %+v (err=%v)", byTagsOtherAcc, err)
+			}
+		}
 
 		if cnt, err := st.CountActiveOrdersForAccountStrategy(acc.ID, strat.ID, "2026-12-08"); err != nil || cnt != 1 {
 			t.Fatalf("CountActiveOrdersForAccountStrategy = (%d, %v), want (1, nil)", cnt, err)
