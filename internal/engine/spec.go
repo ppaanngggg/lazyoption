@@ -50,16 +50,23 @@ type ScheduleSpec struct {
 
 // FilterSpec configures a single strategy-level market regime gate.
 type FilterSpec struct {
-	Type      string  `json:"type"` // "orb" | "trend" | "gap" | "vol_regime"
+	Type      string  `json:"type"` // "orb" | "trend" | "gap" | "vol_regime" | "intraday_momentum"
 	WindowMin int     `json:"window_min,omitempty"`
 	Mode      string  `json:"mode,omitempty"`      // orb: "breakout_up" | "breakout_down" | "inside_range"
 	Indicator string  `json:"indicator,omitempty"` // trend: "vwap"
 	Relation  string  `json:"relation,omitempty"`  // trend: "above" | "below"
-	Metric    string  `json:"metric,omitempty"`    // vol_regime: "atm_iv" | "expected_move_pct"
+	Metric    string  `json:"metric,omitempty"`    // vol_regime: "atm_iv" | "expected_move_pct"; intraday_momentum: "session_move_pct" | "rolling_return_pct" | "range_to_em"
 	Min       float64 `json:"min,omitempty"`
 	Max       float64 `json:"max,omitempty"`
 	HasMin    bool    `json:"has_min,omitempty"`
 	HasMax    bool    `json:"has_max,omitempty"`
+
+	// Optional absolute fractional distance bounds from VWAP for trend filters
+	// (e.g. 0.005 = 0.5% away from VWAP). Omitted/disabled bounds preserve legacy behavior.
+	MinDistance    float64 `json:"min_distance,omitempty"`
+	MaxDistance    float64 `json:"max_distance,omitempty"`
+	HasMinDistance bool    `json:"has_min_distance,omitempty"`
+	HasMaxDistance bool    `json:"has_max_distance,omitempty"`
 }
 
 // DTERange defines inclusive [Min, Max] days-to-expiration for a single leg.
@@ -228,11 +235,20 @@ func NormalizeSpec(spec StrategySpec) StrategySpec {
 			if f.Type == "orb" && f.WindowMin <= 0 {
 				f.WindowMin = 30
 			}
+			if f.Type == "intraday_momentum" && f.Metric == "rolling_return_pct" && f.WindowMin <= 0 {
+				f.WindowMin = 30
+			}
 			if f.Min != 0 {
 				f.HasMin = true
 			}
 			if f.Max != 0 {
 				f.HasMax = true
+			}
+			if f.MinDistance != 0 {
+				f.HasMinDistance = true
+			}
+			if f.MaxDistance != 0 {
+				f.HasMaxDistance = true
 			}
 			filters[i] = f
 		}
@@ -348,6 +364,9 @@ func ValidateSpec(spec StrategySpec) error {
 
 	// Validate Filters
 	for i, f := range spec.Filters {
+		if f.Type != "trend" && (f.HasMinDistance || f.HasMaxDistance || f.MinDistance != 0 || f.MaxDistance != 0) {
+			return fmt.Errorf("filters[%d]: min_distance/max_distance are only supported for trend filters", i)
+		}
 		switch f.Type {
 		case "orb":
 			if f.WindowMin <= 0 || f.WindowMin > 390 {
@@ -374,6 +393,12 @@ func ValidateSpec(spec StrategySpec) error {
 			default:
 				return fmt.Errorf("filters[%d]: invalid trend relation %q (expected above or below)", i, f.Relation)
 			}
+			if f.MinDistance < 0 || f.MaxDistance < 0 {
+				return fmt.Errorf("filters[%d]: trend min_distance/max_distance must be >= 0", i)
+			}
+			if f.HasMinDistance && f.HasMaxDistance && f.MinDistance > f.MaxDistance {
+				return fmt.Errorf("filters[%d]: trend min_distance > max_distance", i)
+			}
 		case "gap":
 			if !f.HasMin && !f.HasMax {
 				return fmt.Errorf("filters[%d]: gap filter requires min or max", i)
@@ -392,6 +417,25 @@ func ValidateSpec(spec StrategySpec) error {
 			}
 			if f.HasMin && f.HasMax && f.Min > f.Max {
 				return fmt.Errorf("filters[%d]: vol_regime min > max", i)
+			}
+		case "intraday_momentum":
+			switch f.Metric {
+			case "session_move_pct", "rolling_return_pct", "range_to_em":
+			default:
+				return fmt.Errorf("filters[%d]: invalid intraday_momentum metric %q (expected session_move_pct, rolling_return_pct, or range_to_em)", i, f.Metric)
+			}
+			if f.Metric == "rolling_return_pct" {
+				if f.WindowMin < 1 || f.WindowMin > 390 {
+					return fmt.Errorf("filters[%d]: intraday_momentum window_min must be 1..390 for rolling_return_pct", i)
+				}
+			} else if f.WindowMin < 0 || f.WindowMin > 390 {
+				return fmt.Errorf("filters[%d]: intraday_momentum window_min must be 0..390", i)
+			}
+			if !f.HasMin && !f.HasMax {
+				return fmt.Errorf("filters[%d]: intraday_momentum filter requires min or max", i)
+			}
+			if f.HasMin && f.HasMax && f.Min > f.Max {
+				return fmt.Errorf("filters[%d]: intraday_momentum min > max", i)
 			}
 		default:
 			return fmt.Errorf("filters[%d]: unsupported filter type %q", i, f.Type)

@@ -184,7 +184,7 @@ export const GLOSSARY = {
   market_filters: {
     title: 'Market Regime Filters',
     description:
-      'Composable pre-scan gates evaluated on the underlying before option evaluation: Opening Range Breakout (ORB), VWAP Trend, Overnight Gap %, and Volatility Regime (ATM IV / Expected Move %). Index symbols (e.g., XSP) have no trading volume and do not support volume-based VWAP filters.',
+      'Composable pre-scan gates evaluated on the underlying before option evaluation: Opening Range Breakout (ORB), VWAP Trend (with optional distance bounds from VWAP), Overnight Gap %, Volatility Regime (ATM IV / Expected Move %), and Intraday Momentum (open-to-now move, recent N-minute return, or realized range divided by expected move). Index symbols (e.g., XSP) have no trading volume and do not support volume-based VWAP filters.',
   },
   blackout_events: {
     title: 'Blackout Events',

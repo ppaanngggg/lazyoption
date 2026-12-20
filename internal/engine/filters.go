@@ -165,6 +165,114 @@ func (s *MarketSnapshot) GapPct() (float64, bool) {
 	return (openPx - s.PriorClose) / s.PriorClose, true
 }
 
+// SessionMovePct returns the intraday move from session open to current spot:
+// (spot - sessionOpen) / sessionOpen. Returns false when either value is unavailable.
+func (s *MarketSnapshot) SessionMovePct() (float64, bool) {
+	if s.Spot <= 0 {
+		return 0, false
+	}
+	openPx := s.SessionOpenPrice
+	if openPx <= 0 && len(s.CompletedBars) > 0 {
+		openPx = s.CompletedBars[0].Open
+	}
+	if openPx <= 0 {
+		return 0, false
+	}
+	return (s.Spot - openPx) / openPx, true
+}
+
+// RollingReturnPct returns the return from the close of the latest completed 1-minute bar
+// ending at or before (Now - windowMin minutes) to current spot. Returns false when there
+// are not enough completed bars to cover the requested window.
+func (s *MarketSnapshot) RollingReturnPct(windowMin int) (float64, bool) {
+	if windowMin <= 0 || s.Spot <= 0 || len(s.CompletedBars) == 0 {
+		return 0, false
+	}
+	cutoff := s.Now.Add(-time.Duration(windowMin) * time.Minute)
+	found := false
+	var refClose float64
+	var refTS time.Time
+	for _, b := range s.CompletedBars {
+		// Bars are start-labeled 1-minute intervals; only completed bars ending at or before cutoff qualify.
+		if b.Timestamp.Add(time.Minute).After(cutoff) {
+			continue
+		}
+		if b.Close <= 0 {
+			continue
+		}
+		if !found || b.Timestamp.After(refTS) {
+			found = true
+			refTS = b.Timestamp
+			refClose = b.Close
+		}
+	}
+	if !found || refClose <= 0 {
+		return 0, false
+	}
+	return (s.Spot - refClose) / refClose, true
+}
+
+// DistanceFromVWAP returns the absolute fractional distance between spot and today's VWAP:
+// |spot - vwap| / vwap. Returns false when VWAP is unavailable (e.g., index symbols).
+func (s *MarketSnapshot) DistanceFromVWAP() (float64, bool) {
+	if s.Spot <= 0 {
+		return 0, false
+	}
+	vwap, ok := s.VWAP()
+	if !ok || vwap <= 0 {
+		return 0, false
+	}
+	return math.Abs(s.Spot-vwap) / vwap, true
+}
+
+// RangeToExpectedMove returns the ratio of today's realized intraday range to the
+// dollar expected move: (sessionHigh - sessionLow) / (spot * expectedMovePct).
+// Returns false when intraday bars or the ATM straddle expected move are unavailable.
+func (s *MarketSnapshot) RangeToExpectedMove() (float64, bool) {
+	if s.Spot <= 0 || len(s.CompletedBars) == 0 {
+		return 0, false
+	}
+	_, emPct, ok := s.VolRegime()
+	if !ok || emPct <= 0 {
+		return 0, false
+	}
+	high := 0.0
+	low := math.MaxFloat64
+	for _, b := range s.CompletedBars {
+		if b.High <= 0 || b.Low <= 0 {
+			continue
+		}
+		if b.High > high {
+			high = b.High
+		}
+		if b.Low < low {
+			low = b.Low
+		}
+	}
+	if s.SessionOpenPrice > 0 {
+		if s.SessionOpenPrice > high {
+			high = s.SessionOpenPrice
+		}
+		if s.SessionOpenPrice < low {
+			low = s.SessionOpenPrice
+		}
+	}
+	if s.Spot > high {
+		high = s.Spot
+	}
+	if s.Spot < low {
+		low = s.Spot
+	}
+	if high <= 0 || low == math.MaxFloat64 || low <= 0 {
+		return 0, false
+	}
+	expectedMoveDollar := s.Spot * emPct
+	if expectedMoveDollar <= 0 {
+		return 0, false
+	}
+	return (high - low) / expectedMoveDollar, true
+}
+
 // VolRegime computes (and caches) nearest-expiration ATM IV and ATM straddle Expected Move %.
 func (s *MarketSnapshot) VolRegime() (atmIV, expectedMovePct float64, ok bool) {
 	if s.ivReady {
@@ -342,6 +450,39 @@ func EvaluateFilters(filters []FilterSpec, snap *MarketSnapshot) (bool, string) 
 			}
 			if f.Relation == "below" && snap.Spot >= ref {
 				return false, fmt.Sprintf("spot %.2f >= %s %.2f", snap.Spot, f.Indicator, ref)
+			}
+			if f.HasMinDistance || f.HasMaxDistance {
+				if ref <= 0 {
+					return false, fmt.Sprintf("trend %s unavailable", f.Indicator)
+				}
+				dist := math.Abs(snap.Spot-ref) / ref
+				if f.HasMinDistance && dist < f.MinDistance {
+					return false, fmt.Sprintf("%s distance %.4f < min %.4f", f.Indicator, dist, f.MinDistance)
+				}
+				if f.HasMaxDistance && dist > f.MaxDistance {
+					return false, fmt.Sprintf("%s distance %.4f > max %.4f", f.Indicator, dist, f.MaxDistance)
+				}
+			}
+
+		case "intraday_momentum":
+			var val float64
+			var ok bool
+			switch f.Metric {
+			case "session_move_pct":
+				val, ok = snap.SessionMovePct()
+			case "rolling_return_pct":
+				val, ok = snap.RollingReturnPct(f.WindowMin)
+			case "range_to_em":
+				val, ok = snap.RangeToExpectedMove()
+			}
+			if !ok {
+				return false, fmt.Sprintf("intraday_momentum %s unavailable", f.Metric)
+			}
+			if f.HasMin && val < f.Min {
+				return false, fmt.Sprintf("%s %.4f < min %.4f", f.Metric, val, f.Min)
+			}
+			if f.HasMax && val > f.Max {
+				return false, fmt.Sprintf("%s %.4f > max %.4f", f.Metric, val, f.Max)
 			}
 
 		case "gap":

@@ -418,9 +418,34 @@ export function validateStrategyForm(name: string, spec: StrategySpec): string |
     ) {
       return `VWAP trend filter is not supported for index symbol ${idxSym} (indices have no trading volume).`
     }
-    if ((f.type === 'gap' || f.type === 'vol_regime') && f.has_min && f.has_max) {
+    if (f.type === 'trend') {
+      const minDist = f.has_min_distance ? (f.min_distance ?? 0) : undefined
+      const maxDist = f.has_max_distance ? (f.max_distance ?? 0) : undefined
+      if ((minDist ?? 0) < 0 || (maxDist ?? 0) < 0) {
+        return `Filter #${i + 1} (VWAP): Distance bounds must be non-negative.`
+      }
+      if (minDist !== undefined && maxDist !== undefined && minDist > maxDist) {
+        return `Filter #${i + 1} (VWAP): Min distance (${minDist}) cannot exceed Max distance (${maxDist}).`
+      }
+    }
+    if (
+      (f.type === 'gap' || f.type === 'vol_regime' || f.type === 'intraday_momentum') &&
+      f.has_min &&
+      f.has_max
+    ) {
       if ((f.min ?? 0) > (f.max ?? 0)) {
         return `Filter #${i + 1}: Min (${f.min}) cannot exceed Max (${f.max}).`
+      }
+    }
+    if (f.type === 'intraday_momentum') {
+      if (!f.has_min && !f.has_max) {
+        return `Filter #${i + 1} (Intraday Momentum): Set at least one Min or Max bound.`
+      }
+      if (f.metric === 'rolling_return_pct') {
+        const win = f.window_min ?? 30
+        if (win < 1 || win > 390) {
+          return `Filter #${i + 1} (Intraday Momentum): Lookback window must be between 1 and 390 minutes.`
+        }
       }
     }
   }

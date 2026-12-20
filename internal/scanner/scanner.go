@@ -33,18 +33,22 @@ type AccountContext struct {
 
 // SymbolDiagnostic captures filter inputs and skip reasons for one (strategy, symbol) evaluation.
 type SymbolDiagnostic struct {
-	StrategyID  int64   `json:"strategy_id"`
-	Symbol      string  `json:"symbol"`
-	Spot        float64 `json:"spot,omitempty"`
-	SessionOpen float64 `json:"session_open,omitempty"`
-	PriorClose  float64 `json:"prior_close,omitempty"`
-	VWAP        float64 `json:"vwap,omitempty"`
-	ORBHigh     float64 `json:"orb_high,omitempty"`
-	ORBLow      float64 `json:"orb_low,omitempty"`
-	GapPct      float64 `json:"gap_pct,omitempty"`
-	ATMIV       float64 `json:"atm_iv,omitempty"`
-	SignalCount int     `json:"signal_count"`
-	SkipReason  string  `json:"skip_reason,omitempty"`
+	StrategyID       int64   `json:"strategy_id"`
+	Symbol           string  `json:"symbol"`
+	Spot             float64 `json:"spot,omitempty"`
+	SessionOpen      float64 `json:"session_open,omitempty"`
+	PriorClose       float64 `json:"prior_close,omitempty"`
+	VWAP             float64 `json:"vwap,omitempty"`
+	ORBHigh          float64 `json:"orb_high,omitempty"`
+	ORBLow           float64 `json:"orb_low,omitempty"`
+	GapPct           float64 `json:"gap_pct,omitempty"`
+	ATMIV            float64 `json:"atm_iv,omitempty"`
+	SessionMovePct   float64 `json:"session_move_pct,omitempty"`
+	RollingReturnPct float64 `json:"rolling_return_pct,omitempty"`
+	RangeToEM        float64 `json:"range_to_em,omitempty"`
+	VWAPDistPct      float64 `json:"vwap_dist_pct,omitempty"`
+	SignalCount      int     `json:"signal_count"`
+	SkipReason       string  `json:"skip_reason,omitempty"`
 }
 
 // ScanDiagnostics is serialized into scan_runs.diagnostics_json for live-vs-backtest auditing.
@@ -443,7 +447,7 @@ func (sc *Scanner) evaluateStrategy(
 			Symbol:     sym,
 			Spot:       quotes[sym],
 		}
-		needsORB, needsVWAP, needsGap, needsVol := filterRequirements(strat.Spec.Filters)
+		needsORB, needsVWAP, needsGap, needsVol, needsIntraday := filterRequirements(strat.Spec.Filters)
 		loc := scannerNYLocation()
 		nowET := now.In(loc)
 		openET := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 9, 30, 0, 0, loc)
@@ -491,7 +495,8 @@ func (sc *Scanner) evaluateStrategy(
 			}
 		}
 
-		needFallbackBars := (needsORB && !orbFromBroker) ||
+		needFallbackBars := needsIntraday ||
+			(needsORB && !orbFromBroker) ||
 			(needsVWAP && snapshotVWAP <= 0) ||
 			(needsGap && (priorClose <= 0 || sessionOpenPx <= 0))
 
@@ -557,6 +562,29 @@ func (sc *Scanner) evaluateStrategy(
 			}
 			if iv, _, ok := snap.VolRegime(); ok {
 				symDiag.ATMIV = iv
+			}
+			for _, f := range strat.Spec.Filters {
+				switch f.Type {
+				case "intraday_momentum":
+					switch f.Metric {
+					case "session_move_pct":
+						if v, ok := snap.SessionMovePct(); ok {
+							symDiag.SessionMovePct = v
+						}
+					case "rolling_return_pct":
+						if v, ok := snap.RollingReturnPct(f.WindowMin); ok {
+							symDiag.RollingReturnPct = v
+						}
+					case "range_to_em":
+						if v, ok := snap.RangeToExpectedMove(); ok {
+							symDiag.RangeToEM = v
+						}
+					}
+				case "trend":
+					if d, ok := snap.DistanceFromVWAP(); ok {
+						symDiag.VWAPDistPct = d
+					}
+				}
 			}
 		}
 
@@ -650,7 +678,7 @@ func (sc *Scanner) evaluateStrategy(
 	return out, diags, nil
 }
 
-func filterRequirements(filters []engine.FilterSpec) (needsORB, needsVWAP, needsGap, needsVol bool) {
+func filterRequirements(filters []engine.FilterSpec) (needsORB, needsVWAP, needsGap, needsVol, needsIntraday bool) {
 	for _, f := range filters {
 		switch f.Type {
 		case "orb":
@@ -661,9 +689,14 @@ func filterRequirements(filters []engine.FilterSpec) (needsORB, needsVWAP, needs
 			needsGap = true
 		case "vol_regime":
 			needsVol = true
+		case "intraday_momentum":
+			needsIntraday = true
+			if f.Metric == "range_to_em" {
+				needsVol = true
+			}
 		}
 	}
-	return needsORB, needsVWAP, needsGap, needsVol
+	return needsORB, needsVWAP, needsGap, needsVol, needsIntraday
 }
 
 func (sc *Scanner) resolvePriorClose(ctx context.Context, barProvider broker.IntradayBarProvider, sym string, nowET time.Time) float64 {

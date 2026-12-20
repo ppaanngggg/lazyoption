@@ -242,7 +242,7 @@ export interface ScheduleSpec {
   blackout_events?: string[]
 }
 
-export type FilterType = 'orb' | 'trend' | 'gap' | 'vol_regime'
+export type FilterType = 'orb' | 'trend' | 'gap' | 'vol_regime' | 'intraday_momentum'
 
 export interface FilterSpec {
   type: FilterType
@@ -250,11 +250,21 @@ export interface FilterSpec {
   mode?: 'breakout_up' | 'breakout_down' | 'inside_range' | string
   indicator?: 'vwap' | string
   relation?: 'above' | 'below' | string
-  metric?: 'atm_iv' | 'expected_move_pct' | string
+  metric?:
+    | 'atm_iv'
+    | 'expected_move_pct'
+    | 'session_move_pct'
+    | 'rolling_return_pct'
+    | 'range_to_em'
+    | string
   min?: number
   max?: number
   has_min?: boolean
   has_max?: boolean
+  min_distance?: number
+  max_distance?: number
+  has_min_distance?: boolean
+  has_max_distance?: boolean
 }
 
 export interface DTERange {

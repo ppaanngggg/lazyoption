@@ -25,7 +25,7 @@ export const FILTER_TYPE_META: Record<FilterType, FilterTypeMeta> = {
     label: 'VWAP Trend',
     title: 'Intraday Trend',
     description:
-      'Checks whether the underlying spot price is strictly above or below today’s cumulative intraday VWAP.',
+      'Checks whether the underlying spot price is strictly above or below today’s cumulative intraday VWAP, with optional min/max distance bounds from VWAP.',
   },
   gap: {
     label: 'Overnight Gap %',
@@ -38,6 +38,12 @@ export const FILTER_TYPE_META: Record<FilterType, FilterTypeMeta> = {
     title: 'Volatility Regime',
     description:
       'Filters by nearest-expiration ATM Implied Volatility or ATM Straddle Expected Move %.',
+  },
+  intraday_momentum: {
+    label: 'Intraday Momentum',
+    title: 'Intraday Momentum',
+    description:
+      'Filters by today’s open-to-now move, recent N-minute return, or realized session range divided by the expected move.',
   },
 }
 
@@ -131,7 +137,22 @@ export function formatFilterChip(f: FilterSpec): string {
     return `ORB ${f.window_min || 15}m ${modeLabel}`.trim()
   }
   if (f.type === 'trend') {
-    return `${f.relation === 'below' ? 'Below' : 'Above'} VWAP`
+    const base = `${f.relation === 'below' ? 'Below' : 'Above'} VWAP`
+    const dist: string[] = []
+    if (f.has_min_distance) dist.push(`≥${((f.min_distance ?? 0) * 100).toFixed(2)}%`)
+    if (f.has_max_distance) dist.push(`≤${((f.max_distance ?? 0) * 100).toFixed(2)}%`)
+    return dist.length > 0 ? `${base} (dist ${dist.join(' & ')})` : base
+  }
+  if (f.type === 'intraday_momentum') {
+    let label = 'Day Move'
+    if (f.metric === 'rolling_return_pct') label = `Roll ${f.window_min || 30}m`
+    else if (f.metric === 'range_to_em') label = 'Range/EM'
+    const isRatio = f.metric === 'range_to_em'
+    const fmt = (v: number) => (isRatio ? `${v.toFixed(2)}x` : `${(v * 100).toFixed(2)}%`)
+    const parts: string[] = []
+    if (f.has_min) parts.push(`≥${fmt(f.min ?? 0)}`)
+    if (f.has_max) parts.push(`≤${fmt(f.max ?? 0)}`)
+    return `${label} ${parts.join(' & ') || 'Any'}`
   }
   if (f.type === 'gap') {
     const parts: string[] = []
