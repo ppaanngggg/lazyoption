@@ -1913,6 +1913,9 @@ func (e *Executor) currentCloseOrderContracts(
 }
 
 func applyCloseOrderContractSnapshot(leg *store.SignalLegRecord, c broker.OptionContract) {
+	if math.IsNaN(c.Bid) || math.IsNaN(c.Ask) || math.IsInf(c.Bid, 0) || math.IsInf(c.Ask, 0) {
+		return
+	}
 	if c.Bid < 0 || c.Ask < 0 || c.Bid > c.Ask {
 		return
 	}
@@ -1939,11 +1942,9 @@ func applyCloseOrderContractSnapshot(leg *store.SignalLegRecord, c broker.Option
 	if c.MinPriceIncrement > 0 {
 		leg.MinPriceIncrement = c.MinPriceIncrement
 	}
-	if c.Greeks.Delta != 0 || c.Greeks.MidIV != 0 {
-		leg.Delta = c.Greeks.Delta
-		leg.Theta = c.Greeks.Theta
-		leg.IV = c.Greeks.MidIV
-	}
+	leg.Delta = c.Greeks.Delta
+	leg.Theta = c.Greeks.Theta
+	leg.IV = c.Greeks.MidIV
 }
 
 func (e *Executor) submitCloseTradeGroupLocked(
@@ -2003,13 +2004,20 @@ func (e *Executor) submitCloseTradeGroupLocked(
 			OptionSymbol: l.ContractSymbol,
 			Quantity:     legQty * qty,
 		})
-		lCopy := l
-		lCopy.Action = closeAction
-		orderLegs = append(orderLegs, lCopy)
+		orderLegs = append(orderLegs, store.SignalLegRecord{
+			LegIndex:          l.LegIndex,
+			Action:            closeAction,
+			OptionType:        l.OptionType,
+			ContractSymbol:    l.ContractSymbol,
+			Strike:            l.Strike,
+			Expiration:        l.Expiration,
+			Quantity:          l.Quantity,
+			MinPriceIncrement: l.MinPriceIncrement,
+		})
 	}
 
-	// Refresh close order leg quotes/Greeks from the current quote book, falling back to the
-	// opening trade-group snapshot only when current market data is unavailable.
+	// Populate close order leg quotes/Greeks from the current quote book only; leave snapshot
+	// fields zeroed when current market data is unavailable so opening quotes never leak in.
 	if currentContracts := e.currentCloseOrderContracts(ctx, tg, creds, client, now); len(currentContracts) > 0 {
 		for i := range orderLegs {
 			if c, ok := currentContracts[normalizeOCCContract(orderLegs[i].ContractSymbol)]; ok {

@@ -102,3 +102,64 @@ func TestComputeTradeGroupCloseCostRejectsCrossedQuote(t *testing.T) {
 		t.Fatal("expected crossed quote to be rejected as unavailable")
 	}
 }
+
+func TestApplyCloseOrderContractSnapshot_ClearsStaleGreeks(t *testing.T) {
+	leg := store.SignalLegRecord{
+		Action: "buy_to_close", OptionType: "put", ContractSymbol: "SPY261218P00500000", Strike: 500,
+		Expiration: "2026-12-18", Quantity: 1,
+		Bid: 3.00, Ask: 3.10, Mid: 3.05, Delta: -0.90, Theta: -0.50, IV: 0.90,
+		OpenInterest: 100, Volume: 50, SpreadPct: 0.03,
+	}
+	applyCloseOrderContractSnapshot(&leg, broker.OptionContract{
+		Symbol: "SPY261218P00500000", Bid: 0.01, Ask: 0.02, OpenInterest: 120, Volume: 80,
+		// Greeks intentionally zero (e.g. missing spot or zero IV on deep OTM wing).
+	})
+	if math.Abs(leg.Bid-0.01) > 1e-9 || math.Abs(leg.Ask-0.02) > 1e-9 {
+		t.Fatalf("expected updated quotes 0.01/0.02, got %.4f/%.4f", leg.Bid, leg.Ask)
+	}
+	if leg.Delta != 0 || leg.Theta != 0 || leg.IV != 0 {
+		t.Fatalf("expected zeroed Greeks when current snapshot has none, got delta=%.4f theta=%.4f iv=%.4f", leg.Delta, leg.Theta, leg.IV)
+	}
+}
+
+func TestCloseOrderLegsClearOpeningSnapshotWhenQuoteUnavailable(t *testing.T) {
+	ctx := context.Background()
+	st, exec, mock, nowPtr := setupSupervisorTest(t, false)
+	*nowPtr = time.Date(2026, 12, 9, 16, 0, 0, 0, time.UTC)
+
+	const expiry = "2026-12-18"
+	const contract = "SPY261218P00500000"
+	tg, err := st.CreateTradeGroup(store.TradeGroupRecord{
+		Symbol: "SPY", Structure: "csp", Expiration: expiry,
+		OpenQuantity: 1, RemainingQuantity: 1, EntryCredit: 1.00, Status: "open",
+		Legs: []store.SignalLegRecord{{
+			LegIndex: 0, Action: "sell", OptionType: "put", ContractSymbol: contract, Strike: 500,
+			Expiration: expiry, Quantity: 1, MinPriceIncrement: 0.05,
+			Bid: 3.00, Ask: 3.10, Mid: 3.05, Delta: -0.90, Theta: -0.50, IV: 0.90,
+			OpenInterest: 12, Volume: 34, SpreadPct: 0.032,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("CreateTradeGroup: %v", err)
+	}
+	// No option chain / quote available for contract.
+	mock.positions = []broker.Position{{Symbol: contract, Quantity: -1}}
+	mock.chains = map[string][]broker.OptionContract{}
+
+	ord, err := exec.CloseTradeGroup(ctx, tg.ID, CloseTradeGroupOptions{
+		Quantity: 1, OrderType: "market", TriggerSource: "manual",
+	})
+	if err != nil {
+		t.Fatalf("CloseTradeGroup: %v", err)
+	}
+	if len(ord.Legs) != 1 {
+		t.Fatalf("expected 1 leg, got %d", len(ord.Legs))
+	}
+	leg := ord.Legs[0]
+	if leg.Action != "buy_to_close" || leg.ContractSymbol != contract || leg.Strike != 500 || leg.Expiration != expiry || leg.Quantity != 1 {
+		t.Fatalf("identity fields damaged: %+v", leg)
+	}
+	if leg.Bid != 0 || leg.Ask != 0 || leg.Mid != 0 || leg.SpreadPct != 0 || leg.OpenInterest != 0 || leg.Volume != 0 || leg.Delta != 0 || leg.Theta != 0 || leg.IV != 0 {
+		t.Fatalf("stale opening snapshot leaked onto close order leg: %+v", leg)
+	}
+}
