@@ -491,3 +491,301 @@ func TestAlpacaClient_GetOptionChain_SkipsUntradableContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestAlpacaClient_SPXW_QueriesSPXAndFiltersRoot(t *testing.T) {
+	loc := alpacaNYLocation()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	expDate := "2026-12-17"
+	expClose := time.Date(2026, 12, 17, 16, 0, 0, 0, loc)
+	expDay, _ := time.ParseInLocation("2006-01-02", expDate, loc)
+
+	var (
+		mu                  sync.Mutex
+		stockSnapshotCalls  int
+		contractsCalls      int
+		fullChainCalls      int
+		specificSnapCalls   int
+		lastSpecificSymbols []string
+		simSpot             = 6962.50
+	)
+
+	makeQuote := func(optType string, strike, spot, tYears float64) (float64, float64) {
+		expRT := math.Exp(engine.DefaultRiskFreeRate * tYears)
+		diff := (spot - strike) / expRT
+		tv := 5.00
+		var mid float64
+		if optType == "call" {
+			if diff < 0 {
+				mid = tv
+			} else {
+				mid = tv + diff
+			}
+		} else {
+			if diff > 0 {
+				mid = tv
+			} else {
+				mid = tv - diff
+			}
+		}
+		return math.Round((mid-0.10)*100) / 100, math.Round((mid+0.10)*100) / 100
+	}
+
+	tradingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v2/options/contracts" {
+			t.Fatalf("unexpected trading request: %s %s", r.Method, r.URL.String())
+		}
+		undParam := r.URL.Query().Get("underlying_symbols")
+		rootParam := r.URL.Query().Get("root_symbol")
+		if undParam != "SPX" || rootParam != "SPXW" {
+			t.Errorf("expected underlying_symbols=SPX&root_symbol=SPXW, got underlying_symbols=%q root_symbol=%q", undParam, rootParam)
+			_, _ = w.Write([]byte(`{"option_contracts":[],"next_page_token":null}`))
+			return
+		}
+
+		mu.Lock()
+		contractsCalls++
+		mu.Unlock()
+
+		ppFalse := false
+		type item struct {
+			Symbol           string `json:"symbol"`
+			UnderlyingSymbol string `json:"underlying_symbol"`
+			RootSymbol       string `json:"root_symbol,omitempty"`
+			Type             string `json:"type"`
+			StrikePrice      string `json:"strike_price"`
+			ExpirationDate   string `json:"expiration_date"`
+			PPInd            *bool  `json:"ppind,omitempty"`
+		}
+		if r.URL.Query().Get("expiration_date") == "" {
+			list := []item{
+				{Symbol: formatCompactOCC("SPXW", expDay, "C", 6960), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", ExpirationDate: expDate, PPInd: &ppFalse},
+				{Symbol: "SPX261218C06960000", UnderlyingSymbol: "SPX", RootSymbol: "SPX", ExpirationDate: "2026-12-18"},
+				{Symbol: "SPXO261219C06960000", UnderlyingSymbol: "SPX", RootSymbol: "SPXO", ExpirationDate: "2026-12-19"},
+				// Empty root_symbol fallback: must be filtered out by OCC root prefix "SPX".
+				{Symbol: "SPX261224C06960000", UnderlyingSymbol: "SPX", ExpirationDate: "2026-12-24"},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"option_contracts": list, "next_page_token": nil})
+			return
+		}
+
+		list := []item{
+			{Symbol: formatCompactOCC("SPXW", expDay, "C", 6960), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", Type: "call", StrikePrice: "6960.00", ExpirationDate: expDate, PPInd: &ppFalse},
+			{Symbol: formatCompactOCC("SPXW", expDay, "P", 6960), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", Type: "put", StrikePrice: "6960.00", ExpirationDate: expDate, PPInd: &ppFalse},
+			{Symbol: formatCompactOCC("SPXW", expDay, "C", 6965), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", Type: "call", StrikePrice: "6965.00", ExpirationDate: expDate, PPInd: &ppFalse},
+			{Symbol: formatCompactOCC("SPXW", expDay, "P", 6965), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", Type: "put", StrikePrice: "6965.00", ExpirationDate: expDate, PPInd: &ppFalse},
+			// Non-SPXW contracts returned by server must be post-filtered out.
+			{Symbol: "SPX261217C06960000", UnderlyingSymbol: "SPX", RootSymbol: "SPX", Type: "call", StrikePrice: "6960.00", ExpirationDate: expDate},
+			{Symbol: "SPXO261217P06960000", UnderlyingSymbol: "SPX", RootSymbol: "SPXO", Type: "put", StrikePrice: "6960.00", ExpirationDate: expDate},
+			{Symbol: "SPX261217P06965000", UnderlyingSymbol: "SPX", Type: "put", StrikePrice: "6965.00", ExpirationDate: expDate},
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"option_contracts": list, "next_page_token": nil})
+	}))
+	defer tradingSrv.Close()
+
+	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v2/stocks/snapshots":
+			mu.Lock()
+			stockSnapshotCalls++
+			mu.Unlock()
+			t.Errorf("MUST NOT call /v2/stocks/snapshots for SPXW")
+			w.WriteHeader(http.StatusNotFound)
+		case r.URL.Path == "/v1beta1/options/snapshots/SPXW":
+			t.Errorf("MUST query /v1beta1/options/snapshots/SPX, not /SPXW")
+			w.WriteHeader(http.StatusNotFound)
+		case r.URL.Path == "/v1beta1/options/snapshots/SPX":
+			if got := r.URL.Query().Get("root_symbol"); got != "" {
+				t.Errorf("MUST NOT send undocumented root_symbol query param to /v1beta1/options/snapshots/SPX, got %q", got)
+			}
+			mu.Lock()
+			fullChainCalls++
+			curSpot := simSpot
+			curNow := now
+			mu.Unlock()
+
+			tYears := math.Max(0, expClose.Sub(curNow).Seconds()) / (365.0 * 86400.0)
+			snaps := make(map[string]any)
+			for _, k := range []float64{6960, 6965} {
+				cb, ca := makeQuote("call", k, curSpot, tYears)
+				pb, pa := makeQuote("put", k, curSpot, tYears)
+				snaps[formatCompactOCC("SPXW", expDay, "C", k)] = map[string]any{"latestQuote": map[string]any{"bp": cb, "ap": ca}}
+				snaps[formatCompactOCC("SPXW", expDay, "P", k)] = map[string]any{"latestQuote": map[string]any{"bp": pb, "ap": pa}}
+			}
+			// Skewed non-SPXW snapshot must be filtered out and never affect parity spot.
+			snaps["SPX261217C06960000"] = map[string]any{"latestQuote": map[string]any{"bp": 90.0, "ap": 91.0}}
+			snaps["SPX261217P06960000"] = map[string]any{"latestQuote": map[string]any{"bp": 1.0, "ap": 1.2}}
+			_ = json.NewEncoder(w).Encode(map[string]any{"snapshots": snaps, "next_page_token": nil})
+		case r.URL.Path == "/v1beta1/options/snapshots":
+			syms := strings.Split(r.URL.Query().Get("symbols"), ",")
+			sort.Strings(syms)
+			mu.Lock()
+			specificSnapCalls++
+			lastSpecificSymbols = syms
+			curSpot := simSpot
+			curNow := now
+			mu.Unlock()
+
+			tYears := math.Max(0, expClose.Sub(curNow).Seconds()) / (365.0 * 86400.0)
+			snaps := make(map[string]any)
+			for _, occ := range syms {
+				_, _, optType, strike, err := parseOCCSymbol(occ)
+				if err != nil {
+					t.Fatalf("bad OCC symbol %q: %v", occ, err)
+				}
+				b, a := makeQuote(optType, strike, curSpot, tYears)
+				snaps[occ] = map[string]any{"latestQuote": map[string]any{"bp": b, "ap": a}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"snapshots": snaps, "next_page_token": nil})
+		default:
+			t.Fatalf("unexpected data request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	defer dataSrv.Close()
+
+	c := NewClientWithBaseURLs(tradingSrv.URL, dataSrv.URL, "PK", "SEC", nil)
+	c.nowFunc = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	ctx := context.Background()
+
+	// 1. GetExpirations("SPXW") returns only SPXW expiration.
+	exps, err := c.GetExpirations(ctx, "SPXW")
+	if err != nil {
+		t.Fatalf("GetExpirations(SPXW): %v", err)
+	}
+	if len(exps) != 1 || exps[0] != expDate {
+		t.Fatalf("GetExpirations(SPXW) = %v, want [%s]", exps, expDate)
+	}
+
+	// 2. Cold-start GetUnderlyingSnapshots("SPXW") queries SPX snapshot path and computes ~6962.50.
+	snaps, err := c.GetUnderlyingSnapshots(ctx, []string{"SPXW"})
+	if err != nil {
+		t.Fatalf("cold-start GetUnderlyingSnapshots(SPXW): %v", err)
+	}
+	if math.Abs(snaps["SPXW"].Price-6962.50) > 1e-2 {
+		t.Fatalf("cold-start SPXW price = %.4f, want ~6962.50", snaps["SPXW"].Price)
+	}
+
+	// 3. Hot-path after TTL expiry requests 4 SPXW OCC symbols at strikes 6960 & 6965.
+	mu.Lock()
+	now = now.Add(6 * time.Second)
+	simSpot = 6963.10
+	mu.Unlock()
+	snapsHot, err := c.GetUnderlyingSnapshots(ctx, []string{"SPXW"})
+	if err != nil {
+		t.Fatalf("hot-path GetUnderlyingSnapshots(SPXW): %v", err)
+	}
+	if math.Abs(snapsHot["SPXW"].Price-6963.10) > 1e-2 {
+		t.Fatalf("hot-path SPXW price = %.4f, want ~6963.10", snapsHot["SPXW"].Price)
+	}
+	wantFour := []string{
+		"SPXW261217C06960000",
+		"SPXW261217C06965000",
+		"SPXW261217P06960000",
+		"SPXW261217P06965000",
+	}
+	mu.Lock()
+	if stockSnapshotCalls != 0 || contractsCalls != 2 || fullChainCalls != 1 || specificSnapCalls != 1 {
+		t.Fatalf("calls mismatch: stock=%d contracts=%d fullChain=%d specific=%d", stockSnapshotCalls, contractsCalls, fullChainCalls, specificSnapCalls)
+	}
+	if len(lastSpecificSymbols) != 4 {
+		t.Fatalf("hot-path symbols = %v, want %v", lastSpecificSymbols, wantFour)
+	}
+	for i := range wantFour {
+		if lastSpecificSymbols[i] != wantFour[i] {
+			t.Fatalf("hot-path symbols = %v, want %v", lastSpecificSymbols, wantFour)
+		}
+	}
+	mu.Unlock()
+
+	// 4. GetOptionChain("SPXW", expDate) keeps only SPXW contracts with Underlying=="SPXW" and penny metadata keyed to SPXW.
+	chain, err := c.GetOptionChain(ctx, "SPXW", expDate)
+	if err != nil {
+		t.Fatalf("GetOptionChain(SPXW): %v", err)
+	}
+	if len(chain) != 4 {
+		t.Fatalf("GetOptionChain(SPXW) len = %d, want 4: %+v", len(chain), chain)
+	}
+	for _, ct := range chain {
+		if !strings.HasPrefix(ct.Symbol, "SPXW") {
+			t.Errorf("unexpected non-SPXW contract %q in SPXW chain", ct.Symbol)
+		}
+		if ct.Underlying != "SPXW" {
+			t.Errorf("contract %s Underlying = %q, want %q", ct.Symbol, ct.Underlying, "SPXW")
+		}
+	}
+	if isPenny, ok := c.IsPennyProgram("SPXW"); !ok || isPenny {
+		t.Fatalf("IsPennyProgram(SPXW) = (%v, %v), want (false, true)", isPenny, ok)
+	}
+}
+
+func TestAlpacaClient_SPX_FiltersOutSPXWRoot(t *testing.T) {
+	loc := alpacaNYLocation()
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+
+	tradingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("underlying_symbols") != "SPX" || r.URL.Query().Get("root_symbol") != "SPX" {
+			t.Errorf("expected underlying_symbols=SPX&root_symbol=SPX, got %s", r.URL.RawQuery)
+			_, _ = w.Write([]byte(`{"option_contracts":[],"next_page_token":null}`))
+			return
+		}
+		if r.URL.Query().Get("expiration_date") == "" {
+			_, _ = w.Write([]byte(`{
+				"option_contracts": [
+					{"symbol":"SPX261218C06960000","underlying_symbol":"SPX","root_symbol":"SPX","expiration_date":"2026-12-18"},
+					{"symbol":"SPXW261217C06960000","underlying_symbol":"SPX","root_symbol":"SPXW","expiration_date":"2026-12-17"}
+				],
+				"next_page_token": null
+			}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"option_contracts": [
+				{"symbol":"SPX261218C06960000","underlying_symbol":"SPX","root_symbol":"SPX","type":"call","strike_price":"6960.00","expiration_date":"2026-12-18"},
+				{"symbol":"SPXW261218C06960000","underlying_symbol":"SPX","root_symbol":"SPXW","type":"call","strike_price":"6960.00","expiration_date":"2026-12-18"}
+			],
+			"next_page_token": null
+		}`))
+	}))
+	defer tradingSrv.Close()
+
+	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v1beta1/options/snapshots/SPX" {
+			t.Fatalf("unexpected data request: %s", r.URL.String())
+		}
+		_, _ = w.Write([]byte(`{
+			"snapshots": {
+				"SPX261218C06960000": {"latestQuote": {"bp": 10.0, "ap": 10.5}},
+				"SPXW261218C06960000": {"latestQuote": {"bp": 12.0, "ap": 12.5}}
+			},
+			"next_page_token": null
+		}`))
+	}))
+	defer dataSrv.Close()
+
+	c := NewClientWithBaseURLs(tradingSrv.URL, dataSrv.URL, "PK", "SEC", nil)
+	c.nowFunc = func() time.Time { return now }
+	ctx := context.Background()
+
+	exps, err := c.GetExpirations(ctx, "SPX")
+	if err != nil {
+		t.Fatalf("GetExpirations(SPX): %v", err)
+	}
+	if len(exps) != 1 || exps[0] != "2026-12-18" {
+		t.Fatalf("GetExpirations(SPX) = %v, want [2026-12-18]", exps)
+	}
+
+	chain, err := c.GetOptionChain(ctx, "SPX", "2026-12-18")
+	if err != nil {
+		t.Fatalf("GetOptionChain(SPX): %v", err)
+	}
+	if len(chain) != 1 || chain[0].Symbol != "SPX261218C06960000" || chain[0].Underlying != "SPX" {
+		t.Fatalf("GetOptionChain(SPX) = %+v, want single SPX261218C06960000 with Underlying=SPX", chain)
+	}
+}

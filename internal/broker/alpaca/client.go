@@ -686,6 +686,7 @@ func extractStockPrice(snap stockSnapshot) float64 {
 type alpacaOptionContract struct {
 	Symbol           string `json:"symbol"`
 	UnderlyingSymbol string `json:"underlying_symbol"`
+	RootSymbol       string `json:"root_symbol"`
 	Type             string `json:"type"`
 	StrikePrice      string `json:"strike_price"`
 	ExpirationDate   string `json:"expiration_date"`
@@ -693,6 +694,21 @@ type alpacaOptionContract struct {
 	ClosePrice       string `json:"close_price"`
 	PPInd            *bool  `json:"ppind,omitempty"`
 	Tradable         *bool  `json:"tradable,omitempty"`
+}
+
+func matchesOptionRoot(ct alpacaOptionContract, wantRoot string) bool {
+	if wantRoot == "" {
+		return true
+	}
+	if root := strings.ToUpper(strings.TrimSpace(ct.RootSymbol)); root != "" {
+		return root == wantRoot
+	}
+	if occ := normalizeOCCSymbol(ct.Symbol); occ != "" {
+		if parsedRoot, _, _, _, err := parseOCCSymbol(occ); err == nil && parsedRoot != "" {
+			return parsedRoot == wantRoot
+		}
+	}
+	return true
 }
 
 type optionContractsResponse struct {
@@ -856,6 +872,7 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 		}
 
 		out := make([]broker.OptionContract, 0, len(contracts))
+		_, rootFilter := domain.OptionQueryTarget(sym)
 		ppKnownByUnd := make(map[string]bool)
 		ppTrueByUnd := make(map[string]bool)
 		for _, ct := range contracts {
@@ -867,7 +884,7 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 				continue
 			}
 			underlying := strings.ToUpper(strings.TrimSpace(ct.UnderlyingSymbol))
-			if underlying == "" {
+			if rootFilter != "" || underlying == "" {
 				underlying = sym
 			}
 			var isPenny bool
@@ -1306,11 +1323,15 @@ func (c *Client) fetchStockBars(ctx context.Context, symbol string, start, end t
 }
 
 func (c *Client) fetchOptionContracts(ctx context.Context, symbol, exactExp, expGTE, expLTE string) ([]alpacaOptionContract, error) {
+	apiUnd, rootFilter := domain.OptionQueryTarget(symbol)
 	var all []alpacaOptionContract
 	pageToken := ""
 	for page := 0; page < maxOptionPages; page++ {
 		q := url.Values{}
-		q.Set("underlying_symbols", symbol)
+		q.Set("underlying_symbols", apiUnd)
+		if rootFilter != "" {
+			q.Set("root_symbol", rootFilter)
+		}
 		q.Set("status", "active")
 		q.Set("limit", "10000")
 		if exactExp != "" {
@@ -1335,7 +1356,11 @@ func (c *Client) fetchOptionContracts(ctx context.Context, symbol, exactExp, exp
 		if err := json.Unmarshal(raw, &resp); err != nil {
 			return nil, fmt.Errorf("decode alpaca option contracts: %w", err)
 		}
-		all = append(all, resp.OptionContracts...)
+		for _, ct := range resp.OptionContracts {
+			if matchesOptionRoot(ct, rootFilter) {
+				all = append(all, ct)
+			}
+		}
 		if resp.NextPageToken == nil || strings.TrimSpace(*resp.NextPageToken) == "" {
 			break
 		}
@@ -1345,6 +1370,7 @@ func (c *Client) fetchOptionContracts(ctx context.Context, symbol, exactExp, exp
 }
 
 func (c *Client) fetchOptionSnapshots(ctx context.Context, symbol, exactExp string) (map[string]optionSnapshot, error) {
+	apiUnd, rootFilter := domain.OptionQueryTarget(symbol)
 	out := make(map[string]optionSnapshot)
 	pageToken := ""
 	for page := 0; page < maxOptionPages; page++ {
@@ -1357,7 +1383,7 @@ func (c *Client) fetchOptionSnapshots(ctx context.Context, symbol, exactExp stri
 			q.Set("page_token", pageToken)
 		}
 
-		endpoint := fmt.Sprintf("%s/v1beta1/options/snapshots/%s?%s", c.dataBaseURL, url.PathEscape(symbol), q.Encode())
+		endpoint := fmt.Sprintf("%s/v1beta1/options/snapshots/%s?%s", c.dataBaseURL, url.PathEscape(apiUnd), q.Encode())
 		raw, err := c.doDataRequest(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, err
@@ -1368,9 +1394,15 @@ func (c *Client) fetchOptionSnapshots(ctx context.Context, symbol, exactExp stri
 		}
 		for k, v := range resp.Snapshots {
 			norm := normalizeOCCSymbol(k)
-			if norm != "" {
-				out[norm] = v
+			if norm == "" {
+				continue
 			}
+			if rootFilter != "" {
+				if parsedRoot, _, _, _, pErr := parseOCCSymbol(norm); pErr == nil && parsedRoot != "" && parsedRoot != rootFilter {
+					continue
+				}
+			}
+			out[norm] = v
 		}
 		if resp.NextPageToken == nil || strings.TrimSpace(*resp.NextPageToken) == "" {
 			break

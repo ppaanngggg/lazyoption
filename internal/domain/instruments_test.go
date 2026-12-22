@@ -46,12 +46,14 @@ func TestLookupInstrument(t *testing.T) {
 			input:  "SPX",
 			wantOK: true,
 			wantMeta: InstrumentMeta{
-				Symbol:          "SPX",
-				IsIndex:         true,
-				CashSettled:     true,
-				European:        true,
-				SettlementStyle: "AM",
-				StrikeStep:      5.0,
+				Symbol:           "SPX",
+				IsIndex:          true,
+				CashSettled:      true,
+				European:         true,
+				SettlementStyle:  "AM",
+				StrikeStep:       5.0,
+				OptionUnderlying: "SPX",
+				OptionRoot:       "SPX",
 			},
 			wantIndex: true,
 			wantCash:  true,
@@ -68,6 +70,8 @@ func TestLookupInstrument(t *testing.T) {
 				StrikeStep:            5.0,
 				SettlementCloseSeries: "SP500",
 				SettlementCloseScale:  1.0,
+				OptionUnderlying:      "SPX",
+				OptionRoot:            "SPXW",
 			},
 			wantIndex: true,
 			wantCash:  true,
@@ -133,5 +137,26 @@ func TestSettlementCloseMapping(t *testing.T) {
 	syms := PMIndexSymbolsForSeries("sp500")
 	if len(syms) != 2 || syms[0] != "SPXW" || syms[1] != "XSP" {
 		t.Fatalf("PMIndexSymbolsForSeries(sp500) = %v, want [SPXW XSP]", syms)
+	}
+}
+
+func TestOptionQueryTarget(t *testing.T) {
+	tests := []struct {
+		sym      string
+		wantUnd  string
+		wantRoot string
+	}{
+		{"SPXW", "SPX", "SPXW"},
+		{"  spxw ", "SPX", "SPXW"},
+		{"SPX", "SPX", "SPX"},
+		{"XSP", "XSP", ""},
+		{"SPY", "SPY", ""},
+		{"", "", ""},
+	}
+	for _, tc := range tests {
+		und, root := OptionQueryTarget(tc.sym)
+		if und != tc.wantUnd || root != tc.wantRoot {
+			t.Errorf("OptionQueryTarget(%q) = (%q, %q), want (%q, %q)", tc.sym, und, root, tc.wantUnd, tc.wantRoot)
+		}
 	}
 }

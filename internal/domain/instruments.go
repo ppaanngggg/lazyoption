@@ -15,6 +15,8 @@ type InstrumentMeta struct {
 	StrikeStep            float64 // 1.0 for XSP, 5.0 for SPX/SPXW
 	SettlementCloseSeries string  // Canonical daily close series ID (e.g. "SP500"), empty if none or AM-settled
 	SettlementCloseScale  float64 // Multiplier applied to series close (0.1 for XSP, 1.0 for SPXW)
+	OptionUnderlying      string  // Underlying symbol for broker/market-data option queries (e.g. "SPX" for SPXW; empty defaults to Symbol)
+	OptionRoot            string  // Specific OCC root symbol filter when OptionUnderlying hosts multiple roots (e.g. "SPXW", "SPX")
 }
 
 var knownInstruments = map[string]InstrumentMeta{
@@ -29,12 +31,14 @@ var knownInstruments = map[string]InstrumentMeta{
 		SettlementCloseScale:  0.1,
 	},
 	"SPX": {
-		Symbol:          "SPX",
-		IsIndex:         true,
-		CashSettled:     true,
-		European:        true,
-		SettlementStyle: "AM",
-		StrikeStep:      5.0,
+		Symbol:           "SPX",
+		IsIndex:          true,
+		CashSettled:      true,
+		European:         true,
+		SettlementStyle:  "AM",
+		StrikeStep:       5.0,
+		OptionUnderlying: "SPX",
+		OptionRoot:       "SPX",
 	},
 	"SPXW": {
 		Symbol:                "SPXW",
@@ -45,6 +49,8 @@ var knownInstruments = map[string]InstrumentMeta{
 		StrikeStep:            5.0,
 		SettlementCloseSeries: "SP500",
 		SettlementCloseScale:  1.0,
+		OptionUnderlying:      "SPX",
+		OptionRoot:            "SPXW",
 	},
 }
 
@@ -65,6 +71,25 @@ func IsIndexSymbol(symbol string) bool {
 func IsCashSettledIndex(symbol string) bool {
 	meta, ok := LookupInstrument(symbol)
 	return ok && meta.IsIndex && meta.CashSettled
+}
+
+// OptionQueryTarget returns the underlying symbol to pass to broker/market-data
+// option chain/contract endpoints and the optional OCC root_symbol filter.
+// For example, "SPXW" -> ("SPX", "SPXW"), "SPX" -> ("SPX", "SPX"), "XSP" -> ("XSP", "").
+func OptionQueryTarget(symbol string) (underlying, rootFilter string) {
+	norm := strings.ToUpper(strings.TrimSpace(symbol))
+	if norm == "" {
+		return "", ""
+	}
+	meta, ok := knownInstruments[norm]
+	if !ok {
+		return norm, ""
+	}
+	underlying = strings.ToUpper(strings.TrimSpace(meta.OptionUnderlying))
+	if underlying == "" {
+		underlying = meta.Symbol
+	}
+	return underlying, strings.ToUpper(strings.TrimSpace(meta.OptionRoot))
 }
 
 // SettlementCloseMapping returns the canonical official daily close series ID and scale factor
