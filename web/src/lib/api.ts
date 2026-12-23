@@ -12,6 +12,12 @@ export interface BrokerAccountSummary {
   env: 'sandbox' | 'production'
 }
 
+export interface SchedulerRuntimeStatus {
+  running: boolean
+  active_strategy_workers: number
+  active_position_workers: number
+}
+
 export interface HealthResponse {
   status: string
   version: string
@@ -19,6 +25,16 @@ export interface HealthResponse {
   mode: 'unconfigured' | 'live' | 'sandbox'
   broker_accounts_count?: number
   databento_configured?: boolean
+  server_time_utc?: string
+  market_time_et?: string
+  market_session?: 'open' | 'pre_market' | 'after_hours' | 'closed' | string
+  is_trading_day?: boolean
+  is_early_close?: boolean
+  session_open_et?: string
+  session_close_et?: string
+  market_data_account_id?: number
+  market_data_account_name?: string
+  scheduler?: SchedulerRuntimeStatus
 }
 
 export interface PortfolioRiskSpec {
@@ -429,8 +445,9 @@ export interface ScanRun {
   signal_count: number
   order_count: number
   error_msg: string
+  diagnostics_json?: string
   started_at: string
-  finished_at: string
+  finished_at: string | null
 }
 
 export interface SignalLeg {
@@ -517,6 +534,7 @@ export interface TradeOrder {
   signal_id: number | null
   run_id: number | null
   broker_order_id: string
+  client_tag?: string
   mode: string
   symbol: string
   structure: StrategyType
@@ -538,6 +556,8 @@ export interface TradeOrder {
   order_intent?: string
   trade_group_id?: number | null
   error_msg: string
+  chase_count?: number
+  filled_at?: string | null
   created_at: string
   updated_at: string
 }
@@ -559,10 +579,13 @@ export interface TradeGroup {
   entry_credit: number
   collateral: number
   realized_pl: number
+  peak_profit_frac?: number
   status: 'open' | 'closed' | 'expired' | 'assigned' | string
   source: 'order' | 'claimed' | string
   close_reason: string
   notes: string
+  strategy_spec_json?: string
+  exit_snapshot_json?: string
   opened_at: string
   closed_at: string | null
   updated_at: string
@@ -1637,10 +1660,15 @@ export const api = {
     }),
 
   // Scans & Signals
-  getScanRuns: (params: { broker_account_id?: number | null; limit?: number } = {}) => {
+  getScanRuns: (
+    params: { broker_account_id?: number | null; strategy_id?: number | null; limit?: number } = {},
+  ) => {
     const query = new URLSearchParams()
     if (params.broker_account_id != null) {
       query.set('broker_account_id', String(params.broker_account_id))
+    }
+    if (params.strategy_id != null) {
+      query.set('strategy_id', String(params.strategy_id))
     }
     if (params.limit != null && params.limit > 0) {
       query.set('limit', String(params.limit))

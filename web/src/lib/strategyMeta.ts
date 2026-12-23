@@ -124,6 +124,15 @@ export function formatFilterTitle(f: FilterSpec): string {
   return FILTER_TYPE_META[f.type]?.title ?? f.type
 }
 
+function formatCleanPct(decimal: number): string {
+  const pct = decimal * 100
+  const twoDec = pct.toFixed(2)
+  if (twoDec.endsWith('0')) {
+    return `${pct.toFixed(1)}%`
+  }
+  return `${twoDec}%`
+}
+
 export function formatFilterChip(f: FilterSpec): string {
   if (f.type === 'orb') {
     const modeLabel =
@@ -163,8 +172,8 @@ export function formatFilterChip(f: FilterSpec): string {
   if (f.type === 'vol_regime') {
     const label = f.metric === 'expected_move_pct' ? 'EM%' : 'ATM IV'
     const parts: string[] = []
-    if (f.has_min) parts.push(`≥${((f.min ?? 0) * 100).toFixed(1)}%`)
-    if (f.has_max) parts.push(`≤${((f.max ?? 0) * 100).toFixed(1)}%`)
+    if (f.has_min) parts.push(`≥${formatCleanPct(f.min ?? 0)}`)
+    if (f.has_max) parts.push(`≤${formatCleanPct(f.max ?? 0)}`)
     return `${label} ${parts.join(' & ') || 'Any'}`
   }
   return f.type
@@ -254,6 +263,15 @@ const EXIT_REASON_LABELS: Record<string, string> = {
   dte_exit: 'DTE Exit',
   expired: 'Expired',
   assigned: 'Assigned',
+  external_close: 'External Close',
+  auto_delta: 'Delta Exit',
+  auto_breach: 'Strike Breach',
+  auto_breakeven: 'Breakeven',
+  auto_trailing: 'Trailing Stop',
+  auto_tp: 'Take Profit',
+  auto_sl: 'Stop Loss',
+  auto_time: 'Time Exit',
+  auto_dte: 'DTE Exit',
   manual: 'Manual',
   open: 'Still Open',
   closed: 'Closed',

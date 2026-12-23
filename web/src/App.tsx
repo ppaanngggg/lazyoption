@@ -24,6 +24,7 @@ import { SettingsModal } from './components/settings/SettingsModal'
 import { StrategiesView } from './components/signals/StrategiesView'
 import { StrategyDetailView } from './components/signals/StrategyDetailView'
 import { BACKDROP_CLASS } from './components/ui/formStyles'
+import { MarketStatusBar } from './components/ui/MarketStatusBar'
 import { useBodyScrollLock, useEscapeOverlay } from './components/ui/overlayStack'
 import { api } from './lib/api'
 import { queryKeys } from './lib/queryKeys'
@@ -83,6 +84,8 @@ function AppShell({ authRequired, onLogout }: AuthGateRenderProps) {
   const healthQuery = useQuery({
     queryKey: queryKeys.health,
     queryFn: api.getHealth,
+    refetchInterval: 60_000,
+    staleTime: 30_000,
   })
 
   const reconciliationSummaryQuery = useQuery({
@@ -197,8 +200,9 @@ function AppShell({ authRequired, onLogout }: AuthGateRenderProps) {
         })}
       </nav>
 
-      {/* Sidebar Settings Action */}
-      <div className="px-3 py-2.5 border-t border-(--e-hairline) shrink-0">
+      {/* Sidebar Market Clock & Settings Action */}
+      <div className="px-3 py-2.5 border-t border-(--e-hairline) shrink-0 space-y-2">
+        <MarketStatusBar health={healthQuery.data} variant="sidebar" />
         <button
           type="button"
           onClick={() => {

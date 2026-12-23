@@ -245,14 +245,42 @@ const etFullFmt = new Intl.DateTimeFormat('en-US', {
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
-  hour12: false,
+  hourCycle: 'h23',
+})
+
+const etFullSecFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+})
+
+const etShortDateTimeFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
 })
 
 const etShortTimeFmt = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
   hour: '2-digit',
   minute: '2-digit',
-  hour12: false,
+  hourCycle: 'h23',
+})
+
+const etTimeSecFmt = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
 })
 
 const etAxisDateTimeFmt = new Intl.DateTimeFormat('en-US', {
@@ -261,7 +289,7 @@ const etAxisDateTimeFmt = new Intl.DateTimeFormat('en-US', {
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
-  hour12: false,
+  hourCycle: 'h23',
 })
 
 const etDateKeyFmt = new Intl.DateTimeFormat('en-US', {
@@ -283,6 +311,10 @@ function parseTimestamp(raw: string | null | undefined): Date | null {
   return Number.isNaN(d.getTime()) ? null : d
 }
 
+function getFmtPart(parts: Intl.DateTimeFormatPart[], type: string): string {
+  return parts.find((p) => p.type === type)?.value ?? ''
+}
+
 /**
  * Formats an ISO or SQLite UTC timestamp as `YYYY-MM-DD HH:MM ET`.
  */
@@ -290,8 +322,27 @@ export function formatETDateTime(iso: string | null | undefined): string {
   const d = parseTimestamp(iso)
   if (!d) return iso || '—'
   const parts = etFullFmt.formatToParts(d)
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
-  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')} ET`
+  return `${getFmtPart(parts, 'year')}-${getFmtPart(parts, 'month')}-${getFmtPart(parts, 'day')} ${getFmtPart(parts, 'hour')}:${getFmtPart(parts, 'minute')} ET`
+}
+
+/**
+ * Formats an ISO or SQLite UTC timestamp as `YYYY-MM-DD HH:MM:SS ET`.
+ */
+export function formatETDateTimeSeconds(iso: string | null | undefined): string {
+  const d = parseTimestamp(iso)
+  if (!d) return iso || '—'
+  const parts = etFullSecFmt.formatToParts(d)
+  return `${getFmtPart(parts, 'year')}-${getFmtPart(parts, 'month')}-${getFmtPart(parts, 'day')} ${getFmtPart(parts, 'hour')}:${getFmtPart(parts, 'minute')}:${getFmtPart(parts, 'second')} ET`
+}
+
+/**
+ * Formats an ISO or SQLite UTC timestamp compactly as `MM-DD HH:MM ET`.
+ */
+export function formatETShortDateTime(iso: string | null | undefined): string {
+  const d = parseTimestamp(iso)
+  if (!d) return iso || '—'
+  const parts = etShortDateTimeFmt.formatToParts(d)
+  return `${getFmtPart(parts, 'month')}-${getFmtPart(parts, 'day')} ${getFmtPart(parts, 'hour')}:${getFmtPart(parts, 'minute')} ET`
 }
 
 /**
@@ -302,6 +353,74 @@ export function formatETTimeOnly(iso: string | null | undefined): string {
   const d = parseTimestamp(iso)
   if (!d) return iso || '—'
   return `${etShortTimeFmt.format(d)} ET`
+}
+
+/**
+ * Formats an ISO or SQLite UTC timestamp as `HH:MM:SS ET`.
+ */
+export function formatETTimeSeconds(iso: string | null | undefined): string {
+  const d = parseTimestamp(iso)
+  if (!d) return iso || '—'
+  return `${etTimeSecFmt.format(d)} ET`
+}
+
+/**
+ * Formats elapsed duration between two ISO/UTC timestamps (e.g. `1.2s`, `420ms`, `2m 15s`).
+ */
+export function formatDurationBetween(
+  startedIso: string | null | undefined,
+  finishedIso: string | null | undefined,
+): string {
+  const a = parseTimestamp(startedIso)
+  const b = parseTimestamp(finishedIso)
+  if (!a || !b) return '—'
+  const diff = b.getTime() - a.getTime()
+  if (diff < 0) return '—'
+  if (diff === 0) return '0ms'
+  return formatDuration(diff)
+}
+
+/**
+ * Formats human-readable position hold duration (e.g. `45m`, `1h 15m`, `2d 3h`).
+ */
+export function formatHoldDuration(
+  openedIso: string | null | undefined,
+  closedIso: string | null | undefined,
+): string {
+  const a = parseTimestamp(openedIso)
+  const b = parseTimestamp(closedIso)
+  if (!a || !b) return '—'
+  const diffMs = b.getTime() - a.getTime()
+  if (diffMs < 0) return '—'
+  const totalMin = Math.floor(diffMs / 60_000)
+  if (totalMin < 1) return `${Math.max(0, Math.round(diffMs / 1000))}s`
+  if (totalMin < 60) return `${totalMin}m`
+  const h = Math.floor(totalMin / 60)
+  const m = totalMin % 60
+  if (h < 24) return m > 0 ? `${h}h ${m}m` : `${h}h`
+  const d = Math.floor(h / 24)
+  const remH = h % 24
+  return remH > 0 ? `${d}d ${remH}h` : `${d}d`
+}
+
+/**
+ * Shortens a UUID or long broker ID for compact table display (e.g. `84f3151d`).
+ */
+export function formatShortId(id: string | null | undefined, head = 8): string {
+  if (!id) return '—'
+  const trimmed = id.trim()
+  if (trimmed.length <= head) return trimmed
+  return trimmed.slice(0, head)
+}
+
+/**
+ * Masks long account IDs for compact tables (e.g. `PK7C…GSU43`).
+ */
+export function maskAccountId(id: string | null | undefined): string {
+  if (!id) return '—'
+  const trimmed = id.trim()
+  if (trimmed.length <= 12) return trimmed
+  return `${trimmed.slice(0, 4)}…${trimmed.slice(-5)}`
 }
 
 /**
@@ -321,8 +440,21 @@ export function getETDateKey(iso: string): string {
   const d = parseTimestamp(iso)
   if (!d) return ''
   const parts = etDateKeyFmt.formatToParts(d)
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
-  return `${get('year')}-${get('month')}-${get('day')}`
+  return `${getFmtPart(parts, 'year')}-${getFmtPart(parts, 'month')}-${getFmtPart(parts, 'day')}`
+}
+
+/**
+ * Returns the current live US Eastern clock parts (`dateKey`, `timeStr`) for a Date instance.
+ */
+export function getETClockSnapshot(date: Date = new Date()): {
+  dateKey: string
+  timeStr: string
+} {
+  const parts = etFullSecFmt.formatToParts(date)
+  return {
+    dateKey: `${getFmtPart(parts, 'year')}-${getFmtPart(parts, 'month')}-${getFmtPart(parts, 'day')}`,
+    timeStr: `${getFmtPart(parts, 'hour')}:${getFmtPart(parts, 'minute')}:${getFmtPart(parts, 'second')} ET`,
+  }
 }
 
 /**

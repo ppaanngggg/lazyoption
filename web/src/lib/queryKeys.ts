@@ -24,6 +24,7 @@ export const queryKeys = {
     ['strategy-performance', 'account', accountId] as const,
   scanRuns: ['scan-runs'] as const,
   accountScanRuns: (accountId: number | null) => ['scan-runs', 'account', accountId] as const,
+  strategyScanRuns: (strategyId: number) => ['scan-runs', 'strategy', strategyId] as const,
   signals: (
     runId: string,
     structure: string,

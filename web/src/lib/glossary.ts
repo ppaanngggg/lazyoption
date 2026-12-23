@@ -430,7 +430,22 @@ export const GLOSSARY = {
   order_trigger: {
     title: 'Order Trigger',
     description:
-      'What initiated the order: Auto Entry (strategy scan), Take Profit, Stop Loss, DTE Exit, Time Exit (forced close before market close), or Manual.',
+      'What initiated the order: Auto Entry (strategy scan), TTL Fallback (market fallback after unfilled limit cancel), Take Profit, Stop Loss, Delta Exit, Strike Breach, Breakeven, Trailing Stop, DTE Exit, Time Exit, External Close, or Manual.',
+  },
+  scan_diagnostics: {
+    title: 'Scan Diagnostics',
+    description:
+      'Structured per-symbol telemetry recorded during each scheduled scan run: underlying spot, VWAP, ORB range, ATM IV, Range/EM ratio, chain/quoted contract counts, warnings, and exact skip reasons explaining why a run produced zero signals.',
+  },
+  exit_snapshot: {
+    title: 'Exit & Settlement Snapshot',
+    description:
+      'Captured market telemetry at the moment an automated exit rule fired or a lot settled at expiration (spot, spot source, close cost, max short |Δ|, remaining DTE, and any attributed external broker fills).',
+  },
+  live_quote_source: {
+    title: 'Live Quote Source',
+    description:
+      'Broker account credentials used to fetch live option chains and quotes for scanning and exit monitoring. Always read-only and separate from order execution.',
   },
 
   // Portfolios & Benchmark Analytics
@@ -549,10 +564,13 @@ export function formatRankByLabel(raw: string): string {
 }
 
 export function formatTriggerSourceLabel(raw: string): string {
-  switch ((raw || '').toLowerCase()) {
+  const key = (raw || '').trim().toLowerCase()
+  switch (key) {
     case 'auto':
     case '':
       return 'Auto Entry'
+    case 'ttl_fallback':
+      return 'TTL Fallback'
     case 'auto_tp':
       return 'Take Profit'
     case 'auto_sl':
@@ -561,10 +579,20 @@ export function formatTriggerSourceLabel(raw: string): string {
       return 'DTE Exit'
     case 'auto_time':
       return 'Time Exit'
+    case 'auto_delta':
+      return 'Delta Exit'
+    case 'auto_breach':
+      return 'Strike Breach'
+    case 'auto_breakeven':
+      return 'Breakeven'
+    case 'auto_trailing':
+      return 'Trailing Stop'
+    case 'external_close':
+      return 'External Close'
     case 'manual':
       return 'Manual'
     default:
-      return raw
+      return key.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
   }
 }
 
