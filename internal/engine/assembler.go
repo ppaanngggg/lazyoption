@@ -24,6 +24,131 @@ type resolvedLeg struct {
 type StrategyEvalDiagnostics struct {
 	FilterBlockedCount int
 	FilterBlockReason  string
+	SkipReason         string
+}
+
+type comboRejectCounts struct {
+	shortStrikeOrder int
+	invalidCredit    int
+	invalidLimit     int
+	minNetCredit     int
+	maxNetDebit      int
+	invalidCollat    int
+	minCreditToWidth int
+	minAnnualReturn  int
+	minPOP           int
+}
+
+func (c *comboRejectCounts) add(reason string) {
+	switch reason {
+	case "short_strike_order":
+		c.shortStrikeOrder++
+	case "invalid_credit":
+		c.invalidCredit++
+	case "invalid_limit_credit":
+		c.invalidLimit++
+	case "min_net_credit":
+		c.minNetCredit++
+	case "max_net_debit":
+		c.maxNetDebit++
+	case "invalid_collateral":
+		c.invalidCollat++
+	case "min_credit_to_width":
+		c.minCreditToWidth++
+	case "min_annual_return":
+		c.minAnnualReturn++
+	case "min_pop":
+		c.minPOP++
+	}
+}
+
+func (c comboRejectCounts) formatParts() []string {
+	var parts []string
+	appendIf := func(label string, n int) {
+		if n > 0 {
+			parts = append(parts, fmt.Sprintf("%s=%d", label, n))
+		}
+	}
+	appendIf("short_strike_order", c.shortStrikeOrder)
+	appendIf("invalid_credit", c.invalidCredit)
+	appendIf("invalid_limit_credit", c.invalidLimit)
+	appendIf("min_net_credit", c.minNetCredit)
+	appendIf("max_net_debit", c.maxNetDebit)
+	appendIf("invalid_collateral", c.invalidCollat)
+	appendIf("min_credit_to_width", c.minCreditToWidth)
+	appendIf("min_annual_return", c.minAnnualReturn)
+	appendIf("min_pop", c.minPOP)
+	return parts
+}
+
+func formatLegSelectorDesc(leg LegSpec) string {
+	sel := leg.Selector
+	var base string
+	switch sel.Mode {
+	case "delta":
+		base = fmt.Sprintf("%s delta %.2f-%.2f", leg.Right, sel.MinDelta, sel.MaxDelta)
+	case "atm":
+		base = fmt.Sprintf("%s atm", leg.Right)
+	case "offset_from":
+		if sel.MaxTolerance > 0 {
+			base = fmt.Sprintf("%s offset %+g±%g from %s", leg.Right, sel.StrikeOffset, sel.MaxTolerance, sel.AnchorLegID)
+		} else {
+			base = fmt.Sprintf("%s offset %+g from %s", leg.Right, sel.StrikeOffset, sel.AnchorLegID)
+		}
+	case "delta_from":
+		base = fmt.Sprintf("%s delta %.2f-%.2f from %s", leg.Right, sel.MinDelta, sel.MaxDelta, sel.AnchorLegID)
+	default:
+		base = fmt.Sprintf("%s %s", leg.Right, sel.Mode)
+	}
+	var liq []string
+	if leg.Liquidity.MinVolume > 0 {
+		liq = append(liq, fmt.Sprintf("min_vol>=%d", leg.Liquidity.MinVolume))
+	}
+	if leg.Liquidity.MaxSpreadAbs > 0 {
+		liq = append(liq, fmt.Sprintf("spread<=%g", leg.Liquidity.MaxSpreadAbs))
+	}
+	if leg.Liquidity.MaxSpreadPct > 0 {
+		liq = append(liq, fmt.Sprintf("spread_pct<=%g%%", leg.Liquidity.MaxSpreadPct*100))
+	}
+	if len(liq) > 0 {
+		return base + ", " + strings.Join(liq, ", ")
+	}
+	return base
+}
+
+func summarizeEvalSkipReason(
+	topoLegs []LegSpec,
+	legVisited []bool,
+	legHadExp []bool,
+	legMatched []int,
+	legDupSkipped []int,
+	combosChecked int,
+	rej comboRejectCounts,
+) string {
+	if combosChecked > 0 {
+		noun := "combos"
+		if combosChecked == 1 {
+			noun = "combo"
+		}
+		if parts := rej.formatParts(); len(parts) > 0 {
+			return fmt.Sprintf("rejected %d %s: %s", combosChecked, noun, strings.Join(parts, ", "))
+		}
+		return fmt.Sprintf("rejected %d %s", combosChecked, noun)
+	}
+	for s := len(topoLegs) - 1; s >= 0; s-- {
+		if !legVisited[s] || legMatched[s] > 0 {
+			continue
+		}
+		leg := topoLegs[s]
+		if !legHadExp[s] {
+			return fmt.Sprintf("leg %s: no expiration in DTE %d-%d", leg.ID, leg.DTE.Min, leg.DTE.Max)
+		}
+		if legDupSkipped[s] > 0 {
+			return fmt.Sprintf("leg %s: duplicate contract (%s)", leg.ID, formatLegSelectorDesc(leg))
+		}
+		return fmt.Sprintf("leg %s: 0 matched (%s)", leg.ID, formatLegSelectorDesc(leg))
+	}
+	return ""
 }
 
 // EvaluateStrategySpec screens option chains using the declarative StrategySpec.
@@ -85,6 +210,7 @@ func EvaluateStrategySpecWithDiagnostics(
 		orderedExps = append(orderedExps, ed)
 	}
 	if len(orderedExps) == 0 {
+		diag.SkipReason = "no matching option chains in DTE window"
 		return nil, diag, nil
 	}
 
@@ -112,19 +238,28 @@ func EvaluateStrategySpecWithDiagnostics(
 	}
 
 	var results []SignalCandidate
+	legVisited := make([]bool, len(topoLegs))
+	legHadExp := make([]bool, len(topoLegs))
+	legMatched := make([]int, len(topoLegs))
+	legDupSkipped := make([]int, len(topoLegs))
+	combosChecked := 0
+	var rej comboRejectCounts
 
 	var dfs func(step int, chosen map[string]resolvedLeg)
 	dfs = func(step int, chosen map[string]resolvedLeg) {
 		if step == len(topoLegs) {
+			combosChecked++
 			ordered := make([]resolvedLeg, len(spec.Legs))
 			for id, rl := range chosen {
 				ordered[origIdxByID[id]] = rl
 			}
 			if !checkShortStrikeOrdering(ordered) {
+				rej.add("short_strike_order")
 				return
 			}
-			cand, ok := buildCandidateFromLegs(spec, symbol, inferredStruct, ctx, ordered, pricing)
-			if !ok {
+			cand, rejectReason := buildCandidateFromLegsWithReason(spec, symbol, inferredStruct, ctx, ordered, pricing)
+			if rejectReason != "" {
+				rej.add(rejectReason)
 				return
 			}
 			if eventOK, reason := EvaluateBlackoutEvents(spec.Schedule.BlackoutEvents, ctx.Now, cand.Legs); !eventOK {
@@ -138,6 +273,7 @@ func EvaluateStrategySpecWithDiagnostics(
 			return
 		}
 
+		legVisited[step] = true
 		leg := topoLegs[step]
 		matchingExps := make([]expData, 0, len(orderedExps))
 		for _, ed := range orderedExps {
@@ -176,6 +312,7 @@ func EvaluateStrategySpecWithDiagnostics(
 			}
 		}
 
+		legHadExp[step] = true
 		for _, ed := range matchingExps {
 			picks := selectContractsForLeg(leg, ed.chain, ctx.UnderlyingPrice, chosen, pricing, anchorCap)
 			for _, idx := range picks {
@@ -188,8 +325,10 @@ func EvaluateStrategySpecWithDiagnostics(
 					}
 				}
 				if dup {
+					legDupSkipped[step]++
 					continue
 				}
+				legMatched[step]++
 				chosen[leg.ID] = resolvedLeg{
 					spec:     leg,
 					contract: c,
@@ -206,6 +345,10 @@ func EvaluateStrategySpecWithDiagnostics(
 	}
 
 	dfs(0, make(map[string]resolvedLeg, len(spec.Legs)))
+
+	if len(results) == 0 && diag.FilterBlockedCount == 0 {
+		diag.SkipReason = summarizeEvalSkipReason(topoLegs, legVisited, legHadExp, legMatched, legDupSkipped, combosChecked, rej)
+	}
 
 	sortSpecCandidates(results, spec)
 	return results, diag, nil
@@ -498,6 +641,18 @@ func buildCandidateFromLegs(
 	ordered []resolvedLeg,
 	valuation ValuationMode,
 ) (SignalCandidate, bool) {
+	cand, reason := buildCandidateFromLegsWithReason(spec, symbol, strategy, ctx, ordered, valuation)
+	return cand, reason == ""
+}
+
+func buildCandidateFromLegsWithReason(
+	spec StrategySpec,
+	symbol string,
+	strategy StrategyType,
+	ctx MarketContext,
+	ordered []resolvedLeg,
+	valuation ValuationMode,
+) (SignalCandidate, string) {
 	legs := make([]Leg, len(ordered))
 	netCredit := 0.0
 	limitCredit := 0.0
@@ -564,10 +719,10 @@ func buildCandidateFromLegs(
 	// Reject impossible sign inversions caused by wide/one-sided quotes on valuation or
 	// by an aggressive limit price_concession (e.g. a credit spread flipping into a net debit at its limit price).
 	if !validEntryCredit(strategy, netCredit) {
-		return SignalCandidate{}, false
+		return SignalCandidate{}, "invalid_credit"
 	}
 	if isLimitEntry && !validEntryCredit(strategy, limitCredit) {
-		return SignalCandidate{}, false
+		return SignalCandidate{}, "invalid_limit_credit"
 	}
 
 	// Determine if this is a credit or debit structure based on netCredit sign.
@@ -575,11 +730,11 @@ func buildCandidateFromLegs(
 
 	// Constraints on net credit / debit.
 	if spec.Constraints.MinNetCredit > 0 && netCredit < spec.Constraints.MinNetCredit-1e-9 {
-		return SignalCandidate{}, false
+		return SignalCandidate{}, "min_net_credit"
 	}
 	if spec.Constraints.MaxNetDebit > 0 {
 		if isCredit || (-netCredit) > spec.Constraints.MaxNetDebit+1e-9 {
-			return SignalCandidate{}, false
+			return SignalCandidate{}, "max_net_debit"
 		}
 	}
 
@@ -588,12 +743,12 @@ func buildCandidateFromLegs(
 		strategy, legs, netCredit, ctx.UnderlyingPrice, ctx.CostBasis, crossExp,
 	)
 	if collateral <= 0 {
-		return SignalCandidate{}, false
+		return SignalCandidate{}, "invalid_collateral"
 	}
 
 	if spec.Constraints.MinCreditToWidth > 0 {
 		if maxWingWidth <= 0 || !isCredit || (netCredit/maxWingWidth) < spec.Constraints.MinCreditToWidth-1e-9 {
-			return SignalCandidate{}, false
+			return SignalCandidate{}, "min_credit_to_width"
 		}
 	}
 
@@ -605,7 +760,7 @@ func buildCandidateFromLegs(
 	}
 	annReturn := (basisProfit / collateral) * (365.0 / float64(effDTE))
 	if spec.Constraints.MinAnnualReturn > 0 && annReturn < spec.Constraints.MinAnnualReturn-1e-9 {
-		return SignalCandidate{}, false
+		return SignalCandidate{}, "min_annual_return"
 	}
 
 	// Defer leg Greeks resolution until all price/credit/collateral/return constraints pass.
@@ -624,7 +779,7 @@ func buildCandidateFromLegs(
 
 	pop := computeGenericPOP(legs, ctx.UnderlyingPrice, netCredit, breakevens, nearestT, ctx.rateForDTE(nearestDTE), isCredit)
 	if spec.Constraints.MinPOP > 0 && pop < spec.Constraints.MinPOP-1e-9 {
-		return SignalCandidate{}, false
+		return SignalCandidate{}, "min_pop"
 	}
 
 	payoff := buildGenericPayoffSeries(legs, ctx.UnderlyingPrice, netCredit, crossExp)
@@ -645,7 +800,7 @@ func buildCandidateFromLegs(
 		SufficientBP:     !ctx.HasAccountBP || collateral <= ctx.OptionBP,
 		Payoff:           payoff,
 	}
-	return cand, true
+	return cand, ""
 }
 
 // ComputeRiskMetricsForEntryCredit recomputes per-package collateral, max profit, and max loss

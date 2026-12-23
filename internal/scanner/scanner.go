@@ -47,6 +47,8 @@ type SymbolDiagnostic struct {
 	RollingReturnPct float64 `json:"rolling_return_pct,omitempty"`
 	RangeToEM        float64 `json:"range_to_em,omitempty"`
 	VWAPDistPct      float64 `json:"vwap_dist_pct,omitempty"`
+	ChainContracts   *int    `json:"chain_contracts,omitempty"`
+	QuotedContracts  *int    `json:"quoted_contracts,omitempty"`
 	SignalCount      int     `json:"signal_count"`
 	SkipReason       string  `json:"skip_reason,omitempty"`
 }
@@ -610,6 +612,8 @@ func (sc *Scanner) evaluateStrategy(
 
 		chains := make(map[string][]broker.OptionContract)
 		var lastRate float64
+		chainContracts := 0
+		quotedContracts := 0
 		for _, exp := range expirations {
 			tYears, err := engine.TimeToExpirationYears(exp, now)
 			if err != nil || tYears <= 0 {
@@ -625,6 +629,12 @@ func (sc *Scanner) evaluateStrategy(
 				log.Printf("scanner: get option chain for %s %s failed: %v", sym, exp, err)
 				continue
 			}
+			chainContracts += len(chain)
+			for _, ct := range chain {
+				if ct.Bid > 0 && ct.Ask > 0 && ct.Ask >= ct.Bid {
+					quotedContracts++
+				}
+			}
 			r := rateForDTE(dte)
 			lastRate = r
 			chains[exp] = chain
@@ -635,6 +645,8 @@ func (sc *Scanner) evaluateStrategy(
 			diags = append(diags, symDiag)
 			continue
 		}
+		symDiag.ChainContracts = &chainContracts
+		symDiag.QuotedContracts = &quotedContracts
 
 		if len(strat.Spec.Filters) > 0 && needsVol {
 			snap := buildSnapshot(chains, lastRate)
@@ -664,6 +676,8 @@ func (sc *Scanner) evaluateStrategy(
 		if len(candidates) == 0 {
 			if evalDiag.FilterBlockedCount > 0 && evalDiag.FilterBlockReason != "" {
 				symDiag.SkipReason = evalDiag.FilterBlockReason
+			} else if evalDiag.SkipReason != "" {
+				symDiag.SkipReason = evalDiag.SkipReason
 			} else {
 				symDiag.SkipReason = "no candidates matched leg/entry rules"
 			}
