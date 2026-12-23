@@ -76,9 +76,18 @@ func TestRuntimeNilAndLifecycleIdempotency(t *testing.T) {
 	}
 
 	// Start twice and Stop twice should be idempotent.
+	if st := rt.Status(); st.Running || st.ActiveStrategyWorkers != 0 || st.ActivePositionWorkers != 0 {
+		t.Fatalf("before Start Status() = %+v, want stopped with zero workers", st)
+	}
 	rt.Start(context.Background())
+	if st := rt.Status(); !st.Running {
+		t.Fatalf("while running Status() = %+v, want Running=true", st)
+	}
 	rt.Start(context.Background())
 	rt.Stop()
+	if st := rt.Status(); st.Running {
+		t.Fatalf("after Stop Status() = %+v, want Running=false", st)
+	}
 	rt.Stop()
 }
 

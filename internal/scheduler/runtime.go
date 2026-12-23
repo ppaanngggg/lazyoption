@@ -314,13 +314,31 @@ func (r *Runtime) Stop() {
 }
 
 // Stats returns the current count of running strategy and position-group goroutines.
+// RuntimeStatus reports the coordinator's live state and active entity worker counts.
+type RuntimeStatus struct {
+	Running               bool `json:"running"`
+	ActiveStrategyWorkers int  `json:"active_strategy_workers"`
+	ActivePositionWorkers int  `json:"active_position_workers"`
+}
+
+// Stats returns the current counts of active strategy and position worker goroutines.
 func (r *Runtime) Stats() (strategyWorkers int, positionWorkers int) {
+	st := r.Status()
+	return st.ActiveStrategyWorkers, st.ActivePositionWorkers
+}
+
+// Status returns a thread-safe snapshot of whether the runtime is running and active worker counts.
+func (r *Runtime) Status() RuntimeStatus {
 	if r == nil {
-		return 0, 0
+		return RuntimeStatus{}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.strategyWorkers), len(r.positionWorkers)
+	return RuntimeStatus{
+		Running:               r.rootCancel != nil,
+		ActiveStrategyWorkers: len(r.strategyWorkers),
+		ActivePositionWorkers: len(r.positionWorkers),
+	}
 }
 
 // Reconcile synchronizes running strategy and trade-group goroutines against persisted store state.

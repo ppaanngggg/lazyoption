@@ -11,32 +11,46 @@ import (
 
 	"lazyoption/internal/marketclock"
 	"lazyoption/internal/rates"
+	"lazyoption/internal/scheduler"
 	"lazyoption/internal/settings"
 )
 
-// HealthStatus describes system health and active configuration mode.
+// HealthStatus describes system health, live market clock, quote source, and scheduler runtime state.
 type HealthStatus struct {
-	Status              string `json:"status"`
-	Version             string `json:"version"`
-	BrokerConfigured    bool   `json:"broker_configured"`
-	Mode                string `json:"mode"`
-	BrokerAccountsCount int    `json:"broker_accounts_count"`
-	DatabentoConfigured bool   `json:"databento_configured"`
+	Status                string                  `json:"status"`
+	Version               string                  `json:"version"`
+	BrokerConfigured      bool                    `json:"broker_configured"`
+	Mode                  string                  `json:"mode"`
+	BrokerAccountsCount   int                     `json:"broker_accounts_count"`
+	DatabentoConfigured   bool                    `json:"databento_configured"`
+	ServerTimeUTC         string                  `json:"server_time_utc"`
+	MarketTimeET          string                  `json:"market_time_et"`
+	MarketSession         string                  `json:"market_session"` // "open" | "pre_market" | "after_hours" | "closed"
+	IsTradingDay          bool                    `json:"is_trading_day"`
+	IsEarlyClose          bool                    `json:"is_early_close"`
+	SessionOpenET         string                  `json:"session_open_et,omitempty"`
+	SessionCloseET        string                  `json:"session_close_et,omitempty"`
+	MarketDataAccountID   *int64                  `json:"market_data_account_id,omitempty"`
+	MarketDataAccountName string                  `json:"market_data_account_name,omitempty"`
+	Scheduler             scheduler.RuntimeStatus `json:"scheduler"`
 }
 
-// Health returns the current system health and broker configuration summary.
+// Health returns the current system health, market session clock, quote source, and scheduler runtime summary.
 func (s *Service) Health() HealthStatus {
 	cfg := s.settings.Get()
 	accounts, _ := s.store.ListBrokerAccounts()
 
 	brokerConfigured := len(accounts) > 0
 	mode := "unconfigured"
+	var mdAccountName string
 	if brokerConfigured {
 		hasProd := false
 		for _, a := range accounts {
 			if strings.EqualFold(a.Env, "production") {
 				hasProd = true
-				break
+			}
+			if cfg.MarketDataAccountID != nil && a.ID == *cfg.MarketDataAccountID {
+				mdAccountName = a.Name
 			}
 		}
 		if hasProd {
@@ -46,13 +60,50 @@ func (s *Service) Health() HealthStatus {
 		}
 	}
 
+	now := time.Now().UTC()
+	loc := marketclock.NYLocation()
+	et := now.In(loc)
+	openT, closeT, isTrading := marketclock.SessionBounds(now)
+	marketSession := "closed"
+	isEarlyClose := false
+	var sessionOpenET, sessionCloseET string
+	if isTrading {
+		isEarlyClose = marketclock.IsNYSEEarlyClose(et.Year(), et.Month(), et.Day(), et.Weekday())
+		sessionOpenET = openT.In(loc).Format("15:04")
+		sessionCloseET = closeT.In(loc).Format("15:04")
+		switch {
+		case now.Before(openT):
+			marketSession = "pre_market"
+		case now.Before(closeT):
+			marketSession = "open"
+		default:
+			marketSession = "after_hours"
+		}
+	}
+
+	var mdAccountID *int64
+	if cfg.MarketDataAccountID != nil {
+		v := *cfg.MarketDataAccountID
+		mdAccountID = &v
+	}
+
 	return HealthStatus{
-		Status:              "ok",
-		Version:             Version,
-		BrokerConfigured:    brokerConfigured,
-		Mode:                mode,
-		BrokerAccountsCount: len(accounts),
-		DatabentoConfigured: cfg.ResolveDatabentoAPIKey("") != "",
+		Status:                "ok",
+		Version:               Version,
+		BrokerConfigured:      brokerConfigured,
+		Mode:                  mode,
+		BrokerAccountsCount:   len(accounts),
+		DatabentoConfigured:   cfg.ResolveDatabentoAPIKey("") != "",
+		ServerTimeUTC:         now.Format(time.RFC3339),
+		MarketTimeET:          et.Format("2006-01-02 15:04:05") + " ET",
+		MarketSession:         marketSession,
+		IsTradingDay:          isTrading,
+		IsEarlyClose:          isEarlyClose,
+		SessionOpenET:         sessionOpenET,
+		SessionCloseET:        sessionCloseET,
+		MarketDataAccountID:   mdAccountID,
+		MarketDataAccountName: mdAccountName,
+		Scheduler:             s.runtime.Status(),
 	}
 }
 
