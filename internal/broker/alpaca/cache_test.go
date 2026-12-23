@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,6 +34,9 @@ func TestAlpacaClient_UnderlyingSnapshotsAndCache(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time {
+		return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	}
 	ctx := context.Background()
 
 	snaps, err := c.GetUnderlyingSnapshots(ctx, []string{"SPY"})
@@ -130,6 +134,9 @@ func TestAlpacaClient_GetOptionContracts_AndChainCacheReuse(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time {
+		return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	}
 	ctx := context.Background()
 
 	// Warm full chain cache + ppind metadata.
@@ -178,6 +185,9 @@ func TestAlpacaClient_SingleflightChainAnd429Retry(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time {
+		return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	}
 	ctx := context.Background()
 
 	// 5 concurrent callers for the same chain should coalesce into 1 flight (2 contract attempts due to 429 retry + 1 snapshot call = 3).
@@ -269,12 +279,12 @@ func TestAlpacaClient_GetExpirations_ETTimezoneAndCache(t *testing.T) {
 		return time.Date(2026, 6, 11, 1, 30, 0, 0, time.UTC)
 	}
 
-	exps, err := c.GetExpirations(context.Background(), "SPY")
+	exps, err := c.GetExpirations(context.Background(), "SPY", "", "")
 	if err != nil || len(exps) != 2 || gotGTE != "2026-06-10" {
 		t.Fatalf("GetExpirations: exps=%v gotGTE=%q err=%v", exps, gotGTE, err)
 	}
 	// Second call hits 15m TTL cache.
-	exps2, err := c.GetExpirations(context.Background(), "SPY")
+	exps2, err := c.GetExpirations(context.Background(), "SPY", "", "")
 	if err != nil || len(exps2) != 2 || hits.Load() != 1 {
 		t.Fatalf("cached GetExpirations: exps=%v hits=%d err=%v", exps2, hits.Load(), err)
 	}
@@ -320,6 +330,9 @@ func TestAlpacaClient_OptionSnapshotVolume_DailyBarPreferred(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time {
+		return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	}
 	ctx := context.Background()
 
 	chain, err := c.GetOptionChain(ctx, "SPY", "2026-06-10")
@@ -481,10 +494,13 @@ func TestAlpacaClient_GetExpirations_Limit10000AndNoEmptyCache(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time {
+		return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	}
 	ctx := context.Background()
 
 	// First call returns empty -> must NOT be cached for 15 minutes.
-	exps1, err := c.GetExpirations(ctx, "SPY")
+	exps1, err := c.GetExpirations(ctx, "SPY", "", "")
 	if err != nil || len(exps1) != 0 {
 		t.Fatalf("first GetExpirations: exps=%v err=%v", exps1, err)
 	}
@@ -493,9 +509,69 @@ func TestAlpacaClient_GetExpirations_Limit10000AndNoEmptyCache(t *testing.T) {
 	}
 
 	// Second call must re-query and return the populated expiration.
-	exps2, err := c.GetExpirations(ctx, "SPY")
+	exps2, err := c.GetExpirations(ctx, "SPY", "", "")
 	if err != nil || len(exps2) != 1 || exps2[0] != "2026-06-12" || hits.Load() != 2 {
 		t.Fatalf("second GetExpirations: exps=%v hits=%d err=%v", exps2, hits.Load(), err)
+	}
+}
+
+func TestAlpacaClient_GetExpirations_DateRangeAndSubsumptionCache(t *testing.T) {
+	var hits atomic.Int32
+	var lastQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		lastQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"option_contracts": [
+				{"expiration_date": "2026-06-10"},
+				{"expiration_date": "2026-06-12"},
+				{"expiration_date": "2026-06-15"},
+				{"expiration_date": "2026-06-26"}
+			]
+		}`))
+	}))
+	defer srv.Close()
+
+	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time {
+		return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	}
+	ctx := context.Background()
+
+	// 1) Inverted range returns empty with zero HTTP calls.
+	inv, err := c.GetExpirations(ctx, "SPY", "2026-06-15", "2026-06-10")
+	if err != nil || len(inv) != 0 || hits.Load() != 0 {
+		t.Fatalf("inverted range: exps=%v hits=%d err=%v", inv, hits.Load(), err)
+	}
+
+	// 2) 0DTE (minDate == maxDate) sends exact expiration_date=2026-06-10.
+	exps0, err := c.GetExpirations(ctx, "SPY", "2026-06-10", "2026-06-10")
+	if err != nil || len(exps0) != 1 || exps0[0] != "2026-06-10" || hits.Load() != 1 {
+		t.Fatalf("0DTE query: exps=%v hits=%d err=%v", exps0, hits.Load(), err)
+	}
+	if !strings.Contains(lastQuery, "expiration_date=2026-06-10") || strings.Contains(lastQuery, "expiration_date_gte=") {
+		t.Fatalf("0DTE query expected exact expiration_date, got %q", lastQuery)
+	}
+
+	// 3) Narrow 0DTE cache must NOT satisfy wider 3-5DTE query.
+	exps35, err := c.GetExpirations(ctx, "SPY", "2026-06-13", "2026-06-15")
+	if err != nil || len(exps35) != 1 || exps35[0] != "2026-06-15" || hits.Load() != 2 {
+		t.Fatalf("3-5DTE query: exps=%v hits=%d err=%v", exps35, hits.Load(), err)
+	}
+
+	// 4) Fetch wider [2026-06-10, 2026-06-24]; subsequent narrower queries hit cache with zero extra calls.
+	expsWide, err := c.GetExpirations(ctx, "SPY", "2026-06-10", "2026-06-24")
+	if err != nil || len(expsWide) != 3 || hits.Load() != 3 {
+		t.Fatalf("wide query: exps=%v hits=%d err=%v", expsWide, hits.Load(), err)
+	}
+	expsSub1, err := c.GetExpirations(ctx, "SPY", "2026-06-10", "2026-06-10")
+	if err != nil || len(expsSub1) != 1 || expsSub1[0] != "2026-06-10" || hits.Load() != 3 {
+		t.Fatalf("subsumed 0DTE query: exps=%v hits=%d err=%v", expsSub1, hits.Load(), err)
+	}
+	expsSub2, err := c.GetExpirations(ctx, "SPY", "2026-06-13", "2026-06-15")
+	if err != nil || len(expsSub2) != 1 || expsSub2[0] != "2026-06-15" || hits.Load() != 3 {
+		t.Fatalf("subsumed 3-5DTE query: exps=%v hits=%d err=%v", expsSub2, hits.Load(), err)
 	}
 }
 
@@ -528,6 +604,9 @@ func TestAlpacaClient_GetORBRange_FinalizationDelayAndPagination(t *testing.T) {
 	loc := alpacaNYLocation()
 	openET := time.Date(2026, 6, 10, 9, 30, 0, 0, loc)
 	c := NewClientWithBaseURLs(srv.URL, srv.URL, "PK", "SEC", srv.Client())
+	c.nowFunc = func() time.Time {
+		return time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
+	}
 	ctx := context.Background()
 
 	// At 09:45:05 (within 10s of end=09:45:00): returns Ready=true, does NOT permanently cache.

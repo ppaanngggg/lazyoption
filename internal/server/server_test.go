@@ -289,7 +289,7 @@ func (b *stubBroker) GetQuotes(_ context.Context, symbols []string) (map[string]
 	return out, nil
 }
 
-func (b *stubBroker) GetExpirations(_ context.Context, _ string) ([]string, error) {
+func (b *stubBroker) GetExpirations(_ context.Context, _, _, _ string) ([]string, error) {
 	return []string{b.exp}, nil
 }
 
@@ -744,8 +744,8 @@ func (m *mdOnlyStub) Name() string { return "md-only" }
 func (m *mdOnlyStub) GetQuotes(ctx context.Context, symbols []string) (map[string]float64, error) {
 	return m.delegate.GetQuotes(ctx, symbols)
 }
-func (m *mdOnlyStub) GetExpirations(ctx context.Context, symbol string) ([]string, error) {
-	return m.delegate.GetExpirations(ctx, symbol)
+func (m *mdOnlyStub) GetExpirations(ctx context.Context, symbol, minDate, maxDate string) ([]string, error) {
+	return m.delegate.GetExpirations(ctx, symbol, minDate, maxDate)
 }
 func (m *mdOnlyStub) GetOptionChain(ctx context.Context, symbol, expiration string) ([]broker.OptionContract, error) {
 	return m.delegate.GetOptionChain(ctx, symbol, expiration)

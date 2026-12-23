@@ -244,7 +244,7 @@ func (f *fakeBroker) GetQuotes(_ context.Context, symbols []string) (map[string]
 	return out, nil
 }
 
-func (f *fakeBroker) GetExpirations(_ context.Context, symbol string) ([]string, error) {
+func (f *fakeBroker) GetExpirations(_ context.Context, symbol, _, _ string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string{}, f.expirations[symbol]...), nil

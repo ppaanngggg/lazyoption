@@ -27,6 +27,8 @@ type scanFakeBroker struct {
 	balance       broker.Balance
 	positions     []broker.Position
 	chainCalls    int32
+	lastExpMin    string
+	lastExpMax    string
 }
 
 func (f *scanFakeBroker) Name() string { return "scan-fake" }
@@ -41,7 +43,9 @@ func (f *scanFakeBroker) GetQuotes(_ context.Context, symbols []string) (map[str
 	return out, nil
 }
 
-func (f *scanFakeBroker) GetExpirations(_ context.Context, symbol string) ([]string, error) {
+func (f *scanFakeBroker) GetExpirations(_ context.Context, symbol, minDate, maxDate string) ([]string, error) {
+	f.lastExpMin = minDate
+	f.lastExpMax = maxDate
 	if err := f.expirationErr[symbol]; err != nil {
 		return nil, err
 	}
@@ -516,5 +520,58 @@ func TestScanner_GapFilter_UsesPriorTradingDayClose(t *testing.T) {
 	}
 	if len(sigs2) != 0 {
 		t.Fatalf("expected 0 signals when gap=+2.0%% is outside [-0.5%%, +0.5%%], got %d", len(sigs2))
+	}
+}
+
+func TestScanner_PassesDTEBoundsToGetExpirations(t *testing.T) {
+	sc, st, _ := setupScannerTest(t)
+	ctx := context.Background()
+	loc := scannerNYLocation()
+	now := time.Date(2026, 5, 4, 13, 45, 0, 0, loc)
+	sc.SetClock(func() time.Time { return now })
+
+	fake := &scanFakeBroker{
+		quotes:      map[string]float64{"SPY": 500.0},
+		expirations: map[string][]string{"SPY": {"2026-05-04"}},
+		chains:      map[string]map[string][]broker.OptionContract{},
+		balance:     broker.Balance{TotalEquity: 50000, TotalCash: 50000, OptionBP: 50000},
+	}
+	sc.SetBrokerFactory(func(_ broker.Credentials) (broker.Broker, string, error) {
+		return fake, "sandbox", nil
+	})
+	if _, err := st.CreateBrokerAccount(store.BrokerAccountRecord{
+		Name: "Range Test", Provider: "alpaca", Env: "sandbox", AccountID: "PA-RNG", Token: "tok",
+	}); err != nil {
+		t.Fatalf("CreateBrokerAccount: %v", err)
+	}
+
+	spec0, err := engine.BuildPreset("bull_put_spread", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 0, MaxDTE: 0})
+	if err != nil {
+		t.Fatalf("BuildPreset(0DTE): %v", err)
+	}
+	s0, err := st.CreateStrategy(store.StrategyRecord{Name: "0DTE", Spec: spec0})
+	if err != nil {
+		t.Fatalf("CreateStrategy(0DTE): %v", err)
+	}
+	if _, err := sc.Scan(ctx, "manual", &s0.ID); err != nil {
+		t.Fatalf("Scan(0DTE): %v", err)
+	}
+	if fake.lastExpMin != "2026-05-04" || fake.lastExpMax != "2026-05-04" {
+		t.Fatalf("0DTE GetExpirations bounds = (%q, %q), want (2026-05-04, 2026-05-04)", fake.lastExpMin, fake.lastExpMax)
+	}
+
+	spec35, err := engine.BuildPreset("bull_put_spread", engine.PresetOptions{Symbols: []string{"SPY"}, MinDTE: 3, MaxDTE: 5})
+	if err != nil {
+		t.Fatalf("BuildPreset(3-5DTE): %v", err)
+	}
+	s35, err := st.CreateStrategy(store.StrategyRecord{Name: "3-5DTE", Spec: spec35})
+	if err != nil {
+		t.Fatalf("CreateStrategy(3-5DTE): %v", err)
+	}
+	if _, err := sc.Scan(ctx, "manual", &s35.ID); err != nil {
+		t.Fatalf("Scan(3-5DTE): %v", err)
+	}
+	if fake.lastExpMin != "2026-05-07" || fake.lastExpMax != "2026-05-09" {
+		t.Fatalf("3-5DTE GetExpirations bounds = (%q, %q), want (2026-05-07, 2026-05-09)", fake.lastExpMin, fake.lastExpMax)
 	}
 }

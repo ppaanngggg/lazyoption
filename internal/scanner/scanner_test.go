@@ -128,7 +128,7 @@ func (f *fakeORBBarProvider) Name() string { return "fake-orb" }
 func (f *fakeORBBarProvider) GetQuotes(context.Context, []string) (map[string]float64, error) {
 	return nil, nil
 }
-func (f *fakeORBBarProvider) GetExpirations(context.Context, string) ([]string, error) {
+func (f *fakeORBBarProvider) GetExpirations(context.Context, string, string, string) ([]string, error) {
 	return nil, nil
 }
 func (f *fakeORBBarProvider) GetOptionChain(context.Context, string, string) ([]broker.OptionContract, error) {
@@ -365,7 +365,7 @@ func (f *fakeReplayBroker) GetOrder(context.Context, string, string) (*broker.Br
 func (f *fakeReplayBroker) GetQuotes(context.Context, []string) (map[string]float64, error) {
 	return f.quotes, nil
 }
-func (f *fakeReplayBroker) GetExpirations(context.Context, string) ([]string, error) {
+func (f *fakeReplayBroker) GetExpirations(context.Context, string, string, string) ([]string, error) {
 	return []string{"2026-05-04"}, nil
 }
 func (f *fakeReplayBroker) GetOptionChain(_ context.Context, sym, exp string) ([]broker.OptionContract, error) {

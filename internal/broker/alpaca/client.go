@@ -509,13 +509,22 @@ func (c *Client) estimateIndexSpot(ctx context.Context, symbol string) (broker.U
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 
 	fetchFn := func() (any, error) {
-		exps, err := c.GetExpirations(ctx, sym)
+		loc := alpacaNYLocation()
+		now := c.nowFunc()
+		nowET := now.In(loc)
+		today := nowET.Format("2006-01-02")
+		nearMax := nowET.AddDate(0, 0, 14).Format("2006-01-02")
+
+		exps, err := c.GetExpirations(ctx, sym, today, nearMax)
 		if err != nil {
 			return nil, err
 		}
-		loc := alpacaNYLocation()
-		now := c.nowFunc()
-		today := now.In(loc).Format("2006-01-02")
+		if len(exps) == 0 {
+			exps, err = c.GetExpirations(ctx, sym, today, "")
+			if err != nil {
+				return nil, err
+			}
+		}
 
 		exp := ""
 		for _, d := range exps {
@@ -740,27 +749,54 @@ func (c *Client) IsPennyProgram(symbol string) (bool, bool) {
 	return c.cache.getPenny(symbol)
 }
 
-// GetExpirations returns sorted unique option expiration dates (YYYY-MM-DD) for symbol within the next 365 days (US Eastern).
-func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, error) {
+// GetExpirations returns sorted unique option expiration dates (YYYY-MM-DD, US Eastern)
+// for symbol within the inclusive [minDate, maxDate] window (defaulting to today .. today+365d).
+func (c *Client) GetExpirations(ctx context.Context, symbol, minDate, maxDate string) ([]string, error) {
 	sym := strings.ToUpper(strings.TrimSpace(symbol))
 	now := c.nowFunc()
+	nowET := now.In(alpacaNYLocation())
+	today := nowET.Format("2006-01-02")
+	defaultMax := nowET.AddDate(1, 0, 0).Format("2006-01-02")
+
+	effMin := strings.TrimSpace(minDate)
+	if effMin == "" {
+		effMin = today
+	}
+	effMax := strings.TrimSpace(maxDate)
+	if effMax == "" {
+		effMax = defaultMax
+	}
+	if effMin > effMax {
+		return []string{}, nil
+	}
 
 	if c.cache != nil && c.cache.expirationsTTL > 0 {
 		c.cache.mu.RLock()
-		if entry, ok := c.cache.expirations[sym]; ok && now.Before(entry.expiresAt) {
-			out := slices.Clone(entry.dates)
-			c.cache.mu.RUnlock()
-			return out, nil
+		for _, entry := range c.cache.expirations[sym] {
+			if now.Before(entry.expiresAt) && entry.minDate <= effMin && entry.maxDate >= effMax {
+				out := make([]string, 0, len(entry.dates))
+				for _, d := range entry.dates {
+					if d >= effMin && d <= effMax {
+						out = append(out, d)
+					}
+				}
+				c.cache.mu.RUnlock()
+				return out, nil
+			}
 		}
 		c.cache.mu.RUnlock()
 	}
 
 	fetchFn := func() (any, error) {
-		nowET := c.nowFunc().In(alpacaNYLocation())
-		today := nowET.Format("2006-01-02")
-		maxDate := nowET.AddDate(1, 0, 0).Format("2006-01-02")
-
-		contracts, err := c.fetchOptionContracts(ctx, sym, "", today, maxDate)
+		var (
+			contracts []alpacaOptionContract
+			err       error
+		)
+		if effMin == effMax {
+			contracts, err = c.fetchOptionContracts(ctx, sym, effMin, "", "")
+		} else {
+			contracts, err = c.fetchOptionContracts(ctx, sym, "", effMin, effMax)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -780,7 +816,7 @@ func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, e
 				}
 			}
 			exp := strings.TrimSpace(ct.ExpirationDate)
-			if exp == "" {
+			if exp == "" || exp < effMin || exp > effMax {
 				continue
 			}
 			if _, ok := seen[exp]; !ok {
@@ -794,11 +830,26 @@ func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, e
 		sort.Strings(out)
 
 		if len(out) > 0 && c.cache != nil && c.cache.expirationsTTL > 0 {
+			nowAt := c.nowFunc()
+			expAt := nowAt.Add(c.cache.expirationsTTL)
 			c.cache.mu.Lock()
-			c.cache.expirations[sym] = cachedExpirations{
-				dates:     slices.Clone(out),
-				expiresAt: c.nowFunc().Add(c.cache.expirationsTTL),
+			kept := c.cache.expirations[sym][:0]
+			for _, e := range c.cache.expirations[sym] {
+				if !nowAt.Before(e.expiresAt) {
+					continue
+				}
+				// Drop entries strictly subsumed by the newly fetched [effMin, effMax] interval.
+				if e.minDate >= effMin && e.maxDate <= effMax {
+					continue
+				}
+				kept = append(kept, e)
 			}
+			c.cache.expirations[sym] = append(kept, cachedExpirations{
+				minDate:   effMin,
+				maxDate:   effMax,
+				dates:     slices.Clone(out),
+				expiresAt: expAt,
+			})
 			c.cache.mu.Unlock()
 		}
 		return out, nil
@@ -809,7 +860,8 @@ func (c *Client) GetExpirations(ctx context.Context, symbol string) ([]string, e
 		err error
 	)
 	if c.cache != nil {
-		val, err = c.cache.flights.Do("exp:"+sym, fetchFn)
+		flightKey := fmt.Sprintf("exp:%s|%s|%s", sym, effMin, effMax)
+		val, err = c.cache.flights.Do(flightKey, fetchFn)
 	} else {
 		val, err = fetchFn()
 	}

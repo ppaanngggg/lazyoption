@@ -20,7 +20,9 @@ type barOnlyMD struct {
 
 func (m *barOnlyMD) Name() string                                                    { return "bar-only" }
 func (m *barOnlyMD) GetQuotes(context.Context, []string) (map[string]float64, error) { return nil, nil }
-func (m *barOnlyMD) GetExpirations(context.Context, string) ([]string, error)        { return nil, nil }
+func (m *barOnlyMD) GetExpirations(context.Context, string, string, string) ([]string, error) {
+	return nil, nil
+}
 func (m *barOnlyMD) GetOptionChain(context.Context, string, string) ([]broker.OptionContract, error) {
 	return nil, nil
 }

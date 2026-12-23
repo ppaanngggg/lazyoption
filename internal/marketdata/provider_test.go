@@ -47,7 +47,20 @@ func (m *memCacheStore) ReadOptionExpirationQuotes(symbol, date, exp string) ([]
 	}
 	return append([]OptionQuote(nil), m.quotes[symbol+"|"+date+"|"+exp]...), nil
 }
-func (m *memCacheStore) ListOptionExpirations(string, string) ([]string, error) { return nil, nil }
+func (m *memCacheStore) ListOptionExpirations(sym, tradeDate string) ([]string, error) {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, d := range m.defs[sym+"|"+tradeDate] {
+		if d.Expiration == "" {
+			continue
+		}
+		if _, ok := seen[d.Expiration]; !ok {
+			seen[d.Expiration] = struct{}{}
+			out = append(out, d.Expiration)
+		}
+	}
+	return out, nil
+}
 func (m *memCacheStore) WriteIndexDailyCloses(series string, rows []IndexDailyClose) (int64, error) {
 	if m.indexCloses == nil {
 		m.indexCloses = make(map[string][]IndexDailyClose)
@@ -541,5 +554,39 @@ func TestReplayProvider_OfficialIndexCloseCalibration_ZeroLookahead(t *testing.T
 	qHalfClose, err := prov.GetQuotes(ctx, []string{"XSP"})
 	if err != nil || qHalfClose["XSP"] != 604.88 {
 		t.Fatalf("XSP half-day 13:00 = (%v, %v), want 604.88", qHalfClose["XSP"], err)
+	}
+}
+
+func TestReplayProvider_GetExpirations_DateRange(t *testing.T) {
+	loc := NYLocation()
+	tradeDate := "2026-11-02"
+	now := time.Date(2026, 11, 2, 10, 0, 0, 0, loc)
+	cache := &memCacheStore{
+		defs: map[string][]OptionDefinition{
+			"SPY|" + tradeDate: {
+				{RawSymbol: "SPY   261102P00500000", Expiration: "2026-11-02", OptionType: "put", Strike: 500, MinPriceIncrement: 0.01},
+				{RawSymbol: "SPY   261105P00500000", Expiration: "2026-11-05", OptionType: "put", Strike: 500, MinPriceIncrement: 0.01},
+				{RawSymbol: "SPY   261109P00500000", Expiration: "2026-11-09", OptionType: "put", Strike: 500, MinPriceIncrement: 0.01},
+			},
+		},
+	}
+	prov := NewReplayProvider(cache, domain.NewClock(now))
+	ctx := context.Background()
+
+	all, err := prov.GetExpirations(ctx, "SPY", "", "")
+	if err != nil || len(all) != 3 {
+		t.Fatalf("all expirations = %v err=%v, want 3", all, err)
+	}
+	exact, err := prov.GetExpirations(ctx, "SPY", "2026-11-02", "2026-11-02")
+	if err != nil || len(exact) != 1 || exact[0] != "2026-11-02" {
+		t.Fatalf("exact expirations = %v err=%v, want [2026-11-02]", exact, err)
+	}
+	bounded, err := prov.GetExpirations(ctx, "SPY", "2026-11-03", "2026-11-06")
+	if err != nil || len(bounded) != 1 || bounded[0] != "2026-11-05" {
+		t.Fatalf("bounded expirations = %v err=%v, want [2026-11-05]", bounded, err)
+	}
+	inv, err := prov.GetExpirations(ctx, "SPY", "2026-11-09", "2026-11-02")
+	if err != nil || len(inv) != 0 {
+		t.Fatalf("inverted expirations = %v err=%v, want empty", inv, err)
 	}
 }

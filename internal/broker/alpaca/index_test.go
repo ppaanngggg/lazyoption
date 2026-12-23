@@ -653,7 +653,7 @@ func TestAlpacaClient_SPXW_QueriesSPXAndFiltersRoot(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. GetExpirations("SPXW") returns only SPXW expiration.
-	exps, err := c.GetExpirations(ctx, "SPXW")
+	exps, err := c.GetExpirations(ctx, "SPXW", "", "")
 	if err != nil {
 		t.Fatalf("GetExpirations(SPXW): %v", err)
 	}
@@ -773,7 +773,7 @@ func TestAlpacaClient_SPX_FiltersOutSPXWRoot(t *testing.T) {
 	c.nowFunc = func() time.Time { return now }
 	ctx := context.Background()
 
-	exps, err := c.GetExpirations(ctx, "SPX")
+	exps, err := c.GetExpirations(ctx, "SPX", "", "")
 	if err != nil {
 		t.Fatalf("GetExpirations(SPX): %v", err)
 	}
@@ -887,5 +887,71 @@ func TestAlpacaClient_SPXW_ZeroQuoteChainNotCachedAndDiagnosticError(t *testing.
 	}
 	if math.Abs(snaps["SPXW"].Price-6962.50) > 1e-2 {
 		t.Fatalf("SPXW price = %.4f, want ~6962.50", snaps["SPXW"].Price)
+	}
+}
+
+func TestAlpacaClient_EstimateIndexSpot_NearWindowFallback(t *testing.T) {
+	loc := alpacaNYLocation()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, loc)
+	expDate := "2026-12-18" // 17 days out -> outside 14-day near window
+	expClose := time.Date(2026, 12, 18, 16, 0, 0, 0, loc)
+	expDay, _ := time.ParseInLocation("2006-01-02", expDate, loc)
+
+	var expQueries []string
+	tradingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("expiration_date") == "" {
+			gte := r.URL.Query().Get("expiration_date_gte")
+			lte := r.URL.Query().Get("expiration_date_lte")
+			expQueries = append(expQueries, gte+".."+lte)
+			if lte < expDate {
+				_, _ = w.Write([]byte(`{"option_contracts":[],"next_page_token":null}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"option_contracts": []map[string]any{
+					{"symbol": formatCompactOCC("SPX", expDay, "C", 6960), "underlying_symbol": "SPX", "root_symbol": "SPX", "expiration_date": expDate},
+				},
+				"next_page_token": nil,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"option_contracts": []map[string]any{
+				{"symbol": formatCompactOCC("SPX", expDay, "C", 6960), "underlying_symbol": "SPX", "root_symbol": "SPX", "type": "call", "strike_price": "6960.00", "expiration_date": expDate},
+				{"symbol": formatCompactOCC("SPX", expDay, "P", 6960), "underlying_symbol": "SPX", "root_symbol": "SPX", "type": "put", "strike_price": "6960.00", "expiration_date": expDate},
+			},
+			"next_page_token": nil,
+		})
+	}))
+	defer tradingSrv.Close()
+
+	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		tYears := math.Max(0, expClose.Sub(now).Seconds()) / (365.0 * 86400.0)
+		expRT := math.Exp(engine.DefaultRiskFreeRate * tYears)
+		diff := (6962.50 - 6960.00) / expRT
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"snapshots": map[string]any{
+				formatCompactOCC("SPX", expDay, "C", 6960): map[string]any{"latestQuote": map[string]any{"bp": 5.0 + diff - 0.1, "ap": 5.0 + diff + 0.1}},
+				formatCompactOCC("SPX", expDay, "P", 6960): map[string]any{"latestQuote": map[string]any{"bp": 4.9, "ap": 5.1}},
+			},
+			"next_page_token": nil,
+		})
+	}))
+	defer dataSrv.Close()
+
+	c := NewClientWithBaseURLs(tradingSrv.URL, dataSrv.URL, "PK", "SEC", nil)
+	c.nowFunc = func() time.Time { return now }
+
+	snaps, err := c.GetUnderlyingSnapshots(context.Background(), []string{"SPX"})
+	if err != nil {
+		t.Fatalf("GetUnderlyingSnapshots(SPX): %v", err)
+	}
+	if math.Abs(snaps["SPX"].Price-6962.50) > 1e-2 {
+		t.Fatalf("SPX price = %.4f, want ~6962.50", snaps["SPX"].Price)
+	}
+	if len(expQueries) != 2 || expQueries[0] != "2026-12-01..2026-12-15" || expQueries[1] != "2026-12-01..2027-12-01" {
+		t.Fatalf("expQueries = %v, want [2026-12-01..2026-12-15 2026-12-01..2027-12-01]", expQueries)
 	}
 }

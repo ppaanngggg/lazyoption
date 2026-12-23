@@ -602,7 +602,17 @@ func (sc *Scanner) evaluateStrategy(
 			}
 		}
 
-		expirations, err := client.GetExpirations(ctx, sym)
+		todayUTC := time.Date(nowET.Year(), nowET.Month(), nowET.Day(), 0, 0, 0, 0, time.UTC)
+		minDays := minDTE
+		if minDays < 0 {
+			minDays = 0
+		}
+		minExpDate := todayUTC.AddDate(0, 0, minDays).Format("2006-01-02")
+		maxExpDate := ""
+		if maxDTE >= 0 {
+			maxExpDate = todayUTC.AddDate(0, 0, maxDTE).Format("2006-01-02")
+		}
+		expirations, err := client.GetExpirations(ctx, sym, minExpDate, maxExpDate)
 		if err != nil {
 			symDiag.SkipReason = fmt.Sprintf("get expirations failed: %v", err)
 			diags = append(diags, symDiag)

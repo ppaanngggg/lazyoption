@@ -161,7 +161,10 @@ type OptionContractLookup interface {
 type MarketDataProvider interface {
 	Name() string
 	GetQuotes(ctx context.Context, symbols []string) (map[string]float64, error)
-	GetExpirations(ctx context.Context, symbol string) ([]string, error)
+	// GetExpirations returns sorted unique option expiration dates (YYYY-MM-DD, US Eastern)
+	// within the inclusive [minDate, maxDate] window. Empty bounds fall back to provider defaults
+	// (today and +365 days on live brokers; unbounded on local replay datasets).
+	GetExpirations(ctx context.Context, symbol, minDate, maxDate string) ([]string, error)
 	GetOptionChain(ctx context.Context, symbol, expiration string) ([]OptionContract, error)
 }
 

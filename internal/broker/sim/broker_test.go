@@ -24,7 +24,7 @@ func (m *mockMarketData) GetQuotes(_ context.Context, symbols []string) (map[str
 	}
 	return out, nil
 }
-func (m *mockMarketData) GetExpirations(_ context.Context, _ string) ([]string, error) {
+func (m *mockMarketData) GetExpirations(_ context.Context, _, _, _ string) ([]string, error) {
 	return nil, nil
 }
 func (m *mockMarketData) GetOptionChain(_ context.Context, symbol, expiration string) ([]broker.OptionContract, error) {

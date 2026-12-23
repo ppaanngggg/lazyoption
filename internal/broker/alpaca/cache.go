@@ -158,6 +158,8 @@ func (tb *tokenBucket) Wait(ctx context.Context) error {
 }
 
 type cachedExpirations struct {
+	minDate   string
+	maxDate   string
 	dates     []string
 	expiresAt time.Time
 }
@@ -183,7 +185,7 @@ type marketDataCache struct {
 	chainTTL        time.Duration
 	snapshotTTL     time.Duration
 	contractsTTL    time.Duration
-	expirations     map[string]cachedExpirations
+	expirations     map[string][]cachedExpirations
 	chains          map[string]cachedChain
 	snapshots       map[string]cachedSnapshot
 	optionContracts map[string]cachedOptionQuote
@@ -199,7 +201,7 @@ func newMarketDataCache() *marketDataCache {
 		chainTTL:        defaultChainTTL,
 		snapshotTTL:     defaultSnapshotTTL,
 		contractsTTL:    defaultContractsTTL,
-		expirations:     make(map[string]cachedExpirations),
+		expirations:     make(map[string][]cachedExpirations),
 		chains:          make(map[string]cachedChain),
 		snapshots:       make(map[string]cachedSnapshot),
 		optionContracts: make(map[string]cachedOptionQuote),

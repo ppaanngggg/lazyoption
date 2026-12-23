@@ -722,9 +722,10 @@ func (p *ReplayProvider) GetIntradayBars(_ context.Context, symbol string, from,
 	return out, nil
 }
 
-// GetExpirations returns sorted expiration dates (>= todayNY) available for symbol on the current trading day.
+// GetExpirations returns sorted expiration dates (>= todayNY) available for symbol on the current trading day,
+// filtered to the inclusive [minDate, maxDate] window when specified.
 // Uses partition metadata without eagerly loading option quote files.
-func (p *ReplayProvider) GetExpirations(_ context.Context, symbol string) ([]string, error) {
+func (p *ReplayProvider) GetExpirations(_ context.Context, symbol, minDate, maxDate string) ([]string, error) {
 	sym := NormalizeSymbol(symbol)
 	if sym == "" {
 		return nil, nil
@@ -738,12 +739,7 @@ func (p *ReplayProvider) GetExpirations(_ context.Context, symbol string) ([]str
 	}
 
 	if cached, ok := p.expirationsBySym[sym]; ok {
-		if len(cached) == 0 {
-			return nil, nil
-		}
-		out := make([]string, len(cached))
-		copy(out, cached)
-		return out, nil
+		return filterExpirationDates(cached, minDate, maxDate), nil
 	}
 
 	cachedExps, err := p.cache.ListOptionExpirations(sym, todayNY)
@@ -758,12 +754,34 @@ func (p *ReplayProvider) GetExpirations(_ context.Context, symbol string) ([]str
 	}
 	sort.Strings(exps)
 	p.expirationsBySym[sym] = exps
-	if len(exps) == 0 {
-		return nil, nil
+	return filterExpirationDates(exps, minDate, maxDate), nil
+}
+
+func filterExpirationDates(dates []string, minDate, maxDate string) []string {
+	if len(dates) == 0 {
+		return nil
 	}
-	out := make([]string, len(exps))
-	copy(out, exps)
-	return out, nil
+	effMin := strings.TrimSpace(minDate)
+	effMax := strings.TrimSpace(maxDate)
+	if effMin != "" && effMax != "" && effMin > effMax {
+		return nil
+	}
+	if effMin == "" && effMax == "" {
+		out := make([]string, len(dates))
+		copy(out, dates)
+		return out
+	}
+	var out []string
+	for _, d := range dates {
+		if effMin != "" && d < effMin {
+			continue
+		}
+		if effMax != "" && d > effMax {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 func (p *ReplayProvider) advanceExpirationCursor(symbol, expiration string) (*expirationCursor, error) {

@@ -244,7 +244,7 @@ func TestAlpacaClient_AllEndpoints(t *testing.T) {
 		t.Fatalf("unexpected quotes=%+v calls=%d", quotes, quoteCalls)
 	}
 
-	exps, err := c.GetExpirations(ctx, "spy")
+	exps, err := c.GetExpirations(ctx, "spy", "", "")
 	if err != nil {
 		t.Fatalf("GetExpirations: %v", err)
 	}

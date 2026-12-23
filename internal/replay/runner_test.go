@@ -54,7 +54,7 @@ func (f *fakeMarketSource) GetQuotes(_ context.Context, symbols []string) (map[s
 	return out, nil
 }
 
-func (f *fakeMarketSource) GetExpirations(_ context.Context, _ string) ([]string, error) {
+func (f *fakeMarketSource) GetExpirations(_ context.Context, _, _, _ string) ([]string, error) {
 	b, ok := f.latestBar()
 	if !ok {
 		return nil, nil

@@ -155,7 +155,7 @@ func (m *supervisorMockBroker) GetQuotes(_ context.Context, _ []string) (map[str
 	return out, nil
 }
 
-func (m *supervisorMockBroker) GetExpirations(_ context.Context, _ string) ([]string, error) {
+func (m *supervisorMockBroker) GetExpirations(_ context.Context, _, _, _ string) ([]string, error) {
 	return nil, nil
 }
 

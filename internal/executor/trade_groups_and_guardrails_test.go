@@ -29,7 +29,7 @@ func (b *tgTestBroker) Name() string { return "tg-test-broker" }
 func (b *tgTestBroker) GetQuotes(_ context.Context, _ []string) (map[string]float64, error) {
 	return map[string]float64{"SPY": 500}, nil
 }
-func (b *tgTestBroker) GetExpirations(_ context.Context, _ string) ([]string, error) {
+func (b *tgTestBroker) GetExpirations(_ context.Context, _, _, _ string) ([]string, error) {
 	return nil, nil
 }
 func (b *tgTestBroker) GetOptionChain(_ context.Context, _, _ string) ([]broker.OptionContract, error) {
