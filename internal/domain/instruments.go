@@ -73,8 +73,11 @@ func IsCashSettledIndex(symbol string) bool {
 	return ok && meta.IsIndex && meta.CashSettled
 }
 
-// OptionQueryTarget returns the underlying symbol to pass to broker/market-data
-// option chain/contract endpoints and the optional OCC root_symbol filter.
+// OptionQueryTarget returns the underlying symbol and optional OCC root_symbol filter
+// for option endpoints. Underlying-grouped contract endpoints (e.g. Alpaca Trading
+// /v2/options/contracts) pass both (underlying_symbols=SPX&root_symbol=SPXW), while
+// OCC-root-partitioned snapshot endpoints (e.g. Alpaca Market Data
+// /v1beta1/options/snapshots/SPXW) use rootFilter directly as the path symbol when non-empty.
 // For example, "SPXW" -> ("SPX", "SPXW"), "SPX" -> ("SPX", "SPX"), "XSP" -> ("XSP", "").
 func OptionQueryTarget(symbol string) (underlying, rootFilter string) {
 	norm := strings.ToUpper(strings.TrimSpace(symbol))

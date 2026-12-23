@@ -590,7 +590,23 @@ func (c *Client) estimateIndexSpot(ctx context.Context, symbol string) (broker.U
 			}
 			est, valid := estimateParitySpot(chain, tYears, 2)
 			if !valid || est <= 0 {
-				return nil, fmt.Errorf("alpaca: unable to estimate index spot for %s on %s via put-call parity", sym, exp)
+				var withQuote, twoSided, crossed, withLast int
+				for _, ct := range chain {
+					if ct.Bid > 0 || ct.Ask > 0 {
+						withQuote++
+					}
+					if ct.Bid > 0 && ct.Ask > 0 {
+						if ct.Ask >= ct.Bid {
+							twoSided++
+						} else {
+							crossed++
+						}
+					}
+					if ct.Last > 0 {
+						withLast++
+					}
+				}
+				return nil, fmt.Errorf("alpaca: unable to estimate index spot for %s on %s via put-call parity (contracts=%d, with_quote=%d, two_sided=%d, crossed=%d, with_last=%d)", sym, exp, len(chain), withQuote, twoSided, crossed, withLast)
 			}
 			spot = est
 		}
@@ -875,6 +891,7 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 		_, rootFilter := domain.OptionQueryTarget(sym)
 		ppKnownByUnd := make(map[string]bool)
 		ppTrueByUnd := make(map[string]bool)
+		hasLiveQuoteOrTrade := false
 		for _, ct := range contracts {
 			if ct.Tradable != nil && !*ct.Tradable {
 				continue
@@ -921,6 +938,9 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 			if last <= 0 {
 				last = parseFloat(ct.ClosePrice)
 			}
+			if bid > 0 || ask > 0 || last > 0 {
+				hasLiveQuoteOrTrade = true
+			}
 
 			out = append(out, broker.OptionContract{
 				Symbol:            occ,
@@ -943,7 +963,8 @@ func (c *Client) GetOptionChain(ctx context.Context, symbol, expiration string) 
 			c.cache.setPenny(und, ppTrueByUnd[und])
 		}
 
-		if c.cache != nil {
+		// Do not poison the 20s chain cache or 5s contract cache with an all-zero-quote response.
+		if c.cache != nil && (len(out) == 0 || hasLiveQuoteOrTrade) {
 			nowAt := c.nowFunc()
 			c.cache.mu.Lock()
 			if c.cache.chainTTL > 0 {
@@ -1371,6 +1392,13 @@ func (c *Client) fetchOptionContracts(ctx context.Context, symbol, exactExp, exp
 
 func (c *Client) fetchOptionSnapshots(ctx context.Context, symbol, exactExp string) (map[string]optionSnapshot, error) {
 	apiUnd, rootFilter := domain.OptionQueryTarget(symbol)
+	// Alpaca's Market Data option-chain snapshot endpoint partitions multi-root index options
+	// by OCC root symbol (e.g. /v1beta1/options/snapshots/SPXW vs /SPX), unlike the Trading API
+	// /v2/options/contracts which groups them under underlying_symbols=SPX&root_symbol=SPXW.
+	pathSym := apiUnd
+	if rootFilter != "" {
+		pathSym = rootFilter
+	}
 	out := make(map[string]optionSnapshot)
 	pageToken := ""
 	for page := 0; page < maxOptionPages; page++ {
@@ -1383,7 +1411,7 @@ func (c *Client) fetchOptionSnapshots(ctx context.Context, symbol, exactExp stri
 			q.Set("page_token", pageToken)
 		}
 
-		endpoint := fmt.Sprintf("%s/v1beta1/options/snapshots/%s?%s", c.dataBaseURL, url.PathEscape(apiUnd), q.Encode())
+		endpoint := fmt.Sprintf("%s/v1beta1/options/snapshots/%s?%s", c.dataBaseURL, url.PathEscape(pathSym), q.Encode())
 		raw, err := c.doDataRequest(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, err
@@ -1834,7 +1862,7 @@ func normalizeAlpacaStatus(status string) string {
 }
 
 func normalizeOCCSymbol(sym string) string {
-	return strings.ReplaceAll(strings.TrimSpace(sym), " ", "")
+	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(sym), " ", ""))
 }
 
 func parseFloat(s string) float64 {

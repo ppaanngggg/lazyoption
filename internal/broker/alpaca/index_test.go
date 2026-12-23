@@ -592,12 +592,12 @@ func TestAlpacaClient_SPXW_QueriesSPXAndFiltersRoot(t *testing.T) {
 			mu.Unlock()
 			t.Errorf("MUST NOT call /v2/stocks/snapshots for SPXW")
 			w.WriteHeader(http.StatusNotFound)
-		case r.URL.Path == "/v1beta1/options/snapshots/SPXW":
-			t.Errorf("MUST query /v1beta1/options/snapshots/SPX, not /SPXW")
-			w.WriteHeader(http.StatusNotFound)
 		case r.URL.Path == "/v1beta1/options/snapshots/SPX":
+			t.Errorf("MUST query /v1beta1/options/snapshots/SPXW, not /SPX")
+			w.WriteHeader(http.StatusNotFound)
+		case r.URL.Path == "/v1beta1/options/snapshots/SPXW":
 			if got := r.URL.Query().Get("root_symbol"); got != "" {
-				t.Errorf("MUST NOT send undocumented root_symbol query param to /v1beta1/options/snapshots/SPX, got %q", got)
+				t.Errorf("MUST NOT send root_symbol query param to /v1beta1/options/snapshots/SPXW, got %q", got)
 			}
 			mu.Lock()
 			fullChainCalls++
@@ -661,7 +661,7 @@ func TestAlpacaClient_SPXW_QueriesSPXAndFiltersRoot(t *testing.T) {
 		t.Fatalf("GetExpirations(SPXW) = %v, want [%s]", exps, expDate)
 	}
 
-	// 2. Cold-start GetUnderlyingSnapshots("SPXW") queries SPX snapshot path and computes ~6962.50.
+	// 2. Cold-start GetUnderlyingSnapshots("SPXW") queries /v1beta1/options/snapshots/SPXW and computes ~6962.50.
 	snaps, err := c.GetUnderlyingSnapshots(ctx, []string{"SPXW"})
 	if err != nil {
 		t.Fatalf("cold-start GetUnderlyingSnapshots(SPXW): %v", err)
@@ -787,5 +787,105 @@ func TestAlpacaClient_SPX_FiltersOutSPXWRoot(t *testing.T) {
 	}
 	if len(chain) != 1 || chain[0].Symbol != "SPX261218C06960000" || chain[0].Underlying != "SPX" {
 		t.Fatalf("GetOptionChain(SPX) = %+v, want single SPX261218C06960000 with Underlying=SPX", chain)
+	}
+}
+
+func TestAlpacaClient_SPXW_ZeroQuoteChainNotCachedAndDiagnosticError(t *testing.T) {
+	loc := alpacaNYLocation()
+	now := time.Date(2026, 12, 22, 13, 0, 0, 0, loc)
+	expDate := "2026-12-22"
+	expClose := time.Date(2026, 12, 22, 16, 0, 0, 0, loc)
+	expDay, _ := time.ParseInLocation("2006-01-02", expDate, loc)
+
+	tradingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v2/options/contracts" {
+			t.Fatalf("unexpected trading request: %s %s", r.Method, r.URL.String())
+		}
+		ppFalse := false
+		type item struct {
+			Symbol           string `json:"symbol"`
+			UnderlyingSymbol string `json:"underlying_symbol"`
+			RootSymbol       string `json:"root_symbol,omitempty"`
+			Type             string `json:"type"`
+			StrikePrice      string `json:"strike_price"`
+			ExpirationDate   string `json:"expiration_date"`
+			PPInd            *bool  `json:"ppind,omitempty"`
+		}
+		if r.URL.Query().Get("expiration_date") == "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"option_contracts": []item{
+					{Symbol: formatCompactOCC("SPXW", expDay, "C", 6960), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", ExpirationDate: expDate, PPInd: &ppFalse},
+				},
+				"next_page_token": nil,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"option_contracts": []item{
+				{Symbol: formatCompactOCC("SPXW", expDay, "C", 6960), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", Type: "call", StrikePrice: "6960.00", ExpirationDate: expDate, PPInd: &ppFalse},
+				{Symbol: formatCompactOCC("SPXW", expDay, "P", 6960), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", Type: "put", StrikePrice: "6960.00", ExpirationDate: expDate, PPInd: &ppFalse},
+				{Symbol: formatCompactOCC("SPXW", expDay, "C", 6965), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", Type: "call", StrikePrice: "6965.00", ExpirationDate: expDate, PPInd: &ppFalse},
+				{Symbol: formatCompactOCC("SPXW", expDay, "P", 6965), UnderlyingSymbol: "SPX", RootSymbol: "SPXW", Type: "put", StrikePrice: "6965.00", ExpirationDate: expDate, PPInd: &ppFalse},
+			},
+			"next_page_token": nil,
+		})
+	}))
+	defer tradingSrv.Close()
+
+	var serveQuotes atomic.Bool
+	dataSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/v1beta1/options/snapshots/SPXW" {
+			t.Fatalf("unexpected data path: %s", r.URL.String())
+		}
+		if !serveQuotes.Load() {
+			_ = json.NewEncoder(w).Encode(map[string]any{"snapshots": map[string]any{}, "next_page_token": nil})
+			return
+		}
+		tYears := math.Max(0, expClose.Sub(now).Seconds()) / (365.0 * 86400.0)
+		expRT := math.Exp(engine.DefaultRiskFreeRate * tYears)
+		quote := func(optType string, strike float64) (float64, float64) {
+			diff := (6962.50 - strike) / expRT
+			tv := 5.00
+			mid := tv
+			if optType == "call" && diff > 0 {
+				mid = tv + diff
+			} else if optType == "put" && diff < 0 {
+				mid = tv - diff
+			}
+			return math.Round((mid-0.10)*100) / 100, math.Round((mid+0.10)*100) / 100
+		}
+		snaps := make(map[string]any)
+		for _, k := range []float64{6960, 6965} {
+			cb, ca := quote("call", k)
+			pb, pa := quote("put", k)
+			snaps[formatCompactOCC("SPXW", expDay, "C", k)] = map[string]any{"latestQuote": map[string]any{"bp": cb, "ap": ca}}
+			snaps[formatCompactOCC("SPXW", expDay, "P", k)] = map[string]any{"latestQuote": map[string]any{"bp": pb, "ap": pa}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"snapshots": snaps, "next_page_token": nil})
+	}))
+	defer dataSrv.Close()
+
+	c := NewClientWithBaseURLs(tradingSrv.URL, dataSrv.URL, "PK", "SEC", nil)
+	c.nowFunc = func() time.Time { return now }
+
+	_, err := c.GetUnderlyingSnapshots(context.Background(), []string{"SPXW"})
+	if err == nil {
+		t.Fatalf("expected parity error when snapshot endpoint returns empty quotes")
+	}
+	wantSubstr := "(contracts=4, with_quote=0, two_sided=0, crossed=0, with_last=0)"
+	if !strings.Contains(err.Error(), wantSubstr) {
+		t.Fatalf("error = %q, want substring %q", err.Error(), wantSubstr)
+	}
+
+	// Enable quotes at the exact same timestamp `now`: must NOT hit a poisoned cache.
+	serveQuotes.Store(true)
+	snaps, err := c.GetUnderlyingSnapshots(context.Background(), []string{"SPXW"})
+	if err != nil {
+		t.Fatalf("second GetUnderlyingSnapshots(SPXW) failed (likely poisoned cache): %v", err)
+	}
+	if math.Abs(snaps["SPXW"].Price-6962.50) > 1e-2 {
+		t.Fatalf("SPXW price = %.4f, want ~6962.50", snaps["SPXW"].Price)
 	}
 }
