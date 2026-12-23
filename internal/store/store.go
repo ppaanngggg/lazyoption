@@ -106,6 +106,7 @@ type Store interface {
 	// Scan runs (listing & account delivery tracking)
 	ListScanRuns(limit int) ([]ScanRunRecord, error)
 	ListScanRunsForAccount(brokerAccountID int64, limit int) ([]ScanRunRecord, error)
+	ListScanRunsFiltered(f ScanRunFilter) ([]ScanRunRecord, error)
 	RecordAccountScanRuns(runID int64, strategyName string, brokerAccountIDs []int64) error
 	UpdateAccountScanRunOutcome(brokerAccountID, runID int64, orderCount int, errorMsg string) error
 	GetLatestCompletedScanRun() (*ScanRunRecord, error)

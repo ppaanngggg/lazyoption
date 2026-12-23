@@ -388,7 +388,7 @@ func TestSignalsAndPayoffEndpoints(t *testing.T) {
 		t.Fatalf("FinishScanRun: %v", err)
 	}
 
-	// List scan runs
+	// List scan runs (unfiltered & invalid strategy_id check)
 	rec := doJSON(t, h, http.MethodGet, "/api/scans/runs", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/scans/runs status=%d", rec.Code)
@@ -396,6 +396,18 @@ func TestSignalsAndPayoffEndpoints(t *testing.T) {
 	var runs []store.ScanRunRecord
 	if err := json.Unmarshal(rec.Body.Bytes(), &runs); err != nil || len(runs) != 1 {
 		t.Fatalf("expected 1 scan run, got %d (err=%v)", len(runs), err)
+	}
+	badRec := doJSON(t, h, http.MethodGet, "/api/scans/runs?strategy_id=abc", nil)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("GET /api/scans/runs?strategy_id=abc status=%d, want 400", badRec.Code)
+	}
+	missRec := doJSON(t, h, http.MethodGet, "/api/scans/runs?strategy_id=999", nil)
+	if missRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/scans/runs?strategy_id=999 status=%d, want 200", missRec.Code)
+	}
+	var missRuns []store.ScanRunRecord
+	if err := json.Unmarshal(missRec.Body.Bytes(), &missRuns); err != nil || len(missRuns) != 0 {
+		t.Fatalf("expected 0 scan runs for strategy_id=999, got %d (err=%v)", len(missRuns), err)
 	}
 
 	// List signals for latest run

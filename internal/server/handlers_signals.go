@@ -22,23 +22,33 @@ func (s *Server) handleListScanRuns(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
+	var (
+		brokerAccountID *int64
+		strategyID      *int64
+	)
 	if accParam := strings.TrimSpace(q.Get("broker_account_id")); accParam != "" {
 		accID, err := strconv.ParseInt(accParam, 10, 64)
 		if err != nil || accID <= 0 {
 			writeError(w, http.StatusBadRequest, "invalid broker_account_id")
 			return
 		}
-		runs, err := s.svc.ListScanRunsForAccount(accID, limit)
-		if err != nil {
-			writeAppError(w, err, "failed to list scan runs")
+		brokerAccountID = &accID
+	}
+	if stratParam := strings.TrimSpace(q.Get("strategy_id")); stratParam != "" {
+		stratID, err := strconv.ParseInt(stratParam, 10, 64)
+		if err != nil || stratID <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid strategy_id")
 			return
 		}
-		writeJSON(w, http.StatusOK, runs)
-		return
+		strategyID = &stratID
 	}
-	runs, err := s.svc.ListScanRuns(limit)
+	runs, err := s.svc.ListScanRunsFiltered(app.ListScanRunsInput{
+		BrokerAccountID: brokerAccountID,
+		StrategyID:      strategyID,
+		Limit:           limit,
+	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list scan runs")
+		writeAppError(w, err, "failed to list scan runs")
 		return
 	}
 	writeJSON(w, http.StatusOK, runs)

@@ -83,16 +83,47 @@ func (s *SQLiteStore) SaveScanRunDiagnostics(id int64, diagnosticsJSON string) e
 
 // ListScanRuns returns recent scan runs ordered newest first.
 func (s *SQLiteStore) ListScanRuns(limit int) ([]ScanRunRecord, error) {
+	return s.ListScanRunsFiltered(ScanRunFilter{Limit: limit})
+}
+
+// ListScanRunsFiltered returns recent scan runs ordered newest first with optional broker account and strategy filters.
+// When BrokerAccountID is set, OrderCount and ErrorMsg reflect that account's isolated outcome from account_scan_runs.
+func (s *SQLiteStore) ListScanRunsFiltered(f ScanRunFilter) ([]ScanRunRecord, error) {
+	limit := f.Limit
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query(
-		`SELECT `+scanRunSelectCols+`
-		 FROM scan_runs sr
-		 LEFT JOIN strategies st ON st.id = sr.strategy_id
-		 ORDER BY sr.id DESC LIMIT ?`,
-		limit,
+
+	var (
+		query strings.Builder
+		args  []any
 	)
+	if f.BrokerAccountID != nil {
+		query.WriteString(
+			`SELECT sr.id, sr.trigger_type, sr.strategy_id, COALESCE(NULLIF(asr.strategy_name, ''), st.name, ''), sr.mode, sr.status, sr.signal_count, asr.order_count, asr.error_msg, sr.diagnostics_json, sr.started_at, sr.finished_at
+			 FROM scan_runs sr
+			 INNER JOIN account_scan_runs asr ON asr.run_id = sr.id
+			 LEFT JOIN strategies st ON st.id = sr.strategy_id
+			 WHERE asr.broker_account_id = ?`,
+		)
+		args = append(args, *f.BrokerAccountID)
+		if f.StrategyID != nil {
+			query.WriteString(` AND sr.strategy_id = ?`)
+			args = append(args, *f.StrategyID)
+		}
+	} else {
+		query.WriteString(`SELECT ` + scanRunSelectCols + `
+			 FROM scan_runs sr
+			 LEFT JOIN strategies st ON st.id = sr.strategy_id`)
+		if f.StrategyID != nil {
+			query.WriteString(` WHERE sr.strategy_id = ?`)
+			args = append(args, *f.StrategyID)
+		}
+	}
+	query.WriteString(` ORDER BY sr.id DESC LIMIT ?`)
+	args = append(args, limit)
+
+	rows, err := s.db.Query(query.String(), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -156,32 +187,11 @@ func (s *SQLiteStore) UpdateAccountScanRunOutcome(brokerAccountID, runID int64, 
 // ListScanRunsForAccount returns recent scan runs delivered to a specific broker account, newest first.
 // OrderCount and ErrorMsg reflect this account's own execution outcome from account_scan_runs.
 func (s *SQLiteStore) ListScanRunsForAccount(brokerAccountID int64, limit int) ([]ScanRunRecord, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	rows, err := s.db.Query(
-		`SELECT sr.id, sr.trigger_type, sr.strategy_id, COALESCE(NULLIF(asr.strategy_name, ''), st.name, ''), sr.mode, sr.status, sr.signal_count, asr.order_count, asr.error_msg, sr.diagnostics_json, sr.started_at, sr.finished_at
-		 FROM scan_runs sr
-		 INNER JOIN account_scan_runs asr ON asr.run_id = sr.id
-		 LEFT JOIN strategies st ON st.id = sr.strategy_id
-		 WHERE asr.broker_account_id = ?
-		 ORDER BY sr.id DESC LIMIT ?`,
-		brokerAccountID, limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := []ScanRunRecord{}
-	for rows.Next() {
-		sr, err := scanScanRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, sr)
-	}
-	return out, rows.Err()
+	accID := brokerAccountID
+	return s.ListScanRunsFiltered(ScanRunFilter{
+		BrokerAccountID: &accID,
+		Limit:           limit,
+	})
 }
 
 // GetLatestCompletedScanRun returns the newest scan run with status = 'completed', or nil if none exists.

@@ -257,6 +257,29 @@ func runStoreContractSuite(t *testing.T, newStore func(t *testing.T) Store) {
 		if err != nil || len(acc2Runs) != 1 || acc2Runs[0].OrderCount != 0 || acc2Runs[0].ErrorMsg != "" {
 			t.Fatalf("ListScanRunsForAccount(acc2) = (%+v, %v), want isolated OrderCount=0 ErrorMsg=''", acc2Runs, err)
 		}
+		// ListScanRunsFiltered covers strategy_id filtering alone and combined with broker_account_id.
+		runStrat2, err := st.CreateScanRun("scheduled", &strat2.ID, "sandbox")
+		if err != nil {
+			t.Fatalf("CreateScanRun(strat2): %v", err)
+		}
+		if err := st.FinishScanRun(runStrat2.ID, "completed", 0, 0, ""); err != nil {
+			t.Fatalf("FinishScanRun(strat2): %v", err)
+		}
+		if err := st.RecordAccountScanRuns(runStrat2.ID, strat2.Name, []int64{acc1.ID}); err != nil {
+			t.Fatalf("RecordAccountScanRuns(strat2): %v", err)
+		}
+		onlyStrat2, err := st.ListScanRunsFiltered(ScanRunFilter{StrategyID: &strat2.ID, Limit: 10})
+		if err != nil || len(onlyStrat2) != 1 || onlyStrat2[0].ID != runStrat2.ID {
+			t.Fatalf("ListScanRunsFiltered(strat2) = (%+v, %v), want only run %d", onlyStrat2, err, runStrat2.ID)
+		}
+		acc1Strat2, err := st.ListScanRunsFiltered(ScanRunFilter{BrokerAccountID: &acc1.ID, StrategyID: &strat2.ID, Limit: 10})
+		if err != nil || len(acc1Strat2) != 1 || acc1Strat2[0].ID != runStrat2.ID {
+			t.Fatalf("ListScanRunsFiltered(acc1, strat2) = (%+v, %v), want only run %d", acc1Strat2, err, runStrat2.ID)
+		}
+		acc2Strat2, err := st.ListScanRunsFiltered(ScanRunFilter{BrokerAccountID: &acc2.ID, StrategyID: &strat2.ID, Limit: 10})
+		if err != nil || len(acc2Strat2) != 0 {
+			t.Fatalf("ListScanRunsFiltered(acc2, strat2) = (%+v, %v), want empty", acc2Strat2, err)
+		}
 		accSigs, err := st.ListSignals(SignalFilter{BrokerAccountID: &acc1.ID})
 		if err != nil || len(accSigs) != 1 || accSigs[0].StrategyName != strat.Name {
 			t.Fatalf("ListSignals(BrokerAccountID) after strategy delete = (%+v, %v), want 1 signal with StrategyName=%q", accSigs, err, strat.Name)

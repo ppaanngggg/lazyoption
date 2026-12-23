@@ -292,12 +292,16 @@ func (s *Service) runScheduledStrategy(ctx context.Context, strategyID int64) (s
 	return finalRun, nil
 }
 
+// ListScanRunsInput filters persisted scan runs.
+type ListScanRunsInput struct {
+	BrokerAccountID *int64
+	StrategyID      *int64
+	Limit           int
+}
+
 // ListScanRuns returns the most recent scan runs.
 func (s *Service) ListScanRuns(limit int) ([]store.ScanRunRecord, error) {
-	if limit <= 0 {
-		limit = 30
-	}
-	return s.store.ListScanRuns(limit)
+	return s.ListScanRunsFiltered(ListScanRunsInput{Limit: limit})
 }
 
 // ListScanRunsForAccount returns the most recent scan runs delivered to a specific broker account.
@@ -305,10 +309,31 @@ func (s *Service) ListScanRunsForAccount(brokerAccountID int64, limit int) ([]st
 	if brokerAccountID <= 0 {
 		return nil, invalidInput("invalid broker_account_id")
 	}
+	return s.ListScanRunsFiltered(ListScanRunsInput{
+		BrokerAccountID: &brokerAccountID,
+		Limit:           limit,
+	})
+}
+
+// ListScanRunsFiltered returns the most recent scan runs matching optional broker account and strategy filters.
+func (s *Service) ListScanRunsFiltered(input ListScanRunsInput) ([]store.ScanRunRecord, error) {
+	if input.BrokerAccountID != nil && *input.BrokerAccountID <= 0 {
+		return nil, invalidInput("invalid broker_account_id")
+	}
+	if input.StrategyID != nil && *input.StrategyID <= 0 {
+		return nil, invalidInput("invalid strategy_id")
+	}
+	limit := input.Limit
 	if limit <= 0 {
 		limit = 30
+	} else if limit > 100 {
+		limit = 100
 	}
-	return s.store.ListScanRunsForAccount(brokerAccountID, limit)
+	return s.store.ListScanRunsFiltered(store.ScanRunFilter{
+		BrokerAccountID: input.BrokerAccountID,
+		StrategyID:      input.StrategyID,
+		Limit:           limit,
+	})
 }
 
 // ListSignals returns signals for a specific scan run, across all runs (when AllRuns is true),

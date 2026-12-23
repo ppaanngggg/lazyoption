@@ -131,6 +131,13 @@ type SignalRecord struct {
 	CreatedAt       string            `json:"created_at"`
 }
 
+// ScanRunFilter filters persisted scan runs when querying.
+type ScanRunFilter struct {
+	BrokerAccountID *int64
+	StrategyID      *int64
+	Limit           int
+}
+
 // SignalFilter filters persisted signals when querying.
 type SignalFilter struct {
 	RunID           *int64

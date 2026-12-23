@@ -11,6 +11,7 @@ import (
 
 type listScanRunsInput struct {
 	BrokerAccountID *int64 `json:"broker_account_id,omitempty" jsonschema:"Optional broker account ID to return only scan runs delivered to that account (preserved even if strategies are later unlinked or deleted)"`
+	StrategyID      *int64 `json:"strategy_id,omitempty" jsonschema:"Optional strategy ID to return only scan runs evaluated for that strategy"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"Maximum number of recent scan runs to return (default 30, max 100)"`
 }
 
@@ -48,7 +49,7 @@ type signalPayoffInput struct {
 func registerSignalTools(s *mcp.Server, svc *app.Service) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "scan_run_list",
-		Description: "List recent option scan runs and their status, signal counts, and order counts. Pass broker_account_id to list only runs delivered to a specific broker account.",
+		Description: "List recent option scan runs and their status, signal counts, order counts, and diagnostics_json. Pass broker_account_id to scope to runs delivered to a specific account, and/or strategy_id to scope to a specific strategy.",
 		Annotations: readOnlyAnn("List Scan Runs", false),
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in listScanRunsInput) (*mcp.CallToolResult, listScanRunsOutput, error) {
 		limit := in.Limit
@@ -57,15 +58,11 @@ func registerSignalTools(s *mcp.Server, svc *app.Service) {
 		} else if limit > 100 {
 			limit = 100
 		}
-		var (
-			runs []store.ScanRunRecord
-			err  error
-		)
-		if in.BrokerAccountID != nil {
-			runs, err = svc.ListScanRunsForAccount(*in.BrokerAccountID, limit)
-		} else {
-			runs, err = svc.ListScanRuns(limit)
-		}
+		runs, err := svc.ListScanRunsFiltered(app.ListScanRunsInput{
+			BrokerAccountID: in.BrokerAccountID,
+			StrategyID:      in.StrategyID,
+			Limit:           limit,
+		})
 		if err != nil {
 			return nil, listScanRunsOutput{}, wrapToolError("scan_run_list", err)
 		}
