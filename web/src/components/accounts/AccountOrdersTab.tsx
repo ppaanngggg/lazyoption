@@ -11,6 +11,7 @@ export interface AccountOrdersTabProps {
   onStatusFilterChange: (status: string) => void
 
   orders: TradeOrder[]
+  allOrders?: TradeOrder[]
   ordersLoading: boolean
   ordersError: boolean
   ordersErrorObj: unknown
@@ -33,6 +34,7 @@ export function AccountOrdersTab({
   statusFilter,
   onStatusFilterChange,
   orders,
+  allOrders,
   ordersLoading,
   ordersError,
   ordersErrorObj,
@@ -112,6 +114,7 @@ export function AccountOrdersTab({
       {ordSubTab === 'strategy' ? (
         <OrderTableBody
           orders={orders}
+          allOrders={allOrders ?? orders}
           isLoading={ordersLoading}
           isError={ordersError}
           error={ordersErrorObj}

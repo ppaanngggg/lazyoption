@@ -1,10 +1,9 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { BrokerAccount, ScanRun, TradeOrder } from '../../lib/api'
-import { OCC_OPTION_RE } from '../../lib/format'
+import { formatETShortDateTime, formatETTimeSeconds, OCC_OPTION_RE } from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
-import { formatShortDateTime } from '../signals/strategyUtils'
 
-export const WORKSPACE_TABS = ['positions', 'signals', 'orders', 'equity'] as const
+export const WORKSPACE_TABS = ['positions', 'runs', 'signals', 'orders', 'equity'] as const
 export type WorkspaceTab = (typeof WORKSPACE_TABS)[number]
 
 export const POSITION_SUB_TABS = ['strategy', 'broker', 'reconciliation'] as const
@@ -59,6 +58,7 @@ export interface AccountOverviewRow {
   runningCount: number
   autoCount: number
   driftCount: number
+  openPositions: number
   totalOrders: number
   filledOrders: number
   openOrders: number
@@ -70,6 +70,7 @@ export interface AccountStrategyStats {
   openPositions: number
   filledOrders: number
   creditCollected: number
+  realizedPL: number
   collateralDeployed: number
   estimatedROC: number
 }
@@ -150,13 +151,7 @@ export function formatEntryPerShare(entryCredit: number): string {
 
 export function formatFetchedTime(iso: string): string {
   if (!iso) return ''
-  const dt = new Date(iso)
-  if (Number.isNaN(dt.getTime())) return ''
-  return dt.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
+  return formatETTimeSeconds(iso)
 }
 
 export function reconciliationBadgeClass(status: string): string {
@@ -172,10 +167,18 @@ export function reconciliationBadgeClass(status: string): string {
 }
 
 export function formatRunLabel(run: ScanRun): string {
-  const time = formatShortDateTime(run.started_at)
-  const strat = run.strategy_name ? `${run.strategy_name} · ` : ''
-  const mode = run.mode ? run.mode.toUpperCase() : 'SCAN'
-  return `#${run.id} · ${strat}${time} · ${mode}`
+  const time = formatETShortDateTime(run.started_at)
+  const rawStrat = run.strategy_name?.trim() ?? ''
+  const strat = rawStrat
+    ? `${rawStrat.length > 26 ? `${rawStrat.slice(0, 26)}…` : rawStrat} · `
+    : ''
+  const outcome =
+    run.status.toLowerCase() === 'failed'
+      ? 'failed'
+      : run.error_msg
+        ? 'warn'
+        : `${run.signal_count} sig`
+  return `#${run.id} · ${time} · ${strat}${outcome}`
 }
 
 // ---------------------------------------------------------------------------

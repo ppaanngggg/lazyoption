@@ -10,7 +10,13 @@ import {
   type RankBy,
   type StrategyPayload,
 } from '../../lib/api'
-import { formatCurrency, formatPct, getStrategyMeta, RANK_BY_META } from '../../lib/format'
+import {
+  formatCurrency,
+  formatETDateTime,
+  formatPct,
+  getStrategyMeta,
+  RANK_BY_META,
+} from '../../lib/format'
 import { queryKeys } from '../../lib/queryKeys'
 import { parsePositiveInt } from '../../lib/routing'
 import {
@@ -21,13 +27,14 @@ import {
   WEEKDAYS,
 } from '../../lib/strategyMeta'
 import { AttachStrategyModal } from '../accounts/AttachStrategyModal'
+import { ScanRunsPanel } from '../accounts/ScanRunsPanel'
 import { NewExperimentModal } from '../experiments/NewExperimentModal'
 import { ConfirmModal } from '../ui/ConfirmModal'
 import { DetailTopBar } from '../ui/DetailTopBar'
 import { InfoTip } from '../ui/InfoTip'
 import { StatePanel } from '../ui/StatePanel'
 import { StrategyDrawer } from './StrategyDrawer'
-import { formatShortDateTime, formatSpecSchedule, formatSpecSizing } from './strategyUtils'
+import { formatSpecSchedule, formatSpecSizing } from './strategyUtils'
 
 const WEEKDAY_LABEL_BY_ID: Record<number, string> = Object.fromEntries(
   WEEKDAYS.map((w) => [w.id, w.label]),
@@ -129,6 +136,12 @@ export function StrategyDetailView() {
   const accountsQuery = useQuery({
     queryKey: queryKeys.brokerAccounts,
     queryFn: api.getBrokerAccounts,
+  })
+
+  const scanRunsQuery = useQuery({
+    queryKey: queryKeys.strategyScanRuns(strategyId ?? 0),
+    queryFn: () => api.getScanRuns({ strategy_id: strategyId, limit: 30 }),
+    enabled: strategyId !== null,
   })
 
   const strategies = strategiesQuery.data ?? []
@@ -355,7 +368,7 @@ export function StrategyDetailView() {
           </span>
           <span className="text-(--e-muted)">·</span>
           <span className="font-mono-num text-xs text-(--e-muted)">
-            Updated {formatShortDateTime(strategy.updated_at || strategy.created_at)}
+            Updated {formatETDateTime(strategy.updated_at || strategy.created_at)}
           </span>
         </div>
       </div>
@@ -798,7 +811,7 @@ export function StrategyDetailView() {
                         </span>
                       </td>
                       <td className="px-3 py-2.5 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-                        {formatShortDateTime(binding.created_at)}
+                        {formatETDateTime(binding.created_at)}
                       </td>
                       <td className="pl-3 pr-4 py-2.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1">
@@ -864,6 +877,30 @@ export function StrategyDetailView() {
             </table>
           </div>
         )}
+      </div>
+
+      {/* Recent Scan Runs & Diagnostics */}
+      <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
+        <div className="px-4 py-3 border-b border-(--e-hairline) flex items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5">
+            <h3 className="font-serif-editorial text-base text-(--e-ink)">
+              Recent Scan Runs &amp; Diagnostics
+            </h3>
+            <InfoTip term="scan_diagnostics" />
+            <span className="text-xs font-mono-num text-(--e-muted) ml-1">
+              ({(scanRunsQuery.data ?? []).length})
+            </span>
+          </div>
+        </div>
+        <ScanRunsPanel
+          runs={scanRunsQuery.data ?? []}
+          isLoading={scanRunsQuery.isLoading}
+          isError={scanRunsQuery.isError}
+          error={scanRunsQuery.error}
+          onRetry={() => void scanRunsQuery.refetch()}
+          showStrategyColumn={false}
+          emptyMessage="No scheduled scan runs recorded for this strategy yet."
+        />
       </div>
 
       {/* Edit Strategy Drawer */}

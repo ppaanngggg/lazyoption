@@ -3,6 +3,7 @@ import { Loader2, X, XCircle } from 'lucide-react'
 import { api, type Signal, type TradeGroup } from '../../lib/api'
 import {
   formatCurrency,
+  formatETDateTime,
   formatPct,
   formatSignedCurrency,
   formatSignedOptionPrice,
@@ -17,7 +18,7 @@ import { formatExitReason } from '../../lib/strategyMeta'
 import { PayoffChart } from '../charts/PayoffChart'
 import { InfoTip } from '../ui/InfoTip'
 import { StatePanel } from '../ui/StatePanel'
-import { formatShortDateTime, type SignalExecutionLink } from './strategyUtils'
+import type { SignalExecutionLink } from './strategyUtils'
 
 interface SignalDetailPanelProps {
   signal: Signal
@@ -226,11 +227,11 @@ export function SignalDetailPanel({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-(--e-muted)">
-                          <span>Opened {formatShortDateTime(tg.opened_at)}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-(--e-muted) font-mono-num">
+                          <span>Opened {formatETDateTime(tg.opened_at)}</span>
                           {tg.closed_at && (
                             <span>
-                              Closed {formatShortDateTime(tg.closed_at)}
+                              Closed {formatETDateTime(tg.closed_at)}
                               {tg.close_reason ? ` · ${formatExitReason(tg.close_reason)}` : ''}
                             </span>
                           )}
@@ -290,7 +291,7 @@ export function SignalDetailPanel({
                               ? ` · Fill ${formatCurrency(ord.avg_fill_price)}`
                               : ''}
                           </span>
-                          <span>{formatShortDateTime(ord.created_at)}</span>
+                          <span>{formatETDateTime(ord.created_at)}</span>
                         </div>
                         {ord.error_msg && (
                           <p className="text-xs text-(--e-loss)">{ord.error_msg}</p>

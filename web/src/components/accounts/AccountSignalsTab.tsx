@@ -1,6 +1,7 @@
 import type { ScanRun, Signal, TradeGroup } from '../../lib/api'
 import {
   formatCurrency,
+  formatETShortDateTime,
   formatLegsSummary,
   formatOptionPrice,
   formatPct,
@@ -9,9 +10,12 @@ import {
   statusBadgeClass,
 } from '../../lib/format'
 import { SignalDetailPanel } from '../signals/SignalDetailPanel'
-import { formatShortDateTime, type SignalExecutionLink } from '../signals/strategyUtils'
+import type { SignalExecutionLink } from '../signals/strategyUtils'
+import { BACKDROP_CLASS } from '../ui/formStyles'
 import { InfoTip } from '../ui/InfoTip'
+import { useBodyScrollLock, useEscapeOverlay } from '../ui/overlayStack'
 import { StatePanel } from '../ui/StatePanel'
+import { ScanRunDiagnosticDetail } from './ScanRunsPanel'
 
 export interface AccountSignalsTabProps {
   signals: Signal[]
@@ -19,6 +23,8 @@ export interface AccountSignalsTabProps {
   isError: boolean
   error: unknown
   onRetry: () => void
+  selectedRunId: string
+  onClearRunFilter: () => void
   runById: Map<number, ScanRun>
   signalExecMap: Map<number, SignalExecutionLink>
   selectedSignalId: number | null
@@ -36,6 +42,8 @@ export function AccountSignalsTab({
   isError,
   error,
   onRetry,
+  selectedRunId,
+  onClearRunFilter,
   runById,
   signalExecMap,
   selectedSignalId,
@@ -46,9 +54,14 @@ export function AccountSignalsTab({
   onRequestCancelOrderById,
   cancelingOrderId,
 }: AccountSignalsTabProps) {
+  useBodyScrollLock(selectedSignal !== null)
+  useEscapeOverlay(selectedSignal !== null, () => onSelectSignal(null))
+
+  const selectedRun = selectedRunId !== 'all' ? (runById.get(Number(selectedRunId)) ?? null) : null
+
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 items-start">
-      <div className={`${selectedSignal ? 'xl:col-span-7' : 'xl:col-span-12'} min-w-0`}>
+    <>
+      <div className="min-w-0">
         {isLoading ? (
           <StatePanel kind="loading" compact message="Loading signals…" />
         ) : isError ? (
@@ -61,26 +74,45 @@ export function AccountSignalsTab({
             />
           </div>
         ) : signals.length === 0 ? (
-          <div className="p-4">
-            <StatePanel
-              kind="empty"
-              title="No signals yet"
-              message="Signals delivered to this account during scheduled scans will appear here."
-            />
-          </div>
+          selectedRun ? (
+            <div className="p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-(--r-sm) border border-(--e-caution)/35 bg-(--e-caution-fill) px-3.5 py-2.5 text-sm text-(--e-caution)">
+                <span>
+                  Run <span className="font-mono-num font-semibold">#{selectedRun.id}</span>
+                  {selectedRun.strategy_name ? ` (${selectedRun.strategy_name})` : ''} produced 0
+                  signals. See diagnostics below.
+                </span>
+                <button
+                  type="button"
+                  onClick={onClearRunFilter}
+                  className="px-2.5 py-1 rounded-(--r-sm) border border-(--e-caution)/45 bg-(--e-surface) text-xs font-medium text-(--e-ink) hover:border-(--e-hairline-strong) transition-colors"
+                >
+                  Show All Runs
+                </button>
+              </div>
+              <ScanRunDiagnosticDetail run={selectedRun} />
+            </div>
+          ) : (
+            <div className="p-4">
+              <StatePanel
+                kind="empty"
+                title="No signals yet"
+                message="Signals delivered to this account during scheduled scans will appear here. Check the Scan Runs tab to see why any scheduled runs produced 0 signals."
+              />
+            </div>
+          )
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left border-collapse">
               <thead>
                 <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
-                  <th className="pl-4 pr-3 py-2.5 font-medium">Time / Strategy</th>
+                  <th className="pl-4 pr-3 py-2.5 font-medium">Time (ET) / Strategy</th>
                   <th className="px-3 py-2.5 font-medium">Ticker</th>
                   <th className="px-3 py-2.5 font-medium">
                     <span className="inline-flex items-center gap-1">
-                      Exp / DTE <InfoTip term="dte" />
+                      Exp / Legs <InfoTip term="dte" />
                     </span>
                   </th>
-                  <th className="px-3 py-2.5 font-medium">Legs</th>
                   <th className="px-3 py-2.5 font-medium text-right">Credit</th>
                   <th className="px-3 py-2.5 font-medium text-right">Risk</th>
                   <th className="px-3 py-2.5 font-medium text-right">
@@ -88,7 +120,7 @@ export function AccountSignalsTab({
                       POP / Yield <InfoTip term="pop" />
                     </span>
                   </th>
-                  <th className="pl-3 pr-4 py-2.5 font-medium">Position / Order</th>
+                  <th className="pl-3 pr-4 py-2.5 font-medium">Outcome</th>
                 </tr>
               </thead>
               <tbody>
@@ -121,12 +153,14 @@ export function AccountSignalsTab({
                     >
                       <td className="pl-4 pr-3 py-2.5 whitespace-nowrap">
                         <div className="text-(--e-ink) font-mono-num text-xs">
-                          {formatShortDateTime(sig.created_at || runInfo?.started_at)}
+                          {formatETShortDateTime(sig.created_at || runInfo?.started_at)}
                         </div>
                         <div className="text-xs text-(--e-muted) flex items-center gap-1.5">
                           <span className="font-mono-num">Run #{sig.run_id}</span>
                           {stratLabel && (
-                            <span className="truncate max-w-[160px]">· {stratLabel}</span>
+                            <span className="truncate max-w-[165px]" title={stratLabel}>
+                              · {stratLabel}
+                            </span>
                           )}
                         </div>
                       </td>
@@ -136,18 +170,21 @@ export function AccountSignalsTab({
                           ${sig.underlying_price.toFixed(2)}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <div className="text-(--e-ink) font-mono-num">{sig.expiration}</div>
-                        <div className="text-xs font-mono-num">
+                      <td className="px-3 py-2.5 max-w-[260px]">
+                        <div className="flex items-center gap-1.5 text-xs font-mono-num">
+                          <span className="text-(--e-ink)">{sig.expiration}</span>
                           {sig.dte === 0 ? (
                             <span className="text-(--e-caution) font-semibold">0DTE</span>
                           ) : (
                             <span className="text-(--e-muted)">{sig.dte}d</span>
                           )}
                         </div>
-                      </td>
-                      <td className="px-3 py-2.5 font-mono-num text-(--e-secondary) whitespace-nowrap">
-                        {formatLegsSummary(sig.legs)}
+                        <div
+                          className="font-mono-num text-xs text-(--e-muted) truncate"
+                          title={formatLegsSummary(sig.legs)}
+                        >
+                          {formatLegsSummary(sig.legs)}
+                        </div>
                       </td>
                       <td
                         className={`px-3 py-2.5 text-right font-mono-num font-medium whitespace-nowrap ${
@@ -219,19 +256,29 @@ export function AccountSignalsTab({
         )}
       </div>
 
+      {/* Slide-over Signal Inspector Drawer (works at every viewport width) */}
       {selectedSignal && (
-        <div className="xl:col-span-5 border-t xl:border-t-0 xl:border-l border-(--e-hairline) min-w-0">
-          <SignalDetailPanel
-            signal={selectedSignal}
-            executionLink={signalExecMap.get(selectedSignal.id)}
-            onCloseGroup={onCloseGroup}
-            onMarkGroup={onMarkGroup}
-            onCancelOrder={onRequestCancelOrderById}
-            cancelingOrderId={cancelingOrderId}
-            onClose={() => onSelectSignal(null)}
+        <div className="fixed inset-0 z-40 flex justify-end">
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Close signal details"
+            className={BACKDROP_CLASS}
+            onClick={() => onSelectSignal(null)}
           />
+          <aside className="relative z-10 w-full max-w-xl h-full overflow-y-auto bg-(--e-surface) border-l border-(--e-hairline)">
+            <SignalDetailPanel
+              signal={selectedSignal}
+              executionLink={signalExecMap.get(selectedSignal.id)}
+              onCloseGroup={onCloseGroup}
+              onMarkGroup={onMarkGroup}
+              onCancelOrder={onRequestCancelOrderById}
+              cancelingOrderId={cancelingOrderId}
+              onClose={() => onSelectSignal(null)}
+            />
+          </aside>
         </div>
       )}
-    </div>
+    </>
   )
 }

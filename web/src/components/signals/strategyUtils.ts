@@ -1,5 +1,5 @@
 import type { Signal, StrategySpec, TradeGroup, TradeOrder } from '../../lib/api'
-import { isCancelableOrderStatus } from '../../lib/format'
+import { formatETShortDateTime, isCancelableOrderStatus } from '../../lib/format'
 import {
   formatExitChip,
   formatFilterChip,
@@ -27,18 +27,22 @@ const WEEKDAY_LABEL_BY_ID: Record<number, string> = Object.fromEntries(
   WEEKDAYS.map((w) => [w.id, w.label]),
 )
 
-export function formatSpecSchedule(spec: StrategySpec | undefined): string {
+export function formatSpecSchedule(
+  spec: StrategySpec | undefined,
+  options?: { includeTZ?: boolean },
+): string {
   const sched = spec?.schedule
+  const tz = options?.includeTZ ? ' ET' : ''
   if (!sched) return 'Fixed Times'
   let base = 'Fixed Times'
   if (sched.mode === 'interval') {
     base = `Every ${sched.interval_min || 15}m`
     if (sched.entry_window?.start || sched.entry_window?.end) {
-      base += ` (${sched.entry_window.start || '09:30'}–${sched.entry_window.end || '16:00'})`
+      base += ` (${sched.entry_window.start || '09:30'}–${sched.entry_window.end || '16:00'}${tz})`
     }
   } else if (sched.mode === 'fixed_times') {
     const times = sched.fixed_times ?? []
-    base = times.length > 0 ? times.join(', ') : 'Fixed Times'
+    base = times.length > 0 ? `${times.join(', ')}${tz}` : 'Fixed Times'
   }
   if (sched.weekdays && sched.weekdays.length > 0 && sched.weekdays.length < 5) {
     const days = sched.weekdays.map((d) => WEEKDAY_LABEL_BY_ID[d] || String(d)).join('/')
@@ -187,13 +191,5 @@ export function buildSignalExecutionMap(
 }
 
 export function formatShortDateTime(iso: string | null | undefined): string {
-  if (!iso) return '—'
-  const dt = new Date(iso)
-  if (Number.isNaN(dt.getTime())) return iso
-  return dt.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+  return formatETShortDateTime(iso)
 }

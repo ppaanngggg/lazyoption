@@ -20,6 +20,7 @@ import { mergeSearchParams, parseEnumParam, parsePositiveInt } from '../../lib/r
 import { buildSignalExecutionMap } from '../signals/strategyUtils'
 import { ConfirmModal } from '../ui/ConfirmModal'
 import { BTN_PRIMARY_CLASS } from '../ui/formStyles'
+import { MarketStatusBar } from '../ui/MarketStatusBar'
 import { StatePanel } from '../ui/StatePanel'
 import { AccountDetailView } from './AccountDetailView'
 import { AccountsOverview } from './AccountsOverview'
@@ -193,6 +194,13 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     setHighlightState(ids.length > 0 ? { ids, scope: scopeOverride ?? highlightScope } : null)
   }
 
+  const healthQuery = useQuery({
+    queryKey: queryKeys.health,
+    queryFn: api.getHealth,
+    refetchInterval: 60_000,
+    staleTime: 30_000,
+  })
+
   const accountsQuery = useQuery({
     queryKey: queryKeys.brokerAccounts,
     queryFn: api.getBrokerAccounts,
@@ -329,11 +337,12 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
     retry: false,
   })
 
-  // Only fetch scan runs and signals when the Signals tab is active
+  // Load scan runs eagerly for an open account so the Scan Runs tab badge and
+  // Attached Strategies "Last Run (ET)" column stay populated across all tabs.
   const scanRunsQuery = useQuery({
     queryKey: queryKeys.accountScanRuns(selectedAccountId),
     queryFn: () => api.getScanRuns({ broker_account_id: selectedAccountId, limit: 100 }),
-    enabled: selectedAccountId !== null && workspaceTab === 'signals',
+    enabled: selectedAccountId !== null,
   })
 
   const signalsQuery = useQuery({
@@ -612,6 +621,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
         runningCount,
         autoCount,
         driftCount: driftCountByAccountId.get(acc.id) ?? 0,
+        openPositions: accOpenGroups.length,
         totalOrders: accOrders.length,
         filledOrders: filled,
         openOrders: open,
@@ -647,6 +657,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
           openPositions: 0,
           filledOrders: 0,
           creditCollected: 0,
+          realizedPL: 0,
           collateralDeployed: 0,
           estimatedROC: 0,
         }
@@ -657,8 +668,10 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
 
     for (const tg of accountAllTradeGroupsQuery.data ?? []) {
       if (tg.strategy_id == null) continue
+      const stats = ensure(tg.strategy_id)
+      stats.realizedPL += tg.realized_pl ?? 0
       if (tg.status.toLowerCase() === 'open' && tg.remaining_quantity > 0) {
-        ensure(tg.strategy_id).openPositions += 1
+        stats.openPositions += 1
       }
     }
 
@@ -672,6 +685,28 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
 
     return map
   }, [accountAllTradeGroupsQuery.data, accountStrategyPerformanceQuery.data])
+
+  const filteredScanRuns = useMemo(() => {
+    if (selectedStrategyId === null) return accountRuns
+    return accountRuns.filter((r) => r.strategy_id === selectedStrategyId)
+  }, [accountRuns, selectedStrategyId])
+
+  const { totalTradeGroupsCount, totalRealizedPL, totalCollateralDeployed } = useMemo(() => {
+    const groups = accountAllTradeGroupsQuery.data ?? []
+    let realized = 0
+    let collateral = 0
+    for (const tg of groups) {
+      realized += tg.realized_pl ?? 0
+      if (tg.status.toLowerCase() === 'open' && tg.remaining_quantity > 0) {
+        collateral += Math.max(0, tg.collateral ?? 0)
+      }
+    }
+    return {
+      totalTradeGroupsCount: groups.length,
+      totalRealizedPL: realized,
+      totalCollateralDeployed: collateral,
+    }
+  }, [accountAllTradeGroupsQuery.data])
 
   const runById = useMemo(() => {
     const map = new Map<number, ScanRun>()
@@ -888,6 +923,9 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
         </div>
       </div>
 
+      {/* Live Market Clock & Runtime Status Strip */}
+      <MarketStatusBar health={healthQuery.data} variant="strip" />
+
       {banner && (
         <div
           className={`rounded-(--r-sm) border px-4 py-2.5 text-sm flex items-center justify-between ${
@@ -997,6 +1035,7 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
               accounts={accounts}
               rows={accountOverviewRows}
               orders={orders}
+              allOrders={allOrdersForOverviewQuery.data ?? orders}
               ordersLoading={activeOrdersSourceQuery.isLoading}
               ordersError={activeOrdersSourceQuery.isError}
               ordersErrorObj={activeOrdersSourceQuery.error}
@@ -1051,9 +1090,13 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
                 })
               }}
               openGroupsCount={openGroupsCount}
+              totalTradeGroupsCount={totalTradeGroupsCount}
+              totalRealizedPL={totalRealizedPL}
+              totalCollateralDeployed={totalCollateralDeployed}
               groupStatusFilter={groupStatusFilter}
               onGroupStatusFilterChange={setGroupStatusFilter}
               tradeGroups={tradeGroupsQuery.data ?? []}
+              allOrders={accountAllOrdersQuery.data ?? orders}
               tradeGroupsLoading={tradeGroupsQuery.isLoading}
               tradeGroupsError={tradeGroupsQuery.isError}
               tradeGroupsErrorObj={tradeGroupsQuery.error}
@@ -1072,6 +1115,18 @@ export function AccountsView({ onOpenSettings }: AccountsViewProps) {
               onRequestDeleteGroup={(tg) => {
                 setConfirmError(null)
                 setConfirmAction({ kind: 'delete_group', group: tg })
+              }}
+              scanRuns={accountRuns}
+              filteredScanRuns={filteredScanRuns}
+              scanRunsLoading={scanRunsQuery.isLoading}
+              scanRunsError={scanRunsQuery.isError}
+              scanRunsErrorObj={scanRunsQuery.error}
+              onRetryScanRuns={() => scanRunsQuery.refetch()}
+              onInspectStrategyRuns={(strategyId) => {
+                updateUrlParams({ strategy: String(strategyId), workspace: 'runs' }, false)
+              }}
+              onInspectRunSignals={(runId) => {
+                updateUrlParams({ workspace: 'signals', run: String(runId), signal: null }, false)
               }}
               activeDriftCount={activeDriftCount}
               reconciliation={reconciliationQuery.data}

@@ -10,6 +10,7 @@ import {
 } from '../../lib/chartTheme'
 import {
   formatCurrency,
+  formatETTimeSeconds,
   formatSignedCurrency,
   formatSignedPct,
   formatUsdAxisTick,
@@ -62,15 +63,30 @@ export function AccountEquityChart({ snapshots }: AccountEquityChartProps) {
     const equities = sorted.map((s) => Number(s.total_equity.toFixed(2)))
     const firstEq = equities[0] ?? 0
     const lastEq = equities[equities.length - 1] ?? firstEq
+    const minEq = Math.min(...equities)
+    const maxEq = Math.max(...equities)
+    const span = maxEq - minEq
+    const isFlat = span < 1
+    const flatPad = Math.max(100, Math.abs(firstEq) * 0.005)
     const lineColor = lastEq >= firstEq ? palette.profit : palette.loss
 
     const colorForValue = (val: number) =>
       Math.abs(val) < 1e-9 ? palette.muted : val > 0 ? palette.profit : palette.loss
 
+    const formatYAxis = (v: number) => {
+      if (span < 5000 && !isFlat) {
+        return formatCurrency(v, 0)
+      }
+      if (isFlat) {
+        return formatCurrency(v, 0)
+      }
+      return formatUsdAxisTick(v)
+    }
+
     return {
       backgroundColor: 'transparent',
       animationDuration: 300,
-      grid: { left: 76, right: 20, top: 20, bottom: 32 },
+      grid: { left: 82, right: 48, top: 20, bottom: 32 },
       tooltip: buildChartTooltip(palette, {
         axisPointer: {
           type: 'line',
@@ -87,9 +103,10 @@ export function AccountEquityChart({ snapshots }: AccountEquityChartProps) {
           const deltaColor = colorForValue(delta)
           const unrealColor = colorForValue(pt.unrealized_pl)
           const realColor = colorForValue(pt.realized_pl)
+          const captured = pt.ts ? ` · Captured ${formatETTimeSeconds(pt.ts)}` : ''
           return [
             `<div style="font-family: ui-monospace, monospace; font-size: 12px; line-height: 1.55;">`,
-            `<div style="color:${palette.muted};margin-bottom:4px;">${pt.trading_date || pt.ts.slice(0, 10)}</div>`,
+            `<div style="color:${palette.muted};margin-bottom:4px;">${pt.trading_date || pt.ts.slice(0, 10)}${captured}</div>`,
             `<div>Equity: <b>${formatCurrency(pt.total_equity)}</b> <span style="color:${deltaColor};">(${formatSignedPct(deltaRatio, 2)})</span></div>`,
             `<div>Cash: ${formatCurrency(pt.total_cash)} · BP: ${formatCurrency(pt.option_bp)}</div>`,
             `<div>Unrealized P&amp;L: <span style="color:${unrealColor};">${formatSignedCurrency(pt.unrealized_pl)}</span> · Realized P&amp;L: <span style="color:${realColor};">${formatSignedCurrency(pt.realized_pl)}</span></div>`,
@@ -107,10 +124,12 @@ export function AccountEquityChart({ snapshots }: AccountEquityChartProps) {
       },
       yAxis: {
         type: 'value',
-        scale: true,
+        scale: !isFlat,
+        min: isFlat ? Math.floor(firstEq - flatPad) : undefined,
+        max: isFlat ? Math.ceil(firstEq + flatPad) : undefined,
         splitNumber: 4,
         axisLabel: buildAxisLabel(palette, {
-          formatter: (v: number) => formatUsdAxisTick(v),
+          formatter: formatYAxis,
         }),
         splitLine: buildSplitLine(palette),
       },

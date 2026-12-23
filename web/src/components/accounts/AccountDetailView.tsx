@@ -17,12 +17,15 @@ import type {
 } from '../../lib/api'
 import {
   formatCurrency,
+  formatETShortDateTime,
   formatPct,
   formatSignedCurrency,
   getStrategyMeta,
   pnlToneClass,
 } from '../../lib/format'
+import { summarizeScanRunOutcome } from '../../lib/liveDebug'
 import { formatSpecSchedule, type SignalExecutionLink } from '../signals/strategyUtils'
+import { CopyButton } from '../ui/CopyButton'
 import { InfoTip } from '../ui/InfoTip'
 import { StatePanel } from '../ui/StatePanel'
 import { AccountEquityChart } from './AccountEquityChart'
@@ -39,6 +42,7 @@ import {
   type WorkspaceTab,
 } from './accountUtils'
 import { EnvBadge } from './EnvBadge'
+import { ScanRunsPanel } from './ScanRunsPanel'
 
 export interface AccountDetailViewProps {
   account: BrokerAccount
@@ -81,9 +85,13 @@ export interface AccountDetailViewProps {
 
   // Positions
   openGroupsCount: number
+  totalTradeGroupsCount: number
+  totalRealizedPL: number
+  totalCollateralDeployed: number
   groupStatusFilter: string
   onGroupStatusFilterChange: (status: string) => void
   tradeGroups: TradeGroup[]
+  allOrders: TradeOrder[]
   tradeGroupsLoading: boolean
   tradeGroupsError: boolean
   tradeGroupsErrorObj: unknown
@@ -94,6 +102,16 @@ export interface AccountDetailViewProps {
   onOpenCloseGroup: (tg: TradeGroup) => void
   onOpenMarkGroup: (tg: TradeGroup) => void
   onRequestDeleteGroup: (tg: TradeGroup) => void
+
+  // Scan Runs
+  scanRuns: ScanRun[]
+  filteredScanRuns: ScanRun[]
+  scanRunsLoading: boolean
+  scanRunsError: boolean
+  scanRunsErrorObj: unknown
+  onRetryScanRuns: () => void
+  onInspectStrategyRuns: (strategyId: number) => void
+  onInspectRunSignals: (runId: number) => void
 
   // Reconciliation
   activeDriftCount: number
@@ -185,9 +203,13 @@ export function AccountDetailView({
   onToggleBindingEnabled,
   onRequestDetachBinding,
   openGroupsCount,
+  totalTradeGroupsCount,
+  totalRealizedPL,
+  totalCollateralDeployed,
   groupStatusFilter,
   onGroupStatusFilterChange,
   tradeGroups,
+  allOrders,
   tradeGroupsLoading,
   tradeGroupsError,
   tradeGroupsErrorObj,
@@ -198,6 +220,14 @@ export function AccountDetailView({
   onOpenCloseGroup,
   onOpenMarkGroup,
   onRequestDeleteGroup,
+  scanRuns,
+  filteredScanRuns,
+  scanRunsLoading,
+  scanRunsError,
+  scanRunsErrorObj,
+  onRetryScanRuns,
+  onInspectStrategyRuns,
+  onInspectRunSignals,
   activeDriftCount,
   reconciliation,
   reconciliationLoading,
@@ -254,6 +284,24 @@ export function AccountDetailView({
       ? brokerOrders.length
       : orders.length
 
+  const latestRunByStrategyId = new Map<number, ScanRun>()
+  for (const r of scanRuns) {
+    if (r.strategy_id != null && !latestRunByStrategyId.has(r.strategy_id)) {
+      latestRunByStrategyId.set(r.strategy_id, r)
+    }
+  }
+
+  const recentRunIssuesCount = filteredScanRuns.filter(
+    (r) => summarizeScanRunOutcome(r).hasIssue,
+  ).length
+
+  const selectedStrategyName =
+    selectedStrategyId !== null
+      ? accountBindings.find((b) => b.strategy_id === selectedStrategyId)?.strategy_name ||
+        strategyById.get(selectedStrategyId)?.name ||
+        `Strategy #${selectedStrategyId}`
+      : null
+
   return (
     <div className="space-y-6">
       {/* Account Identity Strip */}
@@ -261,7 +309,20 @@ export function AccountDetailView({
         <div className="flex items-center gap-2.5 flex-wrap">
           <span className="font-medium text-(--e-ink)">{account.name}</span>
           <EnvBadge env={account.env} provider={account.provider} />
-          <span className="font-mono-num text-xs text-(--e-muted)">ID: {account.account_id}</span>
+          <span className="inline-flex items-center gap-1 font-mono-num text-xs text-(--e-muted)">
+            <span>ID: {account.account_id}</span>
+            <CopyButton value={account.account_id} title="Copy account ID" />
+          </span>
+          {(account.risk_policy?.max_open_positions ?? 0) > 0 && (
+            <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary)">
+              Max Open: {account.risk_policy?.max_open_positions}
+            </span>
+          )}
+          {(account.risk_policy?.max_trades_per_day ?? 0) > 0 && (
+            <span className="inline-flex px-2 py-0.5 rounded-(--r-sm) border border-(--e-hairline) bg-(--e-canvas) font-mono-num text-xs text-(--e-secondary)">
+              Max/Day: {account.risk_policy?.max_trades_per_day}
+            </span>
+          )}
         </div>
 
         <div className="font-mono-num text-xs text-(--e-muted)">
@@ -327,7 +388,9 @@ export function AccountDetailView({
           <p className="font-mono-num text-2xl font-semibold mt-1 text-(--e-ink)">
             {portfolio ? formatCurrency(portfolio.balance.option_buying_power) : '—'}
           </p>
-          <p className="text-xs text-(--e-secondary) mt-0.5">Available for collateral</p>
+          <p className="text-xs text-(--e-secondary) mt-0.5 font-mono-num">
+            Collateral deployed: {formatCurrency(totalCollateralDeployed, 0)}
+          </p>
         </div>
 
         <div className="p-4 border-t lg:border-t-0 lg:border-l border-(--e-hairline)">
@@ -340,7 +403,7 @@ export function AccountDetailView({
 
         <div className="p-4 border-t lg:border-t-0 border-l border-(--e-hairline)">
           <p className="inline-flex items-center gap-1 text-xs font-medium text-(--e-muted)">
-            Unrealized P&amp;L <InfoTip term="unrealized_pl" />
+            Unrealized / Realized P&amp;L <InfoTip term="unrealized_pl" />
           </p>
           <p
             className={`font-mono-num text-2xl font-semibold mt-1 ${
@@ -350,9 +413,10 @@ export function AccountDetailView({
             {portfolio ? formatSignedCurrency(portfolio.balance.unrealized_pl) : '—'}
           </p>
           <p className="text-xs text-(--e-secondary) mt-0.5 font-mono-num">
-            {portfolio
-              ? `Mkt Val: ${formatCurrency(portfolio.balance.market_value, 0)}`
-              : 'Open positions P&L'}
+            <span className={pnlToneClass(totalRealizedPL)}>
+              Realized: {formatSignedCurrency(totalRealizedPL)}
+            </span>
+            {portfolio ? ` · Mkt ${formatCurrency(portfolio.balance.market_value, 0)}` : ''}
           </p>
         </div>
       </div>
@@ -421,17 +485,19 @@ export function AccountDetailView({
               <thead>
                 <tr className="border-b border-(--e-hairline) text-xs text-(--e-muted)">
                   <th className="pl-4 pr-3 py-2.5 font-medium">Strategy</th>
-                  <th className="px-3 py-2.5 font-medium">Structure</th>
-                  <th className="px-3 py-2.5 font-medium">Schedule</th>
                   <th className="px-3 py-2.5 font-medium">
                     <span className="inline-flex items-center gap-1">
-                      Mode <InfoTip term="execution_mode" />
+                      Mode / Status <InfoTip term="execution_mode" />
                     </span>
                   </th>
-                  <th className="px-3 py-2.5 font-medium">Status</th>
+                  <th className="px-3 py-2.5 font-medium">
+                    <span className="inline-flex items-center gap-1">
+                      Last Run (ET) <InfoTip term="scan_diagnostics" />
+                    </span>
+                  </th>
                   <th className="px-3 py-2.5 font-medium text-right">Open</th>
                   <th className="px-3 py-2.5 font-medium text-right">Filled</th>
-                  <th className="px-3 py-2.5 font-medium text-right">Credit</th>
+                  <th className="px-3 py-2.5 font-medium text-right">Credit / P&amp;L</th>
                   <th className="px-3 py-2.5 font-medium text-right">
                     <span className="inline-flex items-center justify-end gap-1">
                       Est. ROC <InfoTip term="est_roc" />
@@ -454,6 +520,8 @@ export function AccountDetailView({
                     binding.mode === 'auto' ? 'signal_only' : 'auto'
                   const isRowMutating = mutatingBindingKey === rowKey
                   const isRowDetaching = detachingBindingKey === rowKey
+                  const lastRun = latestRunByStrategyId.get(binding.strategy_id)
+                  const lastRunSummary = lastRun ? summarizeScanRunOutcome(lastRun) : null
 
                   return (
                     <tr
@@ -472,42 +540,77 @@ export function AccountDetailView({
                           : 'hover:bg-(--e-row-active)'
                       }`}
                     >
-                      <td className="pl-4 pr-3 py-2.5 font-medium text-(--e-ink) whitespace-nowrap">
+                      <td className="pl-4 pr-3 py-2.5 max-w-[290px]">
                         <Link
                           to={`/strategies/${binding.strategy_id}`}
                           onClick={(e) => e.stopPropagation()}
-                          className="hover:underline"
+                          title={stratName}
+                          className="block truncate font-medium text-(--e-ink) hover:underline"
                         >
                           {stratName}
                         </Link>
-                      </td>
-                      <td className="px-3 py-2.5 text-(--e-secondary) whitespace-nowrap">
-                        {structLabel}
-                      </td>
-                      <td className="px-3 py-2.5 font-mono-num text-xs text-(--e-muted) whitespace-nowrap">
-                        {strat ? formatSpecSchedule(strat.spec) : '—'}
+                        <div className="font-mono-num text-xs text-(--e-muted) truncate">
+                          {structLabel} ·{' '}
+                          {strat ? formatSpecSchedule(strat.spec, { includeTZ: true }) : '—'}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 whitespace-nowrap">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border ${
-                            binding.mode === 'auto'
-                              ? 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
-                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)'
-                          }`}
-                        >
-                          {binding.mode === 'auto' ? 'Auto' : 'Signal Only'}
-                        </span>
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-mono-num font-medium border ${
+                              binding.mode === 'auto'
+                                ? 'border-(--e-caution)/35 bg-(--e-caution-fill) text-(--e-caution)'
+                                : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-secondary)'
+                            }`}
+                          >
+                            {binding.mode === 'auto' ? 'Auto' : 'Signal Only'}
+                          </span>
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${
+                              binding.enabled
+                                ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
+                                : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
+                            }`}
+                          >
+                            {binding.enabled ? 'Running' : 'Paused'}
+                          </span>
+                        </div>
                       </td>
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded-(--r-sm) text-xs font-medium border ${
-                            binding.enabled
-                              ? 'border-(--e-profit)/35 bg-(--e-profit-fill) text-(--e-profit)'
-                              : 'border-(--e-hairline) bg-(--e-subtle) text-(--e-muted)'
-                          }`}
-                        >
-                          {binding.enabled ? 'Running' : 'Paused'}
-                        </span>
+                      <td
+                        className="px-3 py-2.5 whitespace-nowrap"
+                        onClick={(e) => {
+                          if (!lastRun) return
+                          e.stopPropagation()
+                          onInspectStrategyRuns(binding.strategy_id)
+                        }}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        {lastRun && lastRunSummary ? (
+                          <button
+                            type="button"
+                            title={lastRunSummary.detail}
+                            className="text-left group"
+                          >
+                            <div className="font-mono-num text-xs text-(--e-secondary) group-hover:text-(--e-ink)">
+                              {formatETShortDateTime(lastRun.started_at)}
+                            </div>
+                            <div
+                              className={`font-mono-num text-xs font-medium group-hover:underline ${
+                                lastRunSummary.tone === 'profit'
+                                  ? 'text-(--e-profit)'
+                                  : lastRunSummary.tone === 'caution'
+                                    ? 'text-(--e-caution)'
+                                    : lastRunSummary.tone === 'loss'
+                                      ? 'text-(--e-loss)'
+                                      : 'text-(--e-muted)'
+                              }`}
+                            >
+                              {lastRunSummary.label}
+                            </div>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-(--e-muted)">No runs yet</span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono-num text-(--e-ink)">
                         {stats?.openPositions ?? 0}
@@ -515,8 +618,16 @@ export function AccountDetailView({
                       <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
                         {stats?.filledOrders ?? 0}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-mono-num text-(--e-profit)">
-                        {formatCurrency(stats?.creditCollected ?? 0)}
+                      <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
+                        <div className="text-xs text-(--e-profit)">
+                          {formatCurrency(stats?.creditCollected ?? 0)}
+                        </div>
+                        <div
+                          className={`text-xs ${pnlToneClass(stats?.realizedPL ?? 0)}`}
+                          title="Realized P&L across tracked lots"
+                        >
+                          {formatSignedCurrency(stats?.realizedPL ?? 0)}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono-num text-(--e-secondary)">
                         {stats && stats.collateralDeployed > 0
@@ -590,7 +701,24 @@ export function AccountDetailView({
         )}
       </div>
 
-      {/* 3. Main 4-Tab Workspace: Positions | Signals | Orders | Equity */}
+      {/* Active Strategy Filter Bar */}
+      {selectedStrategyName && (
+        <div className="rounded-(--r-sm) border border-(--e-hairline-strong) bg-(--e-surface) px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-(--e-secondary)">
+            Filtering workspace by:{' '}
+            <strong className="text-(--e-ink) font-medium">{selectedStrategyName}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => onSelectStrategyId(null)}
+            className="text-(--e-ink) underline hover:opacity-80"
+          >
+            Clear filter
+          </button>
+        </div>
+      )}
+
+      {/* 3. Main 5-Tab Workspace: Positions | Scan Runs | Signals | Orders | Equity */}
       <div className="rounded-(--r-md) border border-(--e-hairline) bg-(--e-surface) overflow-hidden">
         {/* Workspace Primary Tab Bar */}
         <div className="px-4 pt-3 border-b border-(--e-hairline) flex flex-wrap items-center justify-between gap-3">
@@ -614,6 +742,29 @@ export function AccountDetailView({
               <span className="font-mono-num text-xs text-(--e-muted)">({openGroupsCount})</span>
               {activeDriftCount > 0 && (
                 <span className="w-1.5 h-1.5 rounded-full bg-(--e-caution)" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceTab === 'runs'}
+              onClick={() => onWorkspaceTabChange('runs')}
+              className={`pb-2.5 text-sm font-medium border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                workspaceTab === 'runs'
+                  ? 'border-(--e-ink) text-(--e-ink)'
+                  : 'border-transparent text-(--e-muted) hover:text-(--e-secondary)'
+              }`}
+            >
+              <span>Scan Runs</span>
+              <span className="font-mono-num text-xs text-(--e-muted)">
+                ({filteredScanRuns.length})
+              </span>
+              {recentRunIssuesCount > 0 && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full bg-(--e-loss)"
+                  title={`${recentRunIssuesCount} run(s) with errors or warnings`}
+                />
               )}
             </button>
 
@@ -731,6 +882,8 @@ export function AccountDetailView({
             groupStatusFilter={groupStatusFilter}
             onGroupStatusFilterChange={onGroupStatusFilterChange}
             tradeGroups={tradeGroups}
+            totalTradeGroupsCount={totalTradeGroupsCount}
+            allOrders={allOrders}
             tradeGroupsLoading={tradeGroupsLoading}
             tradeGroupsError={tradeGroupsError}
             tradeGroupsErrorObj={tradeGroupsErrorObj}
@@ -757,7 +910,21 @@ export function AccountDetailView({
           />
         )}
 
-        {/* WORKSPACE TAB 2: SIGNALS */}
+        {/* WORKSPACE TAB 2: SCAN RUNS & DIAGNOSTICS */}
+        {workspaceTab === 'runs' && (
+          <ScanRunsPanel
+            runs={filteredScanRuns}
+            isLoading={scanRunsLoading}
+            isError={scanRunsError}
+            error={scanRunsErrorObj}
+            onRetry={onRetryScanRuns}
+            showStrategyColumn
+            onInspectRunSignals={onInspectRunSignals}
+            emptyMessage="No scheduled scan runs delivered to this account yet."
+          />
+        )}
+
+        {/* WORKSPACE TAB 3: SIGNALS */}
         {workspaceTab === 'signals' && (
           <AccountSignalsTab
             signals={filteredSignals}
@@ -765,6 +932,8 @@ export function AccountDetailView({
             isError={signalsError}
             error={signalsErrorObj}
             onRetry={onRetrySignals}
+            selectedRunId={selectedRunId}
+            onClearRunFilter={() => onSelectedRunIdChange('all')}
             runById={runById}
             signalExecMap={signalExecMap}
             selectedSignalId={selectedSignalId}
@@ -777,7 +946,7 @@ export function AccountDetailView({
           />
         )}
 
-        {/* WORKSPACE TAB 3: ORDERS */}
+        {/* WORKSPACE TAB 4: ORDERS */}
         {workspaceTab === 'orders' && (
           <AccountOrdersTab
             ordSubTab={ordSubTab}
@@ -785,6 +954,7 @@ export function AccountDetailView({
             statusFilter={statusFilter}
             onStatusFilterChange={onStatusFilterChange}
             orders={orders}
+            allOrders={allOrders}
             ordersLoading={ordersLoading}
             ordersError={ordersError}
             ordersErrorObj={ordersErrorObj}
